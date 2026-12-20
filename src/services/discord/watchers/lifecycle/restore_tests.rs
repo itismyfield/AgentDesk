@@ -10,46 +10,10 @@ mod restored_session_cwd_channel_isolation_pg_tests {
     //! share one `session_key`, and without the `channel_id = $2` predicate the
     //! recovering channel would recover into the OTHER channel's working tree.
     //! RED before the predicate was added, GREEN after.
-    use super::{
-        add_configured_channel_bindings, consume_dispatched_origin_ghost_if_current,
-        load_restored_session_cwd,
-    };
-    use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
+    use super::{add_configured_channel_bindings, load_restored_session_cwd};
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::provider::ProviderKind;
-
-    async fn write_turn_start_marker(
-        pool: &sqlx::PgPool,
-        session_key: &str,
-        channel_id: u64,
-        turn_nonce: &str,
-        dispatched_origin: bool,
-    ) {
-        upsert_hook_session_pg(
-            pool,
-            HookSessionUpsert {
-                session_key,
-                instance_id: None,
-                agent_id: None,
-                provider: "claude",
-                status: "turn_active",
-                session_info: None,
-                model: None,
-                tokens: None,
-                cwd: None,
-                active_dispatch_id: None,
-                thread_channel_id: None,
-                channel_id: Some(&channel_id.to_string()),
-                claude_session_id: None,
-                raw_provider_session_id: None,
-                turn_start_nonce: Some(turn_nonce),
-                dispatched_origin,
-            },
-        )
-        .await
-        .expect("write turn-start marker");
-    }
 
     async fn seed_session(
         pool: &sqlx::PgPool,
@@ -67,110 +31,6 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         .execute(pool)
         .await
         .expect("seed sessions row");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn dispatched_origin_ghost_marker_is_consumed_only_for_matching_turn() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let session_key = "claude/test/dispatched-origin-ghost-4642";
-        let channel_id = 464_200_004_u64;
-        let turn_nonce = "turn-nonce-4642";
-        write_turn_start_marker(&pool, session_key, channel_id, turn_nonce, true).await;
-        let marker: (Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT active_turn_nonce, dispatched_origin_turn_nonce FROM sessions WHERE session_key = $1",
-        )
-        .bind(session_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load persisted dispatched-origin marker");
-        assert_eq!(marker.0.as_deref(), Some(turn_nonce));
-        assert_eq!(marker.1.as_deref(), Some(turn_nonce));
-
-        let mut state = crate::services::discord::inflight::InflightTurnState::new(
-            crate::services::provider::ProviderKind::Claude,
-            channel_id,
-            Some("dispatched-origin-ghost-4642".to_string()),
-            7,
-            464_200_401,
-            464_200_402,
-            "orphaned dispatch".to_string(),
-            Some(session_key.to_string()),
-            Some("AgentDesk-claude-dispatched-origin-ghost-4642".to_string()),
-            None,
-            None,
-            0,
-        );
-        state.session_key = Some(session_key.to_string());
-        state.turn_nonce = Some(turn_nonce.to_string());
-        // No runtime root is configured in this database mutation proof, so the
-        // identity-guarded clear reports Missing and is safe to consume.
-        assert!(consume_dispatched_origin_ghost_if_current(Some(&pool), &state).await);
-        let row: (String, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT status, active_dispatch_id, dispatched_origin_turn_nonce FROM sessions WHERE session_key = $1",
-        )
-        .bind(session_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load consumed ghost");
-        assert_eq!(row.0, "idle");
-        assert!(row.1.is_none());
-        assert!(row.2.is_none());
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn interactive_restore_without_dispatch_is_untouched() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let session_key = "claude/test/interactive-restore-4642";
-        let channel_id = 464_200_003_u64;
-        let turn_nonce = "interactive-turn-4642";
-        write_turn_start_marker(&pool, session_key, channel_id, turn_nonce, false).await;
-        let marker: (Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT active_turn_nonce, dispatched_origin_turn_nonce FROM sessions WHERE session_key = $1",
-        )
-        .bind(session_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load persisted interactive marker");
-        assert_eq!(marker.0.as_deref(), Some(turn_nonce));
-        assert!(marker.1.is_none());
-
-        let mut state = crate::services::discord::inflight::InflightTurnState::new(
-            crate::services::provider::ProviderKind::Claude,
-            channel_id,
-            Some("interactive-4642".to_string()),
-            7,
-            464_200_301,
-            464_200_302,
-            "ordinary user question".to_string(),
-            Some(session_key.to_string()),
-            Some("AgentDesk-claude-interactive-4642".to_string()),
-            None,
-            None,
-            0,
-        );
-        state.session_key = Some(session_key.to_string());
-        state.turn_nonce = Some(turn_nonce.to_string());
-        assert!(
-            !consume_dispatched_origin_ghost_if_current(Some(&pool), &state).await,
-            "dispatch-less interactive turn must fail closed without a dispatched-origin marker"
-        );
-        let row: (String, Option<String>) = sqlx::query_as(
-            "SELECT status, active_dispatch_id FROM sessions WHERE session_key = $1",
-        )
-        .bind(session_key)
-        .fetch_one(&pool)
-        .await
-        .expect("load interactive session after restore probe");
-        assert_eq!(row.0, "turn_active");
-        assert_eq!(row.1, None);
-
-        pool.close().await;
-        pg_db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

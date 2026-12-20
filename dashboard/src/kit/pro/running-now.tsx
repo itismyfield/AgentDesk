@@ -362,10 +362,10 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
       onKeyDown={onTriggerKey}
     >
       {running > 0 || waiting > 0 ? <>
-        {running > 0 && <span className="aui-running-now-part"><span className="aui-running-now-ring" data-tone="running" aria-hidden="true" /><Swap id={`r${running}`} className="aui-running-now-count">{fmt(running)}</Swap>{!hideWords && <span className="aui-running-now-word">{labels.running}</span>}</span>}
-        {both && <span className="aui-running-now-sep" aria-hidden="true">·</span>}
-        {waiting > 0 && <span className="aui-running-now-part"><span className="aui-running-now-dot" aria-hidden="true" /><Swap id={`w${waiting}`} className="aui-running-now-count">{fmt(waiting)}</Swap>{!hideWords && <span className="aui-running-now-word">{waitingWord}</span>}</span>}
-      </> : paused > 0 ? <span className="aui-running-now-part"><span className="aui-running-now-ring" data-tone="paused" aria-hidden="true" /><Swap id={`p${paused}`} className="aui-running-now-count">{fmt(paused)}</Swap><span className="aui-running-now-word">{labels.paused}</span></span>
+        {running > 0 && <span className="aui-running-now-part"><span className="aui-running-now-ring" data-tone="running" aria-hidden="true" /><Swap id={`r${running}`} className="aui-running-now-count">{fmt(running)}</Swap>{!hideWords && <>{" "}<span className="aui-running-now-word">{labels.running}</span></>}</span>}
+        {both && <>{" "}<span className="aui-running-now-sep" aria-hidden="true">·</span>{" "}</>}
+        {waiting > 0 && <span className="aui-running-now-part"><span className="aui-running-now-dot" aria-hidden="true" /><Swap id={`w${waiting}`} className="aui-running-now-count">{fmt(waiting)}</Swap>{!hideWords && <>{" "}<span className="aui-running-now-word">{waitingWord}</span></>}</span>}
+      </> : paused > 0 ? <span className="aui-running-now-part"><span className="aui-running-now-ring" data-tone="paused" aria-hidden="true" /><Swap id={`p${paused}`} className="aui-running-now-count">{fmt(paused)}</Swap>{" "}<span className="aui-running-now-word">{labels.paused}</span></span>
         : <span className="aui-running-now-part"><span className="aui-running-now-ring" data-tone="idle" aria-hidden="true" /><span className="aui-running-now-word">{labels.idle}</span></span>}
       <ChevronDown className="aui-running-now-chevron" size={12} strokeWidth={2.2} aria-hidden="true" />
     </button>

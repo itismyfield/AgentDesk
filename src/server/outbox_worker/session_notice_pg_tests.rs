@@ -601,7 +601,6 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         ("lifecycle_notifier", "codex_unsupported_control"),
         ("queue_overflow_notice", "queue_overflow.evict"),
         ("adopt_fence_forward_notice", "adopt.fence_forward"),
-        ("boot_custody_notice", "boot_custody.notice"),
         ("stall_watchdog", "stall_watchdog_suspected_stall"),
     ]
     .into_iter()
@@ -778,4 +777,179 @@ async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg(
     );
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
+    use super::{BUSY_RETRY, claim::next_wakeup_delay, wait_for_outbox_batch};
+    use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
+    use std::time::Duration;
+    use tokio::time::{Instant, timeout};
+
+    let _isolation = Isolation::new();
+    let (db, pool) = database("outbox notification, quiescence and reconnect").await;
+    let discord = Discord::new().await;
+    let registry = discord.registry().await;
+    let mut wake = subscribe(&pool, Topic::Outbox);
+    let mut second = subscribe(&pool, Topic::Outbox);
+    let mut routines = subscribe(&pool, Topic::RoutineDue);
+    for subscribed in [&mut wake, &mut second, &mut routines] {
+        timeout(Duration::from_secs(3), subscribed.changed())
+            .await
+            .expect("LISTEN registration sweeps every interested worker");
+    }
+
+    let listener_pids = || {
+        let pool = Arc::clone(&pool);
+        async move {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname=current_database() AND application_name='agentdesk-pg-wakeup'",
+            )
+            .fetch_all(pool.as_ref())
+            .await
+            .unwrap()
+        }
+    };
+    let pids = listener_pids().await;
+    assert_eq!(
+        pids.len(),
+        1,
+        "topic subscriptions share a single PG session"
+    );
+    let initial_pid = pids[0];
+
+    let enqueue = OutboxMessage {
+        target: TARGET,
+        content: "transactional worker wake",
+        bot: "notify",
+        source: "system",
+        reason_code: None,
+        session_key: None,
+    };
+    assert_eq!(
+        next_wakeup_delay(&pool, FALLBACK, BUSY_RETRY)
+            .await
+            .unwrap(),
+        FALLBACK
+    );
+    let mut tx = pool.begin().await.unwrap();
+    let first = message_outbox::enqueue_outbox_pg_on_tx(&mut tx, enqueue)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + FALLBACK;
+    assert!(
+        timeout(
+            Duration::from_millis(100),
+            wait_for_outbox_batch(wake.changed(), deadline)
+        )
+        .await
+        .is_err(),
+        "the worker remains asleep until the enqueue transaction commits"
+    );
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(1), async {
+        wait_for_outbox_batch(wake.changed(), deadline).await;
+        assert_eq!(
+            drain_message_outbox_once(&pool, &registry, "notify-worker").await,
+            1
+        );
+    })
+    .await
+    .expect("commit wakes and drains the row before the idle fallback");
+    timeout(Duration::from_secs(1), second.changed())
+        .await
+        .expect("the first consumer cannot steal the second consumer's signal");
+    assert!(
+        timeout(Duration::from_millis(100), routines.changed())
+            .await
+            .is_err()
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE message_outbox DISABLE TRIGGER adk_outbox_wakeup")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let missed = message_outbox::enqueue_outbox_pg_on_tx(
+        &mut tx,
+        OutboxMessage {
+            content: "unannounced durable output",
+            ..enqueue
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE message_outbox ENABLE TRIGGER adk_outbox_wakeup")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let deadline = Instant::now() + FALLBACK;
+    assert!(
+        timeout(
+            Duration::from_millis(100),
+            wait_for_outbox_batch(wake.changed(), deadline)
+        )
+        .await
+        .is_err(),
+        "the second row models a durable enqueue whose notification was lost"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1)")
+            .bind(initial_pid)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap()
+    );
+    timeout(
+        Duration::from_secs(4),
+        wait_for_outbox_batch(wake.changed(), deadline),
+    )
+    .await
+    .expect("re-LISTEN immediately triggers a compensating sweep");
+    let pids = listener_pids().await;
+    assert_eq!(pids.len(), 1);
+    assert_ne!(pids[0], initial_pid);
+    assert_eq!(
+        drain_message_outbox_once(&pool, &registry, "reconnected-notify-worker").await,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM message_outbox WHERE id IN ($1, $2) ORDER BY id"
+        )
+        .bind(first)
+        .bind(missed)
+        .fetch_all(pool.as_ref())
+        .await
+        .unwrap(),
+        ["sent", "sent"]
+    );
+    assert_eq!(discord.posts().len(), 2);
+    drop((wake, second, routines));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn outbox_wait_uses_deadline_without_short_idle_ticks() {
+    use super::wait_for_outbox_batch;
+    use crate::services::discord::pg_wakeup::FALLBACK;
+    use std::{future::pending, time::Duration};
+    use tokio::time::{Instant, timeout};
+
+    let before = Instant::now();
+    let fallback_at = before + FALLBACK;
+    assert!(
+        timeout(
+            Duration::from_secs(6),
+            wait_for_outbox_batch(pending(), fallback_at)
+        )
+        .await
+        .is_err()
+    );
+    let due = Instant::now() + Duration::from_secs(2);
+    wait_for_outbox_batch(pending(), due).await;
+    assert_eq!(Instant::now(), due);
 }

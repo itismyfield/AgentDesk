@@ -15,7 +15,8 @@ pub(super) fn view<T>(
 ) -> Result<T, String> {
     let registry = Registry::shared(path.to_path_buf());
     let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(apply(cache.current(path)?))
+    let present = cache.refresh_reader(path)?;
+    Ok(apply(present.then(|| cache.state()).flatten()))
 }
 
 pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
@@ -93,9 +94,6 @@ fn owned_store(
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     on_materialize: impl FnMut(),
 ) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
     view(path, |state| {
         state.map(|state| {
             let mut candidates = (state.live.iter().map(|b| &b.entry))
@@ -169,6 +167,7 @@ pub(in super::super) fn notice_rows(
 pub(in super::super) fn discord_stop_entries(
     path: &Path,
     (session, native_session, transcript): (&str, &str, &Path),
+    provider: &str,
 ) -> Result<Vec<Entry>, String> {
     std::fs::metadata(path).map_err(|error| error.to_string())?;
     view(path, |state| {
@@ -189,7 +188,7 @@ pub(in super::super) fn discord_stop_entries(
         for (entry, registration) in live.chain(passive) {
             let key = &registration.key;
             let identity = &key["identity"];
-            if entry.provider != "claude"
+            if entry.provider != provider
                 || entry.session != session
                 || entry.path != transcript
                 || !native::same_file_at_path(entry.file, file)
@@ -211,7 +210,7 @@ pub(in super::super) fn discord_stop_entries(
                 .as_ref()
                 .ok_or("registration source missing")?;
             source.validate(key)?;
-            if source.provider == "claude"
+            if source.provider == provider
                 && source.target["owner"] == session
                 && source.session_id == native_session
                 && source.transcript == transcript

@@ -69,31 +69,42 @@ impl CodexEpisodeOwnerSnapshot {
             .try_snapshot()
             .await
             .map_err(|_| "episode_mailbox_unreachable")?;
-        let row = load_inflight_state_read_only_result(&ProviderKind::Codex, channel)
-            .map_err(|_| "episode_row_unreadable")?
-            .ok_or("episode_row_missing")?;
+        let user_message_id = active
+            .active_user_message_id
+            .ok_or("episode_user_missing")?
+            .get();
+        let request_owner_id = active
+            .active_request_owner
+            .ok_or("episode_owner_missing")?
+            .get();
         let nonce = self.token.turn_nonce().ok_or("episode_nonce_missing")?;
         if cancel_requested(Some(self.token.as_ref()))
             || !active
                 .cancel_token
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, &self.token))
-            || row.provider != "codex"
-            || row.channel_id != channel
-            || row.tmux_session_name.as_deref() != Some(&self.tmux)
-            || row.user_msg_id == 0
-            || row.request_owner_user_id == 0
-            || row.turn_nonce.as_deref() != Some(nonce)
             || active.active_turn_nonce.as_deref() != Some(nonce)
-            || active.active_request_owner.map(|id| id.get()) != Some(row.request_owner_user_id)
-            || active.active_user_message_id.map(|id| id.get()) != Some(row.user_msg_id)
         {
             return Err("episode_owner_mismatch");
         }
+        if !crate::services::tui_o::cutover::owns_output(channel) {
+            let row = load_inflight_state_read_only_result(&ProviderKind::Codex, channel)
+                .map_err(|_| "episode_row_unreadable")?
+                .ok_or("episode_row_missing")?;
+            if row.provider != "codex"
+                || row.channel_id != channel
+                || row.tmux_session_name.as_deref() != Some(&self.tmux)
+                || row.user_msg_id != user_message_id
+                || row.request_owner_user_id != request_owner_id
+                || row.turn_nonce.as_deref() != Some(nonce)
+            {
+                return Err("episode_owner_mismatch");
+            }
+        }
         Ok(TurnEpisodeRef {
             channel_id: channel,
-            user_message_id: row.user_msg_id,
-            request_owner_id: row.request_owner_user_id,
+            user_message_id,
+            request_owner_id,
             turn_nonce: nonce.to_owned(),
             native_turn_id: String::new(),
         })
@@ -208,7 +219,6 @@ mod tests {
         let after: serde_json::Value = serde_json::from_slice(&before).unwrap();
         assert_eq!(after["save_generation"], row["save_generation"]);
         let counts = observed.snapshot();
-        assert_eq!(counts.readonly_inflight_load_calls, 2);
         assert_eq!(counts.writable_inflight_load_calls, 0);
         assert_eq!(counts.compatibility_backfill_attempts, 0);
     }

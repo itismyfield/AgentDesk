@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import discord_rest, driver, files, identity
+from scripts.dev_instance.config import provider_home
 from tests import dev_instance_bound_health_real as native
 
 
@@ -51,21 +52,22 @@ class SentinelDriverRealTests(unittest.TestCase):
                 if method=='POST':
                     marker=body['content'].split('Reply with exactly: ',1)[1]
                     client_factory.marker=marker
-                    target=fixture.root/'runtime/discord_inflight/claude'
-                    target.mkdir(mode=0o700,parents=True,exist_ok=True)
-                    value={'provider':'claude','channel_id':900008,'logical_channel_id':int(parent),
-                           'thread_id':900008,'request_owner_user_id':900006,'user_msg_id':900009,
-                           'source_message_ids':[],'turn_nonce':'fixture-turn','session_id':'fixture-session',
-                           'output_path':str(fixture.root/'outputs/synthetic.jsonl')}
-                    path=target/'900008.json';path.write_text(json.dumps(value));path.chmod(0o600)
+                    transcript=provider_home(fixture.root,'claude')/'projects/fixture/fixture-session.jsonl'
+                    transcript.parent.mkdir(parents=True,exist_ok=True)
+                    transcript.write_text(json.dumps(dict(type='user',sessionId='fixture-session',message={'content':body['content']})))
+                    with (fixture.root/'logs/dcserver.stdout.log').open('a') as log:
+                        log.write('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n')
                     return {'id':'900009','channel_id':'900008','author':{'id':'900006'}}
+                if path.endswith('/messages/900009'):
+                    return {'id':'900009','channel_id':'900008','author':{'id':'900006'},
+                            'content':client_factory.marker,'reactions':[{'emoji':{'id':None,'name':'✅'},'count':1}]}
                 return [{'id':'900010','channel_id':'900008','type':0,
                          'author':{'id':'900001','bot':True},'content':client_factory.marker}]
             return discord_rest.Client(admitted,deadline,request=request)
         result=driver.run(fixture.base,fixture.instance_id,'claude',30,
                           identity_request=current_request,rest_factory=client_factory)
         self.assertEqual(result['status'],'OBSERVED',result)
-        self.assertEqual(result['admission']['lineage'],'direct_message')
+        self.assertEqual(result['admission']['session_id'],'fixture-session')
         phases.append('one turn(synthetic REST/admission)')
         fixture.control.write(json.dumps({'root':str(fixture.root),'nonce':receipt['nonce'],'action':'down'})+'\n')
         fixture.control.flush()

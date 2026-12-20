@@ -111,6 +111,33 @@ fn deleted_prelaunch_source_requires_ended_custody_and_stays_missing_through_ini
 }
 
 #[test]
+fn deleted_sessionless_startup_requires_matching_absence_through_init() {
+    use crate::services::tmux_common::spawn_markers::stamp_spawn_markers;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 92_994;
+    let path = root.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    std::fs::write(&path, turn("former")).unwrap();
+    let source = source_id_for("", &path).unwrap();
+    let mut event = bound(1, channel, None, &source);
+    event.tmux_session = format!("cold-startup-{channel}");
+    event.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+    let BindingRecord::Bound { evidence, .. } = &mut event.record else {
+        unreachable!()
+    };
+    evidence.hook_event.clear();
+    let log = Log(vec![event]);
+    std::fs::remove_file(path).unwrap();
+    let pin = |nonce| pin_for_prelaunch(&log.0, channel, nonce);
+    assert!(pin(None).is_err());
+    assert!(pin(Some(uuid::Uuid::new_v4().simple().to_string())).is_err());
+    let missing = pin(Some(log.0[0].execution_nonce.clone())).unwrap();
+    assert!(missing.recheck(&log, channel).unwrap().is_empty());
+    stamp_spawn_markers(&log.0[0].tmux_session, None).unwrap();
+    assert!(missing.recheck(&log, channel).is_err());
+}
+
+#[test]
 fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_context() {
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, PreparedIncarnation,

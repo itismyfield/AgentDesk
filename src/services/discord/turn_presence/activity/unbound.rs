@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
-use crate::services::discord::inflight::{InflightTurnState, marker_witness, with_inflight_row};
+use crate::services::discord::inflight::marker_witness;
 use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
@@ -27,7 +27,6 @@ pub enum Origin {
     Fallback,
     Binding(u64),
     Canonical,
-    Inflight,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -41,7 +40,6 @@ pub struct Candidates {
     pub current: Option<String>,
     pub names: Vec<Candidate>,
     pub conflict: bool,
-    pub inflight: bool,
     /// Every tmux name this channel's binding log ever named, earlier bindings included.
     pub bound_history: Vec<String>,
 }
@@ -52,11 +50,9 @@ pub fn observe_candidates(
     core: Option<&str>,
     fallback: &[RegisteredChannelBinding],
     events: &[BindingEvent],
-    inflight: &Result<Option<InflightTurnState>, String>,
 ) -> Result<Candidates, String> {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
-    let row = inflight.as_ref().map_err(Clone::clone)?;
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
@@ -105,20 +101,6 @@ pub fn observe_candidates(
             origin: Origin::Binding(event.seq),
         });
     }
-    if let Some(row) = row {
-        if row.channel_id != channel
-            || row.provider != provider.as_str()
-            || row.runtime_kind_unknown_on_disk
-        {
-            return Err("foreign or unreadable inflight".into());
-        }
-        if let Some(name) = &row.tmux_session_name {
-            names.push(Candidate {
-                name: name.clone(),
-                origin: Origin::Inflight,
-            });
-        }
-    }
     if names.iter().any(|c| c.name.trim().is_empty()) {
         return Err("blank candidate".into());
     }
@@ -128,7 +110,6 @@ pub fn observe_candidates(
         current,
         names,
         conflict,
-        inflight: row.is_some(),
         bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
     })
 }
@@ -165,7 +146,6 @@ struct HostReads<'a> {
     legacy_absence: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
-    inflight: &'a Result<Option<InflightTurnState>, String>,
 }
 struct Evidence(SessionTargetEvidence);
 impl SessionTargetEvidenceSource for Evidence {
@@ -186,7 +166,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
-    let (Ok(mut evidence), Ok(row)) = (reads.evidence, reads.inflight.as_ref()) else {
+    let Ok(mut evidence) = reads.evidence else {
         return hold("probe_failed");
     };
     let witnesses = [
@@ -228,9 +208,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if evidence.session_record != observed_row(reads.exact) {
         return hold("record_witness_mismatch");
     }
-    if let Some(row) = row {
-        evidence = with_inflight_row(evidence, row);
-    }
     if evidence.name_conflict.is_some() {
         return hold("inflight_name_conflict");
     }
@@ -253,8 +230,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
-    let quiet = row.is_none()
-        && evidence.inflight_locator == HostWitness::Absent
+    let quiet = evidence.inflight_locator == HostWitness::Absent
         && evidence.durable_runtime_kind.is_none()
         && evidence.inflight_runtime_kind.is_none()
         && evidence.runtime_kind_marker.is_none()
@@ -298,9 +274,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             }
             _ => hold("hosted_active_or_unknown"),
         };
-    }
-    if row.is_some() {
-        return hold("inflight_present");
     }
     if matches!(reads.exact, HostedLookup::Missing) && clean {
         return Scope::LocalInventory;
@@ -390,9 +363,6 @@ pub fn decide_unbound(
     if candidates.conflict {
         return Verdict::Hold("candidate_conflict");
     }
-    if candidates.inflight {
-        return Verdict::Hold("candidate_inflight");
-    }
     if scope.channel != candidates.channel
         || scope.provider != candidates.provider
         || candidates
@@ -443,7 +413,7 @@ pub fn decide_unbound(
         Inventory::Empty(_) => &[],
         Inventory::ProbeFailed(_) => {
             let trace = candidates.names.iter().any(|c| {
-                matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
+                matches!(c.origin, Origin::Binding(_))
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
             // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
@@ -534,30 +504,21 @@ fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentCh
     let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }
-/// The channel whose registration speaks for `channel` without a Discord read: itself when
-/// registered, else a thread's parent this process already knows.
-fn known_registration(config: &Config, channel: poise::serenity_prelude::ChannelId) -> Option<u64> {
-    if !bound_to(config, channel.get()).is_empty() {
-        return Some(channel.get());
-    }
-    crate::services::discord::session_runtime::known_thread_parent(channel)
-}
-/// [`known_registration`], else a thread's parent read once; an unread parent leaves the thread,
-/// which registers nothing.
 async fn registration_channel(
     shared: &crate::services::discord::SharedData,
     config: &Config,
     channel: poise::serenity_prelude::ChannelId,
-) -> u64 {
-    if let Some(registration) = known_registration(config, channel) {
-        return registration;
+) -> Option<u64> {
+    use crate::services::discord::session_runtime::{checked_thread_parent, known_thread_parent};
+    if !bound_to(config, channel.get()).is_empty() {
+        return Some(channel.get());
     }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
-        return channel.get();
-    };
-    let checked = crate::services::discord::session_runtime::checked_thread_parent;
-    let parent = checked(&http, channel).await.ok().flatten();
-    parent.map_or(channel.get(), |parent| parent.get())
+    if let Some(parent) = known_thread_parent(channel) {
+        return Some(parent);
+    }
+    let http = shared.serenity_http_or_token_fallback()?;
+    let parent = checked_thread_parent(&http, channel).await.ok()?;
+    Some(parent.unwrap_or(channel).get())
 }
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
     let bindings = bound_to(config, channel);

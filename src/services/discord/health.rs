@@ -23,12 +23,12 @@ pub(crate) use adk_engine::services::discord::health::{health_port, relay_state,
 //   * `outbound::{send_target,send_gate,manual_delivery,send_api}` — manual
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
+mod channel_clear;
 mod consumer_ports;
 mod e2e_cells;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
-pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
 pub(crate) mod o_transition;
 mod provider_probe;
@@ -45,32 +45,10 @@ pub(crate) mod runtime_registry;
 // verdict, so production verdicts are unchanged.
 #[cfg(unix)]
 pub(in crate::services::discord) mod reachability;
-#[path = "health/rebind_request.rs"]
-mod rebind_request;
 mod recovery;
 mod redaction;
-mod relay_auto_heal;
-pub(in crate::services::discord) mod stale_sweep;
-#[cfg(test)]
-pub(in crate::services::discord) use recovery::idle_tmux_repair_has_unrelayed_tail_answer;
-// Await the existing periodic pass without spawning an unowned test task.
-#[cfg(test)]
-#[cfg(unix)]
-pub(crate) async fn run_producer_resume_pass_for_tests(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    runtimes: &[Arc<SharedData>],
-) -> usize {
-    let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
-    relay_auto_heal::run_producer_resume_pass(registry, provider, &tick).await
-}
-mod relay_progress;
 pub(crate) mod role_expected;
-mod routine_process;
-mod routine_reset;
-pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
-pub(crate) use routine_process::cancel_routine_process_turn;
-mod channel_clear;
+pub(in crate::services::discord) mod stale_sweep;
 pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
@@ -78,31 +56,20 @@ pub(crate) mod waiting_inputs;
 pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_at_boot;
 mod session_enrichment;
 mod snapshot;
-mod stall_liveness;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
-#[path = "health/recovery/tick_mailboxes.rs"]
-mod tick_mailboxes;
-#[cfg(test)]
-pub(in crate::services::discord) mod unread_tail_seed;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
 #[cfg(test)]
-pub(in crate::services::discord) use recovery::run_stall_watchdog_pass;
-pub(in crate::services::discord) use transcript_binding_stall::o_owns;
-#[cfg(test)]
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
+mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
-mod unpaired_active_token;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
-pub(in crate::services::discord) mod watcher_respawn;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
@@ -117,27 +84,17 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_te
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
-use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
+pub(crate) use crate::services::discord::outbound::send_api::handle_send;
+pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
-pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
-};
-#[allow(unused_imports)]
-pub use headless_turn::HeadlessAgentTurnReservation;
-pub use headless_turn::{
-    reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_reserved_headless_agent_turn_in_dm,
-    start_reserved_headless_agent_turn_with_owner_channel,
-};
+pub(crate) use headless_turn::HttpStart;
+pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
-pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
-pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
@@ -157,8 +114,6 @@ pub(crate) use turn_deliver::{
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.
-#[cfg(test)]
-pub(crate) use recovery::STALL_WATCHDOG_INTERVAL_SECS;
 #[cfg(all(test, unix))]
 pub(crate) use recovery::StaleSweepWarrantFixture;
 #[cfg(test)]
@@ -170,9 +125,9 @@ pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
     RuntimeTurnStopResult, clear_provider_channel_runtime,
     finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
-    handle_rebind_inflight, provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
-    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_stall_watchdog,
-    spawn_watchdog, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
+    provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
+    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_watchdog,
+    stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{
@@ -185,7 +140,7 @@ pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_chan
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
-use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
+use runtime_resolve::resolve_direct_channel_shared;
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
 #[allow(unused_imports)]
 pub use snapshot::{
@@ -416,6 +371,11 @@ impl UtilityBotUserIdResolution {
     }
 }
 
+fn agy_gateway_restarting(shared: &SharedData) -> bool {
+    shared.restart.shutting_down.load(Ordering::Acquire)
+        || shared.restart.restart_pending.load(Ordering::Acquire)
+}
+
 impl HealthRegistry {
     #[cfg(test)]
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
@@ -548,43 +508,6 @@ impl HealthRegistry {
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(in crate::services::discord) async fn dm_default_agent_authorizes_private_channel(
-        &self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &str,
-    ) -> bool {
-        if !is_private_channel {
-            return false;
-        }
-
-        let shared_runtimes: Vec<Arc<SharedData>> = self
-            .providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect();
-
-        for shared in shared_runtimes {
-            let provider = { shared.settings.read().await.provider.clone() };
-            let session_bound = {
-                let data = shared.core.lock().await;
-                data.sessions.contains_key(&channel_id)
-            };
-            if dm_default_agent_authorizes_unmapped_private_channel(
-                is_private_channel,
-                source,
-                &provider,
-                session_bound,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Owned view of the registered providers, with the mutex RELEASED before
     /// the caller probes them (#5736).
     ///
@@ -648,6 +571,49 @@ impl HealthRegistry {
             .ok()
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn agy_recorded_input_readiness_by(
+        &self,
+        channels: &[u64],
+        deadline: tokio::time::Instant,
+    ) -> std::collections::HashMap<u64, Result<(), &'static str>> {
+        use tokio::time::{Instant, timeout_at};
+        let expired = Err("ACP readiness deadline exceeded");
+        let timed_out = || channels.iter().map(|&channel| (channel, expired)).collect();
+        if channels.is_empty() || Instant::now() >= deadline {
+            return timed_out();
+        }
+        let Ok(entries) = timeout_at(deadline, self.provider_entries_snapshot()).await else {
+            return timed_out();
+        };
+        let entries = &entries;
+        let checks = channels.iter().copied().map(|id| async move {
+            let check = async {
+                if id == 0 {
+                    return Err("ACP channel is invalid");
+                }
+                let channel = ChannelId::new(id);
+                let shared = runtime_resolve::resolve_confirmed_gateway_channel_shared(
+                    entries,
+                    channel,
+                    &ProviderKind::Antigravity,
+                )
+                .await
+                .ok_or("ACP channel owner is unconfirmed")?;
+                Self::live_delivery_runtime(&shared)?;
+                if agy_gateway_restarting(&shared) {
+                    return Err("ACP gateway is restarting");
+                }
+                super::router::agy_recorded_input_readiness(&shared, channel)
+            };
+            (id, timeout_at(deadline, check).await.unwrap_or(expired))
+        });
+        futures::future::join_all(checks)
+            .await
+            .into_iter()
+            .collect()
+    }
+
     /// Every runtime registered under `provider`'s name.
     ///
     /// `shared_for_provider` returns only the first-registered runtime,
@@ -682,81 +648,6 @@ impl HealthRegistry {
 
     pub(super) async fn register_http(&self, provider: String, http: Arc<serenity::Http>) {
         self.discord_http.lock().await.push((provider, http));
-    }
-
-    /// #896: Rebind a live tmux session to a freshly-created inflight state
-    /// for the given provider/channel, routing through the provider's
-    /// registered `SharedData` and Discord HTTP. Returns `None` when the
-    /// provider is not registered with this dcserver (standalone mode or
-    /// cross-runtime target); the HTTP handler maps that to 503. The inner
-    /// `Result` carries typed failures from `rebind_inflight_for_channel`
-    /// so the handler can pick the right HTTP status.
-    ///
-    /// Kept on the registry (rather than exposing `SharedData` directly via
-    /// an accessor) so this crate does not leak the `pub(in crate::services)`
-    /// `SharedData` type across the service boundary.
-    pub(in crate::services::discord) async fn rebind_inflight(
-        &self,
-        provider: &crate::services::provider::ProviderKind,
-        channel_id: u64,
-        tmux_override: Option<String>,
-        overrides: super::recovery_engine::ManualRebindOverrides,
-        expected_episode: Option<&super::inflight::InflightEpisodePin>,
-    ) -> Option<Result<super::recovery_engine::RebindOutcome, super::recovery_engine::RebindError>>
-    {
-        // Channel-aware: multi-bot deployments register several runtimes
-        // under one provider name, so a first-match-by-name lookup would
-        // rebind whichever runtime registered first instead of the one
-        // that actually owns `channel_id`, leaving the real runtime's
-        // orphan inflight untouched (turn stuck, no progress). This reuses
-        // the same selection logic as the direct channel resolver and
-        // falls back to the single registered runtime when only one
-        // exists, so single-bot behaviour is unchanged.
-        let (http, shared) =
-            resolve_direct_channel_runtime(self, ChannelId::new(channel_id), provider)
-                .await
-                .ok()?;
-        Some(
-            super::recovery_engine::rebind_inflight_for_channel(
-                &http,
-                &shared,
-                provider,
-                channel_id,
-                tmux_override,
-                overrides,
-                expected_episode,
-            )
-            .await,
-        )
-    }
-
-    /// `expected_episode` pins the inflight row the absence sweep observed, so
-    /// the rebind adopts that row instead of clearing and re-minting it.
-    pub(in crate::services::discord) async fn rebind_inflight_after_force_clean(
-        &self,
-        provider: &crate::services::provider::ProviderKind,
-        channel_id: u64,
-        tmux_override: Option<String>,
-        minimum_initial_offset: Option<u64>,
-        expected_episode: Option<&super::inflight::InflightEpisodePin>,
-    ) -> Option<Result<super::recovery_engine::RebindOutcome, super::recovery_engine::RebindError>>
-    {
-        let (http, shared) =
-            resolve_direct_channel_runtime(self, ChannelId::new(channel_id), provider)
-                .await
-                .ok()?;
-        Some(
-            super::recovery_engine::rebind_inflight_for_channel_with_minimum_start_offset(
-                &http,
-                &shared,
-                provider,
-                channel_id,
-                tmux_override,
-                minimum_initial_offset,
-                expected_episode,
-            )
-            .await,
-        )
     }
 
     /// Load announce + notify bot tokens from the canonical runtime credential path.
@@ -826,7 +717,9 @@ impl HealthRegistry {
         let bot_name = role.alias();
         let credential = role.credential_label();
         if let Some(token) = crate::credential::read_bot_token(bot_name) {
-            let http = Arc::new(serenity::Http::new(&format!("Bot {token}")));
+            let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
+                &format!("Bot {token}"),
+            ));
             *runtime.http.lock().await = Some(http);
             // Invalidate the cached user-id so the next utility call re-resolves
             // it via the rotated token; otherwise a stale id from a revoked bot

@@ -1,4 +1,5 @@
 # InputNativeStop — 외부 입력 소유와 pre-RuntimeReady live root의 중단
+<!-- doc-path-refs: removed src/services/discord/inflight/native_stop_pin/tests.rs -->
 
 현재 source 미기입 회귀의 코드 좌표 기준 SHA는 `cbcad30ec3739d543c5da0e1d932f0acef9e87d4`다. `InputNativeStopSourceBefore.cfg`가 fresh live root의 미기입 source를 불일치로 오판하는 현재 코드를 분리한다. fixed는 source 미기입을 허용하되 확인된 충돌과 restored token의 근거 요구는 유지하는 수리 계약이며 Rust 시험 PASS를 뜻하지 않는다.
 
@@ -59,7 +60,7 @@ summary를 읽은 token-root, 다른 episode/parent child, 근거 없는 restore
 | 단계 | 코드 대조 (기준 SHA) |
 |---|---|
 | 1 | `owned_input_stop.rs:103–144`가 InputFacts의 열린 opener를 찾는다. |
-| 2 | `busy_inject.rs:559–589`가 durable frame 등록과 실제 paste/Enter를 수행한다. 등록만으로 흡수를 가정하지 않는다. |
+| 2 | `claude_tui/busy_inject.rs`의 `inject_locked`가 durable frame 등록과 실제 paste/Enter를 수행한다. 등록만으로 흡수를 가정하지 않는다. |
 | 3 | 기존 `input_facts/queued.rs:31–32,207–210`은 Command가 없거나 앞/뒤에 오는 `absorbed_mid_turn` 형식을 지원한다. `:147–168`은 같은 입력의 absorption을 대응시킨다. |
 | 4 | 기준 `claude_stop_identity.rs:214–230`은 attachment/queued_command가 아닌 행을 Neutral로 둔다. `owned_input_rows():168–175`는 owns=false가 되고, `history.rs:551–590`의 기존 taken_rows도 user/Command+UUID만 읽으므로 remove를 row_owner에 그대로 넘기는 것으로 해결되지 않는다. |
 

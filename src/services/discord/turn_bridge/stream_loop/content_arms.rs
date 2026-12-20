@@ -15,6 +15,32 @@ pub(super) use types::{
     StreamContentArmState,
 };
 
+fn admitted_rollout_reset(
+    row: &crate::services::discord::inflight::InflightTurnState,
+    generation: i64,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    use crate::services::discord::provider_quota_source::verified_codex_execution_reset;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+
+    let logical = row.tmux_session_name.as_deref()?;
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
+        return None;
+    };
+    if generation != tmux_generation_file_mtime_ns(logical) {
+        return None;
+    }
+    let started = crate::services::discord::inflight::parse_started_at_unix(&row.started_at)?;
+    verified_codex_execution_reset(
+        row.channel_id,
+        std::path::Path::new(row.output_path.as_deref()?),
+        (logical, &nonce),
+        chrono::DateTime::from_timestamp(started, 0)?,
+        chrono::Utc::now(),
+    )
+}
+
 fn active_usage_snapshot_is_eligible_for_compact(
     provider: &ProviderKind,
     turn_source: crate::services::discord::inflight::TurnSource,
@@ -167,7 +193,6 @@ pub(super) async fn handle_stream_content_message(
                             // `\n\n` separator + a chunk that itself begins with
                             // blank lines does not accumulate into `\n\n\n\n`.
                             chunk_compose::append_streamed_text_chunk(&mut full_response, &content);
-                            inflight_state.routine_presentation.observe_message(&content);
                             if (watcher_owns_assistant_relay && watcher_relay_available_for_turn)
                                 || standby_relay_owns_output
                             {
@@ -253,9 +278,6 @@ pub(super) async fn handle_stream_content_message(
                         } => {
                             if let Some(ref sid) = sid { crate::services::provider::session_prompt::observe(ctx.cancel_token, sid); }
                             let session_died_retry = result == "__session_died_retry__";
-                            if !session_died_retry && !ctx.herdr_aborted {
-                                inflight_state.routine_presentation.observe_terminal(&result);
-                            }
                             if !session_died_retry { ctx.cancel_token.native_stop.completed(); }
                             if session_died_retry {
                                 // Recovery reader requests the generic Discord-history
@@ -383,7 +405,7 @@ pub(super) async fn handle_stream_content_message(
                                             truncate_str(&result, 120).to_string()
                                         }),
                                         content: result,
-                                        status: Some(inflight_state.routine_presentation.result_status().to_string()),
+                                        status: Some("success".into()),
                                         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );
@@ -430,13 +452,34 @@ pub(super) async fn handle_stream_content_message(
                             terminal_control_drain_until = None;
                         }
         StreamContentArmMessage::Error { message, stderr } => {
-                            let is_stale_resume =
-                                stream_error_has_stale_resume_error(&message, &stderr);
+                            let budget = provider == ProviderKind::Antigravity
+                                && crate::services::agy_acp::turn_outcome::inline_media_budget_exceeded(&message, &stderr);
+                            let recover_budget = budget && ctx.resumed && !done && !any_tool_used && !inflight_state.any_tool_used
+                                && active_background_child_session_ids.is_empty() && full_response.is_empty()
+                                && !crate::services::provider::cancel_requested(Some(ctx.cancel_token));
+                            let is_stale_resume = if budget {
+                                recover_budget
+                            } else {
+                                stream_error_has_stale_resume_error(&message, &stderr)
+                            };
                             // A protected attempt is judged before provider recovery, presentation or reset; a held body stays.
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
-                            recovery_retry = recovery_retry || (ordinary && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
-                            let session_reset_required = ordinary && stream_error_requires_terminal_session_reset(&message, &stderr);
-                            let error_resolution = resolve_tui_error(&provider, &message, &stderr);
+                            recovery_retry = recovery_retry || (ordinary && !budget && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
+                            let session_reset_required = ordinary && ((budget && !recover_budget) || stream_error_requires_terminal_session_reset(&message, &stderr));
+                            let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
+                                inflight_state.tui_terminal_error.as_ref()?;
+                                if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {
+                                    return admitted_rollout_reset(inflight_state, generation);
+                                }
+                                let owner = ctx.cancel_token.herdr_interrupt_state()?;
+                                let start = owner.turn_start.get()?;
+                                let now = chrono::Utc::now();
+                                crate::services::discord::provider_quota_source::verified_codex_execution_reset(
+                                    channel_id.get(), &start.source,
+                                    (&owner.owner.logical_key, &start.execution_nonce),
+                                    start.submitted_at.unwrap_or(now), now,
+                                )
+                            });
                             tui_error_classification =
                                 error_resolution.tui_error_classification;
                             transport_error = !recovery_retry;

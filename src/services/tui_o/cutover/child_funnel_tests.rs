@@ -3,36 +3,11 @@
 
 use super::test_override::funnel_as_child;
 
-const WATCHER: &str = "services::discord::tmux::tmux_watcher::";
 const EPILOGUE: &str =
     "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::";
 
 fn run(prefix: &str, rest: &str) {
     funnel_as_child(&format!("{prefix}{rest}"));
-}
-
-#[test]
-fn child_w01_watcher_turn_shows_no_body() {
-    run(
-        WATCHER,
-        "tests::streaming_harness_tests::o_delegated_watcher_tests::o_delegated_watcher_turn_shows_no_body_and_records_no_frontier",
-    );
-}
-
-#[test]
-fn child_w02_rollover_tick_writes_no_body() {
-    run(
-        WATCHER,
-        "streaming_status_tick::committed_progress_tests::o_delegated_rollover_tick_writes_no_body",
-    );
-}
-
-#[test]
-fn child_w04_single_message_footer_sends_no_body() {
-    run(
-        WATCHER,
-        "single_message_footer_tests::o_delegated_single_message_footer_completion_sends_no_body",
-    );
 }
 
 #[test]
@@ -52,34 +27,10 @@ fn child_w13_foreign_custody_follows_destination_membership() {
 }
 
 #[test]
-fn child_w30_recovery_body_posts_only_the_marker() {
-    run(
-        "services::discord::recovery_engine::",
-        "o_recovery_cut_tests::o_delegated_recovery_body_posts_only_the_marker_without_evidence",
-    );
-}
-
-#[test]
-fn child_w31_captured_recovery_range_is_consumed_without_send() {
-    run(
-        "services::discord::recovery_engine::",
-        "o_recovery_cut_tests::o_delegated_captured_recovery_range_is_consumed_without_send",
-    );
-}
-
-#[test]
 fn child_w34_restart_handoff_keeps_only_the_marker() {
     run(
         "services::discord::tmux_restart_handoff::",
         "o_cut_tests::o_delegated_restart_handoff_keeps_only_the_marker",
-    );
-}
-
-#[test]
-fn child_w35_anchor_repost_is_skipped() {
-    run(
-        "services::discord::recovery_paths::",
-        "o_anchor_repost_tests::o_delegated_anchor_repost_is_skipped",
     );
 }
 

@@ -15,6 +15,7 @@ async fn inject(shared: &Arc<SharedData>, channel: u64, message: u64) {
             shared,
             target(channel, message),
             TurnViewIdentity::Test("inject"),
+            true,
         )
         .await;
 }
@@ -61,16 +62,16 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (a, b) = (7_269_001, 7_269_002);
     let ids = [
-        1514500851761287311,
-        1514500851761287312,
-        1514500851761287313,
+        1515631448300000000,
+        1515631448300000001,
+        1515631448300000002,
     ];
-    let anchor = target(a, 1514500851761287321);
-    let queued = target(a, 1514500851761287322);
-    let queued_running = target(a, 1514500851761287323);
+    let anchor = target(a, 1515631448300000010);
+    let queued = target(a, 1515631448300000011);
+    let queued_running = target(a, 1515631448300000012);
     let synthetic = TurnViewTarget::tui_direct_bot_anchor(
         ChannelId::new(a),
-        MessageId::new(1514500851761287324),
+        MessageId::new(1515631448300000013),
     );
     let reconciler = &shared.turn_view_reconciler;
     let owner = TurnViewOwner::new(1, "ordinary-turn");
@@ -189,7 +190,7 @@ async fn an_injection_mark_added_after_idle_publication_finishes_on_the_next_exi
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = 7_269_003;
-    let message = 1514500851761287331;
+    let message = 1515631448300000020;
     let (fake, supervisor) = supervisor(&shared, &[channel]);
     fake.set(channel, IDLE);
     supervisor.tick(Instant::now()).await;
@@ -225,7 +226,7 @@ async fn an_aborted_turn_discards_its_injection_without_a_completion_checkmark()
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = 7_269_008;
-    let message = 1514500851761287351;
+    let message = 1515631448300000040;
     let (fake, supervisor) = supervisor(&shared, &[channel]);
     inject(&shared, channel, message).await;
     write(
@@ -286,19 +287,19 @@ async fn idle_retries_each_failed_reaction_once_then_discards_the_list() {
     for (channel, message, deliveries, completion_attempts) in [
         (
             7_269_004,
-            1514500851761287341,
+            1515631448300000030,
             vec![Failed, Failed, Delivered],
             2,
         ),
         (
             7_269_006,
-            1514500851761287342,
+            1515631448300000031,
             vec![Delivered, Failed, Failed],
             2,
         ),
         (
             7_269_007,
-            1514500851761287343,
+            1515631448300000032,
             vec![Delivered, FailedPermanent],
             1,
         ),

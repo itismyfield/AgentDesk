@@ -22,8 +22,8 @@ use self::storage_jobs::{
 type MaintenanceFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
-const DEFAULT_SCHEDULER_TICK: Duration = Duration::from_secs(1);
 const EXTRA_STAGGER_PER_JOB: Duration = Duration::from_secs(15);
+const MAINTENANCE_IDLE_FALLBACK: Duration = Duration::from_secs(60);
 
 // ── Per-job startup stagger offsets ─────────────────────────────────────────
 //
@@ -124,6 +124,7 @@ impl MaintenanceJobRegistry {
             Arc::new(FrameEvidencePruneJob),
             Arc::new(TuiONightlyReplayJob::configured()),
             Arc::new(CodexFooterQuotaJob),
+            Arc::new(CampaignLandNodePruneJob),
         ])
     }
 
@@ -140,6 +141,26 @@ impl MaintenanceJobRegistry {
             .iter()
             .enumerate()
             .filter(move |(_, job)| job.scope() == scope)
+    }
+}
+
+struct CampaignLandNodePruneJob;
+
+impl MaintenanceJob for CampaignLandNodePruneJob {
+    fn name(&self) -> &'static str {
+        "campaign.land_node_prune"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(Duration::from_secs(60 * 60), Duration::ZERO)
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            crate::db::campaigns::land_prune::sweep(pool)
+                .await
+                .map_err(Into::into)
+        })
     }
 }
 
@@ -391,6 +412,7 @@ impl MaintenanceJobStore for PgMaintenanceJobStore {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MaintenanceJobStatus {
@@ -401,6 +423,7 @@ pub(crate) struct MaintenanceJobStatus {
     state: MaintenanceJobState,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceScheduleStatus {
@@ -409,6 +432,7 @@ struct MaintenanceScheduleStatus {
     startup_stagger_ms: i64,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceJobState {
@@ -444,7 +468,6 @@ pub(crate) async fn scheduler_loop(
         scope,
         &crate::services::platform::hostname_short(),
         store,
-        DEFAULT_SCHEDULER_TICK,
         None,
     )
     .await;
@@ -466,7 +489,6 @@ async fn run_scheduler_loop(
     scope: WorkerExecutionScope,
     node: &str,
     store: Arc<dyn MaintenanceJobStore>,
-    tick_interval: Duration,
     max_completed_runs: Option<usize>,
 ) {
     let mut next_runs = initialize_next_runs(&registry, scope, node, store.clone()).await;
@@ -503,8 +525,22 @@ async fn run_scheduler_loop(
             }
         }
 
-        tokio::time::sleep(tick_interval).await;
+        tokio::time::sleep(next_scheduler_delay(
+            Utc::now(),
+            next_runs.values().copied(),
+        ))
+        .await;
     }
+}
+
+fn next_scheduler_delay(
+    now: DateTime<Utc>,
+    next_runs: impl Iterator<Item = DateTime<Utc>>,
+) -> Duration {
+    let fallback = MAINTENANCE_IDLE_FALLBACK;
+    next_runs.min().map_or(fallback, |earliest| {
+        (earliest - now).to_std().unwrap_or_default().min(fallback)
+    })
 }
 
 async fn initialize_next_runs(
@@ -825,6 +861,16 @@ mod registry_membership_tests {
         assert_eq!(job.schedule().every_ms(), 60 * 60 * 1_000);
     }
 
+    #[test]
+    fn land_pruning_runs_hourly_on_the_leader() {
+        let registry = MaintenanceJobRegistry::static_registry();
+        let (_, job) = registry
+            .jobs_in(LeaderOnly)
+            .find(|(_, job)| job.name() == "campaign.land_node_prune")
+            .unwrap();
+        assert_eq!(job.schedule().every, Duration::from_secs(3600));
+    }
+
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
     #[tokio::test]
@@ -936,11 +982,30 @@ mod registry_membership_tests {
             scope,
             node,
             store.clone(),
-            DEFAULT_SCHEDULER_TICK,
             Some(1),
         );
         let _ = tokio::time::timeout(Duration::from_secs(60), run).await;
         job.1.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn maintenance_waits_until_earliest_job_or_slow_clock_check() {
+        let now = Utc::now();
+        let due = add_duration(now, Duration::from_millis(5_125));
+        let later = add_duration(now, Duration::from_secs(30));
+        assert_eq!(
+            next_scheduler_delay(now, [later, due].into_iter()),
+            Duration::from_millis(5_125)
+        );
+        assert_eq!(
+            next_scheduler_delay(now, [add_duration(now, DAY)].into_iter()),
+            MAINTENANCE_IDLE_FALLBACK
+        );
+        assert_eq!(
+            next_scheduler_delay(now, std::iter::empty()),
+            MAINTENANCE_IDLE_FALLBACK
+        );
+        assert_eq!(next_scheduler_delay(now, [now].into_iter()), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

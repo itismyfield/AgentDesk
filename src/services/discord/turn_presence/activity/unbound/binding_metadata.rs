@@ -74,7 +74,6 @@ pub(super) fn collect(
             && candidates.provider == *provider
             && candidates.current.is_none()
             && candidates.names.is_empty()
-            && !candidates.inflight
             && !candidates.conflict
     });
     if !needed {

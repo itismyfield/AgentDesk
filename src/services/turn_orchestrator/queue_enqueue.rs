@@ -8,6 +8,7 @@ pub(super) fn enqueue_behind(
     active_user_message_id: Option<MessageId>,
     settlement: Option<(&ProviderKind, ChannelId)>,
     reserved_front: bool,
+    history: bool,
 ) -> EnqueueInterventionResult {
     let mut queue_exit_events = overflow::drain_head_overflow_behind(queue, reserved_front);
     ensure_source_message_ids(&mut intervention);
@@ -32,6 +33,27 @@ pub(super) fn enqueue_behind(
         );
     }
 
+    if history {
+        let mut at = queue.len();
+        while at > usize::from(reserved_front)
+            && queue[at - 1].queued_generation == intervention.queued_generation
+            && queue[at - 1].message_id > intervention.message_id
+        {
+            at -= 1;
+        }
+        if at != queue.len() {
+            queue.insert(at, intervention);
+            queue_exit_events.extend(overflow::drain_head_overflow_behind(queue, reserved_front));
+            return EnqueueInterventionResult {
+                enqueued: true,
+                merged: false,
+                refusal_reason: None,
+                queue_exit_events,
+                persistence_error: None,
+            };
+        }
+    }
+
     // An input carrying a retry budget never absorbs a later one, by merge or by equal text.
     let last_budgeted = settlement
         .zip(queue.last())
@@ -45,7 +67,9 @@ pub(super) fn enqueue_behind(
             && intervention
                 .source_message_queued_generations
                 .iter()
-                .all(|source| source.origin_id.is_none())
+                .all(|source| {
+                    source.origin_id.is_none() && source.origin.as_deref() != Some("http_start")
+                })
             && last.text == intervention.text
             && last.reply_context == intervention.reply_context
             && last.has_reply_boundary == intervention.has_reply_boundary
@@ -124,5 +148,12 @@ pub fn enqueue_intervention(
     intervention: Intervention,
     active_user_message_id: Option<MessageId>,
 ) -> EnqueueInterventionResult {
-    enqueue_behind(queue, intervention, active_user_message_id, None, false)
+    enqueue_behind(
+        queue,
+        intervention,
+        active_user_message_id,
+        None,
+        false,
+        false,
+    )
 }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
@@ -101,22 +100,6 @@ async fn interrupt_session_on(
     interrupt_observed_session_on(target, provider, reason, observed_open, None).await
 }
 
-async fn interrupt_owned_input_on(
-    target: &StopTarget,
-    reason: &str,
-    observed_open: Arc<dyn Fn() -> bool + Send + Sync>,
-    source: crate::services::tui_o::shadow::SourceBinding,
-) -> ProviderTurnInterruptOutcome {
-    interrupt_observed_session_on(
-        target,
-        &ProviderKind::Claude,
-        reason,
-        observed_open,
-        Some(source),
-    )
-    .await
-}
-
 async fn interrupt_observed_session_on(
     target: &StopTarget,
     provider: &ProviderKind,
@@ -151,7 +134,14 @@ async fn interrupt_observed_session_on(
     }
     let token = Arc::new(CancelToken::from_persisted_turn_nonce(None));
     token.bind_unmanaged_session_name(name.as_str());
-    interrupt_on(target, provider, &token, reason).await
+    interrupt_on(
+        target,
+        provider,
+        &token,
+        reason,
+        owned_source.map(|_| observed_open),
+    )
+    .await
 }
 
 async fn interrupt_on(
@@ -159,6 +149,7 @@ async fn interrupt_on(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     reason: &str,
+    open: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 ) -> ProviderTurnInterruptOutcome {
     let tracked_child_pid = token.child_pid_value();
     let tmux_session_name = match target {
@@ -184,12 +175,16 @@ async fn interrupt_on(
         return interrupt_claude_turn_session_preserving(token, tmux_session, reason).await;
     }
 
+    let owned = open.is_some();
     let sent_keys = if plan.keys.is_empty() {
         true
     } else {
         let session_for_send = tmux_session_name.to_string();
         let keys = plan.keys.to_vec();
         let send_result = tokio::task::spawn_blocking(move || {
+            if open.is_some_and(|check| !check()) {
+                return Err("observed turn changed".to_string());
+            }
             session_host::TmuxHost.interrupt_keys(&session_for_send, &keys)
         })
         .await;
@@ -231,7 +226,7 @@ async fn interrupt_on(
         }
     };
 
-    if !sent_keys {
+    if !sent_keys || owned {
         return ProviderTurnInterruptOutcome {
             tmux_session,
             sent_keys,
@@ -454,7 +449,7 @@ pub async fn stop_active_turn_on(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let interrupt_outcome = interrupt_on(target, provider, token, reason).await;
+    let interrupt_outcome = interrupt_on(target, provider, token, reason, None).await;
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
     let outcome = &interrupt_outcome;
     hard_stop_unresponsive_provider_cli_turn(
@@ -692,46 +687,16 @@ pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
 }
 
 pub fn stale_inflight_message(saved_response: &str) -> String {
-    let cleaned = restart_saved_response_for_discord(saved_response);
+    use super::response_sanitizer::sanitize_hidden_context_and_strip_chrome;
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
+
+    let cleaned = sanitize_hidden_context_and_strip_chrome(saved_response.trim());
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
-        "⚠️ AgentDesk가 재시작되어 진행 중이던 응답을 이어붙이지 못했습니다.".to_string()
-    } else {
-        let formatted = format_for_discord(cleaned);
-        format!("{formatted}\n\n[Interrupted by restart]")
+        return INCOMPLETE_RESPONSE_NOTICE.to_owned();
     }
-}
-
-pub(super) fn handoff_interrupted_message(
-    restart_mode: InflightRestartMode,
-    saved_response: &str,
-) -> String {
-    let cleaned = restart_saved_response_for_discord(saved_response);
-    let cleaned = cleaned.trim();
-    match restart_mode {
-        InflightRestartMode::DrainRestart => {
-            if cleaned.is_empty() {
-                "⚠️ dcserver 재시작 중이던 turn을 다시 붙이지 못했습니다. 다음 메시지부터 새 turn으로 이어갑니다.".to_string()
-            } else {
-                let formatted = format_for_discord(cleaned);
-                format!("{formatted}\n\n[Restart handoff incomplete]")
-            }
-        }
-        InflightRestartMode::HotSwapHandoff => {
-            if cleaned.is_empty() {
-                "⚠️ 런타임 handoff 중 세션 재연결이 완료되지 않았습니다. 다음 메시지부터 새 turn으로 이어갑니다.".to_string()
-            } else {
-                let formatted = format_for_discord(cleaned);
-                format!("{formatted}\n\n[Runtime handoff incomplete]")
-            }
-        }
-    }
-}
-
-fn restart_saved_response_for_discord(saved_response: &str) -> String {
-    crate::services::discord::response_sanitizer::sanitize_hidden_context_and_strip_chrome(
-        saved_response.trim(),
-    )
+    let formatted = format_for_discord(cleaned);
+    format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

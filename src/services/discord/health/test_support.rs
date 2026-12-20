@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
+pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
+
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
     TestOverrideGuard, age_file, fingerprint,
 };
@@ -313,4 +316,26 @@ impl FollowUp {
             }
         })
     }
+}
+
+pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: ChannelId) {
+    shared.core.lock().await.sessions.insert(
+        channel,
+        crate::services::discord::DiscordSession {
+            session_id: Some("runtime-provider-session".to_string()),
+            memento_context_loaded: true,
+            selector_generation: 0,
+            memento_reflected: false,
+            current_path: None,
+            history: Vec::new(),
+            pending_uploads: Vec::new(),
+            cleared: false,
+            channel_id: Some(channel.get()),
+            channel_name: None,
+            category_name: None,
+            last_active: tokio::time::Instant::now(),
+            worktree: None,
+            born_generation: crate::services::discord::runtime_store::process_generation(),
+        },
+    );
 }

@@ -1,9 +1,9 @@
 use tokio::sync::watch;
 
 use super::adoption::{self, Hold};
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, bound_source};
 use super::deferred::{self, Waiting};
-use super::host::{HostIo, release, until_owned};
+use super::host::{BootRetry, HostIo, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, LateBoundary};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -18,6 +18,7 @@ pub(super) struct Wake {
     config: watch::Receiver<Option<std::sync::Arc<crate::config::Config>>>,
     binding_open: bool,
     config_open: bool,
+    retry: BootRetry,
 }
 
 impl Wake {
@@ -27,6 +28,7 @@ impl Wake {
             config: crate::config_live_reload::subscribe(),
             binding_open: true,
             config_open: true,
+            retry: BootRetry::default(),
         }
     }
 
@@ -35,22 +37,21 @@ impl Wake {
         tokio::select! {
             result = self.binding.changed(), if self.binding_open => {
                 self.binding_open = result.is_ok();
+                self.retry.reset();
             }
-            result = self.config.changed(), if self.config_open => { self.config_open = result.is_ok(); }
-            () = tokio::time::sleep(retry) => {}
+            result = self.config.changed(), if self.config_open => {
+                self.config_open = result.is_ok();
+                self.retry.reset();
+            }
+            () = self.retry.wait(retry) => {}
         }
     }
 }
 
 pub fn first_bound(events: &[BindingEvent]) -> Option<(SourceId, u64)> {
-    events.iter().find_map(|event| match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some((source.clone(), event.seq)),
-        _ => None,
-    })
+    events
+        .iter()
+        .find_map(|event| Some((bound_source(event)?.clone(), event.seq)))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -69,7 +70,9 @@ pub(super) async fn unbound<I: HostIo>(
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
 ) -> Option<bool> {
-    if at.1 != ShadowProvider::Claude && candidate.child_surface().is_some() {
+    if !matches!(at.1, ShadowProvider::Claude | ShadowProvider::Codex)
+        && candidate.child_surface().is_some()
+    {
         return None;
     }
     let init =

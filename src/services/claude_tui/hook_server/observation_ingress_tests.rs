@@ -352,12 +352,9 @@ fn check_refused_until_durable(fault: &'static str) {
 
 #[test]
 fn a_pending_write_failure_is_refused_and_the_same_request_is_acknowledged_once_logged() {
-    check_refused_until_durable("write");
-}
-
-#[test]
-fn a_pending_fsync_failure_is_refused_and_leaves_no_line() {
-    check_refused_until_durable("sync");
+    for fault in ["write", "sync"] {
+        check_refused_until_durable(fault);
+    }
 }
 
 #[test]

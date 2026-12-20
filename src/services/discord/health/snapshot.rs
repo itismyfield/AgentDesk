@@ -1,5 +1,10 @@
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::e2e_cells::E2eCells;
+
+mod provider_status;
 
 // #5942 r4: the relay-verdict operand assembly lives in a child module so this
 // file — a registered `shrink` giant (#5447) — does not grow to carry it. The
@@ -9,38 +14,30 @@ mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
-use super::liveness_authority::CaptureCoordinateObservation;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdictProbe, observe_relay_verdict, relay_verdict_source,
+    RelayVerdictProbe, observe_relay_verdict, reachability_ledger_operand_exists,
+    relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
+use super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
-use super::unpaired_active_token::{self, RelayHealthBuildInput, build_relay_health_snapshot};
 use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
 use crate::services::discord::relay_health::{
-    DurableFrontierObservation, RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
+    RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
 };
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
-use relay_probe::{
-    RelayPolaritySinks, detail_executor_witness, o_owned_output_channels,
-    reachability_ledger_operand_exists, relay_verdict_probe_operands,
-};
+use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe_operands};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HealthStatus {
-    Healthy,
-    Degraded,
-    Unhealthy,
-}
+mod status;
+pub use status::HealthStatus;
 
 /// #964 / #1133: per-channel watcher + relay state surfaced via
 /// `GET /api/channels/:id/watcher-state`.
@@ -61,46 +58,16 @@ pub struct WatcherStateSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watcher_owner_channel_id: Option<u64>,
     pub last_relay_offset: u64,
-    /// #5943: the DURABLE half of #5071's pair, which a restart cannot zero.
-    #[serde(skip)]
-    pub(in crate::services::discord) durable_frontier: DurableFrontierObservation,
-    pub inflight_state_present: bool,
     pub last_relay_ts_ms: i64,
-    /// Current tmux output JSONL length when an inflight `output_path` is known.
-    /// `null` means the endpoint could not identify a capture file.
     pub last_capture_offset: Option<u64>,
-    #[serde(skip)]
-    pub(in crate::services::discord) capture_coordinate: CaptureCoordinateObservation,
     /// Bytes present in the capture file but not yet confirmed as relayed.
     /// `null` when `last_capture_offset` is unknown.
     pub unread_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
     pub(in crate::services::discord) tail_observation: super::TailObservation,
-    /// True when a live tmux-backed turn appears detached/cross-owned or its
-    /// capture file diverges from relay telemetry after
-    /// `WATCHER_STATE_DESYNC_STALE_MS`. Never-relayed turns use the inflight
-    /// `started_at` timestamp as the stale anchor.
     pub desynced: bool,
     /// Process-local watcher reattach/reconnect count for this channel.
     pub reconnect_count: u64,
-    /// #1133: Persisted `started_at` from the inflight JSON
-    /// (`YYYY-MM-DD HH:MM:SS` localtime). `None` when no inflight is on disk.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_started_at: Option<String>,
-    /// #1133: Persisted `updated_at` from the inflight JSON. Updated on each
-    /// streaming chunk; large skew vs wall clock indicates a stuck turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_updated_at: Option<String>,
-    /// #1133: Discord message ID that originated the inflight turn. `None`
-    /// when no inflight is on disk; `Some(0)` is filtered to `None` because
-    /// rebind-origin inflights use placeholder IDs that do not identify a
-    /// real user-authored message.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_user_msg_id: Option<u64>,
-    /// #1133: Currently streaming Discord message ID for the inflight turn.
-    /// Same zero-filtering as `inflight_user_msg_id`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_current_msg_id: Option<u64>,
     /// #1133: `true` when `tmux::has_session` confirms the tmux session in
     /// `tmux_session` is alive, `false` when the session is gone, `None`
     /// when no `tmux_session` was known to probe. Backed by a
@@ -119,41 +86,14 @@ pub struct WatcherStateSnapshot {
     /// intentionally excluded from operator JSON and only authorizes repair.
     #[serde(skip)]
     pub(in crate::services::discord) mailbox_active_turn_nonce: Option<String>,
-    /// #4408 phase-2 (I1): the transcript path the dcserver actually binds its
-    /// relay tail to. Resolved with per-field precedence — a live inflight row's
-    /// persisted `output_path` wins; otherwise the in-memory tmux runtime
-    /// binding's `relay_output_path` (a sync single-shot lookup, never held
-    /// across an await). Lets the out-of-band watchdog compare the server's
-    /// asserted selector (B) against its own growth-aware transcript pick (F).
-    /// `null`/absent means neither source is known, so the watchdog fails closed
-    /// instead of alarming on an unknown bind. See `resolve_bound_selector`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_output_path: Option<String>,
-    /// #4408 phase-2 (I1): the provider session the bound transcript belongs to,
-    /// resolved from the inflight row's `session_id` first, else the runtime
-    /// binding. Read-only; the side-effecting claude-session-id GET (which
-    /// advances a watermark) is intentionally never consulted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_session_id: Option<String>,
     /// `"none"`, or why delivery looks stalled: a binding on a transcript that stopped growing,
     /// or for an O-owned channel O's own verdict. See
     /// [`super::transcript_binding_stall::TranscriptBindingStall`].
     pub transcript_binding_stall: &'static str,
-    /// #3126: `true` when the in-flight row records a turn whose terminal
-    /// assistant response has already been committed
-    /// (`InflightTurnState::terminal_delivery_committed`). A row with this set
-    /// is a completed turn that is now idle (waiting on a `ScheduleWakeup` /
-    /// loop wind-down), NOT a hung provider turn. The stall watchdog uses it as
-    /// a false-positive guard so a normally-finished-then-sleeping session is
-    /// never force-cleaned as a deadlock.
-    pub(in crate::services::discord) inflight_terminal_delivery_committed: bool,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_identity:
-        Option<discord::inflight::InflightTurnIdentity>,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_finalizer_turn_id: Option<u64>,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_output_path: Option<String>,
     /// #5464 T5 S5: fresh, read-only ledger verdict computed with this snapshot.
     /// The field stays live in unit-test builds so consumers and the axis-B
     /// observer share one snapshot shape; producer wiring has separate coverage.
@@ -180,32 +120,29 @@ impl WatcherStateSnapshot {
     }
 }
 
-impl HealthStatus {
-    fn rank(self) -> u8 {
-        match self {
-            Self::Healthy => 0,
-            Self::Degraded => 1,
-            Self::Unhealthy => 2,
-        }
-    }
+pub(super) fn cell_filter() -> impl Fn(u64) -> bool {
+    let cells = std::cell::LazyCell::new(E2eCells::new);
+    move |id| id != 0 && cells.contains(ChannelId::new(id))
+}
 
-    pub fn worsen(self, other: Self) -> Self {
-        if self.rank() >= other.rank() {
-            self
-        } else {
-            other
-        }
+pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = Value>) {
+    let cells = &mut body["e2e_cells"];
+    if cells.is_null() {
+        *cells = json!(E2eCells::default());
     }
-
-    pub fn is_http_ready(self) -> bool {
-        matches!(self, Self::Healthy | Self::Degraded)
+    match &mut cells["alarms"] {
+        Value::Array(existing) => existing.extend(alarms),
+        slot => *slot = Value::Array(alarms.collect()),
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
     fully_recovered: bool,
+    #[serde(skip)]
+    without_registry: Option<(HealthStatus, bool)>,
     version: &'static str,
     uptime_secs: u64,
     global_active: usize,
@@ -214,9 +151,11 @@ pub struct DiscordHealthSnapshot {
     queue_depth: usize,
     watcher_count: usize,
     recovery_duration: f64,
+    #[cfg_attr(test, ts(skip))]
     bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     e2e_cells: super::e2e_cells::E2eCells,
     /// #5942: channels whose reachability ledger outlived every producer that
     /// could resolve it, and which therefore withdrew from the health polarity
@@ -227,125 +166,29 @@ pub struct DiscordHealthSnapshot {
     expired_relay_ledgers: Vec<String>,
     /// Quiescent channels whose relay verdict is still never observed.
     idle_unobserved_relays: Vec<String>,
-    /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
-    /// never inside it, because marking runs during every deploy.
-    restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
     providers: Vec<ProviderHealthSnapshot>,
+    #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
     /// Mailbox reads that did not answer by the deadline; their channels are not in `mailboxes`
     /// as idle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     persisted_queues: PersistedQueues,
 }
 
-impl DiscordHealthSnapshot {
-    pub fn status(&self) -> HealthStatus {
-        self.status
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RelayThreadProofSnapshot {
-    pub(super) parent_channel_id: Option<u64>,
-    pub(super) thread_channel_id: Option<u64>,
-    pub(super) stale_thread_proof: bool,
-}
-
-impl RelayThreadProofSnapshot {
-    /// #5071 relay-tail S1 (I-4): the OTHER end of this channel's parent/thread
-    /// axis, if it has one.
-    ///
-    /// Either field can hold it — `dispatch.thread_parents` is keyed parent →
-    /// thread, so a PARENT resolves its thread through the lookup and a THREAD
-    /// resolves its parent through the reverse scan over the values. For a
-    /// channel that is one end of one axis exactly one field is populated —
-    /// the scope this reader was written for. r2 review (legB P2): nothing
-    /// here proves a channel cannot be a key AND a value, so when both are
-    /// populated the array order below decides it, taking the THREAD side.
-    /// The polled channel itself is filtered out so a self-edge can never
-    /// read as an axis.
-    fn counterpart_channel_id(&self, polled_channel_id: u64) -> Option<u64> {
-        [self.thread_channel_id, self.parent_channel_id]
-            .into_iter()
-            .flatten()
-            .find(|counterpart| *counterpart != polled_channel_id)
-    }
-}
-
-/// #3631: a rebind-origin inflight row (POST /api/inflight/rebind) is a
-/// synthetic origin marker — `turn_id`/`dispatch_id` null, `user_msg_id`/
-/// `current_msg_id` 0, `full_response` empty — NOT a real user/agent turn.
-/// With no mailbox cancel token there is no live turn, so the channel is idle.
-/// The classifier previously fell through to `Foreground`, falsely reporting
-/// `active_foreground_stream` and stranding queued messages (they never
-/// dispatch because no real turn ever ends to drain the queue). A cancel token
-/// present means a real turn HAS since started on the adopted session, so it is
-/// genuinely active — only treat it as idle when no cancel token is held.
-///
-/// Pure seam so the idle decision is unit-testable without constructing a full
-/// `InflightTurnState`.
-fn rebind_origin_inflight_is_idle(mailbox_has_cancel_token: bool, rebind_origin: bool) -> bool {
-    rebind_origin && !mailbox_has_cancel_token
-}
-
-fn ownerless_external_input_inflight_is_idle(
-    inflight: Option<&discord::inflight::InflightTurnState>,
-) -> bool {
-    inflight.is_some_and(discord::inflight::ownerless_external_input_inflight_is_stale)
-}
-
-fn relay_active_turn_from_inflight(
-    mailbox_has_cancel_token: bool,
-    inflight: Option<&discord::inflight::InflightTurnState>,
+fn relay_active_turn(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
 ) -> RelayActiveTurn {
-    if !mailbox_has_cancel_token && inflight.is_none() {
-        return RelayActiveTurn::None;
-    }
-
-    // #3631: a rebind-origin row (POST /api/inflight/rebind) is a synthetic
-    // origin marker, NOT a real user/agent turn — treat it as idle when there
-    // is no live turn. See `rebind_origin_inflight_is_idle`.
-    if inflight.is_some_and(|state| {
-        rebind_origin_inflight_is_idle(mailbox_has_cancel_token, state.rebind_origin)
-    }) {
-        return RelayActiveTurn::None;
-    }
-
-    // A stale bridge-owned TUI-direct synthetic row has no live relay owner left
-    // after a restart. Restart recovery can recreate a mailbox cancel token for
-    // the persisted row, but that token is not evidence that the lost bridge
-    // tail can still make progress.
-    if ownerless_external_input_inflight_is_idle(inflight) {
-        return RelayActiveTurn::None;
-    }
-    if inflight.is_some_and(|state| {
-        state.long_running_placeholder_active || state.task_notification_kind.is_some()
-    }) {
+    if mailbox.cancel_token.is_none() && mailbox.active_user_message_id.is_none() {
+        RelayActiveTurn::None
+    } else if mailbox.active_turn_kind.is_background() {
         RelayActiveTurn::ExplicitBackground
     } else {
         RelayActiveTurn::Foreground
     }
-}
-
-fn last_outbound_activity_ms(
-    last_relay_ts_ms: i64,
-    inflight: Option<&discord::inflight::InflightTurnState>,
-) -> Option<i64> {
-    if last_relay_ts_ms > 0 {
-        return Some(last_relay_ts_ms);
-    }
-    let inflight = inflight?;
-    let has_discord_write_evidence = inflight.current_msg_len > 0
-        || inflight.response_sent_offset > 0
-        || inflight.last_watcher_relayed_offset.is_some();
-    if !has_discord_write_evidence {
-        return None;
-    }
-
-    discord::inflight::parse_updated_at_unix(&inflight.updated_at)
-        .and_then(|seconds| seconds.checked_mul(1000))
 }
 
 fn trace_relay_health_classification(
@@ -538,8 +381,11 @@ async fn watcher_state_snapshot_for_shared(
             .iter()
             .any(|entry| *entry.value() == channel);
     if !session.attached
-        && !session.has_relay_coord
-        && !session.inflight_state_present
+        && matches!(
+            session.coord_observation,
+            super::super::relay_health::CoordFrontierObservation::Absent
+        )
+        && !session.bridge_active
         && !mailbox_engaged
         && !has_thread_proof
     {
@@ -548,22 +394,12 @@ async fn watcher_state_snapshot_for_shared(
 
     let tmux_session_alive =
         SessionEnrichment::probe_tmux_session_alive(authoritative_tmux_session.as_deref()).await;
-    let desynced = session.desynced(tmux_session_alive == Some(true), session.attached);
-    let active_turn =
-        relay_active_turn_from_inflight(mailbox_has_cancel_token, session.inflight.as_ref());
-    let unpaired_active_token_reconfirmed = unpaired_active_token::reconfirm(
-        &shared,
-        provider_kind.as_ref(),
-        channel,
-        &mailbox_snapshot,
-        session.inflight_state_present,
-    )
-    .await;
+    let desynced = session.desynced;
+    let active_turn = relay_active_turn(&mailbox_snapshot);
     let (relay_thread_proof, _) = health_observation::relay_thread_proof_for_channel(
         &shared,
-        provider_kind.as_ref(),
         channel,
-        mailbox_has_cancel_token || session.inflight_state_present || session.attached,
+        mailbox_has_cancel_token || session.bridge_active || session.attached,
         None,
     )
     .await;
@@ -575,16 +411,15 @@ async fn watcher_state_snapshot_for_shared(
         mailbox_turn_started_at_ms: mailbox_snapshot
             .turn_started_at
             .map(|started_at| started_at.timestamp_millis()),
-        unpaired_active_token_reconfirmed,
         queue_depth: mailbox_snapshot.queue_depth(),
         watcher_attached: session.attached,
         watcher_attached_stale: session.watcher_attached_stale,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
         tmux_session: authoritative_tmux_session.clone(),
         tmux_alive: tmux_session_alive,
-        bridge_inflight_present: session.inflight_state_present,
-        bridge_current_msg_id: session.inflight_current_msg_id(),
-        watcher_owns_live_relay: session.watcher_owns_live_relay(),
+        delivery_active: session.bridge_active,
+        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
+            && !session.watcher_attached_stale,
         last_relay_ts_ms: session.last_relay_ts_ms,
         last_relay_offset: session.last_relay_offset,
         last_capture_offset: session.last_capture_offset,
@@ -592,10 +427,8 @@ async fn watcher_state_snapshot_for_shared(
         desynced,
         thread_proof: relay_thread_proof,
         active_turn,
-        last_outbound_activity_ms: last_outbound_activity_ms(
-            session.last_relay_ts_ms,
-            session.inflight.as_ref(),
-        ),
+        last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
+            .then_some(session.last_relay_ts_ms),
     });
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
@@ -607,14 +440,7 @@ async fn watcher_state_snapshot_for_shared(
         .as_deref()
         .and_then(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session);
     let (bound_output_path, bound_session_id) = resolve_bound_selector(
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.as_deref()),
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.session_id.as_deref()),
+        session.watcher_output_path.as_deref(),
         tmux_runtime_binding.as_ref(),
     );
     let transcript_binding_stall = transcript_binding_stall::resolve_transcript_binding_stall(
@@ -622,25 +448,9 @@ async fn watcher_state_snapshot_for_shared(
         authoritative_tmux_session.as_deref(),
         bound_output_path.as_deref(),
         bound_session_id.as_deref(),
-        session.attached,
+        super::e2e_cells::E2eCells::is_configured_cell,
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
-    );
-    // #5071 T4-B4 (4987 S4): compare the row's transcript coordinate against the
-    // registry's independently resolved one by FILE IDENTITY. Does NOT replace
-    // T4-B0's path-string record in `SessionEnrichment`, untouched and already
-    // fired for this poll; on a split the two coexist until a follow-up retires
-    // B0's. Descriptive only — no verdict, no classifier, no recovery here (T4-B6
-    // owns composition). Unix-gated with reachability: identity is `(dev, ino)`.
-    #[cfg(unix)]
-    super::reachability::divergence::observe_row_coordinate_divergence(
-        provider_name,
-        channel.get(),
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.as_deref()),
-        session.watcher_output_path.as_deref(),
     );
     #[cfg(unix)]
     let reachability_observation = provider_kind.as_ref().and_then(|provider| {
@@ -656,13 +466,9 @@ async fn watcher_state_snapshot_for_shared(
             observe_relay_verdict(RelayVerdictProbe {
                 provider: Some(provider),
                 channel_id: channel.get(),
-                row_output_path: session
-                    .inflight
-                    .as_ref()
-                    .and_then(|state| state.output_path.as_deref()),
+                row_output_path: None,
                 registry_output_path: session.watcher_output_path.as_deref(),
                 pane_idle_confirmed: operands.pane_idle_confirmed,
-                rowless_turn: operands.rowless_turn,
                 placeholder_present: operands.placeholder_present,
                 executor: operands.executor,
                 now_epoch_ms: operands.now_epoch_ms,
@@ -679,19 +485,12 @@ async fn watcher_state_snapshot_for_shared(
         tmux_session: authoritative_tmux_session,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
         last_relay_offset: session.last_relay_offset,
-        durable_frontier: session.frontier_provenance.durable_observation,
-        inflight_state_present: session.inflight_state_present,
         last_relay_ts_ms: session.last_relay_ts_ms,
         last_capture_offset: session.last_capture_offset,
-        capture_coordinate: session.capture_coordinate.clone(),
         unread_bytes: session.unread_bytes,
         tail_observation: session.tail_observation,
         desynced,
         reconnect_count: session.reconnect_count,
-        inflight_started_at: session.inflight_started_at(),
-        inflight_updated_at: session.inflight_updated_at(),
-        inflight_user_msg_id: session.inflight_user_msg_id(),
-        inflight_current_msg_id: session.inflight_current_msg_id(),
         tmux_session_alive,
         has_pending_queue,
         mailbox_active_user_msg_id,
@@ -699,19 +498,6 @@ async fn watcher_state_snapshot_for_shared(
         bound_output_path,
         bound_session_id,
         transcript_binding_stall: transcript_binding_stall.as_str(),
-        inflight_terminal_delivery_committed: session.inflight_terminal_delivery_committed(),
-        inflight_identity: session
-            .inflight
-            .as_ref()
-            .map(discord::inflight::InflightTurnIdentity::from_state),
-        inflight_finalizer_turn_id: session
-            .inflight
-            .as_ref()
-            .map(|state| state.effective_finalizer_turn_id()),
-        inflight_output_path: session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.clone()),
         #[cfg(unix)]
         reachability_observation,
         relay_stall_state,
@@ -763,7 +549,7 @@ async fn build_health_snapshot_inner(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
-    let mut fully_recovered = !providers.is_empty();
+    let mut fully_recovered = true;
     let mut deferred_hooks = 0usize;
     let mut queue_depth = 0usize;
     let mut watcher_count = 0usize;
@@ -777,17 +563,9 @@ async fn build_health_snapshot_inner(
     #[cfg(unix)]
     let composite_governs_polarity = relay_verdict_source().governs_health_polarity();
     #[cfg(unix)]
-    let o_owned_channels = o_owned_output_channels();
-    #[cfg(unix)]
     let observe_channels = include_mailbox_details || composite_governs_polarity;
     #[cfg(not(unix))]
     let observe_channels = include_mailbox_details;
-
-    if providers.is_empty() {
-        degraded_reasons.push("no_providers_registered".to_string());
-        status = HealthStatus::Unhealthy;
-        fully_recovered = false;
-    }
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
@@ -816,8 +594,6 @@ async fn build_health_snapshot_inner(
                 include_mailbox_details,
                 #[cfg(unix)]
                 composite_governs_polarity,
-                #[cfg(unix)]
-                o_owned_channels: &o_owned_channels,
                 deadline,
             },
             observed_mailboxes,
@@ -884,7 +660,11 @@ async fn build_health_snapshot_inner(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
+    e2e_cells.collect_alarms(
+        transcript_binding_stall::health_reasons(),
+        &mut status,
+        &mut degraded_reasons,
+    );
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
@@ -893,6 +673,7 @@ async fn build_health_snapshot_inner(
     DiscordHealthSnapshot {
         status,
         fully_recovered,
+        without_registry: None,
         version,
         uptime_secs,
         global_active,
@@ -906,12 +687,12 @@ async fn build_health_snapshot_inner(
         e2e_cells,
         expired_relay_ledgers,
         idle_unobserved_relays,
-        restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
         mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
         persisted_queues,
     }
+    .require_providers()
 }
 
 fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {
@@ -1024,8 +805,7 @@ mod tests {
 
     use super::{
         HealthRegistry, authoritative_tmux_session, build_health_snapshot,
-        build_public_health_snapshot, rebind_origin_inflight_is_idle,
-        relay_active_turn_from_inflight, resolve_bound_selector,
+        build_public_health_snapshot, resolve_bound_selector,
     };
     // #5071 T4-B6: the polarity tests below name the `#[cfg(unix)]` reachability
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
@@ -1047,10 +827,7 @@ mod tests {
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
-    use crate::services::discord::inflight::InflightTurnState;
-    use crate::services::discord::relay_health::RelayActiveTurn;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use chrono::TimeZone;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
     static NEXT_ABSENT_MAILBOX_CHANNEL: AtomicU64 = AtomicU64::new(9_406_800_000_000);
@@ -1151,6 +928,614 @@ mod tests {
                 "the retired axis_b_observation block must never resurface"
             );
         });
+    }
+
+    #[cfg(unix)]
+    async fn retire_mirror(
+        root: &std::path::Path,
+        shared: Arc<crate::services::discord::SharedData>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        name: String,
+    ) -> String {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _bindings = BindingRoot::enter(&root);
+            let binding = runtime_binding_for_tmux_session(&name).unwrap();
+            crate::logging::tests::capture_logs_with_default_filter(|| {
+                let _ = TmuxMirrorEpoch::capture(&name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &shared,
+                        &provider,
+                        &name,
+                        Some(&binding),
+                        (Some(channel.get()), channel.get()),
+                        Some(channel),
+                    );
+            })
+        })
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_relay_abstains_only_without_input_delivery_or_finalizer_work() {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::inflight::RelayOwnerKind;
+        use crate::services::discord::outbound::delivery_record::{
+            DeliveryRecord, DurableLease, delivery_record_path,
+        };
+        use crate::services::discord::turn_finalizer::TurnKey;
+        use crate::services::discord::turn_presence::activity::tests::{
+            BindingRoot, log_turn_source,
+        };
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+        use crate::services::turn_orchestrator::pending_queue_file_path;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let binding_root = BindingRoot::enter(root.path());
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let provider = ProviderKind::Claude;
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("archived-relay-{channel}");
+            record_tmux_host_marker(&name);
+            assert!(
+                shared
+                    .tmux_watchers
+                    .restore_owner_channel_for_tmux_session(&name, channel)
+            );
+            let seed = |provider: &ProviderKind, channel: ChannelId, name: &str, body: &[u8]| {
+                stamp_session_generation_marker(name).unwrap();
+                let nonce = write_spawn_nonce(name).unwrap();
+                let transcript = root
+                    .path()
+                    .join("provider-home")
+                    .join(format!("{name}.jsonl"));
+                std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+                std::fs::write(&transcript, body).unwrap();
+                log_turn_source(provider, channel.get(), name, &nonce, &transcript);
+                transcript
+            };
+            for native in [ProviderKind::Claude, ProviderKind::Codex] {
+                let native_shared = crate::services::discord::make_shared_data_for_tests();
+                let native_registry = HealthRegistry::new();
+                native_registry
+                    .register(native.as_str().to_owned(), native_shared.clone())
+                    .await;
+                let native_channel =
+                    ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+                let native_name = format!("archived-native-{native_channel}");
+                native_shared.mailboxes.handle(native_channel);
+                record_tmux_host_marker(&native_name);
+                let owed = br#"{"type":"assistant","text":"unposted"}"#;
+                let transcript = seed(&native, native_channel, &native_name, owed);
+                assert!(
+                    native_shared
+                        .tmux_watchers
+                        .restore_owner_channel_for_tmux_session(&native_name, native_channel)
+                );
+                assert!(dedupe::runtime_binding_for_tmux_session(&native_name).is_none());
+                TmuxMirrorEpoch::capture(&native_name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &native_shared,
+                        &native,
+                        &native_name,
+                        None,
+                        (None, native_channel.get()),
+                        Some(native_channel),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    native_shared
+                        .tmux_watchers
+                        .owner_channel_for_tmux_session(&native_name),
+                    Some(native_channel)
+                );
+                let snapshot = build_public_health_snapshot(&native_registry).await;
+                let alarm = format!("relay_verdict_unknown_{}_{native_channel}", native.as_str());
+                assert!(snapshot.degraded_reasons.contains(&alarm));
+                assert!(!snapshot.idle_unobserved_relays.contains(&alarm));
+                assert_eq!(std::fs::read(transcript).unwrap(), owed);
+            }
+            let transcript = seed(&provider, channel, &name, b"");
+            let binding = TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.to_string_lossy().into_owned(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some("parent".into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            };
+            check_relay(&registry, channel, "claude", true).await;
+            dedupe::register_tmux_runtime_binding(&name, binding);
+            dedupe::register_tmux_channel(&name, channel.get());
+            retire_mirror(
+                root.path(),
+                shared.clone(),
+                provider.clone(),
+                channel,
+                name.clone(),
+            )
+            .await;
+            assert!(
+                shared
+                    .tmux_watchers
+                    .owner_channel_for_tmux_session(&name)
+                    .is_none()
+            );
+            check_relay(&registry, channel, "claude", false).await;
+
+            let queue = pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
+            std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            std::fs::write(
+                &queue,
+                r#"[{"author_id":7,"message_id":12,"text":"waiting input"}]"#,
+            )
+            .unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::write(&queue, "{incomplete").unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::remove_file(&queue).unwrap();
+
+            let delivery = delivery_record_path(&provider, channel.get()).unwrap();
+            std::fs::create_dir_all(delivery.parent().unwrap()).unwrap();
+            let claimed = DeliveryRecord {
+                delivery_lease: Some(DurableLease {
+                    holder_id: 1,
+                    attempt_id: 1,
+                    range: (0, 8),
+                    deadline_epoch_ms: 100,
+                    holder_generation: 1,
+                }),
+                ..DeliveryRecord::default()
+            };
+            std::fs::write(&delivery, serde_json::to_vec(&claimed).unwrap()).unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::remove_file(&delivery).unwrap();
+
+            shared.turn_finalizer.register_start(
+                TurnKey::new(channel, 12, 1),
+                provider,
+                RelayOwnerKind::Watcher,
+                &shared,
+            );
+            check_relay(&registry, channel, "claude", true).await;
+        });
+        drop(binding_root);
+    }
+
+    #[cfg(unix)]
+    async fn check_relay(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        provider: &str,
+        degraded: bool,
+    ) {
+        let reason = format!("relay_verdict_unknown_{provider}_{channel}");
+        for snapshot in [
+            build_public_health_snapshot(registry).await,
+            build_health_snapshot(registry).await,
+        ] {
+            assert_eq!(
+                snapshot.degraded_reasons.contains(&reason),
+                degraded,
+                "{snapshot:?}"
+            );
+            assert_eq!(
+                snapshot.idle_unobserved_relays.contains(&reason),
+                !degraded,
+                "{snapshot:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    const CODEX_ROLLOUT: &str = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}
+{"type":"event_msg","payload":{"type":"token_count"}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied"}}
+"#;
+
+    #[cfg(unix)]
+    const CLAUDE_TURN: &str = r#"{"type":"assistant","timestamp":"2026-08-17T01:02:03Z","message":{"model":"m","content":[{"type":"text","text":"done"}]}}
+{"type":"result","session_id":"historical-session"}
+"#;
+
+    #[cfg(unix)]
+    fn write_old(path: &std::path::Path, body: &str) {
+        use std::time::{Duration, SystemTime};
+        std::fs::write(path, body).unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn observe_old_relay(
+        provider: &ProviderKind,
+        channel: ChannelId,
+        name: &str,
+        transcript: &std::path::Path,
+        body: &str,
+    ) -> i64 {
+        use crate::services::discord::health::reachability::{
+            ledger::ledger_path,
+            observation::{
+                ReachabilityObservationState, capture_watcher_incarnation, observe_channel_at,
+            },
+        };
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+
+        let generation = stamp_session_generation_marker(name).unwrap();
+        let nonce = write_spawn_nonce(name).unwrap();
+        let ledger = ledger_path(provider, channel.get()).unwrap();
+        let observe = || {
+            let snapshot =
+                capture_watcher_incarnation(transcript, name, generation, Some(nonce.clone()))
+                    .unwrap();
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            observe_channel_at(&ledger, snapshot.clone(), now, || Some(snapshot))
+        };
+        std::fs::write(transcript, b"").unwrap();
+        assert_eq!(observe(), ReachabilityObservationState::Bootstrapped);
+        write_old(transcript, body);
+        assert!(matches!(
+            observe(),
+            ReachabilityObservationState::Recorded {
+                unknown_reason: None,
+                ..
+            }
+        ));
+        generation
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observed_old_relay_with_no_ranges_owed_abstains_but_not_a_rotated_source() {
+        use crate::services::discord::TmuxWatcherHandle;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let completed = "{\"type\":\"turn.completed\"}\n";
+        let claude = "{\"type\":\"result\",\"session_id\":\"historical-session\"}\n";
+        for (provider, turn, next, idle) in [
+            (ProviderKind::Claude, claude, "", true),
+            (ProviderKind::Claude, CLAUDE_TURN, "", false),
+            (ProviderKind::Codex, completed, "", true),
+            (ProviderKind::Codex, CODEX_ROLLOUT, "", true),
+            (
+                ProviderKind::Codex,
+                completed,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"still working"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant"}}"#,
+                false,
+            ),
+        ] {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("historical-relay-{channel}");
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            let mut body = format!("{turn}{next}");
+            if !next.is_empty() {
+                body.push('\n');
+            }
+            observe_old_relay(&provider, channel, &name, &transcript, &body);
+            shared.tmux_watchers.insert(
+                channel,
+                TmuxWatcherHandle {
+                    tmux_session_name: name,
+                    output_path: transcript.to_string_lossy().into_owned(),
+                    paused: Arc::new(false.into()),
+                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
+                    cancel: Arc::new(false.into()),
+                    pause_epoch: Arc::new(0.into()),
+                    turn_delivered: Arc::new(true.into()),
+                    last_heartbeat_ts_ms: Arc::new(0.into()),
+                },
+            );
+            check_relay(&registry, channel, provider.as_str(), !idle).await;
+            if idle {
+                let replacement = root.path().join("replacement.jsonl");
+                write_old(&replacement, &body);
+                std::fs::rename(&replacement, &transcript).unwrap();
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retired_output_needs_full_delivery_and_the_same_completed_source_to_abstain() {
+        use crate::services::discord::outbound::delivery_record::{
+            self, DeliveredCommit, ExactJsonlSourceIdentity,
+        };
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_o::shadow::binding_reader::source_id_for;
+        use crate::services::tui_prompt_dedupe::binding_events::{
+            BindingCause, CauseSource, Proposal, record_pending, record_verified,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _bindings = BindingRoot::enter(root.path());
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        for case in [
+            "gap",
+            "stale-frontier",
+            "other-session",
+            "wrong-generation",
+            "rotated",
+            "corrupt",
+            "delivered",
+            "source-switch",
+            "unresolved",
+            "reused",
+            "reverified",
+            "after-observation",
+            "codex",
+        ] {
+            let (provider, runtime_kind, body) = if case == "codex" {
+                (
+                    ProviderKind::Codex,
+                    RuntimeHandoffKind::CodexTui,
+                    CODEX_ROLLOUT,
+                )
+            } else {
+                (
+                    ProviderKind::Claude,
+                    RuntimeHandoffKind::ClaudeTui,
+                    CLAUDE_TURN,
+                )
+            };
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("retired-{case}-{channel}");
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            record_tmux_host_marker(&name);
+            let binding = |path: &std::path::Path, session: &str, end| TuiRuntimeBinding {
+                runtime_kind,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(session.into()),
+                last_offset: end,
+                relay_last_offset: None,
+            };
+            let receipt = |generation, end| ExactJsonlSourceIdentity {
+                provider: provider.as_str().into(),
+                tmux_session_name: name.clone(),
+                turn_nonce: format!("delivered-{generation}"),
+                range: (u64::from(case == "gap"), end),
+                generation_mtime_ns: generation,
+                offset_authority_channel_id: channel.get(),
+                delivery_channel_id: channel.get(),
+            };
+            let restore = || {
+                assert!(
+                    shared
+                        .tmux_watchers
+                        .restore_owner_channel_for_tmux_session(&name, channel)
+                );
+            };
+            let retire = || {
+                retire_mirror(
+                    root.path(),
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    name.clone(),
+                )
+            };
+            let first = root.path().join(format!("{name}-first.jsonl"));
+            let first_turn = body.replace("historical-session", "first-session");
+            let first_end = first_turn.len() as u64;
+            if case == "reused" {
+                let generation = observe_old_relay(&provider, channel, &name, &first, &first_turn);
+                dedupe::register_tmux_channel(&name, channel.get());
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+                restore();
+                delivery_record::record_historical_pinned_delivery(
+                    &receipt(generation, first_end),
+                    26,
+                )
+                .unwrap();
+                let logs = retire().await;
+                assert!(!logs.contains("WARN"), "{logs}");
+                check_relay(&registry, channel, provider.as_str(), false).await;
+            }
+            let observed = if case == "after-observation" {
+                body.split_inclusive('\n').next().unwrap()
+            } else {
+                body
+            };
+            let generation = observe_old_relay(&provider, channel, &name, &transcript, observed);
+            if observed != body {
+                write_old(&transcript, body);
+            }
+            dedupe::register_tmux_channel(&name, channel.get());
+            let end = body.len() as u64;
+            let current = binding(&transcript, "historical-session", end);
+            if case == "source-switch" {
+                write_old(&first, &first_turn);
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+            }
+            if matches!(case, "reverified" | "unresolved") {
+                let mut proposal = Proposal::for_binding_for_test(
+                    Some(channel.get()),
+                    &name,
+                    &current,
+                    None,
+                    CauseSource::Launch,
+                )
+                .unwrap();
+                if case == "unresolved" {
+                    proposal.session_id = Some("other");
+                    proposal.path = "other.jsonl";
+                }
+                record_pending(&proposal).unwrap();
+                if case == "reverified" {
+                    let source = source_id_for("historical-session", &transcript).unwrap();
+                    record_verified(&proposal, &source).unwrap();
+                    proposal.cause = CauseSource::Hook(BindingCause::SameSessionVerified);
+                    record_verified(&proposal, &source).unwrap();
+                }
+            }
+            dedupe::register_tmux_runtime_binding(&name, current);
+            restore();
+            if matches!(case, "stale-frontier" | "other-session") {
+                delivery_record::write_delivered_frontier(
+                    &provider,
+                    channel.get(),
+                    &name,
+                    DeliveredCommit {
+                        range: (0, end + u64::from(case == "stale-frontier")),
+                        generation_mtime_ns: generation,
+                        attempts: 1,
+                        panel_msg_id: Some(27),
+                        panel_channel_id: Some(channel.get()),
+                    },
+                )
+                .unwrap();
+            }
+            if case != "stale-frontier" {
+                let mut receipt = receipt(generation, end);
+                if case == "other-session" {
+                    receipt.tmux_session_name = format!("{name}-other");
+                }
+                delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
+            }
+            match case {
+                "wrong-generation" => {
+                    stamp_session_generation_marker(&name).unwrap();
+                }
+                "rotated" => {
+                    let replacement = root.path().join("replacement.jsonl");
+                    write_old(&replacement, body);
+                    std::fs::rename(replacement, &transcript).unwrap();
+                }
+                "corrupt" => {
+                    let path =
+                        delivery_record::delivery_record_path(&provider, channel.get()).unwrap();
+                    std::fs::write(path, "{").unwrap();
+                }
+                _ => {}
+            }
+            let logs = retire().await;
+            let settled = matches!(
+                case,
+                "delivered" | "reused" | "reverified" | "after-observation" | "codex"
+            );
+            let owner = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
+            let public = build_public_health_snapshot(&registry).await;
+            let detail = build_health_snapshot(&registry).await;
+            let alarm = format!("relay_verdict_unknown_{}_{channel}", provider.as_str());
+            let outcome = |snapshot: &super::DiscordHealthSnapshot| {
+                (
+                    snapshot.degraded_reasons.contains(&alarm),
+                    snapshot.idle_unobserved_relays.contains(&alarm),
+                )
+            };
+            let expected = (!settled, settled);
+            let restarted = HealthRegistry::new();
+            let fresh = crate::services::discord::make_shared_data_for_tests();
+            fresh.mailboxes.handle(channel);
+            restarted
+                .register(provider.as_str().to_owned(), fresh)
+                .await;
+            let after_restart = build_public_health_snapshot(&restarted).await;
+            let detail_after_restart = build_health_snapshot(&restarted).await;
+            let outcomes = [&public, &detail, &after_restart, &detail_after_restart].map(outcome);
+            assert_eq!(
+                (owner, outcomes),
+                ((!settled).then_some(channel), [expected; 4]),
+                "{case}: {logs}"
+            );
+            if settled {
+                assert!(!logs.contains("WARN"), "{logs}");
+                let report = &detail
+                    .mailboxes
+                    .iter()
+                    .find(|m| m.channel_id == channel.get())
+                    .unwrap()
+                    .reachability;
+                assert_eq!(report.reason, Some("transcript_unresolved"));
+                assert!(report.health_polarity_abstained);
+                if case == "after-observation" {
+                    let archived = transcript.with_extension("archived");
+                    std::fs::rename(&transcript, &archived).unwrap();
+                    std::os::unix::fs::symlink(archived, &transcript).unwrap();
+                } else {
+                    write_spawn_nonce(&name).unwrap();
+                }
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -1456,72 +1841,6 @@ mod tests {
         }
     }
 
-    /// #3631: a rebind-origin row with NO cancel token is idle (so the channel
-    /// is not falsely reported as an active foreground stream and queued
-    /// messages can dispatch). A cancel token present (a real turn started on
-    /// the adopted session) or a non-rebind-origin row is NOT idle.
-    #[test]
-    fn rebind_origin_idle_only_without_cancel_token() {
-        // rebind-origin + no cancel token → idle.
-        assert!(rebind_origin_inflight_is_idle(false, true));
-        // rebind-origin + live cancel token → NOT idle (real turn running).
-        assert!(!rebind_origin_inflight_is_idle(true, true));
-        // not a rebind-origin row → never idle via this seam.
-        assert!(!rebind_origin_inflight_is_idle(false, false));
-        assert!(!rebind_origin_inflight_is_idle(true, false));
-    }
-
-    #[test]
-    fn stale_ownerless_external_input_inflight_is_not_foreground_even_with_cancel_token() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix
-            - (crate::services::discord::inflight::INFLIGHT_STALENESS_THRESHOLD_SECS as i64)
-            - 1;
-        let stale_updated_at = chrono::Local
-            .timestamp_opt(stale_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 0,
-            "current_msg_len": 3,
-            "user_text": "typed in TUI",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/rollout.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": stale_updated_at,
-            "updated_at": stale_updated_at,
-            "terminal_delivery_committed": false,
-            "relay_owner_kind": "none",
-            "turn_source": "external_input",
-            "injected_prompt_message_id": 8
-        }))
-        .expect("deserialize external-input inflight row");
-
-        assert_eq!(
-            relay_active_turn_from_inflight(false, Some(&state)),
-            RelayActiveTurn::None,
-            "stale ownerless TUI-direct synthetic rows must not strand recovery in active_foreground_stream"
-        );
-        assert_eq!(
-            relay_active_turn_from_inflight(true, Some(&state)),
-            RelayActiveTurn::None,
-            "restart recovery can resurrect a cancel token for the stale row, but not the lost bridge tail"
-        );
-    }
-
     /// #4408 phase-2 (I1) case 3 (neither): with no inflight row and no runtime
     /// binding both fields are `None`, so `skip_serializing_if` omits them from
     /// the `watcher-state` JSON and the watchdog reads B as absent (fail-closed).
@@ -1535,7 +1854,7 @@ mod tests {
             bound_session_id: Option<String>,
         }
 
-        let (bound_output_path, bound_session_id) = resolve_bound_selector(None, None, None);
+        let (bound_output_path, bound_session_id) = resolve_bound_selector(None, None);
         assert!(bound_output_path.is_none());
         assert!(bound_session_id.is_none());
         let omitted = serde_json::to_value(BoundFieldsProbe {
@@ -1548,7 +1867,7 @@ mod tests {
 
         // A resolved value IS emitted under the same attribute (blank-guarded).
         let (bound_output_path, bound_session_id) =
-            resolve_bound_selector(Some("/tmp/live.jsonl"), Some("   "), None);
+            resolve_bound_selector(Some("/tmp/live.jsonl"), None);
         let emitted = serde_json::to_value(BoundFieldsProbe {
             bound_output_path,
             bound_session_id,

@@ -10,9 +10,6 @@ use crate::services::turn_orchestrator::Intervention;
 use serenity::model::id::{ChannelId, MessageId};
 
 mod bound_notice_scan;
-pub mod draft_release_watch;
-#[cfg(test)]
-mod hold_release_tests;
 mod inflight_row;
 pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
@@ -184,7 +181,7 @@ fn expiry_stamp_ms(path: &Path, bytes: &[u8]) -> Result<Option<u64>, String> {
     let Ok(budget) = decode_checked(bytes) else {
         return Ok(None);
     };
-    if budget.has_budget() || budget.draft_hold {
+    if budget.has_budget() {
         return Ok(None);
     }
     if budget.first_busy_retry_at_ms != 0 {
@@ -361,35 +358,24 @@ pub fn bind_notice_if_absent(
             notice_message_id,
             busy_retry_count: 0,
             first_busy_retry_at_ms: 0,
-            draft_hold: false,
             active_retry_ms: 0,
             capped: false,
             notice_bound: true,
-            draft_session: None,
         },
     };
     save_in_root(&root, provider, channel_id, user_msg_id, &state)?;
     Ok(state)
 }
 
-/// One real pre-submit failure that cost `attempt`, carrying what the input's other ids spent; an
-/// unreadable record refuses it. `draft_session` names a pane that refused it to keep a draft.
 pub fn record_attempt(
     provider: &ProviderKind,
     (channel_id, user_msg_id, notice_message_id): (u64, u64, u64),
     sources: &[u64],
     attempt: Duration,
-    draft_session: Option<&str>,
 ) -> Result<BusyRetryDecision, String> {
     let attempt_ms = u64::try_from(attempt.as_millis()).unwrap_or(u64::MAX);
     let ids = (channel_id, user_msg_id, notice_message_id);
-    record_retry_at(
-        provider,
-        ids,
-        sources,
-        (attempt_ms, now_ms()),
-        draft_session,
-    )
+    record_retry_at(provider, ids, sources, (attempt_ms, now_ms()))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -400,7 +386,7 @@ pub fn record_busy_retry(
     notice_message_id: u64,
 ) -> Result<BusyRetryDecision, String> {
     let ids = (channel_id, user_msg_id, notice_message_id);
-    record_attempt(provider, ids, &[], Duration::ZERO, None)
+    record_attempt(provider, ids, &[], Duration::ZERO)
 }
 
 /// `(channel, user message, notice message)`; `(attempt cost, now)` in milliseconds.
@@ -409,7 +395,6 @@ fn record_retry_at(
     (channel_id, user_msg_id, notice_message_id): (u64, u64, u64),
     sources: &[u64],
     (attempt_ms, now_ms): (u64, u64),
-    draft_session: Option<&str>,
 ) -> Result<BusyRetryDecision, String> {
     let (root, _guard) = locked_root()?;
     let mut own = refused(read_source_in_root(
@@ -429,14 +414,12 @@ fn record_retry_at(
                 own = Some(BusyFollowupRetryState {
                     notice_message_id,
                     notice_bound: notice_message_id != 0,
-                    draft_session: None,
                     ..carried
                 })
             }
         }
     }
-    let state =
-        BusyFollowupRetryState::charge(own, notice_message_id, attempt_ms, now_ms, draft_session);
+    let state = BusyFollowupRetryState::charge(own, notice_message_id, attempt_ms, now_ms);
     save_in_root(&root, provider, channel_id, user_msg_id, &state)?;
     let capped = state.capped;
     Ok(BusyRetryDecision { state, capped })
@@ -454,128 +437,6 @@ pub fn sweep_expired() -> usize {
     sweep_expired_in_root_at(&root, now_ms())
 }
 
-/// One release pass: inputs given a fresh budget, and whether a failed step left any for a later
-/// pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DraftRelease {
-    pub released: usize,
-    pub retry: bool,
-}
-
-/// Gives this channel's inputs whose last retry met a draft protection a fresh budget once that
-/// protection is gone; inputs held by busy turns keep theirs. A failed step never stops the rest.
-pub fn release_draft_holds(
-    provider: &ProviderKind,
-    channel_id: u64,
-    session: &str,
-    live_ids: &std::collections::HashSet<u64>,
-) -> DraftRelease {
-    let release = |fail_step: &dyn Fn() -> bool| -> Result<DraftRelease, String> {
-        let (root, _guard) = locked_root()?;
-        let dir = root.join(provider.as_str()).join(channel_id.to_string());
-        let listed = if fail_step() {
-            Err(std::io::Error::other("injected listing failure"))
-        } else {
-            fs::read_dir(dir)
-        };
-        let entries = match listed {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(DraftRelease::default());
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut pass = DraftRelease::default();
-        for entry in entries {
-            let Ok(path) = entry.map(|entry| entry.path()) else {
-                pass.retry = true;
-                continue;
-            };
-            let stem = path.file_stem().and_then(|stem| stem.to_str());
-            let Some(user_msg_id) = stem.and_then(|stem| stem.parse().ok()) else {
-                continue;
-            };
-            if !live_ids.contains(&user_msg_id) {
-                continue;
-            }
-            let Ok(bytes) = fs::read(&path) else {
-                pass.retry = true;
-                continue;
-            };
-            let Some(state) = decode_checked(&bytes).ok().filter(|state| {
-                state.draft_hold && state.draft_session.as_deref() == Some(session)
-            }) else {
-                continue;
-            };
-            let fresh = state.released_from_draft();
-            if fail_step()
-                || save_in_root(&root, provider, channel_id, user_msg_id, &fresh).is_err()
-            {
-                pass.retry = true;
-            } else {
-                pass.released += 1;
-            }
-        }
-        Ok(pass)
-    };
-    let fail_step = || false;
-    #[cfg(any(test, feature = "test-support"))]
-    let fail_step = || {
-        RELEASE_FAULTS
-            .with_borrow_mut(|steps| steps.pop_front())
-            .unwrap_or_else(fail_step)
-    };
-    release(&fail_step).unwrap_or(DraftRelease {
-        released: 0,
-        retry: true,
-    })
-}
-
-pub fn bind_legacy_draft_session(
-    provider: &ProviderKind,
-    channel: u64,
-    input: u64,
-    session: &str,
-) -> Result<(), String> {
-    let (root, _guard) = locked_root()?;
-    let Some(mut state) = refused(read_source_in_root(&root, provider, channel, input))? else {
-        return Err("held input record missing".into());
-    };
-    if state.draft_hold && state.draft_session.is_none() {
-        state.draft_session = Some(session.into());
-        save_in_root(&root, provider, channel, input, &state)?;
-    }
-    Ok(())
-}
-
-/// Draft-held inputs to watch after a restart; legacy records may have no saved pane.
-/// A missing pane must be resolved from the current runtime binding before watching.
-pub fn draft_held_inputs(provider: &ProviderKind) -> Vec<(u64, u64, Option<String>)> {
-    let Ok((root, _guard)) = locked_root() else {
-        return Vec::new();
-    };
-    let Ok(channels) = fs::read_dir(root.join(provider.as_str())) else {
-        return Vec::new();
-    };
-    let mut held = Vec::new();
-    for channel in channels.flatten() {
-        let Some(channel_id) = channel.file_name().to_str().and_then(|n| n.parse().ok()) else {
-            continue;
-        };
-        for entry in fs::read_dir(channel.path()).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Some(input) = path.file_stem().and_then(|s| s.to_str()?.parse().ok()) else {
-                continue;
-            };
-            let budget = fs::read(&path).ok().and_then(|b| decode_checked(&b).ok());
-            if let Some(budget) = budget.filter(|b| b.draft_hold) {
-                held.push((channel_id, input, budget.draft_session));
-            }
-        }
-    }
-    held
-}
-
 /// Ends the input's tie to its card once its turn reached a terminal answer. Spent retries stay
 /// on an unbound record so the same input never starts a fresh budget; a bare binding is removed.
 pub fn release_notice(
@@ -583,24 +444,36 @@ pub fn release_notice(
     channel_id: ChannelId,
     inflight_state: &dyn FollowupRetryRow,
 ) {
+    release_notice_if_matches(provider, channel_id.get(), inflight_state, None);
+}
+
+pub fn release_notice_if_matches(
+    provider: &ProviderKind,
+    channel_id: u64,
+    inflight_state: &dyn FollowupRetryRow,
+    expected: Option<u64>,
+) -> bool {
     let user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
-    let Some(state) = load(provider, channel_id.get(), user_msg_id) else {
-        return;
+    let Ok(state) = locked_root().and_then(|(root, _guard)| {
+        refused(read_source_in_root(
+            &root,
+            provider,
+            channel_id,
+            user_msg_id,
+        ))
+    }) else {
+        return false;
     };
+    let Some(state) = state else {
+        return true;
+    };
+    if expected.is_some_and(|id| !state.notice_bound || state.notice_message_id != id) {
+        return true;
+    }
     if state.has_budget() {
-        let _ = unbind_notice_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        unbind_notice_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     } else {
-        let _ = clear_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        clear_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     }
 }
 
@@ -668,7 +541,7 @@ mod tests {
         now_ms: u64,
     ) -> Result<BusyRetryDecision, String> {
         let ids = (channel_id, user_msg_id, notice_message_id);
-        record_retry_at(provider, ids, &[], (0, now_ms), None)
+        record_retry_at(provider, ids, &[], (0, now_ms))
     }
 
     #[test]

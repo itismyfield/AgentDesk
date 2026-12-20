@@ -203,8 +203,8 @@ mod tests {
     fn forced_rebind_replaces_live_same_output_incumbent() {
         let watchers =
             TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let owner = ChannelId::new(1_485_506_232_256_168_136);
-        let dispatch = ChannelId::new(1_485_506_232_256_168_137);
+        let owner = ChannelId::new(1_483_459_898_860_000_000);
+        let dispatch = ChannelId::new(1_483_459_898_860_000_001);
         let tmux_name = "AgentDesk-codex-adk-cdx-4455-forced";
         let output = "/tmp/codex-4455-normalized.jsonl";
         let incumbent = test_watcher_handle(tmux_name, output);

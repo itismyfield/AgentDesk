@@ -1,10 +1,15 @@
+use super::super::{turn_lifecycle::token_released, writer_turn};
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::CauseRead;
+use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+use crate::services::discord::queue_io::input_owner::refusal::{
+    Attempt, Cause, Failure as EffectFailure, Refusal,
+};
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
@@ -16,6 +21,7 @@ pub(in crate::services::discord) enum Kind {
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
+    ThreadSessionMissing,
 }
 pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -31,8 +37,34 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
 }
 type Shared = Arc<crate::services::discord::SharedData>;
 
+pub(super) async fn confirmed_front(
+    refusal: &HerdrRefusal,
+    shared: &Shared,
+    channel: poise::serenity_prelude::ChannelId,
+    origin: InputOrigin,
+) -> Option<Kind> {
+    use crate::services::discord::session_locator::current_row;
+    use crate::services::session_host::thread_host::herdr_parent;
+    if origin != InputOrigin::Discord
+        || !matches!(refusal, HerdrRefusal::HostedRowUnreadable { .. })
+    {
+        return confirmed(refusal);
+    }
+    herdr_parent(channel.get()).ok()??;
+    let pool = shared.pg_pool.as_ref()?;
+    if current_row(pool, &shared.token_hash, &shared.provider, channel.get())
+        .await
+        .ok()?
+        .is_some()
+    {
+        return None;
+    }
+    let core = shared.core.lock().await;
+    (!core.sessions.contains_key(&channel)).then_some(Kind::ThreadSessionMissing)
+}
+
 /// A start whose recorded execution this owner can never recover: nothing was sent.
-pub(super) const RECOVERY_REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
+pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
 
 #[derive(Clone, Default)]
 pub(super) struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
@@ -51,8 +83,7 @@ pub(super) async fn greeting_permit(
     channel: poise::serenity_prelude::ChannelId,
     kept: Option<&serde_json::Value>,
     failed: Failure,
-) -> Result<Failure, String> {
-    use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+) -> Result<Failure, EffectFailure> {
     let Some(context) =
         kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
     else {
@@ -67,7 +98,7 @@ pub(super) async fn greeting_permit(
     failed
         .commit(kind, detail, Ok(None), shared, channel, None)
         .await?;
-    Err("NotSent(\"owner_start_failed\")".into())
+    Err(EffectFailure::start_failed())
 }
 
 #[derive(Clone)]
@@ -104,13 +135,13 @@ impl Failure {
         &self,
         shared: &Shared,
         channel: poise::serenity_prelude::ChannelId,
-        started: &Result<(), String>,
+        started: &Attempt,
     ) -> Result<bool, String> {
         if self.recovery.repaired()
             && let Err(error) = started
         {
             self.clone()
-                .discard(Some(shared.clone()), channel, error.clone())
+                .discard(Some(shared.clone()), channel, error.as_str().to_owned())
                 .await?;
             return Ok(true);
         }
@@ -154,9 +185,7 @@ impl Failure {
             .mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
-                if owner.claim_number() != self.number
-                    || !owner.claimed(self.front.1.message_id, &self.front)
-                {
+                if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }
                 let claimed = (&self.front, self.number);
@@ -215,19 +244,16 @@ impl Failure {
             let front = front.clone();
             // An unreserved exact claim waits for the failure commit, and a refusal no key followed
             // for its row's rewind even after a reserve spent the claim; EffectOwned settles now.
-            let unsent = result
-                .as_ref()
-                .is_err_and(|error| error.starts_with("NotSent("));
-            let untouched =
-                unsent && crate::services::provider::herdr_before_start::ended_untouched(&token);
+            let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
+            let rewinding = unsent
+                && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
             let before_input = result.is_err()
-                && (untouched
+                && (rewinding
                     || tokio::runtime::Handle::current()
                         .block_on(mailbox.v2_request(move |slot| {
-                            Ok(slot.as_ref().is_some_and(|owner| {
-                                owner.claim_number() == number
-                                    && owner.claimed(front.1.message_id, &front)
-                            }))
+                            Ok(slot
+                                .as_ref()
+                                .is_some_and(|owner| owner.owns_claim(&front, number)))
                         }))
                         .unwrap_or(true));
             if !before_input {
@@ -253,9 +279,12 @@ impl Failure {
             Err(error) => (None, Some(error)),
         };
         let pin = watch.as_ref().map(row_removed::Watch::key);
-        let provider = shared
-            .as_ref()
-            .map(|shared| shared.provider.as_str().to_string());
+        let provider = shared.as_ref().map(|shared| shared.provider.clone());
+        let missing_row = token.is_some()
+            && pin.is_none()
+            && !provider
+                .as_ref()
+                .is_some_and(|provider| writer_turn::owns(provider, channel));
         let proof_token = token.clone();
         let mailbox = self.mailbox.clone();
         let members = self.members.clone();
@@ -266,9 +295,7 @@ impl Failure {
                         .map_err(|e| e.to_string())?;
                 let owner = slot.as_mut().ok_or("missing owner")?;
                 // A reserve owns every result, even when no failed-wrapper row proof can be read.
-                if owner.claim_number() != self.number
-                    || !owner.claimed(self.front.1.message_id, &self.front)
-                {
+                if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }
                 tracing::warn!(channel_id=channel.get(), front_id=self.front.1.message_id,
@@ -276,7 +303,7 @@ impl Failure {
                 if let Some(error) = unreadable {
                     return Err(format!("failure row cannot be captured: {error}"));
                 }
-                if proof_token.is_some() && pin.is_none() {
+                if missing_row {
                     return Err("wrapper failure lacks its fresh row identity".into());
                 }
                 if let Some(pin) = &pin {
@@ -286,8 +313,8 @@ impl Failure {
                     if pin["anchor"] != self.front.1.message_id
                         || pin["channel"] != channel.get()
                         || provider
-                            .as_deref()
-                            .is_some_and(|provider| pin["provider"] != provider)
+                            .as_ref()
+                            .is_some_and(|provider| pin["provider"] != provider.as_str())
                         || pin["nonce"].as_str() != token.turn_nonce()
                     {
                         return Err("failure row does not name the producer episode".into());
@@ -333,42 +360,25 @@ impl Failure {
                 }
             }
         }
-        if decision.is_some() {
-            if let Some(shared) = shared {
-                tokio::spawn(async move {
-                    let wake = if let Some(watch) = watch {
+        if decision.is_some()
+            && let Some(shared) = shared
+        {
+            tokio::spawn(async move {
+                if let Some(token) = token {
+                    let row = async {
+                        let watch = watch?;
                         let pin = watch.key();
-                        #[cfg(any(test, feature = "test-support"))]
-                        let nonce = token
-                            .as_ref()
-                            .and_then(|token| token.turn_nonce())
-                            .unwrap_or_default()
-                            .to_string();
-                        let row = async {
-                            watch.removed().await;
-                            #[cfg(any(test, feature = "test-support"))]
-                            fact(channel, &nonce, "row_removed");
-                        };
-                        let released = async {
-                            let result = token_released(
-                                &shared,
-                                channel,
-                                &mailbox,
-                                token.as_ref().expect("captured wrapper token"),
-                            )
-                            .await;
-                            #[cfg(any(test, feature = "test-support"))]
-                            if result.is_ok() {
-                                fact(channel, &nonce, "token_released");
-                            }
-                            result
-                        };
-                        let ((), released) = tokio::join!(row, released);
-                        if let Err(error) = released {
-                            tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
-                            return;
-                        }
-                        mailbox
+                        watch.removed().await;
+                        Some(pin)
+                    };
+                    let released = token_released(&shared, channel, &mailbox, &token);
+                    let (pin, released) = tokio::join!(row, released);
+                    if let Err(error) = released {
+                        tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
+                        return;
+                    }
+                    if let Some(pin) = pin
+                        && !mailbox
                             .v2_request(move |slot| {
                                 Ok(slot
                                     .as_mut()
@@ -376,22 +386,18 @@ impl Failure {
                             })
                             .await
                             .unwrap_or(false)
-                    } else {
-                        true
-                    };
-                    if wake {
-                        match claude_handoff::retry_start(&shared, channel).await {
-                            Ok(true) => return,
-                            Ok(false) => (),
-                            Err(error) => {
-                                tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
-                                return;
-                            }
-                        }
-                        super::owner_input::wake(&shared, channel);
+                    {
+                        return;
                     }
-                });
-            }
+                }
+                match claude_handoff::retry_start(&shared, channel).await {
+                    Ok(true) => (),
+                    Ok(false) => super::owner_input::wake(&shared, channel),
+                    Err(error) => {
+                        tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
+                    }
+                }
+            });
         }
         #[cfg(any(test, feature = "test-support"))]
         if decision.is_some() {
@@ -410,15 +416,15 @@ impl Failure {
         }
         Ok(decision)
     }
-    pub(super) fn finish(
+    pub(super) fn finish_attempt(
         self,
         turn: &StreamingTurn<'_>,
         watch: Result<Option<row_removed::Watch>, String>,
-        result: Result<(), String>,
-    ) -> Result<(), String> {
+        result: Attempt,
+        pending: Option<RetryObservation>,
+    ) -> Attempt {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
-        let read = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
@@ -427,16 +433,17 @@ impl Failure {
             .load(std::sync::atomic::Ordering::Acquire);
         let before_key = turn.cancel.native_stop.receipt_sink().stopped_before_key();
         let stopped = cancelled || before_key;
-        let unsent = !self.recovery.repaired() && !bound && error.starts_with("NotSent(");
+        let proof = error.proof();
+        let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if self.herdr_seed_stopped(&turn.cancel) {
             return Err(error);
         }
-        if pre_key_hold && unsent && !stopped && error.starts_with("NotSent(\"invalid_prompt:") {
+        if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
             let channel = poise::serenity_prelude::ChannelId::new(turn.channel_id);
             let result = tokio::runtime::Handle::current().block_on(self.fail(
                 turn.shared.cloned(),
                 channel,
-                error.clone(),
+                error.as_str().to_owned(),
             ));
             if let Err(cause) = result {
                 tracing::warn!(channel_id = turn.channel_id, %cause, "invalid input settlement deferred");
@@ -446,17 +453,15 @@ impl Failure {
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
-            && let Some(cause) = RetryWaitCause::from_refusal(&error)
+            && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, read);
+            self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
-            // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,
-            // and keeps the row for its own settlement.
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                herdr_unsent_unwind::unwind(turn, self.front.1.message_id);
+                crate::services::provider::herdr_before_start::seal_untouched_exit(&turn.cancel);
             }
             return Err(error);
         }
@@ -471,14 +476,14 @@ impl Failure {
         let shared = turn.shared.cloned();
         match tokio::runtime::Handle::current().block_on(self.commit(
             kind,
-            error.clone(),
+            error.as_str().to_owned(),
             watch,
             shared,
             poise::serenity_prelude::ChannelId::new(turn.channel_id),
             Some(turn.cancel.clone()),
         )) {
             Ok(None) => Err(error),
-            Ok(Some(_)) | Err(_) => Err("NotSent(\"owner_start_failed\")".into()),
+            Ok(Some(_)) | Err(_) => Err(EffectFailure::start_failed()),
         }
     }
 }
@@ -555,7 +560,7 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let failure = owner.as_ref().map(Failure::owner);
     if failure.is_none() {
-        return super::execute_inner(turn, start, sender, owner);
+        return super::execute_inner(turn, start, sender, owner).map_err(String::from);
     }
     crate::services::claude::herdr_turn::take_owner_bound_failure();
     let watch = row_removed::watch(turn.provider, turn.channel_id);
@@ -566,7 +571,7 @@ pub(super) fn run(
     let result = match result {
         Ok(result) => result,
         Err(info) => match producer_panic("owner streaming", info) {
-            StreamMessage::Error { message, .. } => Err(message),
+            StreamMessage::Error { message, .. } => Err(message.into()),
             _ => unreachable!(),
         },
     };
@@ -592,7 +597,8 @@ pub(super) fn run(
     }
     failure
         .expect("owner failure context")
-        .finish(&context, watch, result)
+        .finish_attempt(&context, watch, result, None)
+        .map_err(String::from)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -609,55 +615,6 @@ pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<Com
 pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
 
-async fn token_released(
-    shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
-    mailbox: &ChannelMailboxHandle,
-    expected: &Arc<CancelToken>,
-) -> Result<(), String> {
-    let finished = shared.mailboxes.turn_finished(channel);
-    let wait = finished.wait();
-    tokio::pin!(wait);
-    let ready = futures::poll!(&mut wait).is_ready();
-    let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-    if active
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, expected))
-    {
-        if !ready {
-            wait.await;
-        }
-        let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-        if active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, expected))
-        {
-            return Err("turn-finished signal did not release the failed token".into());
-        }
-    }
-    Ok(())
-}
-mod herdr_unsent_unwind;
-
-#[cfg(any(test, feature = "test-support"))]
-type FactSender = (
-    u64,
-    tokio::sync::mpsc::UnboundedSender<(String, &'static str)>,
-);
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static FACTS: std::sync::Mutex<Option<FactSender>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-fn fact(channel: poise::serenity_prelude::ChannelId, nonce: &str, event: &'static str) {
-    if let Some((_, sender)) = FACTS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(id, _)| *id == channel.get())
-    {
-        let _ = sender.send((nonce.to_string(), event));
-    }
-}
 #[cfg(all(test, unix))]
 #[path = "start_failure_state_tests.rs"]
 mod tests;

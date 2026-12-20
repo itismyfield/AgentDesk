@@ -7,23 +7,21 @@
 
 | 층 | 책임 | 대표 근거 |
 |---|---|---|
-| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `queue_contract`, `phase_gate`, Discord `bot_role`, `domain::session_identity` |
+| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `domain::outbound`, `domain::provider`, Discord `bot_role`, `domain::session_identity` |
 | foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, `cli::restart_terminal_proof`, 검토된 `utils` leaf |
 | adapter (2) | 저장·provider·process/platform 실행 | `db`, `services::provider`, `services::platform` |
-| application (3) | 업무 정책·상태 전이 orchestration | `engine`, `kanban`, `dispatch`, `services::auto_queue` |
+| application (3) | 업무 정책·상태 전이 orchestration | `services::cluster`, `services::routines` |
 | discord (4) | Discord 입력·출력·세션 제어면 | `services::discord`, TUI O writer/repost |
-| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli`, HTTP 성격의 `auto_queue::route` |
+| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli` |
 
 같거나 낮은 rank로의 의존은 이 층 검사에서 허용한다. 낮은 rank에서 높은
 rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 endpoint의 edge는
 판정 불가로 따로 센다. 미해석 참조·cfg·읽기/모듈 오류가 남아 있는 경계를
 역의존 0 또는 추출 가능으로 선언하지 않는다.
 
-`services` 전체를 한 층으로 묶지 않는다. `provider`는 실행 adapter이고
-HTTP extractor·AppState·응답 변환을 소유한 `auto_queue::route`는 assembly다.
-그 아래 `fsm`과 업무 command는 application으로 다시 구분한다.
-이름이 `pipeline_routes`여도 HTTP extractor 없이 저장·검증·locking 업무를
-수행하므로 application이다. TUI O repost 아래 `#[path]`로 연결된 DB repository는
+`services` 전체를 한 층으로 묶지 않는다. `services::provider`는 실행 adapter이고
+`services::routines`는 루틴 실행을 조율하는 application이다.
+`services::tui_o`는 discord 층이지만 TUI O repost 아래 `#[path]`로 연결된 DB repository는
 논리 위치와 무관하게 adapter다. 혼재 모듈도 본체의 책임을 검토하고,
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
@@ -47,13 +45,13 @@ python3 scripts/audit_maintainability.py --check
 `module_layers`는 main(base)과 후보를 같은 실행에서 각각 재고, base에 없던 역방향 부채와
 기존 역방향 부채의 증가를 `error`로 보고한다. 판정 불가·불확실성·미분류 합계의 증가는
 기본 `warning`이며 역방향 부채를 숨기면 `error`다. 커밋된 기준선 파일은 없다.
-`--check`는 이 error가 있으면 실패한다. 다른 감사 검사의 severity는 바꾸지 않는다.
+`--check`는 이 error가 있으면 실패한다.
 `checks.module_layers.findings[0].extra.measurement`는 0A의 node·edge·coverage 계약을
 그대로 유지한다. `extra.layer_analysis`가 별도의 분류·층별 edge 집계·역방향 의존·
 판정 불가·SCC·분류 coverage를 제공한다. 0A coverage의 `classification`은 소스
 분석기의 기존 값이고, 층 분류 현황은 `layer_analysis`에서 확인한다.
 두 결과가 모두 불완전성을 표시하며 미해석 참조를 외부 잡음이라는 이유만으로
-제거하지 않는다. `--check`의 성공은 차단하는 역방향 부채가 늘지 않았다는 뜻이며, 판정 불가가
+제거하지 않는다. `--check`의 성공은 차단 오류가 없다는 뜻이다. 구조 경고나 판정 불가가
 남은 경계의 의존이 모두 해석됐다는 뜻은 아니다.
 
 ## 차단 규칙과 실패 해석
@@ -79,6 +77,25 @@ base의 역방향 부채가 판정 불가나 미해석 참조로 숨겨지는 �
 | `reverse_dependencies` | error | 신규·증가를 차단한다. |
 | `indeterminate_dependencies` | warning | 기존 역방향 부채를 숨기거나 역방향 부채가 줄어든 source에서 늘면 error다. |
 | `uncertainties` | warning | 기존 역방향 부채를 숨기거나 역방향 부채가 줄어든 source에서 늘면 error다. |
+
+## 구조 증가 판정 (#9283, #9426)
+
+층 판정과 같은 base 및 프로덕션 모듈 그래프를 사용한다. 크기나 전체 합계가
+같아도 새 순환 edge를 기존 순환의 감소로 상쇄할 수 없다. 기존 층 승인
+절차는 역방향 판정에만 적용되며 아래 구조 증가는 승인 파일이나 감사
+allowlist로 덮지 않는다. 구조 경고는 기존 수치와 문구를 유지하고 `module_layers` 요약의
+`warnings=N`에 포함된다. JSON의 `severity`는 `warn`이며 경고만으로는 `--check`가 실패하지 않는다.
+
+| 규칙 | 판정 | 증가 판단 |
+|---|---|---|
+| 순환 | error | 두 개 이상 모듈의 SCC 안에 속하게 된 새 방향 edge를 차단한다. |
+| 허브 | warning | `config`, `services::discord`, `services::discord::inflight`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
+| 공개 표면 | warning | `src/`의 크레이트 루트, 공개 최상위 모듈 및 핵심 경계 모듈별로 제한 없는 `pub` 선언과 재수출을 센다. 해석되는 glob은 전이 대상을 센다. 테스트 전용·제한 공개는 제외한다. 매크로가 생성하는 API까지 컴파일해서 확인하는 검사는 아니다. |
+| 미해석 공개 glob | error | base에 없던 미해석 공개 glob은 공개 심볼 수가 늘지 않아도 차단한다. |
+| 거대 파일 | warning | base에서 기존 giant가 아닌 파일이 프로덕션 모듈 그래프에 연결되며 제품 코드 1,000줄 이상이면 경고한다. 파일 이름이 시험처럼 보여도 프로덕션에 연결되면 잰다. 기존 1,000줄 이상 파일은 #6930의 경고·등록 정책을 그대로 따른다. |
+
+구조의 후보 측정은 `extra.measurement.structure`, 비교값은 `extra.base_structure`에 있다.
+거대 파일은 기존 감사와 같은 제품/시험 줄 계산을 사용하며, `giant_file_ratchet`의 기존 경고는 유지한다.
 
 ## base 선택과 측정
 
@@ -352,7 +369,7 @@ M1 accepted에 없으므로 accepted count는 기본값 0이며, 기존 zero-rul
 같은 source의 이전 매핑에서는 판정 불가 1회이고 새 매핑에서 역방향 1회가 된다.
 이전 source에 있던 참조의 도입은 #7783 commit
 `bfa5c7171c223e7ad3c09f299ee72f749c17f582`의
-`src/services/routines/legacy_body_census.rs:61`이다. accepted에 없던 ID의 exact 편입도
+[`routines::legacy_body_census` L61](https://github.com/itismyfield/AgentDesk/blob/bfa5c7171c223e7ad3c09f299ee72f749c17f582/src/services/routines/legacy_body_census.rs#L61)이다. accepted에 없던 ID의 exact 편입도
 TSV에 드러내며 기존 역방향 양수·zero 한도와 나머지 경고 증가를 흡수하지 않는다.
 
 ### 나머지 서비스 가족

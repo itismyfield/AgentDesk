@@ -27,6 +27,12 @@ impl HerdrTarget {
         if record.state != HostedState::Bound
             || record.expected.as_ref() != Some(expected)
             || record.execution_nonce != self.0.nonce
+            || record.owner.logical_key != self.0.logical_key
+            || record.location.as_ref().is_none_or(|at| {
+                at.host != "herdr"
+                    || at.pane_id != self.0.pane
+                    || !on_endpoint(at, &self.0.endpoint)
+            })
         {
             return Err("stored launch evidence differs".into());
         }

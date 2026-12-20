@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::activation::ActivationFacts;
@@ -19,7 +19,7 @@ use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, Wr
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, Site};
 use crate::services::tui_o::cutover;
-use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
+use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::ChannelStore;
 
@@ -30,15 +30,19 @@ pub(super) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
+#[cfg(unix)]
+pub use missing::MissingEligibility;
 mod recover;
 mod restart;
+type ClearReply = oneshot::Sender<Result<(), String>>;
 mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
-use recover::{Recovered, recover_boot};
+pub(super) use managed_start::BootRetry;
+use recover::Recovered;
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
@@ -66,7 +70,8 @@ pub trait HostIo: Send + Sync + 'static {
     {
         None
     }
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, MissingEligibility)> {
         None
     }
 
@@ -145,15 +150,20 @@ pub trait HostIo: Send + Sync + 'static {
 /// Channels reserved by a host claim, and those whose actor is ready to take work.
 #[derive(Default)]
 pub struct Readiness {
-    hosted: Mutex<BTreeMap<u64, u64>>,
+    hosted: Mutex<BTreeMap<u64, HostSlot>>,
     ready: Mutex<BTreeSet<u64>>,
     live: Mutex<BTreeMap<u64, Live>>,
     startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
 }
 
+struct HostSlot {
+    generation: u64,
+    boot: Option<managed_start::BootPriority>,
+}
+
 /// Keeps a channel reserved until every child settled; an abnormal exit closes readiness.
-pub struct ReadinessClaim {
+struct ReadinessClaim {
     readiness: Arc<Readiness>,
     channel: u64,
     generation: u64,
@@ -168,21 +178,6 @@ impl ReadinessClaim {
 
     fn record_startup_failure(&self, detail: &str) {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
-    }
-
-    fn clear(&self, release: bool) {
-        let readiness = &self.readiness;
-        let mut hosted = locked(&readiness.hosted);
-        if hosted.get(&self.channel) != Some(&self.generation) {
-            return;
-        }
-        locked(&readiness.ready).remove(&self.channel);
-        locked(&readiness.live).remove(&self.channel);
-        if release {
-            hosted.remove(&self.channel);
-        } else if !self.settled.load(Ordering::SeqCst) {
-            self.record_startup_failure("writer actor ended abnormally");
-        }
     }
 }
 
@@ -201,6 +196,7 @@ struct Live {
     stopping: watch::Receiver<bool>,
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
+    clear_blocked: Option<mpsc::Sender<ClearReply>>,
     halted_fresh: bool,
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
 }
@@ -220,7 +216,9 @@ impl Readiness {
     /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
     /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {
-        locked(&self.hosted).get(&channel).copied()
+        locked(&self.hosted)
+            .get(&channel)
+            .map(|slot| slot.generation)
     }
     pub fn is_ready(&self, channel: u64) -> bool {
         locked(&self.ready).contains(&channel)
@@ -242,7 +240,13 @@ impl Readiness {
             return None;
         }
         let generation = self.claims.fetch_add(1, Ordering::SeqCst) + 1;
-        hosted.insert(channel, generation);
+        hosted.insert(
+            channel,
+            HostSlot {
+                generation,
+                boot: None,
+            },
+        );
         let readiness = Arc::clone(self);
         Some(ReadinessClaim {
             readiness,
@@ -290,6 +294,7 @@ impl Readiness {
             stopping,
             submission: None,
             transition: None,
+            clear_blocked: None,
             halted_fresh: false,
             claude_missing: None,
         };
@@ -311,7 +316,7 @@ impl Readiness {
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
     /// them; `None` when no actor runs, its store could not be read or Herdr is not configured.
-    pub fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
+    fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
         let live = locked(&self.live);
         let unsettled = &live.get(&channel)?.unsettled;
         unsettled.has_changed().ok()?;
@@ -402,7 +407,7 @@ impl Readiness {
 }
 
 type Published = (
-    watch::Receiver<GatewayOwnership>,
+    watch::Receiver<GatewayObservation>,
     watch::Receiver<bool>,
     watch::Receiver<bool>,
 );
@@ -463,7 +468,7 @@ fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
                     && permit.identity.raw_channel_id() == channel.to_string())
                 .then(|| permit.gate())
             }
-            None if matches!(snapshot.site(), Site::Home) => {
+            None if matches!(snapshot.site(channel), Site::Home) => {
                 Some(super::super::ownership::gate("claude"))
             }
             _ => None,
@@ -663,7 +668,7 @@ impl ManagedWriterHandle {
     }
 }
 
-pub use managed_start::start_managed;
+pub use managed_start::{prioritize_waiting_input, start_managed};
 
 /// Resolves once the writer is told to stop; a detached writer, whose sender is gone, never is.
 /// A channel not adopted before its first `init` stays Legacy's for this process.
@@ -701,12 +706,16 @@ async fn host_channel<I: HostIo>(
     let boot = super::boot::Trace::new(channel, Some(provider), claim.generation, 0);
     let mut bindings = None;
     let phase = boot.phase("recover");
-    let recovered = recover_boot(&runtime_root, channel, &stopping).await;
-    phase.finish(if recovered.as_ref().is_some_and(Result::is_ok) {
-        "ok"
-    } else {
-        "held"
-    });
+    let recovered = claim.recover_boot(&runtime_root, &stopping, &alarms).await;
+    let (status, costs) = match recovered.as_ref() {
+        Some(Ok(Recovered::Store(store))) => {
+            let costs = store.recovery_costs();
+            ("ok", Some((costs.ledger, costs.spool, costs.spool_records)))
+        }
+        Some(Ok(Recovered::Fresh(_))) => ("ok", None),
+        _ => ("held", None),
+    };
+    phase.finish_recover(status, costs);
     let Some(recovered) = recovered else {
         return;
     };
@@ -721,7 +730,7 @@ async fn host_channel<I: HostIo>(
                 "Legacy took the channel before its store was seen",
             );
         }
-        Ok(Recovered::Store(store)) => store,
+        Ok(Recovered::Store(store)) => *store,
         Ok(Recovered::Fresh(fresh)) => {
             let phase = boot.phase("activate");
             let ids = (channel, provider);
@@ -740,11 +749,9 @@ async fn host_channel<I: HostIo>(
             bindings = Some(started.bindings);
             started.store
         }
-        Err(error) => {
-            claim.record_startup_failure(&error.detail);
-            return hold(&alarms, channel, &error.detail);
-        }
+        Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
+    claim.stop_prioritizing();
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");
     let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;
@@ -782,7 +789,7 @@ async fn host_channel<I: HostIo>(
         stopping,
         boot,
     };
-    hosted.serve(store).await;
+    Box::pin(hosted.serve(store)).await;
 }
 
 /// A channel's running host: what each start of its actor needs.
@@ -807,6 +814,7 @@ impl<I: HostIo> Hosted<'_, I> {
         store: ChannelStore,
         attempt: u32,
         producer_absent: bool,
+        mut cleared: Option<ClearReply>,
     ) -> Option<(StopCause, bool)> {
         let boot = self.boot.attempt(attempt);
         let (channel, gate) = (self.channel, self.gate);
@@ -870,7 +878,12 @@ impl<I: HostIo> Hosted<'_, I> {
             }
         };
         let watched = (gate.subscribe(), resumed, self.stopping.clone());
-        let input_ready = || self.io.input_ready(channel, self.provider);
+        let input_ready = || {
+            if let Some(reply) = cleared.take() {
+                let _ = reply.send(Ok(()));
+            }
+            self.io.input_ready(channel, self.provider);
+        };
         let ended = publish(
             channel,
             self.claim,
@@ -878,8 +891,12 @@ impl<I: HostIo> Hosted<'_, I> {
             (actor, &stop_tx),
             on_resumed,
             input_ready,
+            &self.alarms,
         );
         let cause = ended.await;
+        if !self.claim.settled.load(Ordering::SeqCst) {
+            self.io.writer_unavailable(channel);
+        }
         drop(stop_tx);
         readiness.close_transition(channel, port);
         cause.map(|cause| (cause, ready.load(Ordering::SeqCst)))
@@ -903,7 +920,8 @@ async fn publish(
     (mut gate, mut resumed, stop): Published,
     (mut actor, stop_actor): (JoinHandle<Option<StopCause>>, &watch::Sender<bool>),
     on_resumed: impl FnOnce(),
-    input_ready: impl Fn(),
+    mut input_ready: impl FnMut(),
+    alarms: &impl AlarmSink,
 ) -> Option<StopCause> {
     let readiness = &claim.readiness;
     let mut on_resumed = Some(on_resumed);
@@ -942,12 +960,13 @@ async fn publish(
     ended.unwrap_or_else(|error| {
         claim.settled.store(false, Ordering::SeqCst);
         tracing::error!(channel, %error, "writer actor ended abnormally; hosting remains reserved");
+        hold(alarms, channel, "writer actor ended abnormally");
         None
     })
 }
 
 /// Runs fixtures before actor startup and after an aborted actor leaves its reservation behind.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub async fn after_actor_abort_for_test<T, U>(
     channel: u64,
     before_start: impl std::future::Future<Output = T>,
@@ -959,11 +978,12 @@ pub async fn after_actor_abort_for_test<T, U>(
         .expect("fixture channel already hosted");
     assert!(channel_starting(channel));
     let starting = before_start.await;
-    let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
+    let (gate, gate_rx) = watch::channel(GatewayObservation::default());
     let (resumed, resumed_rx) = watch::channel(false);
     let (stop, stop_rx) = watch::channel(false);
     let actor = tokio::spawn(std::future::pending());
     actor.abort();
+    let alarms = super::test_support::Harness::before_adoption(channel).alarms;
     publish(
         channel,
         &claim,
@@ -971,9 +991,13 @@ pub async fn after_actor_abort_for_test<T, U>(
         (actor, &stop),
         || {},
         || {},
+        &alarms,
     )
     .await;
     assert!(!claim.settled.load(Ordering::SeqCst));
+    assert!(
+        matches!(alarms.taken().as_slice(), [WriterAlarm::Halted { detail }] if detail.contains("writer actor ended abnormally"))
+    );
     drop((gate, resumed));
     claim.clear(false);
     assert!(!channel_starting(channel));

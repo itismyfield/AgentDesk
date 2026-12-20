@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+from contextlib import ExitStack
+from copy import deepcopy
 from functools import partial
 import hashlib
 import importlib.util
@@ -17,8 +19,11 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
+from tests.test_list_merge_guard import REASONS, install_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
@@ -33,11 +38,23 @@ def block(name: str, body: str = "base") -> str:
 
 
 class LandingRegeneration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="landing-seed-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.seed_root = Path(temp.name).resolve()
+        seed = cls()
+        seed.root = cls.seed_root
+        cls.base = seed.prepare_base()
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="landing-regen-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        shutil.copytree(self.seed_root, self.root, dirs_exist_ok=True)
         self.count = 0
+
+    def prepare_base(self) -> str:
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Landing fixture")
         self.git("config", "user.email", "landing@example.invalid")
@@ -47,6 +64,8 @@ class LandingRegeneration(unittest.TestCase):
         for name in REGEN.WHOLE_FILES:
             self.write(name, "base\n")
         self.write("scripts/check_crate_cfg_test.py", "")
+        self.write("scripts/check_cfg_not_test_ratchet.py", "")
+        self.write("scripts/check_try_get_swallow_ratchet.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
@@ -84,7 +103,7 @@ p.write_text(json.dumps(data)+'\\n')
 ''')
         self.git("add", ".")
         self.git("commit", "-m", "base")
-        self.base = self.git("rev-parse", "HEAD").stdout.strip()
+        return self.git("rev-parse", "HEAD").stdout.strip()
 
     def write(self, name: str, value: str) -> None:
         path = self.root / name
@@ -128,6 +147,38 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("switch", "ours")
         self.git("merge", "--no-commit", "theirs", expected=1)
 
+    def test_base_commit_is_reused_by_isolated_copies(self) -> None:
+        first, second = type(self)(), type(self)()
+        with ExitStack() as cleanups:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                for case in (first, second):
+                    cleanups.callback(case.doCleanups)
+                    case.setUp()
+            commands = [call.args[0][1] for call in run.call_args_list if call.args[0][0] == "git"]
+            self.assertEqual((commands.count("init"), commands.count("commit")), (0, 0))
+            name = "ARCHITECTURE.md"
+            original = (self.root / name).read_bytes()
+            for path in (name, ".git/index", ".git/config", ".git/HEAD"):
+                self.assertFalse((first.root / path).samefile(second.root / path))
+            first.git("config", "user.name", "First fixture")
+            first.write(name, "committed")
+            first.git("commit", "-am", "first change")
+            first.write(name, "staged")
+            first.git("add", name)
+            first.count += 1
+            first.write(f"artifacts/{first.count}/manifest.json", "{}")
+            self.assertNotEqual(first.git("rev-parse", "HEAD").stdout.strip(), self.base)
+            self.assertEqual(second.base, self.base)
+            self.assertEqual(second.git("rev-parse", "HEAD").stdout.strip(), self.base)
+            self.assertEqual(second.git("status", "--porcelain").stdout, "")
+            self.assertEqual(second.git("config", "user.name").stdout.strip(), "Landing fixture")
+            self.assertEqual((second.root / name).read_bytes(), original)
+            self.assertFalse((second.root / "artifacts").exists())
+            self.assertEqual(second.count, 0)
+        self.assertFalse(first.root.exists())
+        self.assertFalse(second.root.exists())
+        self.assertEqual((self.seed_root / name).read_bytes(), original)
+
     def test_generated_conflict_preserves_both_manual_edits_and_rerun_bytes(self) -> None:
         self.merge_fixture()
         report = self.run_regen()
@@ -142,6 +193,57 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual((self.root / "artifacts/2/regeneration.diff").read_bytes(), b"")
         self.assertIn("<<<<<<<", (self.root / "artifacts/1/regeneration.diff").read_text())
         self.assertEqual((self.root / "docs/architecture/layers.md").read_text(), "manual layers\n")
+
+    def test_landing_prunes_production_cfg_baseline(self) -> None:
+        name = "scripts/cfg_not_test_baseline.json"
+        checker = "scripts/check_cfg_not_test_ratchet.py"
+        self.assertIn(name, REGEN.WHOLE_FILES)
+        for script in (checker, "scripts/ci/rust_include_reads.py", "scripts/rust_lex.py"):
+            self.write(script, (ROOT / script).read_text())
+        self.write(name, json.dumps({"src/test.rs": 1}))
+        self.write("src/test.rs", "#[cfg(not(test))] fn production() {}")
+        self.git("add", "scripts", "src")
+        self.git("commit", "-m", "initial production cfg")
+        self.write("src/test.rs", "fn shared() {}")
+        self.git("commit", "-am", "remove production cfg")
+        report = self.run_regen()
+        self.assertIn([checker, "--prune"], report["commands"])
+        self.assertEqual(json.loads((self.root / name).read_text()), {})
+
+    def test_landing_prunes_merged_try_get_swallow_baseline(self) -> None:
+        name = "scripts/try_get_swallow_baseline.json"
+        checker = "scripts/check_try_get_swallow_ratchet.py"
+        self.run_regen()
+        self.write(checker, "from pathlib import Path\nfrom scripts.check_try_get_swallow_ratchet import main\n"
+                   "raise SystemExit(main(root=Path.cwd()))\n")
+        self.write(name, json.dumps({"schema_version": 1, "count": 2}))
+        self.write("src/lib.rs", "mod first;\nmod second;\n")
+        for module in ("first", "second"):
+            self.write(f"src/{module}.rs", 'fn read() { row.try_get("x").ok(); }')
+        self.git("add", "ARCHITECTURE.md", "docs", "scripts", "src")
+        self.git("commit", "-m", "Refs #9106")
+        self.git("branch", "lane")
+        for branch, module in (("lane", "first"), ("main", "second")):
+            self.git("switch", branch)
+            self.write(f"src/{module}.rs", 'fn read() { row.try_get("x")?; }')
+            self.write(name, json.dumps({"schema_version": 1, "count": 1}))
+            self.git("commit", "-am", "Refs #9106")
+        self.git("merge", "-m", "Refs #9106", "lane")
+        with patch.dict(os.environ, PYTHONPATH=str(ROOT), TEST_LANE_BASELINE_REF="HEAD^1", GFP_EVENT_NAME=""):
+            report = self.run_regen()
+            self.assertIn([checker, "--prune"], report["commands"])
+            self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout.splitlines(), [name])
+            self.assertEqual(json.loads((self.root / name).read_text()), {"schema_version": 1, "count": 0})
+            self.run_regen()
+            self.assertEqual((self.root / f"artifacts/{self.count}/regeneration.diff").read_bytes(), b"")
+            self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+            self.git("restore", name)
+            base, head = self.git("rev-parse", "HEAD^1", "HEAD^1^").stdout.split()
+            candidate = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-p", head, "-m", "Refs #9106")
+            self.git("switch", "--detach", head)
+            with patch.dict(os.environ, GFP_EVENT_NAME="pull_request", GFP_CANDIDATE_SHA=candidate.stdout.strip(),
+                            GFP_BASE_SHA=base, GFP_HEAD_SHA=head):
+                self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
 
     def test_merge_check_accepts_generated_conflicts_without_staging(self) -> None:
         self.merge_fixture()
@@ -185,20 +287,18 @@ p.write_text(json.dumps(data)+'\\n')
     def test_landing_prepares_a_pr_head_mergeable_without_the_driver(self) -> None:
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
-        for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
-                     "wait_allow_entries.py"):
-            path = f"scripts/ci/{name}"
-            self.write(path, (ROOT / path).read_text())
-
+        install_guard(self)
+        self.write("Cargo.toml", '[package]\nname = "crate"\n')
+        self.write("src/lib.rs", "#[test] fn live() {}\n")
+        self.write(REGEN.FEATURE_MAP, "canonical\n")
         wanted = {}
         self.git("switch", "-c", "list-base")
-        for branch, keys in (("list-base", "bc"), ("pr", "cdf"), ("target", "abf")):
+        for branch, keys in (("list-base", "bce"), ("pr", "cdef"), ("target", "abef")):
             if branch != "list-base":
                 self.git("switch", "-c", branch, "list-base")
             for path, (header, pattern) in FORMATS.items():
                 self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
-                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adf")).encode()
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adef")).encode()
             self.git("add", ".")
             self.git("commit", "-m", branch)
 
@@ -216,6 +316,9 @@ p.write_text(json.dumps(data)+'\\n')
         prepared = self.git("rev-parse", "HEAD").stdout.strip()
         prepared_tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
 
+        with self.subTest(check="prepared PR head"):
+            self.run_regen(check=True, pr_head=True)
+
         self.root = ci
         self.git("config", "user.name", "CI fixture")
         self.git("config", "user.email", "ci@example.invalid")
@@ -227,12 +330,115 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("merge", "--no-ff", "--no-edit", "FETCH_HEAD")
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), candidate_tree)
         self.assertEqual(REGEN.snapshot(ci, FORMATS), wanted)
+        self.check_candidate(target, prepared)
+
+    def check_candidate(self, target: str, prepared: str) -> None:
         guard = subprocess.run(
-            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=ci, text=True, capture_output=True,
+            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=self.root, text=True, capture_output=True,
             env={**os.environ, "GFP_EVENT_NAME": "pull_request", "GFP_BASE_SHA": target,
                  "GFP_HEAD_SHA": prepared, "GFP_CANDIDATE_SHA": self.git("rev-parse", "HEAD").stdout.strip()},
         )
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def removal_project(self, source: str, rows: str) -> None:
+        install_guard(self)
+        for path, (header, _) in FORMATS.items():
+            self.write(path, header + (rows if path == REASONS else ""))
+        self.write("Cargo.toml", '[package]\nname = "crate"\n')
+        self.write("src/lib.rs", source)
+        self.write(REGEN.FEATURE_MAP, "canonical\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "previous batch")
+
+    def test_parallel_removals_pass_pr_head_and_candidate_checks(self) -> None:
+        old, lost = "#[test] fn old() {}\n", "#[test] fn lost() {}\n"
+        self.removal_project(old + lost, "")
+        self.git("branch", "member")
+        for branch, remaining, removed in (("member", old, "lost"), ("main", lost, "old")):
+            self.git("switch", branch)
+            self.write("src/lib.rs", remaining)
+            self.write(REASONS, FORMATS[REASONS][0] + f"crate {removed} | removed | {branch}\n")
+            self.git("commit", "-am", branch)
+        self.git("switch", "-c", "landing")
+        self.git("merge", "--no-commit", "member", expected=1)
+        self.write("src/lib.rs", "\n")
+        self.git("add", "src/lib.rs")
+        self.run_regen()
+        self.git("commit", "-m", "land")
+        self.assertEqual(self.git("show", f"HEAD:{REASONS}").stdout, FORMATS[REASONS][0] +
+                         "crate lost | removed | member\ncrate old | removed | main\n")
+        target, prepared = self.git("rev-parse", "main", "landing").stdout.split()
+        self.run_regen(check=True, pr_head=True)
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "landing")
+        self.check_candidate(target, prepared)
+
+    def test_landing_prunes_previous_removals_without_list_edits(self) -> None:
+        self.removal_project("#[test] fn live() {}\n", "crate gone | removed | previous batch\n")
+        self.git("switch", "-c", "member")
+        self.write("docs/architecture/layers.md", "unrelated change\n")
+        self.git("commit", "-am", "docs")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.run_regen()
+        self.git("commit", "-m", "land")
+        self.assertEqual(self.git("show", f"HEAD:{REASONS}").stdout, FORMATS[REASONS][0])
+        self.run_regen(check=True, pr_head=True)
+
+    def test_landing_keeps_member_windows_loss_and_prunes_obsolete_scope(self) -> None:
+        header = FORMATS[REASONS][0]
+        obsolete = "crate gone | removed | [platform=windows] previous batch\n"
+        fresh = "crate live | removed | [platform=windows] member\n"
+        self.removal_project("#[cfg(windows)] #[test] fn live() {}\n", obsolete)
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", "\n")
+        self.write(REASONS, header + obsolete + fresh)
+        self.git("commit", "-am", "drop live on Windows")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{REASONS}").stdout, header + fresh)
+
+    def test_regeneration_drops_only_landed_removals_from_merged_reasons(self) -> None:
+        name = REASONS
+        header = FORMATS[name][0]
+        added = "crate added | removed | head only\n"
+        landed = "crate gone::* | removed | previous batch\n"
+        retained = ("crate mac | removed | macOS only\n"
+                    "crate scoped | removed | [platform=windows] keep scope\n"
+                    "crate win | removed | Windows only\n")
+        fresh = "crate lost | removed | this batch\n"
+        native = ('#[cfg(unix)] #[test] fn scoped() {}\n'
+                  '#[cfg(target_os = "macos")] #[test] fn mac() {}\n'
+                  '#[cfg(windows)] #[test] fn win() {}\n')
+        self.removal_project(native + "mod missing;\n#[test] fn lost() {}\n", landed + retained)
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", native + "#[test] fn added() {}\n")
+        self.write(name, header + added + landed + fresh + retained)
+        self.git("commit", "-am", "remove lost")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.write("src/lib.rs", "mod missing;\n")
+        self.run_regen(check_merge=True)
+        self.assertEqual((self.root / name).read_text(), header + added + landed + fresh + retained)
+        self.git("restore", "src/lib.rs")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{name}").stdout, header + added + fresh + retained)
+        self.git("commit", "-m", "land")
+        self.run_regen(check=True, pr_head=True)
+
+        def guard(result: str, expected: int) -> None:
+            done = subprocess.run(
+                [sys.executable, str(self.root / "scripts/ci/list_merge_guard.py"), "--repo", str(self.root),
+                 "--base", "HEAD^1", "--ours", "HEAD^1", "--theirs", "member", "--merged", result],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
+
+        guard(str(self.root), 0)
+        self.write("src/lib.rs", native + "mod gone { #[test] fn back() {} }\n")
+        guard(str(self.root), 1)
+        guard(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), 0)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
         name = "scripts/ci/test_wait_allowlist.txt"
@@ -468,30 +674,36 @@ p.write_text(json.dumps(data)+'\\n')
         self.write(name, "stale\n")
         self.git("add", "docs", "ARCHITECTURE.md", "scripts/generate_user_feature_map.py")
         self.git("commit", "-qm", "stale feature map only")
-        report = self.run_regen(expected=1, check=True)
-        self.assertEqual(report["status"], "DRIFT")
-        self.assertIn(name, (self.root / "artifacts/2/head.diff").read_text())
+        for pr_head in (False, True):
+            report = self.run_regen(expected=1, check=True, pr_head=pr_head)
+            self.assertEqual(report["status"], "DRIFT")
+            self.assertIn(name, (self.root / f"artifacts/{self.count}/head.diff").read_text())
         self.assertFalse((self.root / "docs/generated/user-feature-coverage.json").exists())
-        self.write(name, "stale\n")
-        before = self.run_regen(check=True, pr_head=True)
-        self.assertEqual(before["status"], "REGEN_OK")
-        self.assertNotIn(name, before["files"])
-        self.assertEqual((self.root / name).read_text(), "stale\n")
         self.git("rm", "-f", name)
         self.git("commit", "-qm", "missing feature map")
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
 
-    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+    def test_pr_head_check_accepts_stale_outputs_but_fails_on_generator_error(self) -> None:
+        baselines = ("scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json")
+        for checker, name in zip(("check_crate_cfg_test", "check_cfg_not_test_ratchet"), baselines):
+            self.write(f"scripts/{checker}.py", f"from pathlib import Path\nPath({name!r}).write_text('{{}}\\n')\n")
         self.run_regen()
         self.git("add", "--", *REGEN.OUTPUTS)
         self.git("commit", "-qm", "current generated outputs")
         self.write("docs/generated/route-inventory.md", "stale\n")
         architecture = self.root / "ARCHITECTURE.md"
         architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
-        self.git("commit", "-qam", "stale generated docs only")
+        for name in baselines:
+            self.write(name, self.git("show", f"{self.base}:{name}").stdout)
+        catalog = "docs/e2e-continuous/bundles.schema1.json"
+        self.write(catalog, self.git("show", f"{self.base}:{catalog}").stdout)
+        self.git("commit", "-qam", "stale generated outputs")
         self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
         self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        diff = (self.root / f"artifacts/{self.count}/head.diff").read_text()
+        for name in (*baselines, catalog):
+            self.assertIn(f"+++ b/{name}\n", diff)
         self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
         report = self.run_regen(expected=2, check=True, pr_head=True)
         self.assertEqual(report["status"], "CHECK_FAIL")
@@ -635,11 +847,33 @@ p.write_text(json.dumps(data)+'\\n')
 
 
 class LandingRequiredCI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.source_jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+
     def setUp(self) -> None:
-        self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        self.jobs = deepcopy(self.source_jobs)
         self.steps = self.jobs["scripts_e2e"]["steps"]
         self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
         self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
+
+    def test_workflow_is_parsed_once_without_sharing_gate_edits(self) -> None:
+        class Fixture(LandingRequiredCI):
+            pass
+
+        self.addCleanup(Fixture.doClassCleanups)
+        with patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            Fixture.setUpClass()
+            self.addCleanup(Fixture.tearDownClass)
+            first, second = Fixture(), Fixture()
+            self.addCleanup(first.doCleanups)
+            self.addCleanup(second.doCleanups)
+            first.setUp()
+            first.gate["env"]["SCRIPT_CHECK_SHARD"] = "changed"
+            second.setUp()
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual(second.gate["env"]["SCRIPT_CHECK_SHARD"], "e2e")
+        self.assertEqual(Fixture.source_jobs, self.jobs)
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
         self.assertIn("scripts_e2e", self.jobs["required_contexts"]["needs"])
@@ -657,7 +891,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
@@ -686,6 +920,10 @@ class LandingRequiredCI(unittest.TestCase):
             script.write_text(
                 "import sys\nfrom pathlib import Path\n"
                 "assert Path(sys.argv[4], '.git').is_file()\n"
+                "output = Path(sys.argv[sys.argv.index('--artifact-dir') + 1])\n"
+                "output.mkdir(parents=True, exist_ok=True)\n"
+                "with (output / 'manifest.json').open('x') as manifest:\n"
+                "    manifest.write('{}')\n"
                 "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
             )
             from tests.test_ci_script_checks_registry import runner_root, run_runner

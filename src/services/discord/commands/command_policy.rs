@@ -69,12 +69,11 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
 ];
 
 /// Removed text command names, each with the registered slash command that replaces it.
-const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
+const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
     ("!help", Some("/help")),
     ("!pwd", Some("/pwd")),
     ("!health", Some("/health")),
     ("!status", Some("/status")),
-    ("!inflight", Some("/inflight")),
     ("!queue", Some("/queue")),
     ("!usage", Some("/usage")),
     ("!receipt", Some("/usage")),
@@ -82,7 +81,6 @@ const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
     ("!cc", Some("/skill")),
     ("!model", Some("/model")),
     ("!fast", Some("/fast")),
-    ("!goals", Some("/goals")),
     ("!allowall", Some("/allowall")),
     ("!vc", None),
     ("!metrics", None),
@@ -195,7 +193,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/pwd", ReadOnly),
         ("/health", ReadOnly),
         ("/status", ReadOnly),
-        ("/inflight", ReadOnly),
         ("/queue", ReadOnly),
         ("/usage", ReadOnly),
         ("/adk", ReadOnly),
@@ -206,8 +203,8 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/node", Mutating),
         ("/fast", Mutating),
         ("/tool-call", Mutating),
+        ("/thinking", Mutating),
         ("/usage-footer", Mutating),
-        ("/goals", Mutating),
         ("/effort", Mutating),
         ("/compact", Mutating),
         ("/clear", Mutating),

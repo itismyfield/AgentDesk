@@ -58,10 +58,7 @@ mod resolve;
 mod session_record;
 mod source_fence;
 mod submit;
-#[cfg(test)]
-pub(crate) use submit::SubmitSpy;
-#[cfg(unix)]
-pub use submit::WrapperFrame;
+pub(crate) use submit::HERDR_UNSENT;
 mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -70,6 +67,7 @@ pub mod traits;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
+    pub type WriteAdmission = super::herdr::contract::WriteAdmission;
     pub use super::herdr::{
         contract, launch_host, model, observe, pane_probe, policy, provenance, transport, wire,
     };
@@ -131,14 +129,15 @@ pub use source_fence::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,
     current_tmux_owner_marker, ensure_sessions_dir_on_startup, invalidate_session_temp_source,
     legacy_tmp_session_path, persistent_sessions_dir, resolve_session_temp_path, session_temp_path,
-    try_with_tmux_source_authority, with_session_temp_source_authority, with_tmux_source_authority,
+    session_temp_path_read_only, try_with_tmux_source_authority,
+    with_session_temp_source_authority, with_tmux_source_authority,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
 pub use submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
 };
-pub use tmux_host::{TmuxHost, tmux_key_name};
+pub use tmux_host::{TmuxHost, input::BusyTarget, tmux_key_name};
 pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]

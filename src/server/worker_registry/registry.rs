@@ -2,6 +2,47 @@
 
 use super::*;
 
+#[cfg(unix)]
+mod transcript_cleanup;
+
+#[cfg(unix)]
+async fn protected_transcript_ids(
+    pool: std::sync::Arc<PgPool>,
+    wait: Duration,
+) -> Option<std::collections::HashSet<uuid::Uuid>> {
+    let ids = tokio::time::timeout(
+        wait,
+        crate::db::dispatched_sessions::load_transcript_retained_session_ids_pg(
+            &pool,
+            transcript_cleanup::MAX_AGE,
+        ),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)?;
+    Some(
+        ids.into_iter()
+            .filter_map(|id| uuid::Uuid::parse_str(id.trim()).ok())
+            .collect(),
+    )
+}
+
+async fn poll_leader_epoch<F: Future>(
+    runtime: &ClusterRuntime,
+    epoch: u64,
+    future: F,
+) -> F::Output {
+    tokio::pin!(future);
+    std::future::poll_fn(|cx| {
+        if runtime.leader_epoch() == Some(epoch) {
+            future.as_mut().poll(cx)
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 impl SupervisedWorkerRegistry {
     pub(crate) fn new(
         config: Config,
@@ -14,6 +55,8 @@ impl SupervisedWorkerRegistry {
             health_registry,
             pg_pool,
             cluster_runtime,
+            #[cfg(unix)]
+            transcript_context: || None,
             shutdown: Arc::new(AtomicBool::new(false)),
             running: Vec::new(),
         }
@@ -140,14 +183,23 @@ impl SupervisedWorkerRegistry {
                         )) {
                             break;
                         }
+                        let Some(epoch) = tick_cluster_runtime.leader_epoch() else {
+                            continue;
+                        };
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
-                        rt.block_on(super::super::policy_tick::policy_tick_loop(
-                            Some(tick_pg_pool.clone()),
-                            Some(tick_cluster_runtime.clone()),
-                            Some(shutdown.clone()),
-                            tick_health_registry.clone(),
-                            tick_config.clone(),
-                        ));
+                        rt.block_on(async {
+                            let work = super::super::policy_tick::policy_tick_loop(
+                                Some(tick_pg_pool.clone()),
+                                Some(tick_cluster_runtime.clone()),
+                                Some(shutdown.clone()),
+                                tick_health_registry.clone(),
+                                tick_config.clone(),
+                            );
+                            tokio::select! {
+                                _ = poll_leader_epoch(&tick_cluster_runtime, epoch, work) => {}
+                                _ = tick_cluster_runtime.wait_until_leader_epoch_ends(epoch) => {}
+                            }
+                        });
                         drop(_epoch);
                         if shutdown.load(Ordering::Acquire) {
                             break;
@@ -182,12 +234,29 @@ impl SupervisedWorkerRegistry {
                     return Ok(None);
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
+                #[cfg(unix)]
+                let (shutdown, transcript_context) =
+                    (self.shutdown.clone(), self.transcript_context);
                 let run = move || {
-                    super::super::maintenance::scheduler_loop(
-                        maintenance_pg_pool.clone(),
+                    let maintenance_pool = maintenance_pg_pool.clone();
+                    let scheduler = super::super::maintenance::scheduler_loop(
+                        maintenance_pool.clone(),
                         prompt_manifest_retention.clone(),
                         spec.execution_scope,
-                    )
+                    );
+                    #[cfg(unix)]
+                    let shutdown = shutdown.clone();
+                    async move {
+                        #[cfg(unix)]
+                        if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
+                            tokio::select! {
+                                () = scheduler => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
+                            }
+                            return;
+                        }
+                        scheduler.await;
+                    }
                 };
                 match spec.execution_scope {
                     WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),
@@ -211,26 +280,35 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
+            ServerWorkerId::RemoteAgentMailbox => {
+                let Some(pool) = self
+                    .pg_pool
+                    .clone()
+                    .filter(|_| crate::config::remote_agents::has_work())
+                else {
+                    self.log_skip(spec, "remote mailbox disabled");
+                    return Ok(None);
+                };
+                self.register_tokio(spec, move || {
+                    adk_runtime::services::remote_agent_mailbox::run(pool.clone())
+                });
+                Ok(None)
+            }
             ServerWorkerId::DelegationResultCards => {
                 let Some(pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
                 self.register_leader_tokio(spec, move || {
-                    crate::services::agents::delegation::result_card_loop(pool.as_ref().clone())
-                });
-                Ok(None)
-            }
-            ServerWorkerId::DmReplyRetry => {
-                let Some(dm_retry_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let dm_retry_pg_pool = dm_retry_pg_pool.clone();
-                    async move {
-                        super::super::dm_reply_retry_loop(dm_retry_pg_pool).await;
-                    }
+                    use crate::services::discord::pg_wakeup::{self, Topic};
+
+                    let wakeups =
+                        pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                    crate::services::agents::delegation::result_card_loop_with_wakeup(
+                        pool.as_ref().clone(),
+                        wakeups,
+                        pg_wakeup::FALLBACK,
+                    )
                 });
                 Ok(None)
             }
@@ -307,7 +385,7 @@ impl SupervisedWorkerRegistry {
                     Ok(None)
                 }
             }
-            ServerWorkerId::RoutineRuntime => {
+            ServerWorkerId::RoutineRuntime | ServerWorkerId::RoutineExecution => {
                 if !self.config.routines.enabled {
                     self.log_skip(spec, "routines.enabled=false");
                     return Ok(None);
@@ -328,25 +406,28 @@ impl SupervisedWorkerRegistry {
                 };
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
-                let instance_id = self.cluster_runtime.instance_id().to_owned();
-                let lease_ttl_secs = self.config.cluster.lease_ttl_secs;
-                self.register_leader_tokio(spec, move || {
-                    let routine_pg_pool = routine_pg_pool.clone();
-                    let routine_health_registry = routine_health_registry.clone();
-                    let routines_config = routines_config.clone();
-                    let instance_id = instance_id.clone();
-                    async move {
-                        super::super::routine_runtime::routine_runtime_loop(
-                            routine_pg_pool,
-                            routine_health_registry,
-                            routines_config,
+                let cluster = self.cluster_runtime.clone();
+                use super::super::routine_runtime::{routine_execution_loop, routine_upkeep_loop};
+                if spec.id == ServerWorkerId::RoutineRuntime {
+                    self.register_leader_tokio(spec, move || {
+                        routine_upkeep_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
                             tick_secs,
-                            &instance_id,
-                            lease_ttl_secs,
                         )
-                        .await;
-                    }
-                });
+                    });
+                } else {
+                    self.register_tokio(spec, move || {
+                        routine_execution_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
+                            tick_secs,
+                            cluster.clone(),
+                        )
+                    });
+                }
                 Ok(None)
             }
         }
@@ -421,20 +502,12 @@ impl SupervisedWorkerRegistry {
             if !wait_until_leader_or_shutdown(&cluster_runtime, shutdown.clone()).await {
                 break;
             }
+            let Some(epoch) = cluster_runtime.leader_epoch() else {
+                continue;
+            };
             let _epoch = LeaderOnlyWorkerEpoch::start(spec);
             tokio::select! {
-                _ = async {
-                    let future = async { make_future().await };
-                    tokio::pin!(future);
-                    // A worker can wake before the leadership-loss poll does.
-                    std::future::poll_fn(|cx| {
-                        if cluster_runtime.is_leader() {
-                            future.as_mut().poll(cx)
-                        } else {
-                            std::task::Poll::Pending
-                        }
-                    }).await;
-                } => {
+                _ = poll_leader_epoch(&cluster_runtime, epoch, async { make_future().await }) => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,
@@ -452,7 +525,7 @@ impl SupervisedWorkerRegistry {
                         "leader-only worker future exited"
                     );
                 }
-                _ = cluster_runtime.wait_until_not_leader() => {
+                _ = cluster_runtime.wait_until_leader_epoch_ends(epoch) => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,

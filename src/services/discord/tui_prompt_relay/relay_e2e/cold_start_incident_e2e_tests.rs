@@ -108,7 +108,6 @@ impl Incident {
         }
         discord::rebind_channel_session(
             &shared,
-            &CLAUDE,
             h.channel_id,
             h.root.path().to_str().unwrap(),
             super::super::SESSION_UUID,
@@ -322,7 +321,7 @@ async fn completes_before_panel(legacy: bool) {
     );
     assert!(
         !run.h.mock.messages.lock().unwrap()[&run.panel_id]
-            .1
+            .content
             .contains("✅ 완료")
     );
     run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)
@@ -360,6 +359,6 @@ async fn completes_before_panel(legacy: bool) {
 #[test]
 fn cold_start_terminal_releases_before_panel_and_runs_q_once() {
     if child("cold_start_terminal_releases_before_panel_and_runs_q_once") {
-        run_with_large_stack(|| completes_before_panel(false));
+        run_scenario(completes_before_panel(false));
     }
 }

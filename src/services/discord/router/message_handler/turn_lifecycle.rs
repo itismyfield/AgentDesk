@@ -1,8 +1,6 @@
 use super::*;
 
 pub(super) fn should_add_turn_pending_reaction(_dispatch_id: Option<&str>) -> bool {
-    // #750: announce bot no longer writes lifecycle emojis, so the command bot
-    // is now the single source of ⏳ for both regular and dispatch turns.
     // Users stop an active dispatch turn by removing this ⏳, which
     // intake_gate's classify_removed_control_reaction catches.
     // (#559 originally skipped this for dispatches to avoid duplicating the
@@ -164,6 +162,35 @@ pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
             error
         );
     }
+}
+
+pub(super) async fn token_released(
+    shared: &SharedData,
+    channel: ChannelId,
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    expected: &Arc<CancelToken>,
+) -> Result<(), String> {
+    let finished = shared.mailboxes.turn_finished(channel);
+    let wait = finished.wait();
+    tokio::pin!(wait);
+    let ready = futures::poll!(&mut wait).is_ready();
+    let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
+    if active
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, expected))
+    {
+        if !ready {
+            wait.await;
+        }
+        let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
+        if active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, expected))
+        {
+            return Err("turn-finished signal did not release the failed token".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

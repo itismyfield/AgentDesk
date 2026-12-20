@@ -65,10 +65,8 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     #[cfg(any(test, feature = "test-support"))]
     crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;
     let record = herdr_execution(hosted.as_ref(), &identity)?;
-    let provider = ProviderKind::from_str(&record.owner.provider);
-    let chosen = info.match_rank == 0
-        && record.owner.channel_id == channel_id
-        && matches!(provider, Some(ProviderKind::Claude | ProviderKind::Codex));
+    ProviderKind::from_str(&record.owner.provider)?;
+    let chosen = info.match_rank == 0 && record.owner.channel_id == channel_id;
     if !chosen {
         return None;
     }

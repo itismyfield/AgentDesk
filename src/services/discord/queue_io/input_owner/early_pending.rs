@@ -1,22 +1,37 @@
-//! The first live human input of an idle owner gets a Pending reaction before wake.
 use std::{collections::HashSet, future::Future, sync::Arc};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use crate::services::discord::turn_view_reconciler::{TurnViewState, TurnViewTarget};
+use crate::services::discord::turn_view_reconciler::{
+    TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
+};
 use crate::services::discord::{Intervention, SharedData};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 pub(super) fn eligible(input: &Intervention) -> bool {
-    !input.author_is_bot
-        && !input.text.starts_with("DISPATCH:")
-        && crate::services::discord::reaction_lifecycle::is_real_discord_message_id(
-            input.message_id,
-        )
+    crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
 }
 
-pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: MessageId) {
+pub(super) async fn note(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: MessageId,
+    generation: u64,
+    idle_head: bool,
+) {
     let target = TurnViewTarget::intake_user_message(channel, message);
+    if !idle_head {
+        let owner = TurnViewOwner::for_message(channel, message, generation);
+        Box::pin(shared.turn_view_reconciler.note_queue_marker_added(
+            shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeShared,
+            '📬',
+            "owner_queued",
+        ))
+        .await;
+        return;
+    }
     let noted = Box::pin(shared.turn_view_reconciler.note_accept_pending(
         shared,
         target,
@@ -30,12 +45,12 @@ pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: Messa
 }
 
 /// Settles the head on every handoff return, including early returns before provider dispatch.
-pub async fn after_handoff(
+pub async fn after_handoff<E>(
     runtime: Option<Arc<SharedData>>,
     channel: u64,
     message: u64,
-    handoff: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+    handoff: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
     let result = handoff.await;
     if let Some(shared) = runtime.as_deref()
         && channel != 0
@@ -48,7 +63,7 @@ pub async fn after_handoff(
             shared,
             target,
             || async {
-                match owner_holds(&mailbox, message).await {
+                match mailbox.v2_has_queued_input(message).await {
                     Ok(true) => Some(TurnViewState::Queued),
                     Ok(false) => Some(TurnViewState::None),
                     Err(_) => None,
@@ -75,7 +90,7 @@ pub(crate) async fn clear_left(
             || async {
                 let left = match shared.mailbox_peek(channel) {
                     Some(mailbox) => {
-                        matches!(owner_holds(&mailbox, message.get()).await, Ok(false))
+                        matches!(mailbox.v2_has_queued_input(message.get()).await, Ok(false))
                     }
                     None => true,
                 };
@@ -126,22 +141,4 @@ pub async fn sweep_boot_outside_recovery(shared: &SharedData, recovering: &HashS
             .await;
         }
     }
-}
-
-async fn owner_holds(handle: &ChannelMailboxHandle, message: u64) -> Result<bool, String> {
-    handle
-        .v2_request(move |slot| {
-            let holds = |item: &PendingQueueItem| {
-                item.message_id == message || item.source_message_ids.contains(&message)
-            };
-            Ok(slot.as_ref().is_some_and(|owner| {
-                owner.snapshot.items.iter().any(holds)
-                    || owner
-                        .snapshot
-                        .head_injection
-                        .as_ref()
-                        .is_some_and(|head| head.members().any(holds))
-            }))
-        })
-        .await
 }

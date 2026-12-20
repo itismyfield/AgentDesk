@@ -313,48 +313,6 @@ fn resume_companion_restore_rejects_unlinked_wrapper_namespace() {
     });
 }
 
-#[test]
-fn resume_companion_scoped_rebind_refuses_synthetic_turn_for_confirmed_cold_channel() {
-    if !install::isolated(
-        module_path!(),
-        "resume_companion_scoped_rebind_refuses_synthetic_turn_for_confirmed_cold_channel",
-    ) {
-        return;
-    }
-    runtime().block_on(async {
-        let fixture = Fixture::new(7_061_871, true).await;
-        fixture.recover();
-        let fold = fixture.fold();
-        let marker = std::fs::read(fixture.marker()).unwrap();
-        let native = std::fs::read(&fixture.native).unwrap();
-        let before = fixture.queue_identity().await;
-        fixture.cold_memory();
-        let submitted = Scope::new(fixture.shared());
-        restore_tmux_watchers(&fixture.install.http, fixture.shared()).await;
-        assert_eq!(submitted.submissions(), 0, "the same cold boot fixture must miss its candidate");
-        assert!(crate::services::tui_o::turn_mode::transcript_turns(fixture.channel().get()));
-        let result = crate::services::discord::recovery_engine::rebind_inflight_for_channel(
-            &fixture.install.http, fixture.shared(), &ProviderKind::Codex, fixture.channel().get(),
-            Some(fixture.install.session.clone()),
-            crate::services::discord::recovery_engine::ManualRebindOverrides::default(), None,
-        ).await;
-        assert!(matches!(&result, Err(crate::services::discord::recovery_engine::RebindError::Internal(reason))
-            if reason == "transcript turn mode refuses synthetic rebind creation"), "{result:?}");
-        assert_eq!(submitted.submissions(), 0);
-        assert!(fixture.shared().tmux_watchers.channel_binding(&fixture.channel()).is_none());
-        assert!(crate::services::discord::inflight::load_inflight_state_read_only(&ProviderKind::Codex, fixture.channel().get()).is_none());
-        let mailbox = crate::services::discord::mailbox_snapshot(fixture.shared(), fixture.channel()).await;
-        assert!(mailbox.cancel_token.is_none() && mailbox.active_user_message_id.is_none());
-        assert_eq!(fixture.queue_identity().await, before);
-        fixture.assert_queue_one().await;
-        assert_eq!(fixture.fold(), fold);
-        assert_eq!(std::fs::read(fixture.marker()).unwrap(), marker);
-        assert_eq!(std::fs::read(&fixture.native).unwrap(), native);
-        fixture.assert_activity(Activity::Unknown, "watcher_unbound").await;
-        fixture.assert_automatic_held().await;
-    });
-}
-
 /// Restart state of an idle fresh pane: no wrapper output, no inflight row, no
 /// `codex resume` argv, and only boot rehydration's binding and owner left.
 async fn rehydrated_idle(channel: u64) -> Fixture {
@@ -779,6 +737,7 @@ impl LegacyQueued {
             crate::services::discord::DiscordSession {
                 session_id: Some(ID.into()),
                 memento_context_loaded: false,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: Some(install::root().display().to_string()),
                 history: Vec::new(),
@@ -1162,9 +1121,13 @@ fn restart_gap_message_is_submitted_once(order: Ingress, channel: u64) {
             }
             Ingress::GatewayFirst => {
                 gateway_intake(&ctx, &data, channel, message).await;
+                assert_eq!(fixture.queue_depths().await, (1, 1));
                 catch_up().await;
             }
         }
+        assert_eq!(fixture.queue_depths().await, (1, 1), "{order:?}");
+        assert!(shared.channel_restart_recovery_pending(ChannelId::new(channel)));
+        assert!(install::pane_submits().is_empty());
         // The rest of the startup recovery in `recovery_flush.rs` order; kickoff awaits its turn.
         let boot = tokio::spawn({
             let (ctx, shared) = (ctx.clone(), shared.clone());
@@ -1174,11 +1137,22 @@ fn restart_gap_message_is_submitted_once(order: Ingress, channel: u64) {
                     &ctx.http, &shared, &codex,
                 )
                 .await;
+                assert!(
+                    !shared.channel_restart_recovery_pending(ChannelId::new(channel)),
+                    "{order:?}: the restored channel must open before the first kickoff"
+                );
+                assert!(
+                    !shared
+                        .restart
+                        .reconcile_done
+                        .load(std::sync::atomic::Ordering::Acquire)
+                );
                 restore_tmux_watchers(&ctx.http, &shared).await;
                 let kickoff =
                     crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queues;
                 let first = kickoff(&ctx, &shared, "i7327-boot", &codex).await;
-                crate::services::discord::mark_reconcile_complete(&shared);
+                crate::services::discord::runtime_bootstrap::complete_active_reconcile(&shared)
+                    .await;
                 (first, kickoff(&ctx, &shared, "i7327-boot", &codex).await)
             }
         });

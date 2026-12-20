@@ -13,6 +13,13 @@ pub struct OptionRow {
     pub recommendation_percent: Option<i16>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Image {
+    pub filename: String,
+    pub caption: Option<String>,
+    pub place: Option<String>,
+}
+
 /// What an ask stores. The capability is only ever its hash here.
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
@@ -24,7 +31,10 @@ pub struct NewRequest<'a> {
     pub capability_sha256: &'a str,
     pub title: &'a str,
     pub context: &'a str,
+    pub images: &'a [Image],
+    pub uploads: &'a [Vec<u8>],
     pub options: &'a [OptionRow],
+    pub record_only: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,8 +57,8 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             title, context, record_only, images, uploads)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -61,6 +71,9 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.capability_sha256)
     .bind(new.title)
     .bind(new.context)
+    .bind(new.record_only)
+    .bind(sqlx::types::Json(new.images))
+    .bind(new.uploads)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -147,15 +160,20 @@ pub async fn begin_publication(
     forum_id: u64,
     provider_bot_id: u64,
     provider_application_id: u64,
+    button_handles: &[String],
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
-        "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id, provider_application_id)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (request_id) DO NOTHING",
+        "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id,
+             provider_application_id, button_handles)
+         SELECT request_id, $2, $3, $4, $5 FROM decision_requests
+         WHERE request_id = $1 AND closed_at IS NULL FOR SHARE
+         ON CONFLICT (request_id) DO NOTHING",
     )
     .bind(request_id)
     .bind(forum_id.to_string())
     .bind(provider_bot_id.to_string())
     .bind(provider_application_id.to_string())
+    .bind(button_handles)
     .execute(pool)
     .await?;
     Ok(inserted.rows_affected() == 1)
@@ -189,8 +207,10 @@ pub async fn settle_publication(
         PublicationOutcome::Rejected(error) => ("post_failed", None, None, Some(error)),
     };
     let updated = sqlx::query(
-        "UPDATE decision_publications SET state = $2, forum_thread_id = $3,
-             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'",
+        "WITH receipt AS (UPDATE decision_publications SET state = $2, forum_thread_id = $3,
+             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'
+         RETURNING request_id)
+         UPDATE decision_requests SET uploads = '{}' WHERE request_id IN (SELECT request_id FROM receipt)",
     )
     .bind(request_id)
     .bind(state)
@@ -202,7 +222,15 @@ pub async fn settle_publication(
     Ok(updated.rows_affected() == 1)
 }
 
-/// A stored request as its requester may read it: no capability and no hash of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Lifecycle {
+    Open,
+    Selecting,
+    Closed,
+}
+
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
 pub struct RequestRow {
     pub request_id: Uuid,
@@ -213,12 +241,42 @@ pub struct RequestRow {
     pub request_ref: String,
     pub title: String,
     pub context: String,
+    pub record_only: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub publication: Publication,
+    pub lifecycle: Lifecycle,
+    pub selected_option: Option<i16>,
+    pub selected_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub delivery: Option<String>,
+    pub delivery_detail: Option<String>,
+    pub opinions: serde_json::Value,
+    pub closed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub conclusion: Option<String>,
+    pub moderated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub moderation_error: Option<String>,
     #[sqlx(skip)]
     pub options: Vec<OptionRow>,
+    #[serde(skip)]
+    #[sqlx(json)]
+    pub images: Vec<Image>,
+    #[serde(skip)]
+    pub uploads: Vec<Vec<u8>>,
+    #[serde(skip)]
+    pub provider_bot_id: Option<String>,
+    #[serde(skip)]
+    pub provider_application_id: Option<String>,
+    #[serde(skip)]
+    pub button_handles: Vec<String>,
+    #[serde(skip)]
+    pub rendered: Option<String>,
+    #[serde(skip)]
+    pub scan_cursor: Option<String>,
+    #[serde(skip)]
+    pub scan_due: bool,
+    #[serde(skip)]
+    pub moderation_due: bool,
 }
 
 /// The request only when `capability_sha256` is the hash it was asked under; a request of
@@ -228,16 +286,57 @@ pub async fn load_owned(
     request_id: Uuid,
     capability_sha256: &str,
 ) -> Result<Option<RequestRow>, sqlx::Error> {
+    read(pool, (Some(request_id), Some(capability_sha256), None)).await
+}
+
+pub async fn load(pool: &PgPool, request_id: Uuid) -> Result<Option<RequestRow>, sqlx::Error> {
+    read(pool, (Some(request_id), None, None)).await
+}
+
+pub async fn of_thread(pool: &PgPool, thread: u64) -> Result<Option<RequestRow>, sqlx::Error> {
+    read(pool, (None, None, Some(thread))).await
+}
+
+async fn read(
+    pool: &PgPool,
+    (request_id, capability_sha256, thread): (Option<Uuid>, Option<&str>, Option<u64>),
+) -> Result<Option<RequestRow>, sqlx::Error> {
     let request: Option<RequestRow> = sqlx::query_as(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.created_at,
-                COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
-                p.forum_message_id, p.error AS publication_error
-         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
-         WHERE r.request_id = $1 AND r.capability_sha256 = $2",
+                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at,
+                r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
+                p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
+                p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
+                p.moderated_at, p.moderation_error,
+                COALESCE(p.button_handles, '{}') AS button_handles,
+                COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
+                COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
+                    AS moderation_due,
+                CASE WHEN r.closed_at IS NOT NULL
+                          OR a.state IN ('delivered', 'failed', 'unknown_closed')
+                          OR (r.record_only AND s.event_id IS NOT NULL) THEN 'closed'
+                     WHEN s.event_id IS NOT NULL THEN 'selecting'
+                     ELSE 'open' END AS lifecycle,
+                s.option_ordinal AS selected_option, s.created_at AS selected_at,
+                a.state AS delivery, a.detail AS delivery_detail,
+                (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                            'message_id', o.source_message_id, 'delivery', w.state,
+                            'text', CASE WHEN r.record_only THEN o.pending_text END))
+                            ORDER BY o.admission_sequence), '[]')
+                 FROM decision_input_events o LEFT JOIN decision_delivery_attempts w USING (event_id)
+                 WHERE o.request_id = r.request_id AND o.kind = 'opinion') AS opinions
+         FROM decision_requests r
+         LEFT JOIN decision_publications p USING (request_id)
+         LEFT JOIN decision_input_events s
+                ON s.request_id = r.request_id AND s.kind = 'selection'
+         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
+         WHERE ($1::UUID IS NULL OR r.request_id = $1)
+           AND ($2::TEXT IS NULL OR r.capability_sha256 = $2)
+           AND ($3::TEXT IS NULL OR p.forum_thread_id = $3)",
     )
     .bind(request_id)
     .bind(capability_sha256)
+    .bind(thread.map(|id| id.to_string()))
     .fetch_optional(pool)
     .await?;
     let Some(mut request) = request else {
@@ -247,7 +346,7 @@ pub async fn load_owned(
         "SELECT label, option_key, detail, recommendation_percent FROM decision_options
          WHERE request_id = $1 ORDER BY ordinal",
     )
-    .bind(request_id)
+    .bind(request.request_id)
     .fetch_all(pool)
     .await?;
     let option = |(label, key, detail, recommendation_percent)| OptionRow {

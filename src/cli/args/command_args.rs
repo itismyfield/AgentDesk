@@ -3,10 +3,7 @@
 
 use clap::Args;
 
-use super::{
-    AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    ReportProvider,
-};
+use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
 #[derive(Args)]
 pub(crate) struct DcserverArgs {
@@ -44,19 +41,6 @@ pub(crate) struct DiscordSendmessageArgs {
     /// Discord channel ID
     #[arg(long)]
     pub(crate) channel: u64,
-    /// Message text
-    #[arg(long)]
-    pub(crate) message: String,
-    /// Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds)
-    #[arg(long)]
-    pub(crate) key: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct DiscordSenddmArgs {
-    /// Discord user ID
-    #[arg(long)]
-    pub(crate) user: u64,
     /// Message text
     #[arg(long)]
     pub(crate) message: String,
@@ -111,6 +95,12 @@ pub(crate) struct SendToAgentArgs {
     /// announce-post behavior.
     #[arg(long = "start-turn")]
     pub(crate) start_turn: bool,
+    #[arg(
+        long,
+        conflicts_with = "start_turn",
+        help = "Operation ID to reuse only when retrying the same announce message (not with --start-turn)"
+    )]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -120,6 +110,12 @@ pub(crate) struct DocsArgs {
     /// Emit flat endpoint list
     #[arg(long)]
     pub(crate) flat: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct GuideArgs {
+    #[arg(help = "Guide topic (omit to list topics)")]
+    pub(crate) topic: Option<String>,
 }
 
 #[derive(Args)]
@@ -136,74 +132,6 @@ pub(crate) struct CherryMergeArgs {
     /// Close the linked GitHub issue when it can be inferred uniquely
     #[arg(long)]
     pub(crate) close_issue: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct TmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
-    /// Claude command and arguments (after --)
-    #[arg(last = true)]
-    pub(crate) claude_cmd: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct CodexTmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Path to codex binary
-    #[arg(long)]
-    pub(crate) codex_bin: String,
-    /// Optional codex model override
-    #[arg(long)]
-    pub(crate) codex_model: Option<String>,
-    /// Optional reasoning effort (low, normal, high, xhigh)
-    #[arg(long)]
-    pub(crate) reasoning_effort: Option<String>,
-    /// Optional developer instructions passed through Codex config
-    #[arg(long)]
-    pub(crate) developer_instructions: Option<String>,
-    /// Optional resume session id for the first turn
-    #[arg(long)]
-    pub(crate) resume_session_id: Option<String>,
-    /// Override Codex native fast mode for every turn in this wrapper session
-    #[arg(long, value_enum)]
-    pub(crate) fast_mode_state: Option<FastModeStateArg>,
-    /// Override Codex goals feature flag for every turn in this wrapper session
-    #[arg(long, value_enum)]
-    pub(crate) goals_state: Option<FeatureStateArg>,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Additional directory writable alongside the primary workspace
-    #[arg(long = "add-dir")]
-    pub(crate) add_dirs: Vec<String>,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
-    /// Auto-compact token limit (absolute token count)
-    #[arg(long)]
-    pub(crate) compact_token_limit: Option<u64>,
 }
 
 #[derive(Args)]

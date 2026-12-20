@@ -1,5 +1,7 @@
+use super::super::inflight::synthetic_claim::clear_external_input_bridge_lease_if_current;
 use super::injected_prompt_policy::slash_command_control_kind;
 use super::*;
+#[cfg(unix)]
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::session_notice::observed_prompt_decision::is_local_only_slash_command_prompt;
 
@@ -7,27 +9,6 @@ fn compact_command_name_first_stub() -> &'static str {
     "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"
 }
 
-// ====================================================================
-// #3154 P2-2 (c) — the KEY residual risk: prove there is NO relay GAP
-// (not merely no duplicate) on the deferred synthetic-start path.
-//
-// The relay of a turn's output must come from EXACTLY ONE owner. The
-// deferred path has two participants:
-//   * the OBSERVER's BridgeAdapter idle-response tail, and
-//   * the deferred worker's claimed (watcher) owner.
-// If the observer skips but the worker never adopts the watcher owner, the
-// output is dropped (a GAP). If both run, it relays twice (a DUPLICATE).
-// These tests pin BOTH production decisions against the REAL lease store.
-// ====================================================================
-
-/// The no-GAP invariant end-to-end against the REAL lease store. When the
-/// synthetic start is deferred and the worker's claim resolves to the tmux
-/// WATCHER, the adoption re-records the lease as watcher-owned. We then prove
-/// EXACTLY ONE relayer remains:
-///   (1) the observer stands down (deferred), AND
-///   (2) a watcher relayer exists (the persisted lease is watcher-owned, so
-///       the bridge-tail guard reads it and the watcher is the relay owner).
-/// Together: not zero (no GAP) and not two (no duplicate).
 #[test]
 fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
     let provider = "claude";
@@ -49,8 +30,7 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
     assert!(
         claim_should_adopt_relay_owner(claimed, lease.relay_owner, claimed_owner),
         "a successful claim that flips the owner MUST adopt — RED if adoption \
-             is skipped, which would leave a stale BridgeAdapter lease and the \
-             observer/bridge tail would relay a SECOND copy"
+             is skipped, which would leave a stale BridgeAdapter lease"
     );
 
     assert!(
@@ -85,17 +65,21 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
         "after adoption the watcher owns the relay — a relayer EXISTS (no GAP)"
     );
 
-    // (1) With the watcher owning the lease, the observer stands down whether
-    // or not we re-check the deferred flag — so the watcher is the SOLE
-    // relayer. Count relayers explicitly: observer(0) + watcher(1) == 1.
-    let observer_relays = observer_should_spawn_bridge_tail(true, stored.relay_owner);
-    let watcher_relays = matches!(stored.relay_owner, ExternalInputRelayOwner::TmuxWatcher);
-    let relayer_count = u8::from(observer_relays) + u8::from(watcher_relays);
+    assert!(!clear_external_input_bridge_lease_if_current(
+        &ProviderKind::Claude,
+        tmux,
+        ChannelId::new(channel_id),
+        &lease,
+    ));
+    assert!(!clear_external_input_bridge_lease_if_current(
+        &ProviderKind::Claude,
+        tmux,
+        ChannelId::new(channel_id),
+        &stored,
+    ));
     assert_eq!(
-        relayer_count, 1,
-        "EXACTLY ONE relayer on the deferred path: not zero (no GAP) and not \
-             two (no duplicate). RED if adoption is dropped (relayer_count==0, GAP) \
-             or if the observer ignores `deferred` (relayer_count==2, duplicate)."
+        crate::services::tui_prompt_dedupe::external_input_relay_lease(provider, tmux, channel_id),
+        Some(stored),
     );
 
     // Hygiene: clear the test lease.
@@ -117,7 +101,12 @@ fn registry_is_authoritative_for_owner_channel_resolution() {
         ("tmux-empty", None, None),
     ] {
         assert_eq!(
-            resolve_owner_channel_authoritatively(pane, registry, mirror),
+            resolve_owner_channel_authoritatively(
+                RelayEmissionKind::ObservedPrompt,
+                registry,
+                mirror,
+                |_| false,
+            ),
             registry,
             "{pane}: mirror {mirror:?}"
         );
@@ -350,24 +339,6 @@ fn task_notification_repeat_lease_clear_preserves_newer_turn() {
     );
 }
 
-// #3089 A6b r2 [High]/#3998 S1-f2: the codex external-input bridge frame
-// builder emits `OutputOffset` so the bridge has a real ordered range for the
-// unconditional A5 controller route.
-
-// ====================================================================
-// #3256: stream-through of operator external-input prose. These tests pin
-// the SINGLE-bridge-turn invariant (one terminal Done = one finalize) and
-// prove that a LONG/multi-block response relays PROGRESSIVELY (more than one
-// Text frame forwarded before the terminal Done) while a SHORT response
-// still yields one finalized card — all WITHIN one bridge turn.
-//
-// These tests FAIL on the old code path: `bridge_adapter_stream_messages`
-// always collapsed the whole response into a single `[Text{full}, Done]`,
-// so the bridge only ever saw ONE Text frame regardless of how many prose
-// blocks the turn produced (the bug). The stream-through forwards each
-// reader frame, so multiple Text frames reach the bridge before Done.
-// ====================================================================
-
 #[cfg(unix)]
 #[derive(Default)]
 struct S3Gateway {
@@ -526,394 +497,6 @@ impl TurnGateway for S3Gateway {
         None
     }
 }
-
-#[cfg(unix)]
-fn s3_completion_fixture(
-    streamed: bool,
-    signal: Option<bool>,
-    owned: Option<u64>,
-    durable: Option<u64>,
-) {
-    let temp = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    // Match the established environment -> dedupe order; retain across awaits
-    // so dedupe-only tests cannot reset this fixture's shared anchor.
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(s3_completion_fixture_body(
-            streamed, signal, owned, durable, &temp,
-        ));
-}
-
-#[cfg(unix)]
-async fn s3_completion_fixture_body(
-    streamed: bool,
-    signal: Option<bool>,
-    owned: Option<u64>,
-    durable: Option<u64>,
-    temp: &tempfile::TempDir,
-) {
-    use crate::services::discord::turn_bridge::spawn_turn_bridge_with_pin as spawn_fixture_bridge;
-    use crate::services::discord::turn_context::BridgeCompletionSignal;
-    use crate::services::tui_prompt_dedupe::{prompt_anchor_for_response, record_prompt_anchor};
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = if streamed {
-        ProviderKind::Claude
-    } else {
-        ProviderKind::Codex
-    };
-    let channel = ChannelId::new(880001);
-    let user = MessageId::new(880002);
-    let current = MessageId::new(880003);
-    let tmux = "s3-completion-fixture";
-    let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
-    let token = Arc::new(CancelToken::new());
-    assert!(
-        super::super::mailbox_try_start_turn(
-            &shared,
-            channel,
-            token.clone(),
-            serenity::UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID),
-            MessageId::new(880004)
-        )
-        .await
-    );
-    let path = super::super::inflight::inflight_state_path(
-        &super::super::inflight::inflight_runtime_root().unwrap(),
-        &provider,
-        channel.get(),
-    );
-    let before = durable.map(|id| {
-        let mut row = build_tui_direct_bridge_inflight_state(
-            provider.clone(),
-            channel,
-            MessageId::new(880004),
-            MessageId::new(id),
-            "successor",
-            tmux,
-            &temp.path().join("out.jsonl"),
-            71,
-            &lease,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        row.full_response = "후속 턴 바이트".into();
-        super::super::inflight::save_inflight_state(&row).unwrap();
-        std::fs::read(&path).unwrap()
-    });
-    record_prompt_anchor(provider.as_str(), tmux, channel.get(), user.get());
-    let anchor = prompt_anchor_for_response(provider.as_str(), tmux, channel.get());
-    let gateway = Arc::new(S3Gateway::default());
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if signal == Some(false) {
-        let (stream_tx, stream_rx) = mpsc::channel();
-        stream_tx
-            .send(StreamMessage::Text {
-                content: "한국어 응답 접두사".into(),
-            })
-            .unwrap();
-        stream_tx
-            .send(StreamMessage::Done {
-                result: "한국어 응답 접두사".into(),
-                session_id: None,
-            })
-            .unwrap();
-        drop(stream_tx);
-        let bridge = TurnBridgeContext {
-            provider: provider.clone(),
-            gateway: gateway.clone(),
-            channel_id: channel,
-            user_msg_id: Some(user),
-            user_text_owned: "prior turn".into(),
-            request_owner_name: "TUI direct".into(),
-            role_binding: None,
-            adk_session_key: lease.session_key.clone(),
-            adk_session_name: Some(tmux.into()),
-            adk_session_info: None,
-            adk_cwd: None,
-            dispatch_id: None,
-            dispatch_kind: None,
-            memory_recall_usage: TokenUsage::default(),
-            context_window_tokens: 0,
-            context_compact_percent: 0,
-            current_msg_id: Some(current),
-            response_sent_offset: 0,
-            full_response: String::new(),
-            tmux_last_offset: Some(0),
-            new_session_id: None,
-            defer_watcher_resume: false,
-            reuse_status_panel_message: false,
-            completion_tx: Some(tx),
-            is_external_input_tui_direct: true,
-            inflight_state: build_tui_direct_bridge_inflight_state(
-                provider.clone(),
-                channel,
-                user,
-                current,
-                "prior turn",
-                tmux,
-                &temp.path().join("out.jsonl"),
-                0,
-                &lease,
-            ),
-        };
-        spawn_fixture_bridge(
-            shared.clone(),
-            Arc::new(CancelToken::new()),
-            stream_rx,
-            bridge,
-            None,
-        );
-    } else if signal == Some(true) {
-        tx.send(BridgeCompletionSignal::Finalized).unwrap();
-    } else {
-        drop(tx);
-    }
-    let completion = tokio::time::timeout(Duration::from_secs(5), rx)
-        .await
-        .expect("bridge completes");
-    if signal == Some(false) {
-        assert_eq!(completion, Ok(BridgeCompletionSignal::EntryAborted));
-    }
-    let result = super::claude_idle_bridge::finish_idle_bridge_completion(
-        Ok(completion),
-        gateway.as_ref(),
-        &provider,
-        (channel, user, current),
-        owned.map(MessageId::new),
-        (tmux, &lease, anchor),
-        streamed,
-    )
-    .await;
-    assert_eq!(result.is_ok(), signal == Some(true));
-    if signal != Some(true) {
-        assert_eq!(
-            result.unwrap_err(),
-            "TUI-direct bridge entry aborted before authority"
-        );
-        assert_eq!(
-            prompt_anchor_for_response(provider.as_str(), tmux, channel.get()),
-            anchor
-        );
-    }
-    if let Some(before) = before {
-        assert_eq!(std::fs::read(path).unwrap(), before);
-    }
-    assert!(!token.cancelled.load(Ordering::Relaxed));
-    assert_eq!(
-        super::super::mailbox_snapshot(&shared, channel)
-            .await
-            .active_user_message_id,
-        Some(MessageId::new(880004))
-    );
-    // An entry abort may post its refusal notice, never a response body.
-    assert!(
-        gateway
-            .bodies
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|body| signal == Some(false)
-                && body.starts_with("⚠️ 이번 턴을 시작하지 못했습니다")),
-        "{}",
-        gateway.traffic_dump()
-    );
-    let expected = if signal != Some(true) {
-        owned
-            .filter(|id| Some(*id) != durable && *id != 880004)
-            .map(MessageId::new)
-            .into_iter()
-            .collect::<Vec<_>>()
-    } else {
-        vec![]
-    };
-    assert_eq!(*gateway.deleted.lock().unwrap(), expected);
-}
-
-#[cfg(unix)]
-#[test]
-fn s3t3_abort_deletes_only_owned_unreferenced_placeholder() {
-    for owned in [Some(880003), Some(880005), Some(880004), None] {
-        s3_completion_fixture(true, Some(false), owned, Some(880005));
-    }
-}
-
-// #5464 S2 — the completion ACK partition, pinned by BEHAVIOR.
-//
-// `finish_idle_bridge_completion` accepts four completion dispositions, but
-// has a fifth outcome when `Finalized` arrives with OUR uncommitted durable
-// row: delivery validation returns `Err` and the prompt anchor must survive.
-// `s3t1`/`s3t5` pin `EntryAborted`/`RecvError`, `s3t4` pins the absent/foreign
-// `Finalized` acknowledgement, and `completion_timeout_is_not_an_ack...` pins
-// `Err(Elapsed)`. The matching-own-row `Finalized` outcome is exercised in
-// `bridge_completion::tests::tui_direct_bridge_completion_rejects_uncommitted_matching_inflight`;
-// its retained-anchor assertion kills X6 (clearing before delivery validation).
-// These checks keep the contract at `docs/relay-state-contract.md:41` — never
-// use timeout-as-success, blind skip, or blind resend — executable on each
-// completion path.
-#[cfg(unix)]
-#[test]
-fn completion_timeout_is_not_an_ack_and_preserves_anchor() {
-    let temp = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    // Same environment -> dedupe order as `s3_completion_fixture`; held across
-    // `block_on`, never across an `.await`, so no suppression is needed.
-    let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            use crate::services::discord::turn_context::BridgeCompletionSignal;
-            use crate::services::tui_prompt_dedupe::{
-                prompt_anchor_for_response, record_prompt_anchor,
-            };
-            let provider = ProviderKind::Claude;
-            let channel = ChannelId::new(880_101);
-            let user = MessageId::new(880_102);
-            let current = MessageId::new(880_103);
-            let tmux = "s2-completion-ack-partition";
-            let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
-            let gateway = Arc::new(S3Gateway::default());
-
-            record_prompt_anchor(provider.as_str(), tmux, channel.get(), user.get());
-            let anchor = prompt_anchor_for_response(provider.as_str(), tmux, channel.get());
-            // PREMISE: without a recorded anchor every survival check below
-            // would be `None == None` and this test would assert nothing.
-            assert!(
-                anchor.is_some(),
-                "premise: the prompt anchor must exist before any disposition runs"
-            );
-
-            // A live sender keeps the receiver pending, so the zero deadline is
-            // what resolves the timeout rather than a completion racing it.
-            let (never_sent, pending_rx) = tokio::sync::oneshot::channel::<BridgeCompletionSignal>();
-            let timed_out = tokio::time::timeout(Duration::ZERO, pending_rx).await;
-            drop(never_sent);
-            assert!(
-                timed_out.is_err(),
-                "premise: the fixture must produce a real Elapsed, not a completion"
-            );
-            let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<BridgeCompletionSignal>();
-            drop(dropped_tx);
-            let recv_error = dropped_rx.await;
-            assert!(
-                recv_error.is_err(),
-                "premise: the dropped sender must produce a real RecvError"
-            );
-
-            // The ACK runs LAST: every non-ACK is checked against a live anchor.
-            let dispositions = [
-                (
-                    "Err(Elapsed)",
-                    timed_out,
-                    Err(format!(
-                        "TUI-direct bridge adapter timed out waiting for completion for provider {}",
-                        provider.as_str()
-                    )),
-                ),
-                (
-                    "Ok(Ok(EntryAborted))",
-                    Ok(Ok(BridgeCompletionSignal::EntryAborted)),
-                    Err("TUI-direct bridge entry aborted before authority".to_string()),
-                ),
-                (
-                    "Ok(Err(RecvError))",
-                    Ok(recv_error),
-                    Err("TUI-direct bridge entry aborted before authority".to_string()),
-                ),
-                (
-                    "Ok(Ok(Finalized))",
-                    Ok(Ok(BridgeCompletionSignal::Finalized)),
-                    Ok(()),
-                ),
-            ];
-            assert_eq!(
-                dispositions
-                    .iter()
-                    .filter(|(_, _, expected)| expected.is_ok())
-                    .count(),
-                1,
-                "expected table invariant: exactly one disposition must be Ok; production \
-                 detection is handled by the per-arm assertion"
-            );
-            for (label, completion, expected) in dispositions {
-                let is_ack = expected.is_ok();
-                let result = super::claude_idle_bridge::finish_idle_bridge_completion(
-                    completion,
-                    gateway.as_ref(),
-                    &provider,
-                    (channel, user, current),
-                    None,
-                    (tmux, &lease, anchor),
-                    true,
-                )
-                .await;
-                assert_eq!(result, expected, "{label}: wrong completion disposition");
-                assert_eq!(
-                    prompt_anchor_for_response(provider.as_str(), tmux, channel.get()),
-                    if is_ack { None } else { anchor },
-                    "{label}: only the acknowledgement may clear the prompt anchor"
-                );
-            }
-            assert!(
-                gateway.deleted.lock().unwrap().is_empty(),
-                "no disposition may delete a placeholder this adapter never created"
-            );
-        });
-}
-
-#[cfg(unix)]
-fn drain_forwarded_idle_stream(
-    prefix: Vec<StreamMessage>,
-    rest: Vec<StreamMessage>,
-) -> (Vec<StreamMessage>, usize) {
-    let (reader_tx, reader_rx) = mpsc::channel();
-    for message in rest {
-        reader_tx.send(message).unwrap();
-    }
-    drop(reader_tx);
-    let (bridge_tx, bridge_rx) = mpsc::channel();
-    let text_frames = forward_idle_stream_into_bridge(prefix, reader_rx, bridge_tx);
-    let forwarded: Vec<StreamMessage> = bridge_rx.into_iter().collect();
-    (forwarded, text_frames)
-}
-
-#[cfg(unix)]
-#[test]
-fn idle_stream_finalizes_exactly_once_even_without_reader_done() {
-    // Defensive: if the reader stream closes WITHOUT a terminal Done (e.g.
-    // session died mid-stream), a synthetic Done is appended so the bridge
-    // still finalizes — exactly once, never zero, never twice.
-    let prefix = vec![StreamMessage::Text {
-        content: "partial work".to_string(),
-    }];
-    let (forwarded, _) = drain_forwarded_idle_stream(prefix, Vec::new());
-
-    let done_count = forwarded
-        .iter()
-        .filter(|m| matches!(m, StreamMessage::Done { .. }))
-        .count();
-    assert_eq!(
-        done_count, 1,
-        "missing reader Done must yield exactly one synthetic Done"
-    );
-    assert!(matches!(forwarded.last(), Some(StreamMessage::Done { .. })));
-}
-
-// ====================================================================
-// #5833 S1 — `lease.turn_id` is the SAME-EXECUTION key. It already agrees
-// across the runtime scanner, the observer and the claim log; S1 only makes
-// it durable. These three tests pin the stamp, the wire compatibility of the
-// new field, and the behaviour-equivalence of the builder's move into
-// `synthetic_start/claim.rs`.
-// ====================================================================
 
 fn s1_lease_5833(turn_id: Option<&str>) -> ExternalInputRelayLease {
     ExternalInputRelayLease {
@@ -1094,18 +677,6 @@ fn claude_idle_transcript_scan_preserves_partial_trailing_jsonl() {
     );
 }
 
-/// #3540: the watermark-reset / jsonl-head-rotation re-scan must NOT mint a
-/// phantom synthetic inflight. End-to-end at the scan→observe seam:
-///   1. scan a transcript whose `user` entry carries a stable `uuid`;
-///   2. feed (prompt, entry_id) to the relay observer → it relays
-///      (`PublishedSshDirect`) and records the uuid;
-///   3. simulate a head rotation: rewrite the transcript so the SAME entry
-///      survives at a SHIFTED offset (head clipped) — its uuid is unchanged;
-///   4. re-scan from offset 0 (watermark reset) and feed the same entry_id to
-///      the observer → it is suppressed by IDENTITY
-///      (`SuppressedReplayedEntry`), so the scanner's
-///      `claude_idle_prompt_observation_should_tail_response` is FALSE and no
-///      external-turn lease / synthetic claim is taken.
 #[test]
 fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
     let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
@@ -1115,7 +686,7 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let transcript = dir.path().join("transcript.jsonl");
-    let uuid = "1516634295270117460-uuid";
+    let uuid = "1516934068966000000-uuid";
     let head = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"earlier answer\"}]},\"sessionId\":\"s1\"}\n";
     let prompt_line = format!(
         "{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"deploy to make=live\"}}]}},\"sessionId\":\"s1\"}}\n"
@@ -1144,11 +715,6 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
         crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect,
         "the freshly-typed prompt relays on first sighting"
     );
-    assert!(
-        claude_idle_prompt_observation_should_tail_response(first),
-        "first sighting tails the response (mints the external turn)"
-    );
-
     // ---- (3): head rotation — same entry survives at a SHIFTED offset. ----
     let new_head = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n{\"type\":\"system\",\"subtype\":\"compact\",\"sessionId\":\"s1\"}\n";
     std::fs::write(&transcript, format!("{new_head}{prompt_line}"))
@@ -1190,48 +756,9 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
         "#3540: the already-relayed entry re-encountered after a watermark \
              reset / head rotation is suppressed by identity"
     );
-    assert!(
-        !claude_idle_prompt_observation_should_tail_response(second),
-        "#3540 (the fix): a suppressed-replayed entry does NOT tail a \
-             response, so no external-turn lease / synthetic claim is taken — the \
-             phantom synthetic inflight is never created"
-    );
     crate::services::tui_prompt_dedupe::reset_state_for_tests();
 }
 
-#[cfg(unix)]
-#[test]
-fn idle_response_tail_discord_send_failure_does_not_advance_runtime_binding_offset() {
-    assert!(!tui_idle_tail_should_commit_runtime_binding_offset(
-        "final answer",
-        false
-    ));
-    assert!(tui_idle_tail_should_commit_runtime_binding_offset(
-        "final answer",
-        true
-    ));
-    assert!(tui_idle_tail_should_commit_runtime_binding_offset(
-        "", false
-    ));
-}
-
-/// #5833 DoD 4 — CONTENDING TURN IDENTITIES keep EXACTLY ONE relay owner.
-///
-/// Two identities race for one execution of `(claude, <tmux>)`: the EXTERNAL
-/// SYNTHETIC turn, keyed `external:<provider>:<channel>:<tmux>:<epoch_ms>` by
-/// `external_input_turn_id`, and the DISCORD ANCHOR turn for the same pane,
-/// which mints its own key from a later observation timestamp. #5838 persisted
-/// `lease.turn_id` as the same-execution key, so the store can now answer which
-/// identity owns this execution's relay; this fixture asks it under contention.
-///
-/// The invariant is a relayer count of EXACTLY ONE — never zero (a GAP), never
-/// two (a DUPLICATE) — pinned on three axes: (1) each production resolution
-/// names one owner, and that owner yields one relayer under the production
-/// spawn predicates; (2) the REGISTRY, not the identity's vantage point,
-/// decides that owner, so the two cannot split it; (3) the single
-/// `(provider, tmux)` lease slot then
-/// names exactly one key, leaving the superseded identity unreadable as a
-/// second live owner.
 #[cfg(unix)]
 #[test]
 fn contending_turn_identities_keep_exactly_one_relay_owner() {
@@ -1269,23 +796,6 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
         "the fixture must actually contend: two distinct identities, not one repeated"
     );
 
-    // Relayers a resolved owner produces on the non-deferred path: the
-    // observer's BridgeAdapter idle tail, plus the watcher when it owns.
-    let live_relayer_count = |owner: ExternalInputRelayOwner| -> usize {
-        usize::from(observer_should_spawn_bridge_tail(false, owner))
-            + usize::from(owner == ExternalInputRelayOwner::TmuxWatcher)
-    };
-
-    // Axis 1: both production resolutions, on both sides of the session-bound
-    // delivery switch, name one owner and leave exactly one relayer.
-    //
-    // Axis 2: the two identities meet that ONE registry from DIFFERENT vantage
-    // points. The synthetic turn carries the transcript path its observation
-    // resolved; the anchor turn contends before that resolution, and production
-    // passes the absent path straight through (`relay_output_path.as_deref()`,
-    // `record_observed_external_turn_lease`). The registry, not the vantage
-    // point, must decide — a split IS the DUPLICATE, one identity standing the
-    // watcher down while the other spawns a bridge tail beside it.
     let uncovered_path = root.path().join("superseded-transcript.jsonl");
     for session_bound in [false, true] {
         let owner = external_input_relay_owner_for_watchers(
@@ -1295,9 +805,12 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
             session_bound,
         );
         assert_eq!(
-            live_relayer_count(owner),
-            1,
-            "session_bound={session_bound}: a resolved owner must leave exactly one relayer"
+            owner,
+            if session_bound {
+                ExternalInputRelayOwner::BridgeAdapter
+            } else {
+                ExternalInputRelayOwner::TmuxWatcher
+            },
         );
         assert_eq!(
             external_input_relay_owner_for_watchers(
@@ -1327,12 +840,6 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
         tmux,
         Some(&output_path),
     );
-    assert_eq!(
-        live_relayer_count(resolved),
-        1,
-        "external_input_relay_owner_for_output must resolve to exactly one relayer"
-    );
-
     // Axis 3: both identities record into the ONE `(provider, tmux)` slot.
     let contending_lease = |turn_id: &str| ExternalInputRelayLease {
         hosted_source: None,
@@ -1374,21 +881,22 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
         Some(anchor_turn_id.as_str()),
         "the surviving same-execution key names exactly one contending identity"
     );
+    assert_eq!(live.relay_owner, resolved);
+    assert!(!clear_external_input_bridge_lease_if_current(
+        &ProviderKind::Claude,
+        tmux,
+        channel,
+        &synthetic_lease,
+    ));
     assert_eq!(
-        live_relayer_count(live.relay_owner),
-        1,
-        "the surviving lease must still name exactly one relayer"
+        crate::services::tui_prompt_dedupe::external_input_relay_lease(
+            ProviderKind::Claude.as_str(),
+            tmux,
+            channel.get(),
+        ),
+        Some(live),
     );
 }
-
-#[cfg(all(test, unix))]
-mod synthetic_bridge_handoff_pg_tests;
-
-#[cfg(unix)]
-#[path = "tests/native_pin_retry_tests.rs"]
-mod native_pin_retry_tests;
-#[cfg(unix)]
-mod synthetic_terminal_ordering_tests;
 
 #[cfg(unix)]
 mod retired_pending_start_claim_tests;
@@ -1427,9 +935,13 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
     registry.register("claude".into(), shared.clone()).await;
     let _http = super::super::shared_state::test_rest::install(api.http.clone());
     let tmux = format!("p2-mentions-{}", uuid::Uuid::new_v4());
-    shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(&tmux, channel);
+    if active_loop {
+        synthetic_start::tests::install_covering_watcher(&shared, channel, &tmux, "");
+    } else {
+        shared
+            .tmux_watchers
+            .restore_owner_channel_for_tmux_session(&tmux, channel);
+    }
     let body = if active_loop {
         "/loop @everyone @here <@&5678> <@1234> inspect relay"
     } else {
@@ -1460,12 +972,14 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
             "the invalid receipt must return before creating the synthetic inflight"
         );
     }
-    let calls = api.take();
-    assert_eq!(calls.len(), 1, "one actual observed note POST: {calls:?}");
+    let mut writes = api.take();
+    writes.retain(|call| !call.starts_with("GET "));
+    let [post] = writes.as_slice() else {
+        panic!("expected one actual observed note POST: {writes:?}");
+    };
     let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
     let body: serde_json::Value = serde_json::from_str(
-        calls[0]
-            .strip_prefix(&prefix)
+        post.strip_prefix(&prefix)
             .expect("actual observed note POST"),
     )
     .unwrap();

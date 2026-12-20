@@ -2,8 +2,8 @@
 //! reservation, and report every discarded inbound id.
 
 use std::path::Path;
-use std::sync::Arc;
 
+use adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::closed_verdict::MailboxRefusal;
@@ -16,9 +16,6 @@ use super::{
     QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
-use crate::services::provider::CancelToken;
-#[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::Registry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
@@ -26,35 +23,14 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
-pub(super) type ClearAttempt = (ClearChannelResult, Option<Arc<CancelToken>>);
-
 pub(super) fn dispatch(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
-    retry_actor: Option<Arc<CancelToken>>,
-    reply: super::closed_verdict::VerdictReply<ClearAttempt>,
+    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
 ) {
-    if retry_actor.as_ref().is_some_and(|old| {
-        state
-            .cancel_token
-            .as_ref()
-            .is_some_and(|current| !Arc::ptr_eq(old, current))
-    }) {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            "clear retry refused by a successor turn"
-        );
-        let _ = reply.send((native_refused(false), None));
-        return;
-    }
-    let result = clear_and_signal(state, channel_id, persistence, active);
-    let retry = state
-        .cancel_token
-        .clone()
-        .filter(|_| result.persistence.native_busy);
-    let _ = reply.send((result, retry));
+    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
 }
 
 /// Clears the state and frees turn-finished waiters when the active turn is released.
@@ -106,17 +82,15 @@ pub struct ClearPersistence {
     pub failed: Vec<&'static str>,
     /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
-    pub(super) native_busy: bool,
     /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
 }
 
-fn native_refused(busy: bool) -> ClearChannelResult {
+fn native_refused() -> ClearChannelResult {
     ClearChannelResult {
         persistence: ClearPersistence {
             failed: vec!["native_input"],
             count_unknown: true,
-            native_busy: busy,
             ..Default::default()
         },
         ..Default::default()
@@ -164,6 +138,7 @@ pub(super) fn clear_channel_state(
         && !matches!(
             queued_head::compat::inspect(&raw),
             Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
+                if provider_tui_hosting_driver_available(&persistence.provider)
         )
     {
         return ClearChannelResult {
@@ -176,14 +151,10 @@ pub(super) fn clear_channel_state(
         };
     }
     if active == ActivePolicy::Release
-        && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
+        && let Err(error) = super::policy_close::permit_ordinary_release(state)
     {
-        #[cfg(unix)]
-        let busy = Registry::is_native_control_busy(&error);
-        #[cfg(not(unix))]
-        let busy = false;
-        tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
-        return native_refused(busy);
+        tracing::debug!(channel_id = channel_id.get(), %error, "clear native input control was refused");
+        return native_refused();
     }
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;
@@ -475,35 +446,9 @@ impl super::ChannelMailboxRegistry {
 mod merge_tests {
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::turn_orchestrator::policy_close::ControlCustody;
     use futures::FutureExt;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
-
-    struct Admission<F> {
-        calls: AtomicUsize,
-        admit: F,
-    }
-    impl<F: Fn() -> Result<(), String> + Send + Sync> ControlCustody for Admission<F> {
-        fn input(&self) -> &str {
-            "clear-admission"
-        }
-        fn owns(
-            &self,
-            _: ChannelId,
-            _: Option<&Arc<CancelToken>>,
-            _: Option<MessageId>,
-            _: Option<&str>,
-        ) -> bool {
-            true
-        }
-        fn admit(&self, _: bool) -> Result<(), String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            (self.admit)()
-        }
-    }
+    use serde_json::json;
+    use std::sync::Arc;
 
     fn context() -> QueuePersistenceContext {
         QueuePersistenceContext::new(&ProviderKind::Claude, "merge-clear", None)
@@ -516,156 +461,70 @@ mod merge_tests {
             let channel = ChannelId::new(8_148_987 + u64::from(adopted_first));
             let (path, namespace) = queued_head::v2_queue(&context(), channel).unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(
-                &path,
-                serde_json::to_vec(&serde_json::json!({
-                "version":2,"namespace":namespace,"items":[],"head_injection":null,
-                "retained_inputs":[],"terminal_identities":[]}))
-                .unwrap(),
-            )
+            let original: super::super::PendingQueueItem = serde_json::from_value(json!({
+                "author_id":7,"message_id":100,"channel_id":channel.get(),
+                "source_message_ids":[100],"queued_generation":1,"text":"possibly sent"
+            }))
             .unwrap();
-            let item: super::super::PendingQueueItem = serde_json::from_value(serde_json::json!({
-                "author_id":7,"message_id":101,"channel_id":channel.get(),
-                "source_message_ids":[101],"queued_generation":1,"text":"waiting"}))
-            .unwrap();
-            let mut snapshot: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            snapshot["items"] = serde_json::json!([item]);
+            let identity = queued_head::v2::sources::identity(&original);
+            let mut snapshot = json!({
+                "version":2,"namespace":namespace,"items":[original],
+                "retained_inputs":[],"terminal_identities":[],
+                "head_injection":{
+                    "identity":identity,"original":original,"phase":"may_have_sent",
+                    "attempt":{"nonce":"input-attempt","provider":"claude",
+                        "target":{"host":"herdr","owner":"owner","root":"/tmp","execution_nonce":"execution"},
+                        "source":{"kind":"pre_source"}},
+                    "payload":{"frame":"possibly sent","digest":"fixture",
+                        "attribution":{"native_intent":{"Primary":{
+                            "user_message_id":100,"turn_nonce":"turn","generation":1
+                        }}}}
+                }
+            });
             std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-            let actor = Arc::new(CancelToken::new());
+            let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some("turn".into())));
             let mut state = ChannelMailboxState::default();
             state.cancel_token = Some(actor.clone());
             state.active_user_message_id = Some(MessageId::new(100));
+            state.active_turn_nonce = Some("turn".into());
             if adopted_first {
-                let adopted = queued_head::clear_v2_channel(
-                    &mut state,
-                    channel,
-                    &context(),
-                    ActivePolicy::Preserve,
-                )
-                .unwrap();
-                assert!(adopted.persistence.failed.is_empty());
-                std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+                state.queued_head.set_v2_for_test(Some(
+                    queued_head::v2::Owner::adopt(path.clone(), namespace).unwrap(),
+                ));
             }
-            let before = std::fs::read(&path).unwrap();
-            let allowed = Arc::new(AtomicBool::new(false));
-            let allow_admission = allowed.clone();
-            let admission = Arc::new(Admission {
-                calls: AtomicUsize::new(0),
-                admit: move || {
-                    allow_admission
-                        .load(Ordering::SeqCst)
-                        .then_some(())
-                        .ok_or_else(|| "native admission unavailable".into())
-                },
-            });
-            state.control_custody = Some(admission.clone());
+            let held = |path: &std::path::Path| {
+                let saved: queued_head::v2_types::SnapshotV2 =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                json!([saved.items, saved.head_injection])
+            };
+            let before = held(&path);
             let signal = super::super::turn_finished_signal(channel);
             signal.reset();
 
             let refused = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert_eq!(refused.persistence.failed, ["native_input"]);
             assert!(refused.removed_token.is_none());
-            assert_eq!(admission.calls.load(Ordering::SeqCst), 1);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(held(&path), before);
             assert!(Arc::ptr_eq(state.cancel_token.as_ref().unwrap(), &actor));
             assert!(signal.wait().now_or_never().is_none());
+            let preserved =
+                clear_and_signal(&mut state, channel, context(), ActivePolicy::Preserve);
+            assert_eq!(preserved.persistence.failed, ["native_input"]);
+            assert_eq!(held(&path), before);
 
-            allowed.store(true, Ordering::SeqCst);
+            snapshot["head_injection"] = serde_json::Value::Null;
+            std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            state.queued_head.set_v2_for_test(None);
             let cleared = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert!(cleared.persistence.failed.is_empty());
-            assert!(cleared.removed_token.is_some());
-            assert_eq!(admission.calls.load(Ordering::SeqCst), 2);
+            assert!(Arc::ptr_eq(&cleared.removed_token.unwrap(), &actor));
             assert!(state.cancel_token.is_none());
             assert!(signal.wait().now_or_never().is_some());
             let after: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(after["version"], 2);
-            assert_eq!(after["items"], serde_json::json!([]));
-            assert_eq!(
-                after["admission_binds"],
-                serde_json::from_slice::<serde_json::Value>(&before).unwrap()["admission_binds"]
-            );
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn clear_retries_native_contention_without_releasing_a_successor() {
-        use crate::services::tui_input::human_frame::history::v2::{
-            native::Disposition, native_support::Fixture,
-        };
-        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-        use poise::serenity_prelude::UserId;
-        use std::time::Duration;
-
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let registry = ChannelMailboxRegistry::default();
-        for replace in [false, true] {
-            let channel = ChannelId::new(8_720_100 + u64::from(replace));
-            let mailbox = registry.handle(channel);
-            let actor = Arc::new(CancelToken::new());
-            let path = root.path().join("runtime").join(format!("{channel}.json"));
-            let f = Fixture::at(path.clone(), channel.get(), true);
-            f.history
-                .note_native_any_key("native-fixture", &f.ticket)
-                .unwrap();
-            mailbox
-                .restore_active_turn(actor.clone(), UserId::new(7), MessageId::new(100))
-                .await;
-            let history = f.history.clone();
-            let custody = Arc::new(Admission {
-                calls: AtomicUsize::new(0),
-                admit: move || {
-                    history.try_native_control(
-                        "native-fixture",
-                        &f.ticket,
-                        Disposition::Cancelled,
-                        None,
-                    )
-                },
-            });
-            assert!(mailbox.install_control_custody(custody.clone()).await);
-            let lock = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path.with_extension("lock"))
-                .unwrap();
-            lock.try_lock().unwrap();
-            let clear = mailbox.clear_or_refused(context());
-            tokio::pin!(clear);
-            tokio::select! {
-                biased;
-                _ = tokio::time::sleep(Duration::from_millis(325)) => {}
-                result = &mut clear => panic!("clear returned while history was busy: {:?}", result.unwrap().persistence),
-            }
-            assert!(Arc::ptr_eq(
-                &mailbox.snapshot().await.cancel_token.unwrap(),
-                &actor
-            ));
-            let successor = Arc::new(CancelToken::new());
-            if replace {
-                mailbox
-                    .restore_active_turn(successor.clone(), UserId::new(7), MessageId::new(101))
-                    .await;
-            }
-            let busy_attempts = custody.calls.load(Ordering::SeqCst);
-            assert!(busy_attempts > 1);
-            lock.unlock().unwrap();
-            let result = await_within(clear, WAIT_CAP).await.unwrap();
-            if replace {
-                assert_eq!(result.persistence.failed, ["native_input"]);
-                assert!(result.removed_token.is_none());
-                assert!(Arc::ptr_eq(
-                    &mailbox.snapshot().await.cancel_token.unwrap(),
-                    &successor
-                ));
-                assert_eq!(custody.calls.load(Ordering::SeqCst), busy_attempts);
-            } else {
-                assert!(result.persistence.failed.is_empty());
-                assert!(Arc::ptr_eq(&result.removed_token.unwrap(), &actor));
-                assert_eq!(custody.calls.load(Ordering::SeqCst), busy_attempts + 1);
-            }
+            assert_eq!(after["items"], json!([]));
+            assert_eq!(after["admission_binds"], snapshot["admission_binds"]);
         }
     }
 }

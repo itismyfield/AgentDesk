@@ -135,7 +135,7 @@ fn captures_registered_routine_metadata() {
               name: "Portable",
               metadata: {
                 migrated_launchd: {
-                  entrypoint: "scripts/launchd-migrated/portable.sh",
+                  entrypoint: "bin/portable.sh",
                   required_connectors: ["obsidian_skill_root"]
                 }
               },
@@ -153,7 +153,7 @@ fn captures_registered_routine_metadata() {
 
     assert_eq!(
         script.metadata["migrated_launchd"]["entrypoint"],
-        "scripts/launchd-migrated/portable.sh"
+        "bin/portable.sh"
     );
     assert_eq!(
         script.metadata["migrated_launchd"]["required_connectors"][0],
@@ -168,7 +168,7 @@ fn rejects_cyclic_registered_routine_metadata() {
     std::fs::write(
         &path,
         r#"
-            const metadata = { migrated_launchd: { entrypoint: "scripts/launchd-migrated/test.sh" } };
+            const metadata = { migrated_launchd: { entrypoint: "bin/check.sh" } };
             metadata.self = metadata;
             agentdesk.routines.register({
               name: "Metadata Cycle",
@@ -972,8 +972,6 @@ fn executes_tick_and_validates_action() {
                     agent_id: None,
                     script_ref: "complete.js".to_string(),
                     name: "Complete".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1027,8 +1025,6 @@ fn tick_error_includes_primitive_throw_value() {
                     agent_id: None,
                     script_ref: "primitive-tick.js".to_string(),
                     name: "Primitive Tick".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1094,8 +1090,6 @@ fn legacy_automation_executor_v2_ref_resolves_to_canonical_script() {
                     agent_id: None,
                     script_ref: LEGACY_AUTOMATION_CANDIDATE_EXECUTOR_REF.to_string(),
                     name: "Legacy Automation Executor".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-legacy".to_string(),
@@ -1167,8 +1161,6 @@ fn exposes_tick_agent_idle_state_to_js() {
             agent_id: Some("monitoring".to_string()),
             script_ref: "agent-idle.js".to_string(),
             name: "Agent Idle".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1252,8 +1244,6 @@ fn rejects_cyclic_action_result_payloads() {
                     agent_id: None,
                     script_ref: "cycle.js".to_string(),
                     name: "Cycle".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1288,12 +1278,12 @@ fn bundled_sample_routines_load_and_validate() {
         loader.script_refs().unwrap(),
         vec![
             "agent-checkpoint-review.js".to_string(),
-            "family-profile-probe-obujang.js".to_string(),
-            "family-profile-probe-yohoejang.js".to_string(),
-            "migrated-launchd/cookingheart-daily-briefing.js".to_string(),
             "migrated-launchd/queue-stability-batch.js".to_string(),
+            "migrated-launchd/sample-project-digest.js".to_string(),
             "monitoring/automation-candidate-recommender.js".to_string(),
             "monitoring/working-watchdog.js".to_string(),
+            "sample-delivery-probe-peer.js".to_string(),
+            "sample-delivery-probe.js".to_string(),
             "script-summary.js".to_string(),
         ]
     );
@@ -1304,8 +1294,6 @@ fn bundled_sample_routines_load_and_validate() {
             agent_id: Some("maker".to_string()),
             script_ref: script_ref.to_string(),
             name: name.to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1366,10 +1354,10 @@ fn bundled_sample_routines_load_and_validate() {
     assert!(matches!(
         loader
             .execute_tick(
-                "migrated-launchd/cookingheart-daily-briefing.js",
+                "migrated-launchd/sample-project-digest.js",
                 context_for(
-                    "migrated-launchd/cookingheart-daily-briefing.js",
-                    "cookingheart-daily-briefing"
+                    "migrated-launchd/sample-project-digest.js",
+                    "sample-project-digest"
                 )
             )
             .unwrap(),
@@ -1390,30 +1378,28 @@ fn bundled_sample_routines_load_and_validate() {
 }
 
 #[test]
-fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
+fn family_profile_probe_agent_action_cannot_fall_back_to_a_channel() {
     let root = fixture_routines_root();
     let loader = RoutineScriptLoader::new().unwrap();
     loader
-        .load_script(&root, &root.join("family-profile-probe-obujang.js"))
+        .load_script(&root, &root.join("sample-delivery-probe.js"))
         .unwrap();
 
     let now = chrono::DateTime::parse_from_rfc3339("2026-05-30T03:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let action = loader
+    let error = loader
         .execute_tick(
-            "family-profile-probe-obujang.js",
+            "sample-delivery-probe.js",
             RoutineTickContext {
                 routine: RoutineTickRoutine {
-                    id: "routine-family-profile".to_string(),
-                    agent_id: Some("family-counsel".to_string()),
-                    script_ref: "family-profile-probe-obujang.js".to_string(),
-                    name: "family-profile-probe-obujang".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
+                    id: "routine-delivery-example".to_string(),
+                    agent_id: Some("sample-agent".to_string()),
+                    script_ref: "sample-delivery-probe.js".to_string(),
+                    name: "sample-delivery-probe".to_string(),
                 },
                 run: RoutineTickRun {
-                    id: "run-family-profile".to_string(),
+                    id: "run-delivery-example".to_string(),
                     lease_expires_at: now,
                 },
                 agent: None,
@@ -1427,35 +1413,11 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 limits: ObservationLimits::default(),
             },
         )
-        .unwrap();
-
-    match action {
-        crate::services::routines::RoutineAction::Agent {
-            dm_user_id,
-            checkpoint,
-            ..
-        } => {
-            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
-            let checkpoint = checkpoint.expect("agent checkpoint");
-            assert!(
-                checkpoint.get("lastTriggeredDate").is_none(),
-                "generated-but-undelivered DM must not consume today's marker"
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/pendingDelivery/kind")
-                    .and_then(serde_json::Value::as_str),
-                Some("family-profile-probe")
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/pendingDelivery/triggerDate")
-                    .and_then(serde_json::Value::as_str),
-                Some("2026-05-30")
-            );
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported RoutineAction field 'dmUserId'"
+    );
 }
 
 fn automation_recommender_context(
@@ -1470,8 +1432,6 @@ fn automation_recommender_context(
             agent_id: Some("maker".to_string()),
             script_ref: "monitoring/automation-candidate-recommender.js".to_string(),
             name: "automation-candidate-recommender".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-automation".to_string(),

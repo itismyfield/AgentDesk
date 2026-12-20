@@ -94,12 +94,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
         }
         // A valid administrator credential cannot mount disabled worker routes.
         for (method, path) in [
-            ("GET", "/server-campaigns"),
-            ("POST", "/server-campaigns"),
-            ("GET", "/server-campaigns/example"),
-            ("PUT", "/server-campaigns/example/definition"),
-            ("POST", "/server-campaigns/example/commands"),
-            ("GET", "/server-campaigns/example/events"),
             ("PUT", "/settings"),
             ("PATCH", "/settings/config"),
             ("POST", "/agents"),
@@ -143,4 +137,276 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             "authorized runtime request reaches the shared PG handler"
         );
     }
+}
+
+#[tokio::test]
+async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::config::Config::default();
+    config.data.dir = dir.path().join("data");
+    let now = chrono::Utc::now().timestamp_millis();
+    let valid = serde_json::json!({
+        "provider": "claude",
+        "profile_id": "work",
+        "captured_at_millis": now,
+        "observed_at_millis": now,
+        "windows": [
+            {"key": "session", "remaining_pct": 0.25, "resets_at_millis": now + 10000},
+            {"key": "weekly_opus", "remaining_pct": null, "resets_at_millis": null}
+        ]
+    });
+    let mut skewed = valid.clone();
+    skewed["observed_at_millis"] = serde_json::json!(now + 5_000);
+    skewed["captured_at_millis"] = serde_json::json!(now - 1_000);
+    let mut ahead = skewed.clone();
+    ahead["captured_at_millis"] = ahead["observed_at_millis"].clone();
+    let mut invalid = vec![];
+    for (field, value) in [
+        ("provider", serde_json::json!("agy")),
+        ("profile_id", serde_json::json!("../work")),
+        ("captured_at_millis", serde_json::json!(now - 1_800_001)),
+        ("captured_at_millis", serde_json::json!(now + 1)),
+        ("observed_at_millis", serde_json::json!(now + 60000)),
+        ("available", serde_json::json!(false)),
+        (
+            "windows",
+            serde_json::json!([{"key": "session", "remaining_pct": null}]),
+        ),
+        (
+            "windows",
+            serde_json::json!([{"key": "session", "remaining_pct": 101}]),
+        ),
+        (
+            "windows",
+            serde_json::json!([{
+                "key": "session", "remaining_pct": 2, "resets_at_millis": now
+            }]),
+        ),
+        (
+            "windows",
+            serde_json::json!([
+                {"key":"session","remaining_pct":5},
+                {"key":"session","remaining_pct":2}
+            ]),
+        ),
+    ] {
+        let mut body = valid.clone();
+        body[field] = value;
+        invalid.push(body);
+    }
+    for (token, bearer, body, expected) in [
+        (None, false, valid.clone(), StatusCode::UNAUTHORIZED),
+        (
+            Some("profile-test-token"),
+            true,
+            skewed,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Some("profile-test-token"),
+            true,
+            ahead,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Some("profile-test-token"),
+            false,
+            valid.clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            Some("profile-test-token"),
+            true,
+            valid,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ]
+    .into_iter()
+    .chain(invalid.into_iter().map(|body| {
+        (
+            Some("profile-test-token"),
+            true,
+            body,
+            StatusCode::BAD_REQUEST,
+        )
+    })) {
+        config.server.auth_token = token.map(String::from);
+        let state = AppState {
+            config: Arc::new(config.clone()),
+            pg_pool: None,
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let app = compose_api_router(state.clone()).with_state(state);
+        let mut query = request("POST", "/rate-limits/ingest", bearer);
+        query.extensions_mut().insert(super::auth::loopback_peer());
+        query.headers_mut().insert(
+            "origin",
+            format!("http://localhost:{}", config.server.port)
+                .parse()
+                .unwrap(),
+        );
+        query
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *query.body_mut() = Body::from(body.to_string());
+        assert_eq!(app.oneshot(query).await.unwrap().status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    config.server.auth_token = Some("profile-test-token".into());
+    let state = AppState {
+        config: Arc::new(config),
+        pg_pool: Some(pool.clone()),
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let app = compose_api_router(state.clone()).with_state(state);
+    let now = chrono::Utc::now().timestamp_millis() - 2000;
+    let post = |body: serde_json::Value| {
+        let mut request = request("POST", "/rate-limits/ingest", true);
+        request
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *request.body_mut() = Body::from(body.to_string());
+        request
+    };
+    for (provider, profile, remaining, side_window) in [
+        ("claude", "default", 0.25, "weekly_opus"),
+        ("claude", "work", 98.125, "weekly_fable"),
+        ("claude", "personal", 66.25, "weekly"),
+        ("codex", "default", 10.5, "weekly"),
+    ] {
+        for (captured, remaining) in [(now, remaining), (now - 1, 100.0)] {
+            let response = app
+                .clone()
+                .oneshot(post(serde_json::json!({
+                    "provider": provider,
+                    "profile_id": profile,
+                    "captured_at_millis": captured,
+                    "observed_at_millis": now + (now - captured) + 1,
+                    "windows": [
+                        {"key":"session","remaining_pct":remaining,"resets_at_millis":now + 60000},
+                        {"key":side_window,"remaining_pct":null}
+                    ]
+                })))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+    }
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/rate-limits", true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 16384)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let providers = body["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 4);
+    for (provider, profile, remaining, side_name) in [
+        ("claude", "default", 0.25, "7d Opus"),
+        ("claude", "work", 98.125, "7d Fable"),
+        ("claude", "personal", 66.25, "7d"),
+        ("codex", "default", 10.5, "7d"),
+    ] {
+        let row = providers
+            .iter()
+            .find(|row| row["provider"] == provider && row["profile_id"] == profile)
+            .unwrap();
+        assert_eq!(row["source"], "external");
+        assert_eq!(row["stale"], false);
+        assert_eq!(row["captured_at_millis"], now);
+        assert_eq!(row["buckets"][0]["name"], "5h");
+        assert_eq!(row["buckets"][0]["key"], "session");
+        assert_eq!(row["buckets"][0]["resets_at_millis"], now + 60000);
+        if provider == "codex" {
+            assert_eq!(row["buckets"][0]["used"], 90);
+        }
+        assert_eq!(row["buckets"][0]["remaining_pct"], remaining);
+        assert_eq!(row["buckets"][0]["utilization"], 100.0 - remaining);
+        assert_eq!(row["buckets"][1]["name"], side_name);
+        assert!(row["buckets"][1].get("utilization").is_none());
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM rate_limit_cache")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let report = |observed, available, remaining| {
+        let mut body = serde_json::json!({
+            "provider": "claude",
+            "profile_id": "default",
+            "observed_at_millis": observed,
+            "available": available
+        });
+        if available {
+            body["captured_at_millis"] = now.into();
+            body["windows"] = serde_json::json!([
+                {"key": "weekly_opus", "remaining_pct": null},
+                {"key": "session", "remaining_pct": remaining, "resets_at_millis": now + 60000}
+            ]);
+        }
+        body
+    };
+    sqlx::query(
+        "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+         VALUES ('claude', 'default', $1, $2)",
+    )
+    .bind(r#"{"buckets":[{"name":"5h","utilization":17}]}"#)
+    .bind(now / 1000)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (body, preferred_source) in [
+        (report(now + 3, false, 0.0), "direct"),
+        (report(now + 2, true, 0.25), "direct"),
+        (report(now + 4, true, 38.5), "direct"),
+        (report(now + 5, true, 0.25), "external"),
+        (report(now + 4, false, 0.0), "external"),
+    ] {
+        let response = app.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .clone()
+            .oneshot(request("GET", "/rate-limits", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let providers = body["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 4);
+        let row = providers
+            .iter()
+            .find(|row| row["provider"] == "claude" && row["profile_id"] == "default")
+            .unwrap();
+        assert_eq!(row["source"], preferred_source);
+        if preferred_source == "external" {
+            assert_eq!(row["captured_at_millis"], now);
+            assert_eq!(row["buckets"][0]["remaining_pct"], 0.25);
+        } else {
+            assert_eq!(row["buckets"][0]["utilization"], 17);
+        }
+    }
+    pool.close().await;
+    fixture.drop().await;
 }

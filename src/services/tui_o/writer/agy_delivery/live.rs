@@ -9,17 +9,19 @@ use uuid::Uuid;
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
-    history_floor, snowflake_millisecond_start,
+    hash_echo, history_floor,
 };
 use crate::services::agy_acp::relay::output::{
-    RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason,
+    Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal, TurnLease,
+    Attempt, Card, CardWrite, Journal, Receipt, Seal, State, Terminal, TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
+use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
+use crate::services::turn_summary_line::quota::Quota;
 
 pub trait LiveTransport: Transport + Sync {
     fn activity(
@@ -47,16 +49,29 @@ pub struct LiveReplay<'a> {
 }
 
 impl<'a> LiveReplay<'a> {
-    pub(super) fn reserve_recorded(
+    #[cfg(feature = "test-support")]
+    pub fn reserve_for_test(
         root: &Path,
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
         execution: Uuid,
+        transcript: Option<&TranscriptSource>,
+    ) {
+        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
+            .unwrap();
+    }
+
+    pub(super) fn reserve_recorded(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
 
@@ -69,7 +84,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 
@@ -95,34 +110,87 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    pub(crate) fn queue(&mut self, activity: RenderedActivity) -> Result<Progress, Error> {
+    pub(super) fn capture(
+        &mut self,
+        root: &Path,
+        output: &TurnOutput,
+        terminal: Option<&(u64, RecordedTerminal)>,
+    ) -> Result<(), Error> {
+        let finished = matches!(
+            terminal,
+            Some((
+                _,
+                RecordedTerminal::Stop(
+                    StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                )
+            ))
+        );
+        let cards = output.render_activity(finished);
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let visible = |display: Display| {
+            tool_card_switch::effective(
+                display.global_enabled(),
+                &display.status(root, self.lease.key.destination.get()),
+            )
+        };
+        let tools = visible(Display::Tool);
+        let thoughts = visible(Display::Thinking);
+        for card in cards {
+            let show = match &output.activity[card.ordinal].1 {
+                Activity::Thought(_) => thoughts,
+                Activity::Tool(_) => tools,
+            };
+            self.queue(card, show)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+    ) -> Result<Progress, Error> {
         if self.journal.state().sealed() {
             return Err(damage("agy activity cannot change a sealed turn").into());
         }
         if activity.payload.trim().is_empty() || activity.payload.encode_utf16().count() > 2000 {
             return Err(damage("invalid agy activity payload").into());
         }
-        let card = self
+        let live = self
             .journal
             .state()
             .live
             .as_ref()
-            .expect("open live journal")
+            .expect("open live journal");
+        let card = live
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
+        if card.is_none() {
+            if live
+                .hidden_through
+                .is_some_and(|end| activity.ordinal <= end)
+            {
+                return Ok(Progress::Complete);
+            }
+            if !show {
+                return self.commit(|state| {
+                    state
+                        .live
+                        .as_mut()
+                        .expect("open live journal")
+                        .hidden_through = Some(activity.ordinal);
+                });
+            }
+        }
         let write = CardWrite {
             payload: activity.payload,
             attempt: Attempt::Prepared,
         };
         if let Some(index) = card {
-            let old = &self
-                .journal
-                .state()
-                .live
-                .as_ref()
-                .expect("open live journal")
-                .cards[index];
+            let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
                 return Err(damage("agy activity moved within its turn").into());
             }
@@ -161,6 +229,7 @@ impl<'a> LiveReplay<'a> {
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
         members: &[String],
+        quota: Option<Quota>,
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             return self.journal.state().restore_plan().map_err(Into::into);
@@ -177,6 +246,11 @@ impl<'a> LiveReplay<'a> {
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
         let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
+            }
             if refused {
                 footer.push_str("\n-# ");
                 footer.push_str(STEERING_NOTICE);
@@ -197,13 +271,6 @@ impl<'a> LiveReplay<'a> {
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
                 if !body.trim().is_empty() =>
             {
-                let quota = times.and_then(|(_, ended)| {
-                    crate::services::turn_summary_line::quota::antigravity::for_prompt(
-                        None,
-                        prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                        ended,
-                    )
-                });
                 let footer = prompt.output.completed_footer_with_quota(
                     times.and_then(|(started, ended)| {
                         (ended - started).num_milliseconds().try_into().ok()
@@ -227,7 +294,20 @@ impl<'a> LiveReplay<'a> {
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
-        self.save_seal(*last_seq, terminal, with_notice(footer))
+        let registered = members
+            .iter()
+            .filter_map(|id| id.parse::<u64>().ok())
+            .collect::<std::collections::BTreeSet<_>>();
+        let steered = prompt.steered.intersection(&registered).copied().collect();
+        self.save_seal(*last_seq, terminal, with_notice(footer), steered)
+    }
+
+    pub(super) fn discard_unsent(self) -> Result<(), Error> {
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.discard_unsealed()))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(())
     }
 
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
@@ -241,7 +321,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
     }
 
     fn save_seal(
@@ -249,9 +329,11 @@ impl<'a> LiveReplay<'a> {
         last_seq: u64,
         terminal: Terminal,
         footer: String,
+        steered: Vec<u64>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
+                steered,
                 key: self.lease.key,
                 last_seq,
                 terminal,
@@ -265,6 +347,10 @@ impl<'a> LiveReplay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(plan)
+    }
+
+    pub(super) fn may_recover(&self) -> bool {
+        !self.journal.state().sealed() && self.slots() == 0
     }
 
     pub(crate) fn slots(&self) -> usize {
@@ -285,7 +371,7 @@ impl<'a> LiveReplay<'a> {
                 match self.advance(index, port, delivery).await? {
                     Progress::More => {}
                     Progress::Complete => break,
-                    held @ Progress::Held(_) => return Ok(held),
+                    held @ (Progress::Held(_) | Progress::UnconfirmedPost(_)) => return Ok(held),
                 }
             }
         }
@@ -348,23 +434,41 @@ impl<'a> LiveReplay<'a> {
         let Some(pending) = card.pending.as_ref() else {
             return Ok(Progress::Complete);
         };
+        let channel = self.lease.key.destination.get();
+        let serial = (1 << 62) + u64::try_from(index).map_err(|_| Error::Authority)?;
+        let (gate, epoch, key) = (self.gate, self.epoch, self.lease.key);
+        let held = |ambiguous, reason| {
+            super::post_held(
+                port,
+                gate,
+                epoch,
+                key,
+                super::UnconfirmedPost {
+                    serial,
+                    is_card: true,
+                    ambiguous,
+                    reason,
+                },
+            )
+        };
         let Some(bot) = port.bot().filter(|bot| {
             card.receipt
                 .as_ref()
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
+            if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
+                return held(false, "attempt_bot_unverified");
+            }
             return Ok(Progress::Held("agy activity bot identity changed".into()));
         };
-        let channel = self.lease.key.destination.get();
-        let serial = u64::try_from(index).map_err(|_| Error::Authority)?;
-        let Some(hold) = lease.try_acquire(channel, (1 << 62) + serial) else {
+        let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
         let next = self.piece(card, &pending.payload);
         let previous = self.piece(card, &card.payload);
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
-        let message = if let Some(receipt) = receipt {
+        let message = if let Some(receipt) = receipt.as_ref() {
             match self
                 .edit(
                     (index, attempt),
@@ -402,47 +506,46 @@ impl<'a> LiveReplay<'a> {
                         posted,
                     )
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
-                        Post::Created(message) => message,
+                        Post::Created(message) if !self.journal.state().has_receipt(message) => {
+                            message
+                        }
+                        Post::Created(_) => {
+                            return held(true, "receipt_already_used");
+                        }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown => {
-                            return Ok(Progress::Held(
-                                "agy activity POST awaits confirmation".into(),
-                            ));
+                        Post::Unknown(_) => {
+                            return held(false, "post_acknowledgment_missing");
                         }
                     }
                 }
                 Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
-                    let from = match floor {
-                        HistoryFloor::Empty => 0,
-                        HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                    };
                     match confirm_piece(
                         (self.gate, self.epoch),
                         port,
-                        channel,
                         &next,
                         bot,
-                        from,
-                        true,
+                        (floor, true),
+                        self.journal.state(),
                     )
                     .await
                     {
-                        Ok(message) => message,
-                        Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                        Ok(message) if !self.journal.state().has_receipt(message) => message,
+                        Ok(_) => return held(true, "receipt_already_used"),
+                        Err(Error::PostEvidence { ambiguous, reason }) => {
+                            return held(ambiguous, reason);
+                        }
                         Err(error) => return Err(error),
                     }
                 }
                 Attempt::HandedOff | Attempt::HandedOffWithHistory { .. } => {
-                    return Ok(Progress::Held(
-                        "agy activity has no compatible send witness".into(),
-                    ));
+                    return held(false, "attempt_witness_changed");
                 }
             }
         };
@@ -459,6 +562,9 @@ impl<'a> LiveReplay<'a> {
                     attempt: Attempt::Prepared,
                 });
         });
+        if result.is_ok() && receipt.is_none() {
+            super::clear_post_alarm(port, key, Some(serial));
+        }
         drop(hold);
         result
     }
@@ -479,18 +585,14 @@ impl<'a> LiveReplay<'a> {
         else {
             return Ok(None);
         };
-        if evidence.id != message
-            || evidence.channel != channel
-            || evidence.bot != bot.get()
-            || evidence.correlation.as_deref() != Some(next.correlation.as_str())
-        {
+        if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
             return Ok(None);
         }
-        let current = hash(&evidence.content);
-        if current == next.payload_hash {
+        let current = hash_echo(&evidence.content);
+        if current == hash_echo(&next.payload) {
             return Ok(Some(message));
         }
-        if current != previous.payload_hash || attempt != Attempt::Prepared {
+        if current != hash_echo(&previous.payload) || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
@@ -508,7 +610,7 @@ impl<'a> LiveReplay<'a> {
             request,
         )
         .await
-        .unwrap_or(Ok(Post::Unknown))?
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {

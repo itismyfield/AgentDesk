@@ -341,8 +341,7 @@ mod simple_launch_env_tests {
 
     fn simple_command_env() -> std::collections::HashMap<String, Option<String>> {
         let resolution = claude_resolution();
-        let binary =
-            crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv("claude");
+        let binary = crate::services::claude_command::ClaudeBinary::from_fixture_path("claude");
         // Route through the chokepoint exactly as the production simple `-p`
         // spawn site does, then let `configure_execute_command_simple` add the
         // site-specific config.
@@ -857,12 +856,10 @@ pub fn execute_command_streaming(
                             "  >>> ActiveUsageSnapshot: model={model:?}, input={input_tokens}, cache_create={cache_create_tokens}, cache_read={cache_read_tokens}"
                         ));
                     }
-                    StreamMessage::TmuxReady { .. }
-                    | StreamMessage::RuntimeReady { .. }
-                    | StreamMessage::ProviderProcessResumed { .. }
-                    | StreamMessage::ProcessReady { .. } => {
+                    StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. } => {
                         debug_log(
-                            "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
+                            "  >>> RuntimeReady/ProviderProcessResumed (ignored in direct execution)",
                         );
                     }
                     StreamMessage::OutputOffset { offset } => {
@@ -1361,6 +1358,8 @@ fn execute_streaming_local_tui_tmux(
     system_prompt: Option<&str>,
     hook_endpoint: String,
 ) -> Result<(), String> {
+    let permit =
+        TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
@@ -1393,10 +1392,10 @@ fn execute_streaming_local_tui_tmux(
     let _receipt_end = guarded_outcome::seal_on_exit(tmux_session_name);
     tui_session_launch::record_locked_turn(tmux_session_name);
 
-    let session_id = profile_matches.then_some(session_id).flatten();
+    let eligible = session_id.filter(|_| profile_matches);
     let working_dir_path = std::path::Path::new(working_dir);
     let live = || Ok(host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches);
-    let at = (working_dir_path, session_id, claude_home);
+    let at = (working_dir_path, eligible, claude_home);
     let found = resolve_live_claude_tui_session(tmux_session_name, at, (session_exists, live))?;
     let (session_resolution, substitution, has_live_pane) =
         (found.resolution, found.substitution, found.live);
@@ -1404,18 +1403,6 @@ fn execute_streaming_local_tui_tmux(
     let mut transcript_path = session_resolution.transcript_path;
     let mut transcript_path_string = transcript_path.display().to_string();
     let mut resume = session_resolution.resume;
-    // Told only when no live binding recovered the session, so the launch really starts fresh.
-    if let Some(lost) = substitution.filter(|_| !resume) {
-        let pool = crate::db::cancel_tombstones::global_pool();
-        let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(
-            pool,
-            report_channel_id,
-            &lost.requested,
-            fresh_notice::Lost::Missing(missing),
-        );
-    }
-
     if session_exists && has_live_pane && resume {
         crate::services::claude_tui::owner_input::launch_refuses_live()?;
         match guarded_outcome::warm_owned(|| {
@@ -1424,7 +1411,6 @@ fn execute_streaming_local_tui_tmux(
                 transcript_path,
                 transcript_path_string,
                 resume,
-                working_dir_path,
                 prompt,
                 sender.clone(),
                 cancel_token.clone(),
@@ -1453,21 +1439,33 @@ fn execute_streaming_local_tui_tmux(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned));
+    let returned = teardown.is_some_and(|clearance| clearance.is_returned());
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
+    let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());
+    if let Some(lost) = substitution.filter(|lost| previous == Some(lost.requested.as_str())) {
+        fresh_notice::announce(
+            crate::db::cancel_tombstones::global_pool(),
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(&lost.missing_transcript),
+        );
+    }
+    let fallback = cancel_token.as_ref().and_then(|token| {
+        token.claude_fallback_instructions(system_prompt, report_channel_id?, (previous?, None))
+    });
     let (owner_path, prepared, fence) = prepare_and_create_claude_tui_session(
         tmux_session_name,
         working_dir,
         working_dir_path,
         (&resolved_session_id, Some(&transcript_path)),
-        system_prompt,
+        fallback.as_deref().or(system_prompt),
         launch,
         hook_endpoint,
         resume,
         &auth_env_lines,
         claude_home,
-        report_channel_id,
+        &permit,
         returned && session_exists,
         Some(publisher_observation),
     )?;
@@ -1820,18 +1818,16 @@ where
                 transcript_path = %transcript_path,
                 timeout_secs = timeout.as_secs(),
                 prompt_marker_detected = snapshot.prompt_marker_detected,
-                prompt_draft_detected = snapshot.prompt_draft_detected,
                 tmux_pane_alive = snapshot.tmux_pane_alive,
                 capture_available = snapshot.capture_available,
                 pane_tail = %snapshot.pane_tail,
                 "claude_tui transcript file did not appear after prompt submission"
             );
             return Err(format!(
-                "timeout waiting for claude tui transcript file after {}s; capture_available={}; prompt_marker_detected={}; prompt_draft_detected={}",
+                "timeout waiting for claude tui transcript file after {}s; capture_available={}; prompt_marker_detected={}",
                 timeout.as_secs(),
                 snapshot.capture_available,
                 snapshot.prompt_marker_detected,
-                snapshot.prompt_draft_detected
             ));
         }
         std::thread::sleep(wait_interval);
@@ -2142,7 +2138,8 @@ mod local_tmux_lifecycle_tests {
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
         let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
-        let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
+        let routine_tmux =
+            format!("AgentDesk-claude-routine-family-probe---fixture-owner-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(canonical_tmux, routine_tmux);
@@ -2378,7 +2375,7 @@ mod local_tmux_lifecycle_tests {
         }
         assert!(
             receiver.try_recv().is_err(),
-            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
+            "Claude direct TUI handoff must not emit a second handoff"
         );
     }
 }
@@ -2386,13 +2383,6 @@ mod local_tmux_lifecycle_tests {
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
-    use crate::services::claude_tui::hosting::test_support::{
-        ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
-        claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
-    };
-    use crate::services::claude_tui::hosting::{
-        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState,
-    };
 
     #[test]
     fn preserves_existing_resume_transcript() {
@@ -2421,7 +2411,7 @@ mod claude_tui_session_resolution_tests {
     }
 
     #[test]
-    fn stranded_draft_recreate_forces_non_resume_session() {
+    fn fresh_resolution_forces_non_resume_session() {
         let cwd = tempfile::tempdir().unwrap();
         let claude_home = tempfile::tempdir().unwrap();
         let stale_session_id = uuid::Uuid::new_v4().to_string();
@@ -2442,282 +2432,5 @@ mod claude_tui_session_resolution_tests {
         assert_ne!(resolution.session_id, stale_session_id);
         assert_ne!(resolution.transcript_path, stale_transcript);
         assert!(uuid::Uuid::parse_str(&resolution.session_id).is_ok());
-    }
-
-    #[test]
-    fn detects_non_busy_transcript_with_stranded_prompt_draft() {
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("session.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "❯ stranded draft".to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            Some(ClaudeTuiStrandedPromptDraftState::IdleTranscript)
-        );
-
-        let unknown_transcript_path = transcript_dir.path().join("unknown.jsonl");
-        std::fs::write(&unknown_transcript_path, "not json").unwrap();
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &unknown_transcript_path),
-            Some(ClaudeTuiStrandedPromptDraftState::UnknownTranscript)
-        );
-
-        let busy_transcript_path = transcript_dir.path().join("busy.jsonl");
-        std::fs::write(
-            &busy_transcript_path,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"streaming"}]}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &busy_transcript_path),
-            None
-        );
-
-        let no_draft = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_draft_detected: false,
-            ..snapshot.clone()
-        };
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&no_draft, &transcript_path),
-            None
-        );
-
-        // U-13 A dead tmux pane must never classify as a recoverable draft —
-        // there is nothing to recover when the pane is gone. Otherwise the
-        // recovery path would invoke send-keys on a dead session and fail
-        // with an inflight prompt forever stuck.
-        let dead_pane = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            tmux_pane_alive: false,
-            ..snapshot
-        };
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&dead_pane, &transcript_path),
-            None
-        );
-    }
-
-    #[test]
-    fn response_residue_draft_heuristic_does_not_recreate_claude_tui() {
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("session.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "계획만 적고 보류 — 1개\n  CLAUDE.md: 1, MCP: 2 │ Tools: 5 done".to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            None
-        );
-    }
-
-    #[test]
-    fn stranded_followup_user_draft_below_finished_block_fires_recovery() {
-        // #3924 (a, end-to-end): turn1 finished and turn2's `[User:]` follow-up
-        // Enter was dropped, leaving it editable below the finished block under
-        // idle-suggestion chrome. Previously the bare `[User:]` exclusion read
-        // this as no-draft, so the recovery net never fired and the turn was
-        // killed at the 120s transcript timeout. The recovery net must now
-        // recognize the stranded draft (transcript Idle from the finished turn1
-        // ⇒ IdleTranscript) so it can clear + resubmit instead of killing.
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("session.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
-─────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
-  ⏵⏵ bypass permissions on"
-                .to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            Some(ClaudeTuiStrandedPromptDraftState::IdleTranscript)
-        );
-    }
-
-    #[test]
-    fn stranded_followup_user_draft_below_zero_tool_block_fires_recovery() {
-        // #3924 codex re-review: the previously-MISSED shape. turn1 finished
-        // having run ZERO tools (idle footer shows `Tools: 0 done`) and turn2's
-        // `[User:]` follow-up Enter was DROPPED below it. The transcript is Idle
-        // (turn1 completed, no in-progress turn), so the recovery net MUST fire —
-        // the finished-0-tool `Tools: 0 done` footer must not be read as a running
-        // turn. This is the false-negative the first fix re-introduced.
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("session.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-⏺ acknowledged, nothing to run
-✻ Brewed for 1s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
-─────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on"
-                .to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            Some(ClaudeTuiStrandedPromptDraftState::IdleTranscript)
-        );
-    }
-
-    #[test]
-    fn freshly_submitted_zero_tool_user_turn_is_not_recovered() {
-        // #3924 codex re-review (the other direction): a `[User:]` turn that DID
-        // submit and is RUNNING shares the exact pane shape (`Tools: 0 done`, no
-        // `⏺` below the draft yet) as the stranded-below-0-tool case above — the
-        // CAPTURE cannot tell them apart. The JSONL transcript is the authority:
-        // an in-progress (assistant-streaming) turn classifies as non-Idle, so the
-        // recovery net must return None and NOT clear/resubmit a live turn.
-        let transcript_dir = tempfile::tempdir().unwrap();
-        let transcript_path = transcript_dir.path().join("running.jsonl");
-        std::fs::write(
-            &transcript_path,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"streaming"}]}}"#,
-        )
-        .unwrap();
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: false,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
-─────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on"
-                .to_string(),
-        };
-
-        assert_eq!(
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path),
-            None
-        );
-    }
-
-    #[test]
-    fn unknown_transcript_with_prompt_marker_and_draft_reaches_recovery() {
-        let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "❯ stale draft".to_string(),
-        };
-
-        let result = claude_tui_followup_busy_before_submit_from_snapshot(
-            snapshot,
-            Some(crate::services::tui_turn_state::TuiTurnState::Unknown),
-        );
-
-        assert!(result.is_some());
-    }
-
-    #[test]
-    fn warm_followup_continues_after_prompt_draft_clear() {
-        let normal = claude_tui_warm_followup_submit_plan(false, false);
-        assert!(normal.submit_existing_session);
-        assert!(normal.recheck_busy_before_submit);
-
-        let draft_cleared = claude_tui_warm_followup_submit_plan(false, true);
-        assert!(draft_cleared.submit_existing_session);
-        assert!(
-            !draft_cleared.recheck_busy_before_submit,
-            "cleared draft must proceed to prompt submission instead of skipping warm follow-up"
-        );
-
-        let recreate = claude_tui_warm_followup_submit_plan(true, false);
-        assert!(!recreate.submit_existing_session);
-        assert!(recreate.recheck_busy_before_submit);
-    }
-
-    /// Seed for the #3038 S1 extraction: the session quartet carried into and
-    /// back out of `recover_claude_tui_stranded_prompt_draft` via the `Proceed`
-    /// arm must be the identity on the no-op fall-through path (no recreate
-    /// ladder, all flags `false`). This guards the move-in/move-out contract the
-    /// orchestrator relies on to rebind its session locals.
-    #[test]
-    fn draft_recovery_proceed_round_trips_session_quartet() {
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let transcript_path = std::path::PathBuf::from("/tmp/agentdesk-3038-seed.jsonl");
-        let transcript_path_string = transcript_path.display().to_string();
-        let outcome = ClaudeTuiDraftRecoveryOutcome::Proceed {
-            state: ClaudeTuiRecreateState {
-                resolved_session_id: session_id.clone(),
-                transcript_path: transcript_path.clone(),
-                transcript_path_string: transcript_path_string.clone(),
-                resume: true,
-            },
-            busy_waited: false,
-            recreate_before_submit: false,
-            prompt_draft_cleared_before_submit: false,
-        };
-
-        match outcome {
-            ClaudeTuiDraftRecoveryOutcome::Proceed {
-                state,
-                busy_waited,
-                recreate_before_submit,
-                prompt_draft_cleared_before_submit,
-            } => {
-                assert_eq!(state.resolved_session_id, session_id);
-                assert_eq!(state.transcript_path, transcript_path);
-                assert_eq!(state.transcript_path_string, transcript_path_string);
-                assert!(state.resume);
-                assert!(!busy_waited);
-                assert!(!recreate_before_submit);
-                assert!(!prompt_draft_cleared_before_submit);
-            }
-            ClaudeTuiDraftRecoveryOutcome::Terminal(_) => {
-                panic!("Proceed outcome must not destructure as Terminal");
-            }
-        }
     }
 }

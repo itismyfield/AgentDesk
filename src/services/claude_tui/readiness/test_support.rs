@@ -4,7 +4,6 @@
 use super::*;
 use crate::services::tui_prompt_dedupe;
 use std::fs;
-use std::time::Duration;
 
 thread_local! {
     pub(crate) static SOURCES: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -37,24 +36,6 @@ pub(crate) fn idle_fixture(session: &str) {
     SOURCES.with(|sources| sources.borrow_mut().push(dir));
 }
 
-/// Runs `act` once the wait on `session` made its first look. That look creates the ledger entry
-/// after the wait kept its Stamp, so `act` lands inside the wait without a hook in the wait.
-pub fn after_first_look(
-    session: &str,
-    act: impl FnOnce() + Send + 'static,
-) -> std::thread::JoinHandle<()> {
-    assert_eq!(retained_sources(session), 0, "no look precedes the wait");
-    let session = session.to_owned();
-    std::thread::spawn(move || {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while retained_sources(&session) == 0 {
-            assert!(std::time::Instant::now() < until, "the wait never looked");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        act();
-    })
-}
-
 /// A resume accepted before start records existed: its restart finds no record to restore from.
 pub fn lose_resume_record(nonce: &str) {
     fs::remove_file(resume_record::record_path(nonce).unwrap()).unwrap();
@@ -65,13 +46,6 @@ pub fn daemon_restart(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
     state.starts.retain(|(started, _), _| started != session);
-}
-
-#[cfg(unix)]
-pub fn fresh_fixture(session: &str) {
-    if let Some(path) = super::super::guarded_outcome::fresh_source_for_tests() {
-        pre_source(session, Path::new(&path));
-    }
 }
 
 pub fn pre_source(session: &str, path: &Path) {

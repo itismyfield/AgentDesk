@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import nextest_archives  # noqa: E402
@@ -52,7 +54,10 @@ class RunnerMemoryWiring(unittest.TestCase):
         steps = job["steps"]
         names = [s.get("name") for s in steps]
         self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
-        self.assertEqual(names[1], NAMES[0])
+        if workflow == "ci-main.yml" or (workflow == "ci-pr.yml" and job_id == "test_non_lib"):
+            self.assertEqual(names[1:3], ["Retry checkout", NAMES[0]])
+        else:
+            self.assertEqual(names[1], NAMES[0])
         self.assertEqual(names[-2:], NAMES[-2:])
         if job_id in ("lint", "pg15_owner_proof"):
             saved, uploaded = [names.index(name) for name in CHECKPOINT]
@@ -90,7 +95,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(step.get("uses"), "actions/upload-artifact@v4")
+                self.assertTrue(pinned_action(step.get("uses"), "actions/upload-artifact"))
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",

@@ -150,8 +150,6 @@ impl Future for Yields {
 }
 
 pub struct DriverGateway {
-    #[cfg(unix)]
-    pub published_census: Arc<Mutex<Vec<serde_json::Value>>>,
     pub chain_locally: bool,
     pub direct: bool,
     pub marker: Arc<AtomicBool>,
@@ -203,8 +201,6 @@ impl TurnGateway for DriverGateway {
         let yields = self.yields_per_call;
         let completed = Arc::clone(&self.completed_publications);
         let bodies = self.published_bodies.clone();
-        #[cfg(unix)]
-        let census = self.published_census.clone();
         let body = _content.to_owned();
         let failed = matches!(
             self.replace,
@@ -224,11 +220,6 @@ impl TurnGateway for DriverGateway {
                 return Err("driver POST failed".into());
             }
             let index = completed.fetch_add(1, Ordering::Release);
-            #[cfg(unix)]
-            census.lock().unwrap().push(
-                crate::services::legacy_body_census::request_context::current_census()
-                    .unwrap_or(serde_json::Value::Null),
-            );
             bodies.lock().unwrap().push(body);
             Ok(MessageId::new(DRIVER_FALLBACK_ANCHOR_MSG_ID + index as u64))
         })
@@ -393,8 +384,6 @@ pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 
 /// Owns everything the driven future borrows for the length of a run.
 pub struct TerminalDeliveryDriver {
-    #[cfg(unix)]
-    pub published_census: Arc<Mutex<Vec<serde_json::Value>>>,
     pub shared: Arc<SharedData>,
     pub gateway: Arc<dyn TurnGateway>,
     pub marker: Arc<AtomicBool>,
@@ -505,11 +494,7 @@ impl TerminalDeliveryDriver {
         let body_check = Arc::new(std::sync::OnceLock::new());
         let queued_dispatches = Arc::new(Mutex::new(None));
         let notice_nonces = Arc::new(Mutex::new(Vec::new()));
-        #[cfg(unix)]
-        let published_census = Arc::new(Mutex::new(Vec::new()));
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
-            #[cfg(unix)]
-            published_census: published_census.clone(),
             chain_locally: true,
             direct: true,
             marker: Arc::clone(&marker),
@@ -524,8 +509,6 @@ impl TerminalDeliveryDriver {
         });
 
         Self {
-            #[cfg(unix)]
-            published_census,
             shared,
             gateway,
             marker,

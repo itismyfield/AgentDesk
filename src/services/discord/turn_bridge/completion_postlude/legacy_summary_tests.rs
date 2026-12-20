@@ -70,7 +70,7 @@ async fn bridge(
         channel,
         inflight.effective_finalizer_turn_id(),
     );
-    let mut inflight_guard = InflightCleanupGuard::for_completion_test(&inflight, "test".into());
+    let mut inflight_guard = InflightCleanupGuard::for_completion_test(&inflight);
     inflight_guard.defuse();
     let ctx = CompletionPostludeContext {
         shared_owned: shared.clone(),
@@ -91,6 +91,7 @@ async fn bridge(
         is_external_input_tui_direct: false,
         context_window_tokens: 1000,
         context_compact_percent: 80,
+        selector_generation: None,
         clear_fence: fence.into_inner().unwrap(),
         turn_start: std::time::Instant::now(),
     };

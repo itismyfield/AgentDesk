@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
+use crate::services::discord::session_runtime::{
+    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    restore_cwd::persist_session_cwd_to_db,
+};
 use crate::services::session_host::{
     self, TmuxSourceAuthority, resolve_session_temp_path, with_tmux_source_authority,
 };
@@ -406,51 +409,7 @@ pub(super) fn observed_runtime_kind_for_managed_tmux(
     if resolve_session_temp_path(tmux_session_name, "input").is_some() {
         return Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     }
-    match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LiveTuiProviderSessionRecovery {
-    session_id: String,
-    output_path: String,
-}
-
-#[cfg(unix)]
-pub(super) fn live_tui_provider_session_recovery(
-    provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-) -> Option<LiveTuiProviderSessionRecovery> {
-    if !matches!(provider, ProviderKind::Claude) {
-        return None;
-    }
-    let tmux_session_name = tmux_session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name) {
-        return None;
-    }
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
-    if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui {
-        return None;
-    }
-    let session_id = binding
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !std::path::Path::new(&binding.output_path).exists() {
-        return None;
-    }
-    Some(LiveTuiProviderSessionRecovery {
-        session_id: session_id.to_string(),
-        output_path: binding.output_path,
-    })
+    crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())
 }
 
 #[cfg(unix)]
@@ -460,12 +419,26 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     adk_session_key: Option<&str>,
+    generation: Option<u64>,
 ) -> Option<(String, bool)> {
-    let recovery = live_tui_provider_session_recovery(provider, tmux_session_name)?;
+    let (path, id) = super::live_tui_binding::verified_session(
+        provider,
+        channel_id.get(),
+        tmux_session_name,
+        shared
+            .pg_pool
+            .as_ref()
+            .zip(adk_session_key)
+            .map(|(pool, key)| (pool, key, shared.token_hash.as_str())),
+    )
+    .await?;
     let memento_context_loaded = {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
-            session.restore_provider_session(Some(recovery.session_id.clone()));
+            if generation.is_some_and(|g| g != session.selector_generation) {
+                return None;
+            }
+            session.restore_provider_session(Some(id.clone()));
             session.memento_context_loaded
         } else {
             false
@@ -474,8 +447,8 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     if let Some(session_key) = adk_session_key {
         super::super::super::adk_session::save_provider_session_id(
             session_key,
-            &recovery.session_id,
-            Some(&recovery.session_id),
+            &id,
+            Some(&id),
             provider,
             channel_id,
             shared.api_port,
@@ -487,9 +460,9 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
         "  [{ts}] ↻ Recovered provider session_id from live TUI runtime binding for channel {}: tmux={} transcript={}",
         channel_id.get(),
         tmux_session_name.unwrap_or("(none)"),
-        recovery.output_path
+        path.display()
     );
-    Some((recovery.session_id, memento_context_loaded))
+    Some((id, memento_context_loaded))
 }
 
 #[cfg(not(unix))]
@@ -499,6 +472,7 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     _provider: &ProviderKind,
     _tmux_session_name: Option<&str>,
     _adk_session_key: Option<&str>,
+    _generation: Option<u64>,
 ) -> Option<(String, bool)> {
     None
 }
@@ -580,18 +554,6 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
     );
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
-pub(super) fn runtime_kind_mismatch_requires_recreate(
-    observed_runtime_kind: Option<RuntimeHandoffKind>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(
-        (observed_runtime_kind, expected_runtime_kind),
-        (Some(observed), Some(expected)) if observed != expected
-    )
-}
-
 pub(super) fn apply_prelaunch_runtime_kind(
     state: &mut InflightTurnState,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -671,14 +633,12 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
 fn reconstruct_unowned_managed_worktree(
     session: &mut DiscordSession,
     conflict: Option<&str>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
     canonical: &str,
 ) -> bool {
     if conflict.is_some() {
         return false;
     }
-    reconstruct_managed_worktree_metadata(session, provider, channel_id, canonical);
+    reconstruct_managed_worktree_metadata(session, canonical);
     session.worktree.is_some()
 }
 
@@ -730,13 +690,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
             .and_then(|session| session.worktree.as_ref())
             .is_some();
         let reconstructed = data.sessions.get_mut(&channel_id).is_some_and(|session| {
-            reconstruct_unowned_managed_worktree(
-                session,
-                conflict.as_deref(),
-                provider,
-                channel_id,
-                &canonical,
-            )
+            reconstruct_unowned_managed_worktree(session, conflict.as_deref(), &canonical)
         });
         let session_channel_name = data
             .sessions
@@ -757,13 +711,37 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
+    if conflict.is_none()
+        && let Some(worktree) = resolve_reusable_worktree(
+            shared.pg_pool.as_ref(),
+            &shared.token_hash,
+            provider,
+            worktree_channel_name,
+            channel_id.get(),
+            &canonical,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await
+    {
+        let mut data = shared.core.lock().await;
+        if detect_worktree_conflict(&data.sessions, &canonical, channel_id).is_none() {
+            if let Some(session) = data.sessions.get_mut(&channel_id)
+                && session.worktree.is_none()
+                && session.current_path.as_deref() == Some(current_path.as_str())
+            {
+                current_path.clone_from(&worktree.worktree_path);
+                session.current_path = Some(current_path.clone());
+                session.worktree = Some(worktree);
+            }
+            return ProviderWorktreeIsolationOutcome::default();
+        }
+    }
     let Ok((worktree_path, branch_name)) =
         create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
     else {
         return ProviderWorktreeIsolationOutcome::default();
     };
 
-    let base_commit = crate::services::platform::git_head_commit(&canonical);
     let mut stale_session_id = None;
     {
         let mut data = shared.core.lock().await;
@@ -778,20 +756,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
             });
         }
     }
-    if let Some(mut inflight) =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get())
-    {
-        inflight.set_worktree_context(
-            Some(worktree_path.clone()),
-            Some(branch_name.clone()),
-            base_commit,
-        );
-        let _ = super::super::super::inflight::save_inflight_state_if_identity_unchanged(
-            &inflight,
-            "provider_worktree_isolation",
-        );
-    }
-
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(conflict) = conflict {
         tracing::info!(
@@ -805,6 +769,17 @@ pub(super) async fn ensure_provider_worktree_isolation(
             canonical,
             worktree_path
         );
+    }
+    if let Some(key) = build_adk_session_key(shared, channel_id, provider, None).await {
+        persist_session_cwd_to_db(
+            shared,
+            provider,
+            &key,
+            channel_id,
+            &worktree_path,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
     }
     *current_path = worktree_path;
     ProviderWorktreeIsolationOutcome {
@@ -912,6 +887,13 @@ mod thread_role_inheritance_tests {
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let memory_prompt = "prompts/proactive-memory-guidance.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(memory_prompt),
+            root.path().join(memory_prompt),
+        )
+        .unwrap();
         let prompt = root.path().join("parent-role.md");
         let workspace = root.path().join("parent-memory-workspace");
         std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();

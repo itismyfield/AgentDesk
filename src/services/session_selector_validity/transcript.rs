@@ -1,5 +1,12 @@
 use super::SelectorFileActivity;
 use crate::db::dispatched_sessions::ProviderSessionIds;
+use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 /// Inspect the same selector evidence used by resume, without changing the watermark.
 pub fn selected_provider_session<'a>(
@@ -156,4 +163,259 @@ fn file_mtime_age_secs(metadata: &std::fs::Metadata) -> Option<i64> {
 
 pub(crate) fn provider_is_claude(provider_name: Option<&str>) -> bool {
     provider_name.is_some_and(|provider| provider.eq_ignore_ascii_case("claude"))
+}
+
+pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT status IN ('idle', 'disconnected', 'aborted')
+             AND active_dispatch_id IS NULL
+             AND COALESCE(active_children, 0) = 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions child
+                 WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
+             )
+         FROM sessions WHERE session_key = $1",
+    )
+    .bind(session_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+#[derive(Clone, Copy)]
+enum ExpiryProvider {
+    Claude,
+    Codex,
+}
+
+type CodexProof =
+    fn(Option<&str>, Option<&str>, Option<&Path>) -> Result<PathBuf, serde_json::Value>;
+
+#[derive(Clone)]
+pub struct Probe {
+    provider: ExpiryProvider,
+    cwd: PathBuf,
+    fallback_cwds: Vec<PathBuf>,
+    id: String,
+    home: Option<PathBuf>,
+    codex_proof: CodexProof,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expired {
+    path: PathBuf,
+    stamp: ((u64, u64), u64, SystemTime),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgeEvidence {
+    Missing,
+    NotOldOrUnknown,
+    Old(Expired),
+}
+
+impl Expired {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Probe {
+    pub fn in_home(
+        provider: &str,
+        cwd: PathBuf,
+        id: String,
+        home: Option<PathBuf>,
+        codex_proof: CodexProof,
+    ) -> Option<Self> {
+        uuid::Uuid::parse_str(&id).ok()?;
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return None;
+        }
+        Some(Self {
+            provider: match provider {
+                "claude" => ExpiryProvider::Claude,
+                "codex" => ExpiryProvider::Codex,
+                _ => return None,
+            },
+            cwd,
+            fallback_cwds: Vec::new(),
+            id,
+            home,
+            codex_proof,
+        })
+    }
+
+    pub fn with_fallback_cwd(mut self, cwd: PathBuf) -> Self {
+        if cwd.is_absolute() && !self.cwds().any(|known| known == cwd) {
+            self.fallback_cwds.push(cwd);
+        }
+        self
+    }
+
+    fn cwds(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.cwd.as_path()).chain(self.fallback_cwds.iter().map(PathBuf::as_path))
+    }
+
+    pub fn expired(&self, now: SystemTime) -> Option<Expired> {
+        match self.age_evidence(now) {
+            AgeEvidence::Old(expired) => Some(expired),
+            _ => None,
+        }
+    }
+
+    pub fn age_evidence(&self, now: SystemTime) -> AgeEvidence {
+        match self.read_age_evidence(now) {
+            Ok(Some(expired)) => AgeEvidence::Old(expired),
+            Ok(None) => AgeEvidence::Missing,
+            Err(()) => AgeEvidence::NotOldOrUnknown,
+        }
+    }
+
+    fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
+        match self.provider {
+            ExpiryProvider::Claude => {
+                use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
+                let mut paths = BTreeSet::new();
+                for cwd in self.cwds() {
+                    paths.extend(
+                        claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
+                            .map_err(|_| ())?,
+                    );
+                }
+                let mut found = None;
+                for path in paths {
+                    if let Some((metadata, modified, expired)) =
+                        transcript_evidence::inspect(&path, now).map_err(|_| ())?
+                    {
+                        if !expired || found.is_some() {
+                            return Err(());
+                        }
+                        found = Some(stamped(path, metadata, modified).ok_or(())?);
+                    }
+                }
+                Ok(found)
+            }
+            ExpiryProvider::Codex => self.codex(now),
+        }
+    }
+
+    fn codex_roots(&self) -> Option<[PathBuf; 2]> {
+        use crate::services::codex_tui::rollout_tail::default_codex_home;
+        let home = self.home.clone().or_else(default_codex_home)?;
+        Some([home.join("sessions"), home.join("archived_sessions")])
+    }
+
+    fn codex(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
+        let [sessions, archive] = self.codex_roots().ok_or(())?;
+        let missing = |reason: &serde_json::Value| reason["missing"] == "rollout_for_session_id";
+        let mut active = Vec::new();
+        for cwd in self.cwds() {
+            let cwd = cwd.to_str().ok_or(())?;
+            let proven = (self.codex_proof)(Some(&self.id), Some(cwd), Some(&sessions));
+            if let Ok(path) = &proven
+                && let Some((_, _, false)) =
+                    transcript_evidence::inspect(path, now).map_err(|_| ())?
+            {
+                return Err(());
+            }
+            active.push((cwd, proven));
+        }
+        let suffix = format!("-{}.jsonl", self.id);
+        let named = named_rollout(&[&sessions, &archive], &suffix).map_err(|_| ())?;
+        for (cwd, proven) in active {
+            let proven = proven.or_else(|reason| {
+                if named
+                    .as_ref()
+                    .is_some_and(|(root, _)| *root == archive.as_path())
+                    && missing(&reason)
+                {
+                    (self.codex_proof)(Some(&self.id), Some(cwd), Some(&archive))
+                } else {
+                    Err(reason)
+                }
+            });
+            match (&named, proven) {
+                (Some((_, path)), Ok(proven)) if proven == *path => {
+                    let (metadata, modified, expired) = transcript_evidence::inspect(path, now)
+                        .map_err(|_| ())?
+                        .ok_or(())?;
+                    if !expired {
+                        return Err(());
+                    }
+                    return stamped(path.clone(), metadata, modified)
+                        .map(Some)
+                        .ok_or(());
+                }
+                (_, Err(reason)) if missing(&reason) => {}
+                _ => return Err(()),
+            }
+        }
+        if named.is_none() { Ok(None) } else { Err(()) }
+    }
+
+    #[cfg(unix)]
+    pub fn names_source(
+        &self,
+        source: &crate::services::tui_o::shadow::SourceId,
+        expired: &Expired,
+    ) -> bool {
+        source.session_id == self.id
+            && source.path.as_path() == expired.path()
+            && expired.stamp.0 == (source.dev, source.ino)
+    }
+
+    pub fn still_expired(&self, old: &Expired) -> bool {
+        self.expired(SystemTime::now()).as_ref() == Some(old)
+    }
+}
+
+fn stamped(path: PathBuf, metadata: fs::Metadata, modified: SystemTime) -> Option<Expired> {
+    let identity = crate::services::tui_o::shadow::capture::file_identity(&metadata);
+    #[cfg(unix)]
+    if identity.1 == 0 {
+        return None;
+    }
+    Some(Expired {
+        path,
+        stamp: (identity, metadata.len(), modified),
+    })
+}
+
+fn named_rollout<'a>(roots: &[&'a Path], suffix: &str) -> io::Result<Option<(&'a Path, PathBuf)>> {
+    let uncertain = || io::Error::other("rollout inventory ambiguous or unreadable");
+    let mut found = None;
+    let mut remaining = 65_536_u32;
+    for &root in roots {
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            match fs::symlink_metadata(&dir) {
+                Ok(meta) if meta.is_dir() => {}
+                Err(error) if dir == root && error.kind() == io::ErrorKind::NotFound => continue,
+                Ok(_) => return Err(uncertain()),
+                Err(error) => return Err(error),
+            }
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let kind = entry.file_type()?;
+                remaining = remaining.checked_sub(1).ok_or_else(uncertain)?;
+                if kind.is_symlink() {
+                    return Err(uncertain());
+                }
+                if name.to_str().ok_or_else(uncertain)?.ends_with(suffix) {
+                    if !kind.is_file() || found.is_some() {
+                        return Err(uncertain());
+                    }
+                    found = Some((root, entry.path()));
+                }
+                if kind.is_dir() {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+    }
+    Ok(found)
 }

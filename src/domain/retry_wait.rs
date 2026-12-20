@@ -3,9 +3,6 @@
 #[cfg(unix)]
 const REFUSED: &str = "NotSent(\"pending_unattached:";
 
-#[cfg(unix)]
-pub const IDLE_UNOBSERVED: &str = "NotSent(\"idle_unobserved\")";
-
 /// Why a front waits: a Claude Pending execution's typed refusal, or a held root recovery.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

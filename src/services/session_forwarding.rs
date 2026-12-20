@@ -693,7 +693,7 @@ pub async fn forward_json_response(
     (status, Json(body))
 }
 
-pub(crate) fn encode_path_segment(raw: &str) -> String {
+pub fn encode_path_segment(raw: &str) -> String {
     let mut encoded = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {

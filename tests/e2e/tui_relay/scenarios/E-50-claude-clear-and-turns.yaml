@@ -58,6 +58,7 @@ fresh_session_after_clear:
         session: after_clear
         header: "[이전 대화 복원 — 새 세션이라"
         restored: "[E2E:E50:{run_id}:PRIOR_SECRET]"
+    - previous_session_reference: {session: after_clear, before: before_clear}
 report_marker_counts:
   - "[E2E:E50:{run_id}:T1]"
   - "[E2E:E50:{run_id}:T2]"

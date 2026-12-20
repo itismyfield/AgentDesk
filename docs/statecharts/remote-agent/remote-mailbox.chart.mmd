@@ -1,0 +1,41 @@
+---
+title: "Remote mailbox: one handoff, one durable result"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Handoff
+    lg1: Awaiting
+    lg2: Settled
+  }
+  class lg0 blue
+  class lg1 tan
+  class lg2 teal
+  s0: Waiting for the home node
+  s1: Handoff fenced against retries
+  s2: Expired, notice queued
+  s3: Mailbox accepted
+  s4: Unknown, notice queued
+  s5: Final answer queued
+  s6: Progress recorded
+  s7: Rejected, notice queued
+  [*] --> s0
+  s0 --> s1: home reserves the only attempt
+  s0 --> s2: deadline
+  s1 --> s3: HTTP success
+  s1 --> s4: uncertain outcome or lost worker
+  s1 --> s5: first final
+  s1 --> s6: new progress or replay
+  s1 --> s7: definite registration failure
+  s3 --> s5: first final
+  s3 --> s6: new progress or replay
+  s3 --> s2: deadline
+  s6 --> s5: first final
+  s6 --> s2: deadline
+  class s0 blue
+  class s1 blue
+  class s2 teal
+  class s3 tan
+  class s4 teal
+  class s5 teal
+  class s6 tan
+  class s7 teal

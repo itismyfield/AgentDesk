@@ -28,7 +28,7 @@ enum ObservationKind {
 fn local_tui(channel: u64, tmux: &str) -> bool {
     channel != 0
         && !tmux.trim().is_empty()
-        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
+        && !crate::config::session_hosts::has_herdr_endpoint(channel)
         && {
             #[cfg(unix)]
             {
@@ -49,7 +49,9 @@ fn local_tui(channel: u64, tmux: &str) -> bool {
 }
 
 pub fn readiness(channel: u64, tmux: &str) -> Option<InflightObs> {
-    if !local_tui(channel, tmux) || !matches!(row::load_read_only(channel), Ok(None)) {
+    if !local_tui(channel, tmux)
+        || (!row::writer_owned(channel) && !matches!(row::load_read_only(channel), Ok(None)))
+    {
         return None;
     }
     Some(InflightObs {
@@ -101,11 +103,11 @@ impl InflightObs {
         if self.channel != channel || self.tmux != tmux || !local_tui(channel, tmux) {
             return false;
         }
-        let Ok(row) = row::load_read_only(channel) else {
-            return false;
-        };
+        let owned = row::writer_owned(channel);
         match &self.kind {
-            ObservationKind::NoPriorRow => row.is_none(),
+            ObservationKind::NoPriorRow => {
+                owned || matches!(row::load_read_only(channel), Ok(None))
+            }
             ObservationKind::ExactSelf { episode, token } => {
                 !cancel_requested(Some(token.as_ref()))
                     && episode.channel_id == channel
@@ -113,14 +115,19 @@ impl InflightObs {
                     && episode.request_owner_id != 0
                     && !episode.turn_nonce.is_empty()
                     && token.turn_nonce() == Some(episode.turn_nonce.as_str())
-                    && row.is_some_and(|row| {
-                        row.provider == "codex"
-                            && row.channel_id == channel
-                            && row.identity.tmux_session_name.as_deref() == Some(tmux)
-                            && row.identity.user_msg_id == episode.user_message_id
-                            && row.request_owner_user_id == episode.request_owner_id
-                            && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                    })
+                    && (owned
+                        || row::load_read_only(channel)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|row| {
+                                row.provider == "codex"
+                                    && row.channel_id == channel
+                                    && row.identity.tmux_session_name.as_deref() == Some(tmux)
+                                    && row.identity.user_msg_id == episode.user_message_id
+                                    && row.request_owner_user_id == episode.request_owner_id
+                                    && row.turn_nonce.as_deref()
+                                        == Some(episode.turn_nonce.as_str())
+                            }))
             }
         }
     }

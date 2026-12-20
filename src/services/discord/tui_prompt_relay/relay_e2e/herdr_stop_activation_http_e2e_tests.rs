@@ -1,11 +1,8 @@
-//! A non-forced cancel through the production router on a bound Herdr turn answers "stopping",
-//! keeps the row and token until the provider's own abort, and the queued input then starts once.
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::registered_bootstrap_e2e::{FALLBACK, kick_off, recent_message_id, register_channel};
+use super::registered_bootstrap_e2e::{FALLBACK, recent_message_id, register_channel};
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::inflight;
@@ -86,10 +83,10 @@ impl Drop for BusyPane {
 }
 
 #[test]
-fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg() {
+fn an_http_cancel_waits_for_provider_abort_then_starts_the_queued_input_once_pg() {
     let path = concat!(
         module_path!(),
-        "::an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg"
+        "::an_http_cancel_waits_for_provider_abort_then_starts_the_queued_input_once_pg"
     );
     if !herdr::in_child(path, CHANNEL_ID) {
         return;
@@ -145,7 +142,11 @@ async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Valu
 }
 
 async fn scenario(rig: herdr::P11TerminationRig) {
-    use crate::services::claude_tui::hook_server::observation_ingress::tests::{claude, uuid};
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::{
+        HookEventKind::UserPromptSubmit,
+        observation_ingress::tests::{claude, uuid},
+    };
     let mut database = None;
     let harness = RelayE2eHarness::start_unbound_on(async {
         let fixture = TestPostgresDb::create().await;
@@ -158,6 +159,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
     let (shared, channel) = (harness.shared.clone(), harness.channel_id);
     register_channel(&harness);
+    harness.cache_relay_transport();
     harness.answer_placeholders_immediately();
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;
     let _tmux = fake_tmux(harness.root.path());
@@ -231,7 +233,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     seeded.set_binding_checkpoint(event.seq).unwrap();
     assert_ne!(shared.restart.current_generation, 0);
     crate::services::claude_tui::readiness::test_support::pre_source(&tmux, &transcript);
-    crate::services::claude_tui::activity::bind_source_for_tests(&tmux);
+    activity::bind_source_for_tests(&tmux);
 
     let first = recent_message_id();
     harness.seed_channel_history(&[(first, FIRST, false)]);
@@ -255,7 +257,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         };
         sends().iter().filter(|send| escape(send)).count()
     };
-    assert!(kick_off(&harness).await, "the first input starts");
     let prompted = wait_until(Duration::from_secs(60), || {
         let done = prompts_of(FIRST) == 1;
         Box::pin(async move { done })
@@ -290,15 +291,31 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "{queued:?}"
     );
     // The provider took the input and is generating.
-    append(&[
-        stamped(json!({"type": "user", "message": {"role": "user", "content": FIRST}})),
-        stamped(json!({"type": "assistant", "message": {"role": "assistant", "content": []}})),
-    ]);
-    crate::services::claude_tui::activity::deliver_hook_for_tests(
+    let prompt_id = uuid();
+    activity::deliver_hook_payload_for_tests(
         &tmux,
-        crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit,
-        None,
+        UserPromptSubmit,
+        &json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": session,
+            "transcript_path": transcript,
+            "prompt_id": prompt_id,
+            "prompt": FIRST,
+        }),
+        false,
     );
+    append(&[stamped(json!({
+        "type": "user", "uuid": uuid(), "promptId": prompt_id,
+        "message": {"role": "user", "content": FIRST},
+    }))]);
+    assert_eq!(
+        activity::observe_for_stop(&tmux).foreground,
+        Foreground::Generating,
+        "the bound submit hook proves foreground before any assistant output"
+    );
+    append(&[stamped(json!({
+        "type": "assistant", "message": {"role": "assistant", "content": []},
+    }))]);
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
     // The turn start's status marker goes through the internal API this harness does not serve,
@@ -334,10 +351,12 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     });
     assert_eq!(claims, stopping);
 
-    // Until its own terminal the turn keeps its row and token, and nothing else is prompted.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let row = inflight::load_inflight_state(&provider, channel.get()).expect("the turn's row");
-    assert_eq!(row.turn_nonce.as_deref(), live.turn_nonce());
+    assert!(
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
+    );
     let current = harness.mailbox().await.cancel_token;
     assert!(current.is_some_and(|current| std::sync::Arc::ptr_eq(&current, &live)));
     assert_eq!(prompts_of(SENTINEL), 0, "{:?}", sends());
@@ -345,8 +364,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     assert!(queued_durably(), "the sentinel's original is still queued");
     drop(busy);
 
-    // The provider's own abort ends it; the bridge's finalizer frees the channel and the queue
-    // prompts the sentinel once, well before the queue's 60s backstop would.
     let interrupt = json!({"type": "user", "message": {"role": "user",
         "content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     append(&[stamped(interrupt), stamped(done)]);
@@ -364,12 +381,10 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         Box::pin(async move { done })
     })
     .await;
-    let after = inflight::load_inflight_state(&provider, channel.get());
     assert!(
-        after
-            .as_ref()
-            .is_none_or(|row| row.turn_nonce.as_deref() != live.turn_nonce()),
-        "the cancelled turn's row is cleared: {after:?}"
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
     );
     assert!(next, "the sentinel did not enter and settle: {:?}", sends());
     assert_eq!(prompts_of(SENTINEL), 1, "{:?}", sends());

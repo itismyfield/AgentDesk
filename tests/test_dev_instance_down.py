@@ -103,6 +103,39 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), 'retained')
         self.assertTrue((self.root/'manifest.json').exists())
 
+    def test_down_unlinks_the_agy_log_alias_before_its_target(self):
+        from scripts.dev_instance import down
+
+        link = self.root / "home/.gemini/antigravity-cli/cli.log"
+        log = link.parent / "log/cli-20261215_114603.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("synthetic rotated log")
+        link.symlink_to(f"log/{log.name}")
+        identity = link.parent.stat().st_ino
+        log_identity = log.parent.stat().st_ino
+        original_listdir, original_unlink = os.listdir, os.unlink
+        removed = []
+
+        def target_first(directory):
+            names = original_listdir(directory)
+            if isinstance(directory, int) and os.fstat(directory).st_ino == identity:
+                return sorted(names, key=lambda name: name != "log")
+            return names
+
+        def capture(name, *args, **kwargs):
+            if name in (link.name, log.name):
+                removed.append((name, os.fstat(kwargs["dir_fd"]).st_ino))
+            return original_unlink(name, *args, **kwargs)
+
+        with (
+            patch.object(down.os, "listdir", side_effect=target_first),
+            patch.object(down.os, "unlink", side_effect=capture),
+        ):
+            code, result = self.down()
+        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
+        self.assertEqual(removed, [(link.name, identity), (log.name, log_identity)])
+        self.assertFalse(self.root.exists())
+
     def test_rejection_reason_names_the_refused_symlink(self):
         log = self.root/'home/.gemini/antigravity-cli/cli.log'
         log.parent.mkdir(parents=True)
@@ -351,6 +384,28 @@ class InstanceDownTests(unittest.TestCase):
         linked.unlink()
         alias.unlink()
 
+    def test_down_accepts_retired_config_key_only_with_intact_ownership(self):
+        path = self.root / 'config/agentdesk.yaml'
+        config = json.loads(path.read_text())
+        config['routines']['headless_fresh_agents'] = False
+        path.write_text(json.dumps(config))
+        result = self.fixture.cli('up', '--instance', self.root.name, '--head', self.manifest['head'],
+                                  '--binary-sha256', '0' * 64, '--wall-timeout', '1', '--stop-grace', '1')
+        self.assertEqual((result.returncode, json.loads(result.stdout)['reason']),
+                         (2, 'explicit config differs from its declaration'))
+        for name in ('manifest.json', 'receipt.json'):
+            with self.subTest(declaration=name):
+                proof = self.root / name
+                original = proof.read_text()
+                proof.write_text(json.dumps({**json.loads(original), 'execution_node_id': 'not-this-instance'}))
+                code, result = self.down()
+                self.assertEqual((code, result['reason']), (2, 'manifest or receipt differs from its declaration'))
+                self.assertTrue(path.exists())
+                proof.write_text(original)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertFalse(self.root.exists())
+
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
@@ -365,6 +420,59 @@ class InstanceDownTests(unittest.TestCase):
             validate(self.fixture.base, self.root.name, {}, check_head=False)
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
+
+    def test_down_reclaims_crashed_keeper_with_live_resources_and_sockets(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        process, parent = self._fixture_keeper(r'''
+import os, socket, sys, uuid
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+SERVE = ("import os,socket,sys,time\n"
+         "s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1])\n"
+         "[os.link(sys.argv[1],alias) for alias in sys.argv[3:]]\n"
+         "os.chmod(sys.argv[1],int(sys.argv[2],8));s.listen(8);time.sleep(60)\n")
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup, self._started = self.deadline, True
+        pg, hosts = self.manifest['postgres'], self.manifest['hosts']
+        name = '.s.PGSQL.' + str(pg['port'])
+        herdr = Path(hosts['herdr']['socket'])
+        for kind, cwd, path, mode, aliases in (
+                ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
+                ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
+                ('herdr', herdr.parent, herdr, '755', [])):
+            if kind == 'tmux' and self.tmux_bin is None:
+                continue
+            child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
+                                       *map(str, aliases)], cwd=str(cwd))
+            for each in (path, *aliases):
+                self._listener(each, child)
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), str(uuid.uuid4()))
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pids = [child['pid'] for child in ready['resources']]
+        expected = ['postgres', 'herdr']
+        if resource_plan(child_environment(self.manifest, {}))[1] is not None:
+            expected.append('tmux')
+        self.assertCountEqual((child['kind'] for child in ready['resources']), expected)
+        def reap():
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError): os.kill(pid, 9)
+        self.addCleanup(reap)
+        process.kill()
+        process.wait(timeout=5)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.root.parent / keeper.MARKER_NAME).exists())
 
     def test_stale_full_owner_is_removed_only_after_all_pids_and_lease_are_gone(self):
         import uuid
@@ -528,11 +636,61 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         for pid in (server, claude):
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
+    def test_herdr_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
+        process, parent = self._fixture_keeper(r'''
+import select, socket, subprocess, sys
+from pathlib import Path
+from scripts.dev_instance import host, keeper, resources
+from scripts.dev_instance.manifest import read_json
+PANE = """
+import os, signal, socket
+os.makedirs('tmp/cc-socks', mode=0o700, exist_ok=True)
+os.chdir('tmp/cc-socks')
+with socket.socket(socket.AF_UNIX) as pane:
+    pane.bind(f'{os.getpid()}.sock')
+    print(os.getpid(), flush=True)
+    signal.pause()
+"""
+SERVER = """
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+with subprocess.Popen([sys.executable, '-c', sys.argv[1]]) as child:
+    try:
+        signal.pause()
+    finally:
+        child.terminate()
+"""
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup = self.deadline
+        def spawn(*args, **kwargs):
+            return self._spawn('herdr', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
+        self._herdr = host.start_herdr(self.root.parent, self.root.name, self.spec['herdr_bin'], {},
+            deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
+        with self._herdr.child.stdout as ready:
+            if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
+                raise TimeoutError()
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), 'fixture')
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pane, = (self.root/'tmp/cc-socks').glob('*.sock')
+        self.assertTrue(pane.is_socket())
+        self._acknowledge_and_down(process, parent)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pane.stem), 0)
+
     def _fixture_spec(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        max_aux, _ = resource_plan(child_environment(self.manifest, {}))
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
 
     def _stale_pane_socket(self):
         import socket

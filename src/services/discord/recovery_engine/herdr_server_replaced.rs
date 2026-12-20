@@ -16,15 +16,20 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate,
 };
+use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::herdr_launch::unplaced::{
     Resolution, UNPLACED_QUIET, Unplaced, resolve_unplaced,
 };
 use crate::services::session_host::autostart::spawn::{self as autostart, Ensured};
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
+pub(in crate::services::discord) fn local_endpoint(
+    shared: &SharedData,
+    channel: u64,
+) -> Option<HerdrLaunchEndpoint> {
     let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
@@ -110,7 +115,7 @@ pub(in crate::services::discord) async fn granted_server(
 
 /// The endpoint's socket has no server, nothing else may start one, and this host may.
 pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -> bool {
-    use crate::services::session_host::autostart::presence::{self, Presence};
+    use adk_runtime::services::session_host::autostart::presence::{self, Presence};
     let socket = std::path::PathBuf::from(&launch.socket_addr);
     if !autostart::supported(&socket) {
         return false;
@@ -140,28 +145,25 @@ impl Drop for Claim {
 }
 
 /// Consecutive failed recoveries per bot and channel, in memory only; a restart forgets them.
-static FAILURES: LazyLock<Mutex<HashMap<(String, u64), u32>>> = LazyLock::new(Default::default);
+static FAILURES: LazyLock<Mutex<HashMap<(String, u64), RecoveryFailures>>> =
+    LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct RecoveryFailures {
+    count: u32,
+    capped: bool,
+}
 
 /// Failures in a row after which a channel stops asking until a success is observed.
 const FAILURE_CAP: u32 = 5;
 
-fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), u32>> {
+fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), RecoveryFailures>> {
     FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A recovery or the granted server answering clears the channel's failures and its cap.
 pub(in crate::services::discord) fn observed_success(shared: &SharedData, channel: u64) {
     failures().remove(&(shared.token_hash.clone(), channel));
-}
-
-/// Counts one failure; true only for the one that reaches the cap.
-fn failed(shared: &SharedData, channel: u64) -> bool {
-    let mut failures = failures();
-    let count = failures
-        .entry((shared.token_hash.clone(), channel))
-        .or_default();
-    *count = count.saturating_add(1);
-    *count == FAILURE_CAP
 }
 
 /// One recovery per channel; a request while one runs is the same request. Held leaves the row,
@@ -181,10 +183,7 @@ pub(in crate::services::discord) fn request(
     };
     // Failures are counted under the claim, so read under it the cap no recovery can still reach.
     let key = (shared.token_hash.clone(), channel.get());
-    if failures()
-        .get(&key)
-        .is_some_and(|count| *count >= FAILURE_CAP)
-    {
+    if failures().get(&key).is_some_and(|failures| failures.capped) {
         return;
     }
     let (shared, provider) = (shared.clone(), provider.clone());
@@ -219,14 +218,103 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
         %error,
         "herdr_server_replaced"
     );
-    if failed(shared, channel.get()) {
-        tracing::warn!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            failures = FAILURE_CAP,
-            "herdr_server_replaced_capped"
-        );
+    let mut failures = failures();
+    let streak = failures
+        .entry((shared.token_hash.clone(), channel.get()))
+        .or_default();
+    streak.count = streak.count.saturating_add(1);
+    streak.capped = resolve(
+        Failure::Transient(RetryBudget::Attempts {
+            used: streak.count,
+            cap: FAILURE_CAP,
+        }),
+        |alarm| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                ?alarm,
+                failures = FAILURE_CAP,
+                "herdr_server_replaced_capped"
+            )
+        },
+    ) == Disposition::Halt;
+}
+
+async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
+    if let Ensured::Refused(why) = autostart::ensure(launch).await {
+        return Err(format!("server_unavailable: {why}"));
     }
+    herdr_endpoints()
+        .launch_host()
+        .ok_or("launch host unavailable")?
+        .observe_policy(launch)
+        .await
+        .map_err(|why| format!("policy: {why}"))?;
+    Ok(())
+}
+
+pub async fn recover_expiry(
+    shared: &Arc<SharedData>,
+    row: &HostedObservation,
+    transition: Option<&tokio::sync::OwnedMutexGuard<()>>,
+    claimed: bool,
+) -> Option<Result<(), &'static str>> {
+    let pool = shared.pg_pool.as_ref()?;
+    let (candidate, provider, channel) = expiry_candidate(shared, row).await?;
+    if claimed {
+        root_replaced::remember_candidate(&candidate);
+        request(shared, &provider, channel);
+        return Some(Err("expired_herdr_recovery_held"));
+    }
+    let transition = match transition
+        .map(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard))
+        .transpose()
+    {
+        Ok(transition) => transition,
+        Err(_) => return Some(Err("expired_session_transition_changed")),
+    };
+    let recovery = root_replaced::recover(shared, pool, &candidate, transition.as_ref()).await;
+    Some(
+        (recovery == root_replaced::Recovery::Retired)
+            .then_some(())
+            .ok_or("expired_herdr_recovery_held"),
+    )
+}
+
+async fn expiry_candidate(
+    shared: &SharedData,
+    row: &HostedObservation,
+) -> Option<(RootReplacedCandidate, ProviderKind, ChannelId)> {
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let (provider, channel) = root_replaced::local(shared, record).ok()?;
+    if record.state != HostedState::Bound {
+        return None;
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    root_replaced::current(pool, row).await.ok()?;
+    if let Some(candidate) = root_replaced::candidate_for(row) {
+        return Some((candidate, provider, channel));
+    }
+    let launch = local_endpoint(shared, channel.get())?;
+    let nonce = on_endpoint(row, &launch)?;
+    prepare_server(&launch).await.ok()?;
+    if canonical_row(pool, &shared.token_hash, &provider, channel)
+        .await
+        .as_ref()
+        != Some(row)
+    {
+        return None;
+    }
+    let GrantedServer::Replaced(server) = granted_server(&launch, &nonce).await? else {
+        return None;
+    };
+    Some((
+        RootReplacedCandidate::from_replaced_server(row, &server)?,
+        provider,
+        channel,
+    ))
 }
 
 async fn recover(
@@ -235,15 +323,7 @@ async fn recover(
     channel: ChannelId,
 ) -> Result<(), String> {
     let launch = local_endpoint(shared, channel.get()).ok_or("not a local user_default channel")?;
-    if let Ensured::Refused(why) = autostart::ensure(&launch).await {
-        return Err(format!("server_unavailable: {why}"));
-    }
-    let host = herdr_endpoints()
-        .launch_host()
-        .ok_or("launch host unavailable")?;
-    host.observe_policy(&launch)
-        .await
-        .map_err(|why| format!("policy: {why}"))?;
+    prepare_server(&launch).await?;
     let pool = shared.pg_pool.as_ref().ok_or("pool unavailable")?;
     let row = canonical_row(pool, &shared.token_hash, provider, channel)
         .await
@@ -305,7 +385,7 @@ async fn rebooted_pending(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), String> {
-    use crate::services::session_host::{StartIdentity, boot_time};
+    use adk_runtime::services::session_host::{StartIdentity, boot_time};
     let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
         &record.owner.provider,
         &record.execution_nonce,
@@ -356,3 +436,33 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "herdr_server_replaced_tests.rs"]
 pub(in crate::services::discord) mod tests;
+
+pub async fn holds_input(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<()> {
+    if !matches!(provider, ProviderKind::Claude)
+        && !(matches!(provider, ProviderKind::Codex)
+            && crate::services::turn_host::herdr_turn_switched_on_for(provider))
+    {
+        return None;
+    }
+    let launch = local_endpoint(shared, channel.get())?;
+    let pool = shared.pg_pool.as_ref()?;
+    let row = canonical_row(pool, &shared.token_hash, provider, channel).await?;
+    let nonce = on_endpoint(&row, &launch)?;
+    let held = match granted_server(&launch, &nonce).await? {
+        GrantedServer::Kept => {
+            observed_success(shared, channel.get());
+            false
+        }
+        GrantedServer::Replaced(_) => true,
+        GrantedServer::Unanswered if absent(&launch).await => {
+            demand(shared, channel.get());
+            true
+        }
+        GrantedServer::Unanswered => false,
+    };
+    held.then_some(())
+}

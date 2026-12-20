@@ -1,4 +1,9 @@
 # #8201 herdr 입력 보류 표지: 불확실 Enter 뒤 실행이 살아 있는 동안 안전하게 푸는 판정
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
+
+## #9791 적용 기준
+
+Claude와 Codex의 tmux·Herdr 입력은 초안 유무를 확인하지 않는다. 기존 문자열을 지우거나 보관하지 않아 전송할 내용이나 명령이 그 뒤에 붙을 수 있다. 세션 소유, 프로바이더 준비, 모달, copy-mode, 전송 펜스는 유지한다. 이전 설계의 초안 보류·해제·알림 및 빈 입력창 조건은 폐기했다.
 
 - 코드 기준: `934a49997e95ffb0d54ae8eed2d7653ea6c1e4bf` (origin/main, 2026-11-16). 읽기 전용 조사이며 코드·시험은 바꾸지 않았다.
 - 상태 차트: [herdr-input-hold.report.md](../statecharts/input-single-path/herdr-input-hold.report.md), 모델 `docs/statecharts/input-single-path/HerdrInputHold.tla`.
@@ -143,10 +148,7 @@
 
 선행 조건: composer 잠금 안에서, 게이트가 실행을 확인해야 한다(같은 nonce·root·provider, `HerdrTarget::execution_confirmed`). 표지의 `execution_nonce`·`logical_key`가 현재 행과 같아야 한다. 아니면 판정하지 않는다(보류 유지, 키 0).
 
-판독은 두 단계로 나눈다(리뷰 P1-A). 기존 `draft_sighting`의 의미는 바꾸지 않는다.
-
-- **판독 가능 관문**: capture 실패, 레이아웃 인식 실패(`screen::typed`가 `None`), stash 있음·확인 불가(`Stash` ≠ `AbsentInRecognizedLayout`), 비정상 footer(`PasteExpand` 등), modal이면 판독 불가다. 입력창에 글이 있는지는 여기서 보지 않는다.
-- **빈 입력창**: `screen::Composer::Empty`이고 `draft_sighting` = `Settled`. 규칙 5·6·7과 삭제 뒤 재판독에만 쓴다.
+전송이 불확실한 이전 입력의 잔여물만 정리한다. 저장한 프레임 해시와 남은 길이가 일치할 때만 삭제 키를 보낸다. 불일치하면 정리를 건너뛰고 다음 입력을 보류하지 않는다. 모달이나 작업 중 화면에는 정리 키를 보내지 않는다.
 
 | 순서 | 관측 | 판정 | 원 입력 |
 |---|---|---|---|
@@ -217,7 +219,6 @@
 | 출처/경로 | 표지·예약 | 설계 뒤 |
 |---|---|---|
 | Discord 사용자 메시지, idle 시작 | W1·W4 / P1 판정 | 3.2~3.5 |
-| 작업 중 입력(busy 주입) | 표지를 읽지 않음, C-s stash 가능 | P2 판정. stash가 보이면 3에서 보류 |
 | 봇 루프백(예약·배치) | idle 시작과 같음 | 같음 |
 | 사람이 pane에 직접 입력·수정 | 판독에서 `Person`, 덧붙임은 digest 불일치 | 키 0, 보류 유지 + 알림 |
 | `/clear` (Bound + `awaited_clear`) | main은 R1이 먼저 막음 | P1 판정 뒤 `cleared_source` 그대로 |
@@ -245,7 +246,7 @@
 |---|---|---|
 | 수정 전 | Before | HoldEventuallyReleased, HoldReleasedOrNoticed, ReadableOursCleaned, LaterInputStarts (**RED**) |
 | 수정 전 | BeforeEnds | LaterInputStarts |
-| 설계 | Fixed, LoadSpike, EnterSendFail, PasteSendFail, PersonLeaves, PersonEdits, PersonSubmits, StashOther, Restart, SecondHold | 없음 (**GREEN**) |
+| 설계 | Fixed, LoadSpike, EnterSendFail, PasteSendFail, PersonLeaves, PersonEdits, PersonSubmits, Restart, SecondHold | 없음 (**GREEN**) |
 | 설계(결과 기록 전 재시작) | RestartInFlight, RestartInFlightPaste, RestartInFlightSend, RestartInFlightTwice | 없음 (**GREEN**, 개정 4에서는 HoldEventuallyReleased·LaterInputStarts가 깨졌음) |
 | 설계(증명 불가, 예상) | PersonStays, Unreadable, RestartUnreadable, EnqueueFail, Legacy | HoldEventuallyReleased, LaterInputStarts(글이 남았거나 판독 불가라 보류 유지. `HoldReleasedOrNoticed`·`NoticeAtMostOnce`는 통과) |
 | 설계(S1, 리뷰 5 P1-1) | PreNoticedInFlight | 없음 (**GREEN**. main 정책으로는 HoldEventuallyReleased·HoldReleasedOrNoticed·ReadableOursCleaned·LaterInputStarts RED) |
@@ -324,7 +325,6 @@ S1이 운영 증상을 고친다. S2는 공유 게이트를 건드리므로 따�
 | P1-1 예약 미정산 | 1.1 W4, 1.3 P1~P5, 3.1 `reservation`, 3.4 해제 단위·crash 표 | `reserved`, `Settle`→`Unlink`(`lock`), `Paste`가 `~reserved` 요구. 대조 `MutNoSettleReservation` RED |
 | P1-2 모양 기반 삭제 | 3.1 `frame_digest`, 3.3 규칙 8·9, 8장 | `PersonEdits`(덧붙임 = `edited`), `NoHumanTextDeleted`. 대조 `MutShapeDelete` RED |
 | P1-3 Empty-only 깨움·알림 보장 | 3.2 owner 경계, 3.5 근거 변화 탐침·자체 재시도·알림 1회 | `trigger`/`watch`/`Wake`, 표지에 남는 `unclear`·`noticed`, `notices` 계수. `NoticeAtMostOnce`, `HoldReleasedOrNoticed`. 대조 `MutEmptyOnlyWake`·`MutNoSelfRetry`·`MutVolatileCounter`·`MutOpaqueFailure` RED |
-| P1-4 시각 기반 전달 | 3.3 규칙 2(v2 digest만), v1 제외 | `StashOther`(C-s → B 제출 → 복귀), `DeliveredIsTrue`. 대조 `MutTimeReceipt` RED |
 | P2-1 모델 범위 | 6장 계약 A1~A14와 시험 후보, 4장 끝 문장 | 정착/receipt 창 분리(`pasteSettled`/`receiptSettled`), `enter_refused`의 정착 생략 금지(대조 `MutSkipPasteSettle`), 해제 잔여물을 `Unhold` 한 곳에서 실제 상태로 계산 |
 | P2-2 S2 정책 | 2장 표(조건·금지·전체 re-admit·witness·횟수/간격/상한·취소) | 모델 밖(A13) |
 

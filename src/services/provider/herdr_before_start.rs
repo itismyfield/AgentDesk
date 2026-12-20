@@ -247,11 +247,23 @@ pub fn seal_exit(token: &CancelToken, cancelled: bool, terminal_admitted: bool) 
 /// Whether this token's input ended before its first key reached the pane.
 #[cfg(unix)]
 fn ended_untouched_locked(input: &HerdrInputState) -> bool {
-    input.submission == HerdrSubmission::Unsubmitted && input.phase == InputPhase::FinishedUntouched
+    input.submission == HerdrSubmission::Unsubmitted
+        && matches!(
+            input.phase,
+            InputPhase::FinishedNoAttempt | InputPhase::FinishedUntouched
+        )
 }
 
-/// Whether this token's Herdr input ended Unsubmitted and FinishedUntouched.
 #[cfg(unix)]
+pub fn awaits_unsent_rewind(token: &CancelToken) -> bool {
+    token.is_completion_cleanup()
+        || token.herdr_interrupt_state().is_some_and(|state| {
+            let input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
+            input.phase == InputPhase::BeforeInput || ended_untouched_locked(&input)
+        })
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub fn ended_untouched(token: &CancelToken) -> bool {
     token.herdr_interrupt_state().is_some_and(|state| {
         ended_untouched_locked(&state.submission.lock().unwrap_or_else(|e| e.into_inner()))
@@ -263,7 +275,8 @@ pub fn ended_untouched(token: &CancelToken) -> bool {
 #[cfg(unix)]
 pub fn seal_untouched_exit(token: &CancelToken) -> bool {
     let Some(state) = token.herdr_interrupt_state() else {
-        return false;
+        return token.is_completion_cleanup()
+            && !token.native_stop.receipt_sink().may_have_written();
     };
     let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
     let untouched = ended_untouched_locked(&input)

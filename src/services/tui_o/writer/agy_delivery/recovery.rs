@@ -10,7 +10,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Stage, TurnKey, survey};
+use crate::services::tui_o::store::agy_delivery::{Journal, Stage, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -36,14 +36,16 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+    execution_complete(root, channel, execution, false, || false)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    execution_complete(root, channel, execution, setup_only)
-}
-
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+pub(super) fn execution_complete(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    unadmitted: impl FnOnce() -> bool,
+) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -52,22 +54,23 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bo
     };
     let mut found = false;
     for state in states {
-        if state.ended != Some(Stage::Complete)
-            || !state.cards_settled()
-            || state.restore_plan().is_err()
+        if !state.is_terminal()
+            || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
         {
             return false;
         }
-        if let Some(live) = &state.live {
-            if live.execution_nonce == execution {
-                if setup_only && state.last_seq != 0 {
-                    return false;
-                }
-                found = true;
+        if state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.execution_nonce == execution)
+        {
+            if setup_only && state.last_seq != 0 {
+                return false;
             }
+            found = true;
         }
     }
-    found
+    found || unadmitted()
 }
 
 pub async fn recover_custody(
@@ -100,10 +103,10 @@ pub async fn recover_custody(
             .as_ref()
             .filter(|live| live.execution_nonce == execution)
         else {
-            settled &= state.ended == Some(Stage::Complete) && state.cards_settled();
+            settled &= state.is_terminal();
             continue;
         };
-        if state.ended == Some(Stage::Complete) && state.cards_settled() {
+        if state.is_terminal() {
             continue;
         }
         let mut plan = None;
@@ -140,19 +143,23 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                for card in prompt.output.render_activity() {
-                    activity.queue(card).map_err(|error| {
+                activity
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
                     })?;
-                }
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
-                        StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                    })?);
+                    plan = Some(
+                        activity
+                            .seal(&prompt, None, &members, None)
+                            .map_err(|error| {
+                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
+                            })?,
+                    );
                 }
             } else {
                 let vacant = if !unsent
@@ -206,10 +213,115 @@ async fn snapshot(
     .map_err(Into::into)
 }
 
-pub(super) enum UnboundRecovery {
-    Unreserved,
-    Journaled,
-    Held,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub lease: TurnLease,
+    pub execution: Uuid,
+    pub sealed: bool,
+    pub(super) empty_reservation: bool,
+}
+
+pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| !state.is_terminal())
+        .filter_map(|state| {
+            Some(Unfinished {
+                lease: state.lease(),
+                execution: state.live.as_ref()?.execution_nonce,
+                sealed: state.sealed(),
+                empty_reservation: state.empty_reservation().is_some(),
+            })
+        })
+        .collect())
+}
+
+pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
+    Ok(survey(root, channel)?
+        .iter()
+        .any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
+}
+
+pub(super) fn cleared_turns(
+    root: &Path,
+    channel: u64,
+) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| state.cleared())
+        .filter_map(|state| Some((state.lease(), state.live.as_ref()?.execution_nonce)))
+        .collect())
+}
+
+pub(super) fn close_turn(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    turn: Unfinished,
+    only_unsealed: bool,
+) -> Result<bool, StoreError> {
+    gate.admit(|current| {
+        (current == epoch).then(|| {
+            let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
+            if closed {
+                crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
+                    .clear_agy_post(turn.lease.key, None);
+            }
+            Ok(closed)
+        })
+    })
+    .flatten()
+    .ok_or_else(|| StoreError::Rejected("agy clear authority changed".into()))?
+}
+
+pub(super) struct LockRetry {
+    release: tokio::sync::watch::Receiver<()>,
+    deadline: tokio::time::Instant,
+}
+
+impl LockRetry {
+    pub(super) fn new() -> Self {
+        Self {
+            release: crate::services::tui_o::store::agy_delivery::journal_release(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        }
+    }
+
+    pub(super) async fn wait(&mut self, error: &StoreError) -> bool {
+        if !matches!(error, StoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+            || tokio::time::Instant::now() >= self.deadline
+        {
+            return false;
+        }
+        let _ = tokio::time::timeout_at(self.deadline, self.release.changed()).await;
+        true
+    }
+}
+
+pub async fn close_for_clear(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    channel: u64,
+    expected_exec: Uuid,
+) -> Result<(), StoreError> {
+    for turn in unfinished(root, channel)?
+        .into_iter()
+        .filter(|turn| turn.execution == expected_exec)
+    {
+        let mut retry = LockRetry::new();
+        while let Err(error) = close_turn(root, gate, epoch, turn, false) {
+            if !retry.wait(&error).await {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn custody_open(channel: u64) -> bool {
+    crate::config::runtime_root()
+        .is_some_and(|root| !unfinished(&root, channel).is_ok_and(|turns| turns.is_empty()))
 }
 
 pub(super) fn seal_unbound(
@@ -218,49 +330,26 @@ pub(super) fn seal_unbound(
     epoch: u64,
     lease: TurnLease,
     execution: Uuid,
-) -> Result<UnboundRecovery, StoreError> {
+) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states
+    let Some(live) = states
         .iter()
-        .find(|state| state.lease().key.id == lease.key.id)
+        .find(|state| state.lease() == lease)
+        .and_then(|state| state.empty_reservation())
+        .filter(|live| live.execution_nonce == execution)
     else {
-        return Ok(
-            if states
-                .iter()
-                .all(|state| state.ended == Some(Stage::Complete) && state.cards_settled())
-            {
-                UnboundRecovery::Unreserved
-            } else {
-                UnboundRecovery::Held
-            },
-        );
+        return Ok(());
     };
-    let Some(live) = state
-        .live
-        .as_ref()
-        .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
-    else {
-        return Ok(UnboundRecovery::Held);
-    };
-    if state.lease() != lease || state.last_seq != 0 {
-        return Ok(UnboundRecovery::Held);
-    }
-    if !state.sealed() {
-        LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
-            .and_then(|mut activity| activity.seal_unsent())
-            .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
-    }
-    Ok(UnboundRecovery::Journaled)
+    LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
+        .and_then(|mut activity| activity.seal_unsent())
+        .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
+    Ok(())
 }
 
 pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
     survey(root, channel)?
         .into_iter()
-        .filter(|state| {
-            state.live.is_some()
-                && state.sealed()
-                && (state.ended != Some(Stage::Complete) || !state.cards_settled())
-        })
+        .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| state.restore_plan())
         .collect()
 }
@@ -268,11 +357,14 @@ pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
 pub async fn finish_unreserved(
     gate: &OwnershipGate,
     epoch: u64,
-    lease: TurnLease,
+    (lease, execution): (TurnLease, Option<Uuid>),
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
-        projection.apply(lease, Effect::ClearInflight).await?;
+        projection.recorded_prompt_ended(lease);
+        projection
+            .apply(lease, Effect::SettleSession(execution))
+            .await?;
         projection.apply(lease, Effect::ReleaseLease).await?;
         projection.wake_queue(lease).await?;
         Ok(())
@@ -293,6 +385,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;
@@ -302,7 +395,18 @@ pub async fn finish_recorded(
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
-            Ok(Progress::Complete) => return Ok(true),
+            Ok(Progress::Complete) => {
+                super::clear_post_alarm(port, plan.key, None);
+                return Ok(true);
+            }
+            Ok(Progress::UnconfirmedPost(incident)) => {
+                tracing::warn!(
+                    channel = plan.key.destination.get(),
+                    ?incident,
+                    "agy terminal POST held"
+                );
+                return Ok(false);
+            }
             Ok(Progress::Held(reason)) => {
                 tracing::warn!(channel=plan.key.destination.get(), %reason, "agy terminal delivery held");
                 return Ok(false);

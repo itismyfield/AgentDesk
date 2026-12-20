@@ -59,6 +59,11 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
+            SnapshotRead::ReadOnlyV2(snapshot)
+                if compat::ownerless_v2_writable(provider, &snapshot) =>
+            {
+                snapshot.items
+            }
             SnapshotRead::ReadOnlyV2(snapshot) => {
                 if snapshot.holds_input() {
                     recovery.quarantined.push((
@@ -85,17 +90,43 @@ pub fn load_pending_queues_checked(
     recovery
 }
 
+#[cfg(unix)]
+fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
+    !compat::ownerless(provider)
+        && (snapshot.v2_holds_input()
+            || (*provider == ProviderKind::Claude
+                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack())))
+}
+
+pub fn boot_queue_channels(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> (Vec<ChannelId>, Vec<ChannelId>) {
+    let catalog = read_catalog(provider, token_hash);
+    let mut queues = (Vec::new(), Vec::new());
+    for (channel, snapshot) in catalog.snapshots {
+        #[cfg(unix)]
+        if recover_v2(provider, &snapshot) {
+            queues.1.push(channel);
+            continue;
+        }
+        if snapshot.holds_input() {
+            queues.0.push(channel);
+        }
+    }
+    queues
+        .0
+        .extend(catalog.quarantined.into_iter().map(|(channel, _)| channel));
+    queues
+}
+
 /// Channels whose V2 queue file still holds an input, or for Claude a pre-key source pin, for the
 /// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
     // Receipts and the admission sequence are history the untouched file keeps for that owner.
-    let v2 = snapshots.filter(|(_, snapshot)| {
-        snapshot.v2_holds_input()
-            || (*provider == ProviderKind::Claude
-                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
-    });
+    let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
     v2.map(|(channel, _)| channel).collect()
 }
 
@@ -155,20 +186,49 @@ pub fn v2_held_sources(
     V2HeldSources { owed, delivered }
 }
 
+fn read_channel_queue(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> Result<Option<SnapshotRead>, String> {
+    let path = super::pending_queue_file_path(provider, token_hash, channel)
+        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    compat::inspect(&content).map(Some)
+}
+
+#[cfg(unix)]
+pub fn channel_has_recovery_work(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> Result<bool, String> {
+    if read_channel_queue(provider, token_hash, channel)?.is_some_and(|snapshot| {
+        snapshot.holds_input()
+            || snapshot.unfinished_claude_handoff()
+            || snapshot.v2_owes_source_ack()
+    }) {
+        return Ok(true);
+    }
+    Ok(
+        super::load_channel_pending_dispatch_marker_checked(provider, token_hash, channel)?
+            .is_some(),
+    )
+}
+
 pub fn queue_holds_source(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
     message: MessageId,
 ) -> Result<bool, String> {
-    let path = super::pending_queue_file_path(provider, token_hash, channel)
-        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    let Some(snapshot) = read_channel_queue(provider, token_hash, channel)? else {
+        return Ok(false);
     };
-    let snapshot = compat::inspect(&content)?;
     Ok(match snapshot {
         SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   useCallback,
   useEffect,
@@ -15,32 +16,23 @@ import {
   type AgentDef,
   type BotInfo,
   type ChannelAssignment,
-  type CommandBotEntry,
+  type ProviderBotEntry,
   type OnboardingDraft,
   type OnboardingResumeState,
-  type OnboardingStatusResponse,
+  type SelectableOnboardingGuild,
   type ProviderStatus,
-  type ServerOnboardingDraftResponse,
 } from "../onboardingDraft";
-import { ApiRequestError, request, requestWithErrorBody } from "../../api/httpClient";
-import { COMMAND_PROVIDERS } from "./providerConfig";
+import { ApiRequestError, request } from "../../api/httpClient";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
-type Tr = (ko: string, en: string) => string;
-
-interface Guild {
-  id: string;
-  name: string;
-  channels: Array<{ id: string; name: string; category_id?: string }>;
-}
 
 interface UseOnboardingDraftLifecycleArgs {
   agents: AgentDef[];
   announceBotInfo: BotInfo | null;
   announceToken: string;
   channelAssignments: ChannelAssignment[];
-  commandBots: CommandBotEntry[];
+  providerBots: ProviderBotEntry[];
   completionChecklist: CompletionChecklistItem[] | null;
   confirmRerunOverwrite: boolean;
   customDesc: string;
@@ -62,7 +54,7 @@ interface UseOnboardingDraftLifecycleArgs {
   setAnnounceBotInfo: Setter<BotInfo | null>;
   setAnnounceToken: Setter<string>;
   setChannelAssignments: Setter<ChannelAssignment[]>;
-  setCommandBots: Setter<CommandBotEntry[]>;
+  setProviderBots: Setter<ProviderBotEntry[]>;
   setCompletionChecklist: Setter<CompletionChecklistItem[] | null>;
   setConfirmRerunOverwrite: Setter<boolean>;
   setCustomDesc: Setter<string>;
@@ -73,7 +65,7 @@ interface UseOnboardingDraftLifecycleArgs {
   setDraftSyncReady: Setter<boolean>;
   setError: Setter<string>;
   setExpandedAgent: Setter<string | null>;
-  setGuilds: Setter<Guild[]>;
+  setGuilds: Setter<SelectableOnboardingGuild[]>;
   setHasExistingSetup: Setter<boolean>;
   setNotifyBotInfo: Setter<BotInfo | null>;
   setNotifyToken: Setter<string>;
@@ -85,15 +77,20 @@ interface UseOnboardingDraftLifecycleArgs {
   setStep: Setter<number>;
   step: number;
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
-  tr: Tr;
 }
+
+const draftMutation = z.object({ ok: z.literal(true), available: z.boolean() });
+const draftResponse = z.object({
+  resume_state: z.enum(["none", "draft_available", "partial_apply"]).optional(),
+  draft: z.looseObject({ version: z.number().optional(), step: z.number().optional(), updated_at_ms: z.number().optional() }).nullish(),
+});
 
 export function useOnboardingDraftLifecycle({
   agents,
   announceBotInfo,
   announceToken,
   channelAssignments,
-  commandBots,
+  providerBots,
   completionChecklist,
   confirmRerunOverwrite,
   customDesc,
@@ -115,7 +112,7 @@ export function useOnboardingDraftLifecycle({
   setAnnounceBotInfo,
   setAnnounceToken,
   setChannelAssignments,
-  setCommandBots,
+  setProviderBots,
   setCompletionChecklist,
   setConfirmRerunOverwrite,
   setCustomDesc,
@@ -138,15 +135,14 @@ export function useOnboardingDraftLifecycle({
   setStep,
   step,
   suppressNextServerDraftSyncRef,
-  tr,
 }: UseOnboardingDraftLifecycleArgs) {
   const applyDraft = useCallback(
     (draft: OnboardingDraft) => {
       initialDraftRef.current = draft;
       setStep(draft.step);
-      setCommandBots(
-        draft.commandBots.length
-          ? draft.commandBots
+      setProviderBots(
+        draft.providerBots.length
+          ? draft.providerBots
           : [{ provider: "claude", token: "", botInfo: null }],
       );
       setAnnounceToken(draft.announceToken);
@@ -176,7 +172,7 @@ export function useOnboardingDraftLifecycle({
       setAnnounceBotInfo,
       setAnnounceToken,
       setChannelAssignments,
-      setCommandBots,
+      setProviderBots,
       setCompletionChecklist,
       setConfirmRerunOverwrite,
       setCustomDesc,
@@ -201,7 +197,7 @@ export function useOnboardingDraftLifecycle({
     clearOnboardingDraft();
     initialDraftRef.current = null;
     setStep(1);
-    setCommandBots([{ provider: "claude", token: "", botInfo: null }]);
+    setProviderBots([{ provider: "claude", token: "", botInfo: null }]);
     setAnnounceToken("");
     setNotifyToken("");
     setAnnounceBotInfo(null);
@@ -226,14 +222,14 @@ export function useOnboardingDraftLifecycle({
     void request("/api/onboarding/draft", {
       method: "DELETE",
       suppressErrorToast: true,
-    }).catch(() => {});
+    }, draftMutation).catch(() => {});
   }, [
     initialDraftRef,
     setAgents,
     setAnnounceBotInfo,
     setAnnounceToken,
     setChannelAssignments,
-    setCommandBots,
+    setProviderBots,
     setCompletionChecklist,
     setConfirmRerunOverwrite,
     setCustomDesc,
@@ -256,14 +252,17 @@ export function useOnboardingDraftLifecycle({
 
   useEffect(() => {
     let cancelled = false;
+    const partialApplyMessage = isKo
+      ? "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다."
+      : "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.";
 
     async function loadInitialState() {
       try {
         const [statusData, draftData] = await Promise.all([
-          requestWithErrorBody<OnboardingStatusResponse>("/api/onboarding/status", { maxRetries: 0, shareInflight: false }),
-          request<ServerOnboardingDraftResponse>("/api/onboarding/draft", {
+          request("/api/onboarding/status", { maxRetries: 0, shareInflight: false, suppressErrorToast: true }, "OnboardingConnectionStatus"),
+          request("/api/onboarding/draft", {
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
-          }).catch((error: unknown) => {
+          }, draftResponse).catch((error: unknown) => {
             if (error instanceof ApiRequestError) return null;
             throw error;
           }),
@@ -271,16 +270,7 @@ export function useOnboardingDraftLifecycle({
         if (cancelled) return;
 
         const serverDraft = serverDraftToLocalDraft(draftData?.draft);
-        const serverHasExistingSetup = statusData.setup_mode
-          ? statusData.setup_mode === "rerun"
-          : Boolean(
-              statusData.owner_id ||
-                statusData.guild_id ||
-                statusData.bot_tokens?.command ||
-                statusData.bot_tokens?.announce ||
-                statusData.bot_tokens?.notify ||
-                statusData.bot_tokens?.command2,
-            );
+        const serverHasExistingSetup = statusData.setup_mode === "rerun";
         const preferredDraft = pickPreferredOnboardingDraft(
           initialDraftRef.current,
           serverDraft,
@@ -296,13 +286,10 @@ export function useOnboardingDraftLifecycle({
 
           let draftToApply = preferredDraft;
           if (preferredDraft === serverDraft) {
-            // A redacted server draft must not blank out the locally held raw
-            // tokens; restore them from the local draft first, status second.
             draftToApply = restoreServerDraftTokens(
               serverDraft,
               initialDraftRef.current,
               statusData,
-              serverHasExistingSetup,
             );
           }
 
@@ -312,60 +299,14 @@ export function useOnboardingDraftLifecycle({
           });
           setHasExistingSetup(serverHasExistingSetup || preferredDraft.hasExistingSetup);
 
-          if (nextResumeState === "partial_apply") {
-            setError(
-              tr(
-                "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다.",
-                "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.",
-              ),
-            );
-          }
+          if (nextResumeState === "partial_apply") setError(partialApplyMessage);
           return;
         }
 
         suppressNextServerDraftSyncRef.current = true;
         if (statusData.owner_id) setOwnerId(statusData.owner_id);
         if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
-        const commandToken = statusData.bot_tokens?.command;
-        const command2Token = statusData.bot_tokens?.command2;
-        if (!serverHasExistingSetup && commandToken) {
-          setCommandBots((prev) => {
-            const copy = [...prev];
-            copy[0] = {
-              ...copy[0],
-              provider: statusData.bot_providers?.command ?? copy[0].provider,
-              token: commandToken,
-            };
-            return copy;
-          });
-        }
-        if (!serverHasExistingSetup && command2Token) {
-          setCommandBots((prev) => [
-            ...prev,
-            {
-              provider:
-                statusData.bot_providers?.command2 ??
-                COMMAND_PROVIDERS.find((provider) => provider !== prev[0].provider) ??
-                "codex",
-              token: command2Token,
-              botInfo: null,
-            },
-          ]);
-        }
-        if (!serverHasExistingSetup && statusData.bot_tokens?.announce) {
-          setAnnounceToken(statusData.bot_tokens.announce);
-        }
-        if (!serverHasExistingSetup && statusData.bot_tokens?.notify) {
-          setNotifyToken(statusData.bot_tokens.notify);
-        }
-        if (nextResumeState === "partial_apply") {
-          setError(
-            tr(
-              "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다.",
-              "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.",
-            ),
-          );
-        }
+        if (nextResumeState === "partial_apply") setError(partialApplyMessage);
       } catch {
         // Ignore initial hydration failures and keep the local state fallback.
       } finally {
@@ -377,7 +318,18 @@ export function useOnboardingDraftLifecycle({
     return () => {
       cancelled = true;
     };
-  }, [applyDraft, initialDraftRef, isKo, setDraftSyncReady, suppressNextServerDraftSyncRef]);
+  }, [
+    applyDraft,
+    initialDraftRef,
+    isKo,
+    setDraftSyncReady,
+    setError,
+    setHasExistingSetup,
+    setOwnerId,
+    setResumeState,
+    setSelectedGuild,
+    suppressNextServerDraftSyncRef,
+  ]);
 
   useEffect(() => {
     if (!draftSyncReady || completionChecklist) return;
@@ -385,7 +337,7 @@ export function useOnboardingDraftLifecycle({
       version: 1,
       updatedAtMs: Date.now(),
       step,
-      commandBots,
+      providerBots,
       announceToken,
       notifyToken,
       announceBotInfo,
@@ -425,7 +377,7 @@ export function useOnboardingDraftLifecycle({
         method: "DELETE",
         signal: controller.signal,
         suppressErrorToast: true,
-      }).catch(() => {});
+      }, draftMutation).catch(() => {});
       return () => controller.abort();
     }
 
@@ -439,7 +391,7 @@ export function useOnboardingDraftLifecycle({
           version: nextDraft.version,
           updated_at_ms: nextDraft.updatedAtMs,
           step: nextDraft.step,
-          command_bots: nextDraft.commandBots.map((bot) => ({
+          provider_bots: nextDraft.providerBots.map((bot) => ({
             provider: bot.provider,
             token: bot.token,
             bot_info: bot.botInfo,
@@ -477,7 +429,7 @@ export function useOnboardingDraftLifecycle({
           confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
         }),
         signal: controller.signal,
-      }).catch(() => {});
+      }, draftMutation).catch(() => {});
     }, 300);
 
     return () => {
@@ -489,7 +441,7 @@ export function useOnboardingDraftLifecycle({
     announceBotInfo,
     announceToken,
     channelAssignments,
-    commandBots,
+    providerBots,
     completionChecklist,
     confirmRerunOverwrite,
     customDesc,

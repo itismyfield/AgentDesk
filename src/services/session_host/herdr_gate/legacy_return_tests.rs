@@ -24,6 +24,7 @@ impl HerdrTransport for MissingPane {
                         protocol: 22,
                         panes: vec![],
                         workspaces: None,
+                        tabs: None,
                     },
                 }),
             }),

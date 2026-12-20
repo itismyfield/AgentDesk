@@ -48,6 +48,7 @@ impl Attached {
             resumed: false,
             awaiting_clear,
             physical,
+            child: None,
         }
     }
 
@@ -62,6 +63,27 @@ impl Attached {
     pub fn target_for_test(&self) -> &HerdrTarget {
         &self.target
     }
+}
+
+impl Attached {
+    fn fresh_child(&self) -> Option<&dyn ChildExecution> {
+        self.child
+            .as_deref()
+            .filter(|_| !self.bound && !self.awaiting_clear && !self.resumed)
+    }
+
+    fn admit_child(&self) -> Result<(), String> {
+        self.fresh_child().map_or(Ok(()), ChildExecution::admit)
+    }
+}
+
+pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64)>) -> bool {
+    use crate::services::claude_tui::source_verify::{
+        FirstRecord, OpenedTranscript, observe_transcript,
+    };
+    matches!(observe_transcript(path),
+        Ok(OpenedTranscript::Opened { file: SourceFileIdentity::Unix {dev, ino}, first: FirstRecord::Session(session) })
+            if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
 /// Posts the hold's one notice row; keyed by execution and hold, so a repeat returns the row.
@@ -79,6 +101,7 @@ pub(super) fn submit(
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
+    attached.admit_child()?;
     write(logical, cancel, attached, turn.prompt, sender, None)
         .map_err(SubmissionError::into_legacy)
 }
@@ -114,6 +137,7 @@ pub fn owned_pending_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         })
     };
     let (_, lineage) = pending_handover(record, |_| source(attached))?;
@@ -133,6 +157,7 @@ pub(super) fn submit_owned(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
+    attached.admit_child()?;
     let (socket, pane) = attached
         .physical
         .clone()
@@ -297,6 +322,14 @@ fn write(
                     );
                 }
             };
+            if let Some(child) = attached.fresh_child()
+                && let Err(error) = child.reserve(&attached)
+            {
+                denied = Some(error);
+                return InputRun::Refused(
+                    crate::services::claude_tui::host_input::InputRefusal::Conflict,
+                );
+            }
             // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
@@ -321,33 +354,19 @@ fn write(
                     crate::services::claude_tui::host_input::InputRefusal::Unknown,
                 );
             }
-            let run = (|| {
-                if attached.awaiting_clear {
-                    match composer::wait_for(cancel, Duration::from_secs(10), || {
-                        if crate::services::claude_tui::readiness::adopt_awaiting_clear(
-                            logical,
-                            &attached.nonce,
-                            path,
-                        ) {
-                            std::ops::ControlFlow::Break(())
-                        } else {
-                            std::ops::ControlFlow::Continue(())
-                        }
-                    }) {
-                        Ok(()) => (),
-                        Err(composer::WaitStop::Cancelled) => {
-                            return InputRun::Cancelled { confirmed: 0 };
-                        }
-                        Err(composer::WaitStop::TimedOut) => {
-                            return InputRun::Refused(
-                                crate::services::claude_tui::host_input::InputRefusal::Unknown,
-                            );
-                        }
-                    }
-                }
+            let clear = attached
+                .awaiting_clear
+                .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
+                .transpose();
+            let run = clear.map_or_else(std::convert::identity, |_| {
                 let _ = composer::take_touched();
-                composer::run_ready(logical, path, &attached.target, &plan, cancel)
-            })();
+                let submit = if attached.bound && !attached.awaiting_clear {
+                    composer::run_followup
+                } else {
+                    composer::run_ready
+                };
+                submit(logical, path, &attached.target, &plan, cancel)
+            });
             record_outcome(record.clone(), &run);
             run
         })
@@ -382,20 +401,11 @@ fn write(
             let pane = attached.target.clone();
             let watched_session = logical.to_owned();
             let clearing = attached.awaiting_clear;
+            let bound = attached.bound;
             let epoch = attached.nonce.clone();
-            let clear_path = path.to_path_buf();
-            let watched_path = attached.transcript.clone();
+            let path = path.to_path_buf();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || {
-                    held_input_screen(
-                        &watched_session,
-                        &pane,
-                        clearing,
-                        &epoch,
-                        &clear_path,
-                        &watched_path,
-                    )
-                },
+                move || held_input_screen(&watched_session, &pane, clearing, bound, &epoch, &path),
             ));
             use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
@@ -408,7 +418,11 @@ fn write(
                     crate::services::claude_tui::readiness::WaitCause::Modal
                 ))
             );
-            let detail = format!("Claude composer held before first key: {stopped:?}");
+            let mut detail = format!("Claude composer held before first key: {stopped:?}");
+            if modal && let Some(evidence) = composer::take_modal_detail() {
+                detail.push(' ');
+                detail.push_str(&evidence);
+            }
             let mut held = before_payload(logical, &detail, unproven);
             if let SubmissionError::Held(hold) = &mut held {
                 hold.modal = modal;
@@ -494,7 +508,6 @@ fn before_payload(
         detail: detail.into(),
         modal: false,
         unproven,
-        confirmed_turn: false,
     })
 }
 
@@ -539,9 +552,10 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
+    let child = attached.fresh_child().is_some_and(ChildExecution::is_child);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
-        if launch_start.is_none() {
+        if launch_start.is_none() && !child {
             return path.exists();
         }
         // An empty or partial first record cannot verify the launch source yet.
@@ -556,7 +570,6 @@ pub(super) fn observe(
     };
     let unread = || PromptReadinessSnapshot {
         prompt_marker_detected: false,
-        prompt_draft_detected: false,
         tmux_pane_alive: false,
         capture_available: false,
         pane_tail: String::new(),
@@ -573,6 +586,9 @@ pub(super) fn observe(
     )?;
     if early.is_some() {
         return Ok(());
+    }
+    if child && !first_record(path, &attached.session_id, None) {
+        return Err("child transcript identity unverified".into());
     }
     let binding = |last_offset| TuiRuntimeBinding {
         runtime_kind: RuntimeHandoffKind::ClaudeTui,
@@ -601,7 +617,12 @@ pub(super) fn observe(
                 tracing::warn!(logical, %error, "Claude launch source verification not persisted");
             }
         });
-        bound = live && runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        bound = live
+            && runtime.block_on(bind_once_logged(
+                turn,
+                &attached.nonce,
+                attached.child.as_deref(),
+            ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
     if early.is_none() {
@@ -645,7 +666,11 @@ pub(super) fn observe(
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
-        runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        runtime.block_on(bind_once_logged(
+            turn,
+            &attached.nonce,
+            attached.child.as_deref(),
+        ));
     }
     if let Some((read, token)) = terminal.take() {
         let _ = sender.send(read.frame(&transcript, logical, &token));
@@ -680,22 +705,19 @@ pub(super) fn observe_cold_for_tests(
     observe(turn, &Handle::current(), submitted, sender)
 }
 
-/// A held input's recheck: a settled stop's own prompt is cleared first, then the same
-/// restart-aware proof and screen check the composer admits.
 pub(crate) fn held_input_screen(
     session: &str,
     pane: &HerdrTarget,
     clearing: bool,
+    bound: bool,
     epoch: &str,
-    clear_path: &Path,
-    watched_path: &Path,
+    path: &Path,
 ) -> crate::services::claude_tui::busy_inject::Screen {
-    use crate::services::claude_tui::busy_inject::Screen;
     let _ = crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
         session,
         || {
             use crate::services::claude::herdr_stop_restored as restored;
-            restored::clear_settled(clear_path, &restored::pane(pane));
+            restored::clear_settled(path, &restored::pane(pane));
             let ports = hold_resolve::LivePorts {
                 target: pane,
                 notice: None,
@@ -703,26 +725,9 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    let restart = (!clearing).then(|| {
-        crate::services::claude_tui::readiness::observe_restored(session, Some(watched_path))
-            .map(|proof| proof.restart())
-    });
-    let ready = match restart {
-        None => crate::services::claude_tui::readiness::clear_wakeable(session, epoch, clear_path),
-        Some(proof) => proof.is_some(),
-    };
-    // The screen is read only once the transcript proves the session ready.
-    if !ready {
-        return Screen::Unknown;
-    }
-    let capture = pane.capture_ansi(-80);
-    if super::composer::screen_refusal(session, watched_path, clear_path, capture.as_deref())
-        .is_none()
-    {
-        Screen::Ready
-    } else {
-        Screen::Unknown
-    }
+    composer::retry_screen(session, path, clearing.then_some(epoch), bound, || {
+        pane.capture_ansi(-80)
+    })
 }
 
 #[cfg(test)]
@@ -864,6 +869,7 @@ pub mod regression_tests {
                 resumed: false,
                 awaiting_clear: false,
                 physical: None,
+                child: None,
             },
         )
     }

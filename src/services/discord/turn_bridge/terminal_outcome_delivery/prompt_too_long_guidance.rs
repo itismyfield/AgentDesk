@@ -32,7 +32,6 @@ mod tests {
     #[derive(Default)]
     struct CapturingPromptTooLongGateway {
         replacements: Mutex<Vec<String>>,
-        census: Mutex<Vec<serde_json::Value>>,
     }
 
     impl TurnGateway for CapturingPromptTooLongGateway {
@@ -61,10 +60,6 @@ mod tests {
         ) -> TestGatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
             let content = content.to_string();
             Box::pin(async move {
-                self.census.lock().unwrap().push(
-                    crate::services::legacy_body_census::request_context::current_census()
-                        .unwrap_or(serde_json::Value::Null),
-                );
                 self.replacements
                     .lock()
                     .expect("replacements lock")
@@ -248,11 +243,8 @@ mod tests {
             },
         )
         .await;
-        let observed = capturing_gateway.census.lock().unwrap();
-        assert_eq!(observed.len(), 2);
-        assert_eq!(observed[0]["site"], "W11");
-        assert_eq!(observed[0]["output_class"], "NonBody");
-        assert_eq!(observed[1]["site"], "W11");
-        assert_eq!(observed[1]["output_class"], "LegacyBody");
+        let replacements = capturing_gateway.replacements.lock().unwrap();
+        assert_eq!(replacements.len(), 2);
+        assert!(replacements[1].contains("partial assistant body"));
     }
 }

@@ -73,11 +73,32 @@ pub(super) async fn run(
             "thread_worker_runtime_unavailable",
         );
     };
+    let agent = agent.trim();
+    let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, agent).await {
+        Ok(Some(bindings)) => bindings,
+        Ok(None) => return fail(StatusCode::FORBIDDEN, "thread_worker_parent_forbidden"),
+        Err(_) => {
+            return fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "thread_worker_bindings_unavailable",
+            );
+        }
+    };
+    let parent_turn_id = super::super::agents_turn_target::handoff_parent_turn_id(
+        pool,
+        registry,
+        Some(&bindings),
+        agent,
+        body.parent_turn_id.as_deref(),
+    )
+    .await;
     match thread_worker::run(
         registry,
         pool,
         Request {
-            agent: agent.trim(),
+            agent,
+            bindings: &bindings,
+            parent_turn_id: parent_turn_id.as_deref(),
             parent: ChannelId::new(parent),
             origin_id,
             prompt: &body.prompt,

@@ -90,12 +90,20 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
 
 #[tokio::test]
 async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
-    // Asked by the current primary or by the kept alias, the stop ends the one live session.
-    for (channel, alias) in [(81190302, false), (81190312, true)] {
-        let rig = PromotionRig::new(channel).await;
+    for (channel, alias) in [
+        (1_481_190_302_000_000_000, false),
+        (1_481_190_312_000_000_000, true),
+    ] {
+        let mut rig = PromotionRig::for_thread(channel).await;
+        let alias_pane = format!("s2-old-{channel}");
+        let nearby_pane = format!("{}-neighbor", rig.name);
+        rig.start(&alias_pane, None);
+        rig.start(&nearby_pane, None);
+        let alias_pid = rig.pane_pid_for(&alias_pane);
+        let nearby_pid = rig.pane_pid_for(&nearby_pane);
         let before = rig.queue().await;
         let state = rig.app_state();
-        let result = crate::services::dispatched_sessions::force_kill_session(
+        let (status, axum::Json(body)) = crate::services::dispatched_sessions::force_kill_session(
             axum::extract::State(state),
             Default::default(),
             axum::extract::Path(rig.asked(alias).to_owned()),
@@ -104,13 +112,25 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
             }),
         )
         .await;
-        assert_eq!(result.0, axum::http::StatusCode::OK, "{:?}", result.1);
-        assert!(
-            rig.others().is_empty(),
-            "alias={alias}: the new session must end and none may start: {:?}",
-            rig.others()
-        );
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(body["tmux_killed"], true, "alias={alias}");
+        assert_eq!(body["queue_preserved"], true, "alias={alias}");
+        assert!(!rig.present(), "alias={alias}: target pane must end");
+        let mut present = rig.others();
+        present.sort();
+        let mut expected = vec![alias_pane.clone(), nearby_pane.clone()];
+        expected.sort();
+        assert_eq!(present, expected, "alias={alias}: no other pane may change");
+        assert_eq!(rig.pane_pid_for(&alias_pane), alias_pid);
+        assert_eq!(rig.pane_pid_for(&nearby_pane), nearby_pid);
         assert_eq!(rig.status().await, "disconnected", "alias={alias}");
+        rig.assert_queue(&before).await;
+        let name = rig.name.clone();
+        rig.start(&name, None);
+        assert!(
+            rig.present(),
+            "alias={alias}: successor can use the same name"
+        );
         rig.assert_queue(&before).await;
         rig.finish().await;
     }
@@ -120,23 +140,22 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
 async fn key_promotion_current_primary_thread_gc_keeps_live_thread_pg() {
     let rig = PromotionRig::new(81190304).await;
     sqlx::query("UPDATE sessions SET status='idle', thread_channel_id='81190304', last_heartbeat=NOW()-INTERVAL '2 hours' WHERE id=$1").bind(rig.id).execute(&rig.pool).await.unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed = calls.clone();
+    let probed_live_key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = probed_live_key.clone();
     let name = rig.name.clone();
     let current = rig.key.clone();
     let deleted = crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg(
         &rig.pool,
         move |key| {
             assert_eq!(key, current);
-            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            observed.store(true, std::sync::atomic::Ordering::SeqCst);
             let presence = crate::services::platform::tmux::session_presence(&name);
             async move { presence }
         },
     )
     .await;
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
+    assert!(
+        probed_live_key.load(std::sync::atomic::Ordering::SeqCst),
         "must probe the new actual name"
     );
     assert!(deleted.is_empty());

@@ -12,15 +12,18 @@ from . import instance, scenario
 
 
 def preflight(base, instance_id, spec):
-    """Read-only: Driver admission and an idle lease; never sends."""
+    """Read-only: Driver admission and an idle mailbox; never sends."""
     try:
         admitted = admit(base, instance_id, time.monotonic() + spec["admission_s"])
         channel = admitted.manifest["profile"]["channels"][0]
-        lease = scenario.local_json(f"{admitted.manifest['api']['self_url']}/api/turn-lease/antigravity/{channel}",
-                                    time.monotonic() + spec["preflight_s"])
+        reason = scenario.preflight_reason(
+            f"{admitted.manifest['api']['self_url']}/api/health/detail", channel,
+            time.monotonic() + spec["preflight_s"], acp=admitted.manifest["profile"]["name"] == "agy-acp",
+            local=scenario.local_json, clock=time.monotonic, sleep=time.sleep)
     except (IdentityRefused, InstanceError, KeyError, IndexError):
         return {"status": "UNEVALUABLE(precondition)", "transmissions": 0}
-    return {"status": "PRECHECK_OK" if lease is None else "UNEVALUABLE(precondition)", "transmissions": 0}
+    return {"status": "PRECHECK_OK" if reason is None else "UNEVALUABLE(precondition)", "transmissions": 0}
+
 
 
 def main(argv=None):

@@ -11,13 +11,18 @@ use crate::services::discord::live_bridge::defer_unstarted_turn;
 use crate::services::discord::{SharedData, receipt_settle};
 use crate::services::provider::{CancelToken, ProviderKind};
 
+fn legacy_conflict(created: &Result<(), CreateNewInflightError>, channel: u64) -> bool {
+    matches!(created, Err(CreateNewInflightError::AlreadyExists))
+        && !crate::services::tui_o::cutover::owns_output(channel)
+}
+
 /// Logs the create outcome; true when another turn's durable row holds the channel.
 fn held_by_another_turn(
     created: Result<(), CreateNewInflightError>,
     provider: &ProviderKind,
     state: &InflightTurnState,
 ) -> bool {
-    if !matches!(created, Err(CreateNewInflightError::AlreadyExists)) {
+    if !legacy_conflict(&created, state.channel_id) {
         super::intake_turn::inflight_create_log::log_create_new_inflight_outcome(
             created, provider, state,
         );
@@ -32,19 +37,33 @@ fn held_by_another_turn(
     true
 }
 
-/// Headless start: unwinds this turn's claim and answers Conflict, so the caller keeps the input.
-/// A row kept marked for its receipt is recorded and removed first, then the create retried.
+#[derive(Debug)]
+pub(super) enum Headless<T> {
+    Proceed(T),
+    Queued,
+}
+
 pub(super) async fn admit_headless(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
     cancel_token: &Arc<CancelToken>,
     mut created: Result<(), CreateNewInflightError>,
-) -> Result<bool, HeadlessTurnStartError> {
-    if matches!(created, Err(CreateNewInflightError::AlreadyExists))
+    http_input: bool,
+) -> Result<Headless<bool>, HeadlessTurnStartError> {
+    if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = crate::services::discord::inflight::save_inflight_state_create_new(state);
+    }
+    if http_input && let Err(CreateNewInflightError::Internal(error)) = &created {
+        crate::services::discord::mailbox_finish::unwind_unstarted_turn(
+            shared,
+            ChannelId::new(state.channel_id),
+            cancel_token,
+        )
+        .await;
+        return Err(HeadlessTurnStartError::Internal(error.clone()));
     }
     let saved = created.is_ok();
     if !held_by_another_turn(created, provider, state) {
@@ -59,7 +78,13 @@ pub(super) async fn admit_headless(
                 "agy iMessage inflight not persisted".into(),
             ));
         }
-        return Ok(saved);
+        return Ok(Headless::Proceed(saved));
+    }
+    if http_input {
+        defer_foreign(shared, provider, state, cancel_token)
+            .await
+            .map_err(HeadlessTurnStartError::Internal)?;
+        return Ok(Headless::Queued);
     }
     let channel = ChannelId::new(state.channel_id);
     crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel, cancel_token)
@@ -80,7 +105,7 @@ pub(super) async fn admit(
     mut create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
 ) -> Result<bool, String> {
     let mut created = create(state);
-    if matches!(created, Err(CreateNewInflightError::AlreadyExists))
+    if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = create(state);
@@ -88,10 +113,20 @@ pub(super) async fn admit(
     if !held_by_another_turn(created, provider, state) {
         return Ok(true);
     }
+    defer_foreign(shared, provider, state, cancel_token).await?;
+    Ok(false)
+}
+
+async fn defer_foreign(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &InflightTurnState,
+    cancel_token: &Arc<CancelToken>,
+) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
         crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
-        return Ok(false);
+        return Ok(());
     }
     Err(format!(
         "another turn's durable inflight row holds channel {}; retry enqueue refused",
@@ -192,6 +227,102 @@ mod tests {
 
     fn queued_ids(queue: &[Intervention]) -> Vec<u64> {
         queue.iter().map(|item| item.message_id.get()).collect()
+    }
+
+    #[tokio::test]
+    async fn owned_headless_start_survives_restart_with_a_foreign_row() {
+        use crate::services::discord::{router::turn_start, runtime_store};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(6_245_311);
+        let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            channel.get(),
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let provider = ProviderKind::Claude;
+        crate::services::discord::health::seed_external_turn_row_for_tests(
+            &provider,
+            channel.get(),
+        );
+        let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let reservation = turn_start::reserve_headless_turn();
+        let (_transition, token) = turn_start::claim_reserved_headless_turn(
+            &shared,
+            channel,
+            UserId::new(7),
+            &reservation,
+            (provider.clone(), None),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut state = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            None,
+            7,
+            reservation.user_msg_id().get(),
+            0,
+            PROMPT.into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_nonce = token.turn_nonce().map(str::to_owned);
+        let created = inflight::save_inflight_state_create_new(&state);
+        let result = admit_headless(&shared, &provider, &state, &token, created, true).await;
+        assert!(
+            result.is_ok(),
+            "headless start refused after restart: {result:?}"
+        );
+        assert_eq!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .active_user_message_id,
+            Some(reservation.user_msg_id())
+        );
+        let original = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
+        assert_eq!(original.turn_source, inflight::TurnSource::ExternalInput);
+    }
+
+    #[tokio::test]
+    async fn owned_turn_keeps_its_claim_without_replacing_or_requeueing_a_foreign_row() {
+        use crate::services::discord::runtime_store;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(6_245_309);
+        let message = MessageId::new(6_245_310);
+        let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            channel.get(),
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        crate::services::discord::health::seed_external_turn_row_for_tests(
+            &ProviderKind::Claude,
+            channel.get(),
+        );
+        let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = &shared.provider;
+        let enqueue =
+            mailbox_enqueue_intervention(&shared, provider, channel, queued(message, &[message]))
+                .await;
+        assert!(enqueue.enqueued);
+        let (token, start) =
+            promote_and_admit(&shared, channel, message, &[message], message, PROMPT).await;
+        assert_eq!(start, Ok(true));
+        let mailbox = mailbox_snapshot(&shared, channel).await;
+        assert!(mailbox.intervention_queue.is_empty());
+        assert!(
+            mailbox
+                .cancel_token
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, &token))
+        );
+        let original = inflight::load_inflight_state_read_only(provider, channel.get()).unwrap();
+        assert_eq!(original.turn_source, inflight::TurnSource::ExternalInput);
     }
 
     #[tokio::test]

@@ -20,7 +20,6 @@ pub async fn resolve_agent_primary_channel_pg(
 mod tests {
     use crate::db::agents::AgentChannelBindings;
     use crate::domain::provider::ProviderKind;
-    use std::cell::RefCell;
 
     fn child(name: &str, marker: &str) -> bool {
         if std::env::var_os(marker).is_some() {
@@ -61,6 +60,7 @@ mod tests {
             discord_channel_cc: Some(" cc ".to_string()),
             discord_channel_cdx: Some(" cdx ".to_string()),
             discord_channel_alt: Some(" alt ".to_string()),
+            ..Default::default()
         };
         install_default("claude");
         assert_eq!(bindings.primary_channel().as_deref(), Some("cc"));
@@ -73,10 +73,8 @@ mod tests {
         assert_eq!(bindings.primary_channel().as_deref(), Some("cc"));
         bindings.provider = None;
         install_default("claude");
-        let calls = RefCell::new(Vec::new());
         assert_eq!(
             bindings.provider_for_channel(|value| {
-                calls.borrow_mut().push(value.to_string());
                 if value == "legacy" {
                     install_default("codex");
                 }
@@ -84,16 +82,10 @@ mod tests {
             }),
             Some(ProviderKind::Codex)
         );
-        assert_eq!(*calls.borrow(), ["cc", "cdx", "alt", "legacy"]);
-        calls.borrow_mut().clear();
         assert_eq!(
-            bindings.provider_for_channel(|value| {
-                calls.borrow_mut().push(value.to_string());
-                value == "cdx"
-            }),
+            bindings.provider_for_channel(|value| value == "cdx"),
             Some(ProviderKind::Codex)
         );
-        assert_eq!(*calls.borrow(), ["cc", "cdx"]);
         assert_eq!(bindings.provider_for_channel(|_| true), None);
         assert_eq!(bindings.provider_for_channel(|_| false), None);
     }

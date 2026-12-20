@@ -74,6 +74,7 @@ impl CodexLaunchOptions {
 pub(super) fn execute_observed(
     turn: LocalTuiTurn<'_>,
     observation: Option<&InflightObs>,
+    teardown: Option<&TeardownClearance>,
 ) -> Result<(), String> {
     let LocalTuiTurn {
         prompt,
@@ -93,10 +94,7 @@ pub(super) fn execute_observed(
         compact_token_limit,
         force_fresh_provider_session,
     } = turn;
-    // A Herdr channel is refused before the turn lock, warm follow-up or any session cleanup.
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
+    let permit = TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Codex)?;
     let observation = observation.filter(|observed| {
         cancel_token
             .as_ref()
@@ -199,7 +197,7 @@ pub(super) fn execute_observed(
     let launch_options = options.with_resume_session_id(session_selection.resume_session_id());
     let (prepared, resume_root) = tui_session_launch::preflight_codex_tui_turn_with_policy(
         tmux_session_name,
-        report_channel_id,
+        &permit,
         &launch_options,
         &session_selection,
         (session_exists, force_fresh_provider_session),
@@ -209,7 +207,6 @@ pub(super) fn execute_observed(
     .map_err(|error| error.to_string())?;
     let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
     let mut warm_fallback_reason = None;
-    let mut warm_fallback_pane_stopped = false;
     let mut replacement = None;
 
     // Disabled warm reuse keeps the existing cleanup and relaunch path.
@@ -232,13 +229,6 @@ pub(super) fn execute_observed(
             crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::Fallback(
                 reason,
             ) => warm_fallback_reason = Some(reason),
-            crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::FallbackAfterPaneKill(
-                reason, guard,
-            ) => {
-                warm_fallback_reason = Some(reason);
-                warm_fallback_pane_stopped = true;
-                replacement = guard;
-            }
             crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::LegacyPath => {}
         }
     }
@@ -252,7 +242,7 @@ pub(super) fn execute_observed(
     )
     .map_err(|error| error.to_string())?;
     if session_exists {
-        if warm_fallback_reason.is_some() && !warm_fallback_pane_stopped {
+        if warm_fallback_reason.is_some() {
             replacement = crate::services::discord::codex_absence::replacement::Replacement::begin(
                 report_channel_id,
                 tmux_session_name,
@@ -264,7 +254,6 @@ pub(super) fn execute_observed(
             force_fresh_provider_session,
             has_live_pane,
             warm_fallback_reason,
-            warm_fallback_pane_stopped,
         );
     }
 
@@ -276,9 +265,7 @@ pub(super) fn execute_observed(
         Err(error) => return Err(error),
     };
     fence.validate_tmux_publisher(tmux_session_name)?;
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
+    permit.verify(report_channel_id, ProviderKind::Codex)?;
     let cleaned = session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         if captured.is_some_and(|captured| {
             !observation.is_some_and(|observed| {
@@ -311,7 +298,7 @@ pub(super) fn execute_observed(
         Some(prepared) => prepared,
         None => tui_session_launch::prepare_codex_tui_incarnation_with_policy(
             tmux_session_name,
-            report_channel_id,
+            &permit,
             &launch_options,
             &auth_overlay,
             resume_root.as_deref(),
@@ -327,7 +314,7 @@ pub(super) fn execute_observed(
         &launch_options,
         (report_channel_id, report_provider),
         warm_followup_enabled,
-        (&auth_overlay, prepared, fence),
+        (&auth_overlay, prepared, fence, permit),
     )?;
     if let Some(channel_id) = report_channel_id {
         crate::services::tui_prompt_dedupe::register_tmux_channel(tmux_session_name, channel_id);

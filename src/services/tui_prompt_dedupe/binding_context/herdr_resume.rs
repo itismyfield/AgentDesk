@@ -181,3 +181,69 @@ pub fn operator_resume_records(
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("operator resume binding log: {error:?}"))
 }
+
+#[cfg(unix)]
+pub fn current_transcript_pin(
+    provider: &str,
+    logical: &str,
+    channel: u64,
+    nonce: &str,
+    verified_codex: impl FnOnce(&BindingContext) -> Option<SourceId>,
+) -> Option<(BindingContext, SourceId)> {
+    use crate::services::tui_prompt_dedupe::binding_events;
+    let context = execution_context(provider, nonce).ok()?;
+    let root = crate::config::runtime_root()?;
+    if context.tmux_session != logical
+        || context.channel_id != Some(channel)
+        || std::path::Path::new(&context.owner_runtime_root) != root
+        || context
+            .host
+            .as_ref()
+            .is_some_and(|stored| super::stable_host_identity().as_ref() != Some(stored))
+    {
+        return None;
+    }
+    let pin = match provider {
+        "claude" => {
+            let (pin, history) =
+                binding_events::claude_history(channel, logical, Some(nonce)).ok()?;
+            let pin = pin?;
+            if !history.complete
+                || history.awaiting.is_some()
+                || history.current.as_ref().and_then(|v| v.pin.as_ref()) != Some(&pin)
+            {
+                return None;
+            }
+            pin
+        }
+        "codex" if context.source_policy.as_deref() == Some("verified") => {
+            verified_codex(&context)?
+        }
+        "codex"
+            if matches!(
+                context.source_policy.as_deref(),
+                None | Some("legacy" | "shadow")
+            ) || context.thread_parent().is_some() =>
+        {
+            let event = binding_events::records_strict(channel)
+                .ok()?
+                .ok()?
+                .into_iter()
+                .rfind(|event| {
+                    event.channel_id == channel
+                        && event.provider == "codex"
+                        && event.tmux_session == logical
+                })?;
+            if event.execution_nonce.as_deref() != Some(nonce) {
+                return None;
+            }
+            match event.new {
+                binding_events::BindingTarget::Source(source)
+                | binding_events::BindingTarget::Resolved { source, .. } => source,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((context, pin))
+}

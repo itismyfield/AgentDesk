@@ -66,40 +66,19 @@ pub(super) fn contains_stale_resume_error_text(text: &str) -> bool {
 }
 
 pub fn result_event_has_stale_resume_error(value: &serde_json::Value) -> bool {
-    if value.get("type").and_then(|v| v.as_str()) != Some("result") {
+    if value["type"] != "result" {
         return false;
     }
-
-    let subtype = value.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
-    let is_error = value
-        .get("is_error")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        || subtype.starts_with("error");
-    if !is_error {
+    let subtype = value["subtype"].as_str().unwrap_or_default();
+    if value["is_error"] != true && !subtype.starts_with("error") {
         return false;
     }
-
-    if value
-        .get("result")
-        .and_then(|v| v.as_str())
-        .map(contains_stale_resume_error_text)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-
-    value
-        .get("errors")
-        .and_then(|v| v.as_array())
-        .map(|errors| {
-            errors.iter().any(|err| {
-                err.as_str()
-                    .map(contains_stale_resume_error_text)
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
+    let stale =
+        |item: &serde_json::Value| item.as_str().is_some_and(contains_stale_resume_error_text);
+    stale(&value["result"])
+        || value["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(stale))
 }
 
 pub fn output_file_has_stale_resume_error_after_offset(
@@ -109,23 +88,16 @@ pub fn output_file_has_stale_resume_error_after_offset(
     let Ok(bytes) = std::fs::read(output_path) else {
         return false;
     };
-    let start = usize::try_from(start_offset)
+    let Some(tail) = usize::try_from(start_offset)
         .ok()
-        .map(|offset| offset.min(bytes.len()))
-        .unwrap_or(bytes.len());
-
-    String::from_utf8_lossy(&bytes[start..])
+        .and_then(|start| bytes.get(start..))
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(tail)
         .lines()
-        .any(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return false;
-            }
-            serde_json::from_str::<serde_json::Value>(trimmed)
-                .ok()
-                .map(|value| result_event_has_stale_resume_error(&value))
-                .unwrap_or(false)
-        })
+        .filter_map(|line| serde_json::from_str(line.trim()).ok())
+        .any(|event| result_event_has_stale_resume_error(&event))
 }
 
 pub fn stream_error_has_stale_resume_error(message: &str, stderr: &str) -> bool {
@@ -133,11 +105,7 @@ pub fn stream_error_has_stale_resume_error(message: &str, stderr: &str) -> bool 
 }
 
 pub fn stream_error_requires_terminal_session_reset(message: &str, stderr: &str) -> bool {
-    let lower = format!("{} {}", message, stderr).to_ascii_lowercase();
-    // A StreamJson process that produced no output cannot safely be resumed.
-    // Its persisted selector is the only repeatable input across attempts, so
-    // retain neither it nor the in-memory provider session for the next turn.
-    lower.contains(crate::services::stream_json_cli::runner::NO_OUTPUT_ERROR_MARKER)
+    crate::services::stream_json_cli::stream_error::has_no_output_marker(message, stderr)
 }
 
 #[cfg(test)]
@@ -183,7 +151,7 @@ mod tests {
             "no rollout found for conversation id 42"
         ));
         assert!(contains_stale_resume_error_text(
-            "Timeout waiting for Codex resumed rollout transcript under /Users/kunkun/.codex/sessions"
+            "Timeout waiting for Codex resumed rollout transcript under /Users/user/.codex/sessions"
         ));
     }
 
@@ -267,21 +235,22 @@ mod tests {
 
     #[test]
     fn result_event_detects_claude_resume_error_shape() {
-        // Claude CLI emits `{"type":"result","subtype":"error_during_execution","result":"Error: No conversation found ..."}`.
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Error: No conversation found for session abc"}"#,
-        )
-        .unwrap();
-        assert!(result_event_has_stale_resume_error(&value));
-    }
-
-    #[test]
-    fn result_event_ignores_unrelated_errors() {
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Permission denied"}"#,
-        )
-        .unwrap();
-        assert!(!result_event_has_stale_resume_error(&value));
+        for (error, expected) in [
+            ("Error: No conversation found for session abc", true),
+            ("Permission denied", false),
+        ] {
+            let event = serde_json::json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "result": error,
+            });
+            assert_eq!(
+                result_event_has_stale_resume_error(&event),
+                expected,
+                "{error}"
+            );
+        }
     }
 
     #[test]

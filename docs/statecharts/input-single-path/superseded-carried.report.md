@@ -1,4 +1,5 @@
 # Superseded carried row and owner observer rebind (#7896 B)
+<!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
 
 Code SHA: `b5e0f2115f` plus this repair. Models: `InputOwnershipConsumedWaiting.tla` (extended) and `ManagedObserverRebind.tla` (new).
 
@@ -12,7 +13,7 @@ Code SHA: `b5e0f2115f` plus this repair. Models: `InputOwnershipConsumedWaiting.
 | Variable | Writer / transition | file:line (base) |
 |---|---|---|
 | `row = "carried"` | busy paste row; shutdown restamp | `provider_isolation.rs:153-166`, inflight shutdown restamp |
-| `readopt` | restore readoption, O-only marker consumption | `recovery_engine/restore_inflight.rs:1922-1937` |
+| `readopt` | restore readoption; on refusal, consume an eligible O-owned turn's restart marker only if identity is unchanged | `recovery_engine/runtime.rs` (`reregister_active_turn_from_inflight`), `recovery_engine/restore_inflight.rs` (`consume_refused_o_restart_marker`) |
 | `pinVerified` | busy observer pin only | `warm_followup.rs` `busy_owner_observer`, `inflight/native_stop_pin.rs:463` |
 | `aSession` | row `session_id` vs `ClosedBoundary.session` (binding source session) | `carried_turn_close.rs` `session_superseded` |
 | `seed`, `consumed` | busy paste or idle managed start (consumption unknown) | `provider_isolation.rs:153-166`, `inflight/managed_submission.rs:59-84` |

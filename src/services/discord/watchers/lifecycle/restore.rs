@@ -11,42 +11,69 @@ mod restore_core;
 mod retry;
 use retry::DeadSessionCleanup;
 
-/// On startup, scan for surviving tmux sessions (AgentDesk-*) and restore watchers.
-/// This handles the case where AgentDesk was restarted but tmux sessions are still alive.
 pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
-    let settings_snapshot = { shared.settings.read().await.clone() };
-    let provider = settings_snapshot.provider.clone();
+    let settings = { shared.settings.read().await.clone() };
+    let provider = settings.provider.clone();
 
-    // List tmux sessions matching our naming convention
+    if settings.agent.is_some() {
+        for binding in crate::services::discord::settings::list_registered_channel_bindings() {
+            if binding.channel_id == 0 {
+                continue;
+            }
+            let id = ChannelId::new(binding.channel_id);
+            if binding.owner_provider == provider
+                && binding.fallback_name.is_none()
+                && validate_bot_channel_routing_with_provider_channel(
+                    &settings, &provider, id, None, None, false,
+                )
+                .is_ok()
+                && let Ok(serenity::Channel::Guild(channel)) = id.to_channel(http.as_ref()).await
+                && channel.id == id
+                && matches!(
+                    channel.kind,
+                    serenity::ChannelType::Text | serenity::ChannelType::News
+                )
+            {
+                let mut core = shared.core.lock().await;
+                core.session_entry(id)
+                    .channel_name
+                    .get_or_insert(channel.name);
+            }
+        }
+    }
+
+    let owner = provider.clone();
     let output = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(crate::services::platform::tmux::list_session_names),
+        tokio::task::spawn_blocking(move || {
+            let mut names = session_host::TmuxHost.list_session_names()?;
+            names.retain(|name| {
+                crate::services::provider::session_source::tmux_session_provider(name).as_ref()
+                    == Some(&owner)
+            });
+            Ok::<_, String>(names)
+        }),
     )
     .await
     {
         Ok(Ok(Ok(names))) => names,
-        _ => return, // No tmux, timeout, or no sessions
+        _ => return,
     };
-
-    let agent_sessions: Vec<&str> = output
+    let agent_sessions: Vec<_> = output
         .iter()
-        .map(|l| l.trim())
-        .filter(|l| {
-            parse_provider_and_channel_from_tmux_name(l)
-                .map(|(session_provider, _)| session_provider == provider)
-                .unwrap_or(false)
+        .map(|name| {
+            let segment = parse_provider_and_channel_from_tmux_name(name)
+                .map_or_else(|| name.clone(), |(_, channel)| channel);
+            (name.as_str(), segment)
         })
         .collect();
-
     if agent_sessions.is_empty() {
         return;
     }
 
-    // Build channel name → ChannelId map from Discord API (sessions map may be empty after restart)
     let mut name_to_channel: std::collections::HashMap<String, (ChannelId, String)> =
         std::collections::HashMap::new();
 
-    // Try from in-memory sessions first
     {
         let data = shared.core.lock().await;
         for (&ch_id, session) in &data.sessions {
@@ -59,32 +86,26 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
 
     // Durable tmux channel bindings cover DM sessions whose channel ID cannot be
     // reconstructed from the `dm-<user_id>` session name after restart.
-    for session_name in &agent_sessions {
+    for (session_name, segment) in &agent_sessions {
         if name_to_channel.contains_key(*session_name) {
             continue;
         }
         if let Some(channel_id) =
             crate::services::tmux_common::read_tmux_channel_binding(session_name)
         {
-            if let Some((_, channel_name)) = parse_provider_and_channel_from_tmux_name(session_name)
-            {
-                name_to_channel.insert(
-                    session_name.to_string(),
-                    (ChannelId::new(channel_id), channel_name),
-                );
-            }
+            name_to_channel.insert(
+                session_name.to_string(),
+                (ChannelId::new(channel_id), segment.clone()),
+            );
         }
     }
 
     // If in-memory sessions don't cover all tmux sessions, fetch from Discord API
     // (durable bindings above intentionally handle DMs before guild-only lookup).
-    let unresolved: Vec<&&str> = agent_sessions
+    if agent_sessions
         .iter()
-        .filter(|s| !name_to_channel.contains_key(**s))
-        .collect();
-
-    if !unresolved.is_empty() {
-        // Fetch guild channels via Discord API
+        .any(|(session_name, _)| !name_to_channel.contains_key(*session_name))
+    {
         if let Ok(guilds) = http.get_guilds(None, None).await {
             for guild_info in &guilds {
                 if let Ok(channels) = guild_info.id.channels(http).await {
@@ -93,7 +114,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                         if !channel_supports_provider(
                             &provider,
                             Some(&channel.name),
-                            false,
                             role_binding.as_ref(),
                         ) {
                             continue;
@@ -107,26 +127,17 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             }
         }
 
-        // Fallback for thread sessions: guild.channels() doesn't return threads.
-        // Extract thread_id from the channel name suffix (-t{id}) and use it
-        // as the channel_id directly, since Discord thread IDs are channel IDs.
-        let still_unresolved: Vec<&&str> = agent_sessions
-            .iter()
-            .filter(|s| !name_to_channel.contains_key(**s))
-            .collect();
-        for session_name in &still_unresolved {
-            if let Some((_, ch_name)) = parse_provider_and_channel_from_tmux_name(session_name) {
-                if let Some(pos) = ch_name.rfind("-t") {
-                    let suffix = &ch_name[pos + 2..];
-                    if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
-                        if let Ok(thread_id) = suffix.parse::<u64>() {
-                            let channel_id = ChannelId::new(thread_id);
-                            name_to_channel
-                                .entry(session_name.to_string())
-                                .or_insert((channel_id, ch_name.clone()));
-                        }
-                    }
-                }
+        for (session_name, channel) in &agent_sessions {
+            if name_to_channel.contains_key(*session_name) {
+                continue;
+            }
+            if let Some(id) =
+                crate::services::discord::adk_session::parse_thread_channel_id_from_name(channel)
+            {
+                name_to_channel.insert(
+                    session_name.to_string(),
+                    (ChannelId::new(id), channel.clone()),
+                );
             }
         }
 
@@ -134,7 +145,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         // consult them only for sessions all earlier paths left unresolved.
         let config_unresolved: Vec<&str> = agent_sessions
             .iter()
-            .copied()
+            .map(|(session_name, _)| *session_name)
             .filter(|session| !name_to_channel.contains_key(*session))
             .collect();
         if !config_unresolved.is_empty() {
@@ -153,20 +164,17 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         output_path: String,
         session_name: String,
         initial_offset: u64,
-        restored_turn: Option<RestoredWatcherTurn>,
-        thread_parent: Option<ThreadFollowUpParent>,
         codex_direct_resume_fallback: Option<codex_restore::DirectResumeFallback>,
         codex_source_binding: Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
     }
 
     let mut pending: Vec<PendingWatcher> = Vec::new();
     let mut dead_cleanups: Vec<DeadSessionCleanup> = Vec::new();
-    let mut owned_sessions: std::collections::HashMap<ChannelId, String> =
-        std::collections::HashMap::new();
+    let mut owned_sessions = std::collections::HashMap::new();
     let mut restore_claimed_claude_tui_transcripts: std::collections::HashSet<std::path::PathBuf> =
         std::collections::HashSet::new();
 
-    for session_name in &agent_sessions {
+    for (session_name, _) in &agent_sessions {
         let Some((channel_id, channel_name)) = name_to_channel.get(*session_name) else {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
@@ -193,7 +201,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             (*channel_id, channel_name.clone())
         };
         if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
-            &settings_snapshot,
+            &settings,
             &provider,
             allowlist_channel_id,
             Some(&channel_name),
@@ -270,19 +278,11 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             }
         }
 
-        // Accept either the new persistent location or the legacy /tmp
-        // location — older wrappers still write to /tmp, and a dcserver
-        // restart that lost /tmp files should not falsely flag a live
-        // session as "no output file". See issue #892.
-        //
-        // #2795: codex_tui writes its rollout transcript directly to
-        // `~/.codex/sessions/...` and never lands a JSONL at the AgentDesk
-        // resolve path. When a dcserver restart happens mid-turn (agent ran
-        // deploy from inside its own turn), the inflight row is preserved
-        // but the AgentDesk relay JSONL is absent. Fall back to the actual
-        // codex rollout looked up by the inflight `session_id` so the
-        // restore loop can still attach a watcher and keep the live pane
-        // relayed.
+        if crate::services::tmux_common::resolve_tmux_runtime_kind_marker(session_name)
+            .is_some_and(|kind| kind.is_retired_pipe())
+        {
+            continue;
+        }
         let configured_workspace = super::super::super::settings::resolve_workspace(
             *channel_id,
             Some(channel_name.as_str()),
@@ -307,17 +307,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         let output_path = match session_host::resolve_session_temp_path(session_name, "jsonl") {
             Some(path) => path,
             None => {
-                if let Some(path) =
-                    codex_restore::rollout_fallback_for_session(&provider, *channel_id)
-                {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ↻ watcher restore for {} — codex rollout fallback {}",
-                        session_name,
-                        path
-                    );
-                    path
-                } else if let Some(path) = codex_restore::rollout_fallback_for_live_direct_resume(
+                if let Some(path) = codex_restore::rollout_fallback_for_live_direct_resume(
                     &provider,
                     session_name,
                     *channel_id,
@@ -469,57 +459,11 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         // Earlier registration blocked new session creation for quarantined/dead channels.
         owned_sessions
             .entry(*channel_id)
-            .or_insert_with(|| channel_name.clone());
+            .or_insert_with(|| (channel_name.clone(), session_name.to_string()));
 
-        let mut restored_turn = None;
-        let mut thread_parent = None;
-        let initial_offset = if let Some(state) =
-            super::super::super::inflight::load_inflight_state(&provider, channel_id.get())
-        {
-            thread_parent = thread_follow_up_parent_channel_id(
-                *channel_id,
-                state.logical_channel_id,
-                state.thread_id,
-            );
-            if let Some(restored_tmux) =
-                restored_watcher_turn_from_inflight(&state, session_name, false)
-            {
-                if consume_dispatched_origin_ghost_if_current(shared.pg_pool.as_ref(), &state).await
-                {
-                    tracing::info!(
-                        channel_id = state.channel_id,
-                        "cleared orphaned dispatched-origin turn during watcher restore"
-                    );
-                    continue;
-                }
-                let finish_mailbox_on_completion =
-                    super::super::super::recovery::reregister_active_turn_from_inflight(
-                        &shared, &state,
-                    )
-                    .await;
-                restored_turn = Some(RestoredWatcherTurn {
-                    finish_mailbox_on_completion,
-                    ..restored_tmux
-                });
-                let file_len = std::fs::metadata(&output_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                if file_len >= state.last_offset {
-                    state.last_offset
-                } else {
-                    0
-                }
-            } else {
-                std::fs::metadata(&output_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0)
-            }
-        } else {
-            std::fs::metadata(&output_path)
-                .map(|m| m.len())
-                .unwrap_or(0)
-        };
-
+        let initial_offset = std::fs::metadata(&output_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         let codex_source_binding = (provider == ProviderKind::Codex)
             .then(|| {
                 crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session_name)
@@ -532,7 +476,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                 &output_path,
                 initial_offset,
                 codex_source_binding.as_ref(),
-                restored_turn.is_some(),
+                false,
                 shared.router_ports.rehydrate_codex_rollout,
             ) else {
                 continue;
@@ -546,8 +490,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             output_path,
             session_name: session_name.to_string(),
             initial_offset,
-            restored_turn,
-            thread_parent,
             codex_direct_resume_fallback,
             codex_source_binding,
         });
@@ -577,7 +519,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             continue;
         }
 
-        if pw.restored_turn.is_none() {
+        {
             reconcile_orphan_suppressed_placeholder_for_restored_watcher(
                 http,
                 shared,
@@ -621,7 +563,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                     pw.channel_id,
                     handle,
                     Some(&provider),
-                    pw.thread_parent,
+                    None,
                     host,
                 )
                 .unwrap_or(false)
@@ -667,7 +609,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                 pause_epoch,
                 turn_delivered,
                 last_heartbeat_ts_ms,
-                pw.restored_turn,
+                None,
             ),
         );
     }
@@ -777,9 +719,10 @@ async fn clean_dead_startup_session(
     dc: &DeadSessionCleanup,
     effects: &impl DeadSessionEffects,
 ) -> bool {
-    let tmux_name = provider.build_tmux_session_name(&dc.channel_name);
     let session_key = super::super::super::adk_session::build_namespaced_session_key(
-        token_hash, provider, &tmux_name,
+        token_hash,
+        provider,
+        &dc.session_name,
     );
     let (key, name) = (Some(session_key.as_str()), dc.session_name.as_str());
     let caller = "startup_dead_session";
@@ -855,7 +798,7 @@ mod keyed_teardown_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let claude = ProviderKind::Claude;
-        let channel = |n: u64| 1_479_671_301_387_059_600 + n;
+        let channel = |n: u64| 1_479_671_299_334_000_000 + n;
         let tmux = |channel_name: &str| claude.build_tmux_session_name(channel_name);
         let key =
             |channel_name: &str| build_namespaced_session_key(TOKEN, &claude, &tmux(channel_name));

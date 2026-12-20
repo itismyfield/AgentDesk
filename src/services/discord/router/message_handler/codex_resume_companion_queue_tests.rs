@@ -88,6 +88,7 @@ impl Fixture {
             DiscordSession {
                 session_id: Some(ID.into()),
                 memento_context_loaded: false,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: None,
                 history: Vec::new(),

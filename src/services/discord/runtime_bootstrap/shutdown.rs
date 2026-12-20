@@ -1,6 +1,6 @@
 use super::*;
+use crate::services::tui_o::ownership::GatewayTransition;
 
-/// On SIGTERM, persist queue/inflight/last_message state before consuming the shutdown slot.
 /// Spawned once per slot-holding runtime; tmux/TUI sessions survive.
 pub(super) fn run_bot_spawn_sigterm_handler(
     shared: &Arc<SharedData>,
@@ -138,7 +138,6 @@ thread_local! {
     pub(super) static SIGTERM_FOR_TEST: std::cell::RefCell<Option<SigtermForTest>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Persist both restart snapshots around inflight marking without exiting the process.
 async fn persist_sigterm_state_with_boundaries(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -174,29 +173,6 @@ async fn persist_sigterm_state_with_boundaries(
 
     after_initial();
 
-    // Preserve inflight state for silent re-attach. A failed or partial pass is reported and the
-    // final drain still runs: an unmarked row is lost to the next boot either way.
-    let ts2 = chrono::Local::now().format("%H:%M:%S");
-    let report = inflight::mark_restart_mode_blocking(
-        provider.clone(),
-        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
-    )
-    .await;
-    if report.marked > 0 {
-        tracing::info!(
-            "  [{ts2}] 🔖 marked {} inflight turn(s) as drain_restart",
-            report.marked
-        );
-    }
-    if !report.failed.is_empty() || report.incomplete {
-        tracing::error!(
-            provider = provider.as_str(),
-            failed = ?report.failed,
-            incomplete = report.incomplete,
-            "SIGTERM inflight restart marking left rows unmarked"
-        );
-    }
-
     before_final();
 
     // Re-save queues and checkpoints to capture turns finishing during the initial pass.
@@ -228,18 +204,11 @@ async fn persist_sigterm_state_with_boundaries(
     [initial_drain, final_drain_block]
 }
 
-async fn abort_and_join_task(handle: Option<tokio::task::JoinHandle<()>>) {
-    if let Some(handle) = handle {
-        handle.abort();
-        let _ = handle.await;
-    }
-}
-
 async fn finish_gateway_backend<E, F>(
     gateway_backend_task: tokio::task::JoinHandle<Result<(), E>>,
     provider_for_error: &ProviderKind,
     gateway_waiter: Option<GatewayWaiterGuard>,
-    gateway_lease_task: Option<tokio::task::JoinHandle<()>>,
+    gateway_lease_task: Option<GatewayLeaseTask>,
     diagnostic: F,
 ) where
     E: std::fmt::Display,
@@ -273,11 +242,15 @@ async fn finish_gateway_backend<E, F>(
     }
     // The backend is gone: close O admission, even against a late re-acquisition, before the
     // lease task is aborted and drops the lease.
-    let gate = crate::services::tui_o::ownership::gate(provider_for_error.as_str());
-    gate.close();
+    if let Some(task) = &gateway_lease_task {
+        let _ = task.gate.apply_gateway(GatewayTransition::Close(task.run));
+    }
     drop(gateway_waiter);
     diagnostic.await;
-    abort_and_join_task(gateway_lease_task).await;
+    if let Some(task) = gateway_lease_task {
+        task.join.abort();
+        let _ = task.join.await;
+    }
 }
 
 /// Run the gateway backend and clear its waiter intent before diagnostics or
@@ -287,7 +260,7 @@ pub(super) async fn run_bot_run_gateway_backend(
     mut client: serenity::Client,
     provider_for_error: &ProviderKind,
     gateway_waiter: Option<GatewayWaiterGuard>,
-    gateway_lease_task: Option<tokio::task::JoinHandle<()>>,
+    gateway_lease_task: Option<GatewayLeaseTask>,
     startup_reconcile_remaining_for_client_start: Arc<std::sync::atomic::AtomicUsize>,
     startup_doctor_started_for_client_start: Arc<std::sync::atomic::AtomicBool>,
     health_registry_for_client_start: Arc<health::HealthRegistry>,
@@ -356,7 +329,10 @@ mod gateway_waiter_tests {
                 backend,
                 &ProviderKind::Codex,
                 Some(waiter),
-                Some(lease),
+                Some(gateway_task(
+                    crate::services::tui_o::ownership::gate(&provider),
+                    lease,
+                )),
                 async {
                     assert!(
                         !advertised(&provider),
@@ -377,13 +353,26 @@ mod gateway_waiter_tests {
     }
 
     /// Records the ownership its lease task saw when the abort dropped it.
-    struct LeaseDropProbe(std::sync::Arc<std::sync::Mutex<Option<GatewayOwnership>>>);
+    fn gateway_task(
+        gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+        join: tokio::task::JoinHandle<()>,
+    ) -> GatewayLeaseTask {
+        let run = 1;
+        assert!(
+            gate.apply_gateway(GatewayTransition::Grant(None, run, None))
+                .is_ok()
+        );
+        GatewayLeaseTask { gate, join, run }
+    }
+
+    struct LeaseDropProbe {
+        gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+        seen: Arc<std::sync::Mutex<Option<GatewayOwnership>>>,
+    }
 
     impl Drop for LeaseDropProbe {
         fn drop(&mut self) {
-            let seen =
-                crate::services::tui_o::ownership::gate(ProviderKind::Codex.as_str()).current();
-            *self.0.lock().unwrap() = Some(seen);
+            *self.seen.lock().unwrap() = Some(self.gate.current());
         }
     }
 
@@ -391,22 +380,30 @@ mod gateway_waiter_tests {
 
     #[tokio::test]
     async fn backend_exit_closes_o_admission_before_the_lease_task_drops_the_lease() {
-        let gate = crate::services::tui_o::ownership::gate(ProviderKind::Codex.as_str());
-        gate.acquired();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let probe = LeaseDropProbe(std::sync::Arc::clone(&seen));
+        let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let probe = LeaseDropProbe {
+            gate: gate.clone(),
+            seen: seen.clone(),
+        };
         let lease = tokio::spawn(async move {
             let _probe = probe;
             std::future::pending::<()>().await;
         });
         let backend = tokio::spawn(async { Ok::<(), &str>(()) });
-        finish_gateway_backend(backend, &ProviderKind::Codex, None, Some(lease), async {
-            assert_eq!(
-                gate.admit(|epoch| epoch),
-                None,
-                "admission open after backend exit"
-            );
-        })
+        finish_gateway_backend(
+            backend,
+            &ProviderKind::Codex,
+            None,
+            Some(gateway_task(gate.clone(), lease)),
+            async {
+                assert_eq!(
+                    gate.admit(|epoch| epoch),
+                    None,
+                    "admission open after backend exit"
+                );
+            },
+        )
         .await;
         assert_eq!(*seen.lock().unwrap(), Some(GatewayOwnership::Lost));
     }
@@ -416,12 +413,15 @@ mod gateway_waiter_tests {
     async fn a_lease_reacquired_during_the_exit_diagnostic_keeps_o_admission_closed() {
         let provider = ProviderKind::Unsupported("o-late-reacquire".into());
         let gate = crate::services::tui_o::ownership::gate(provider.as_str());
-        gate.acquired();
-        let lease = tokio::spawn(std::future::pending::<()>());
+        let lease = gateway_task(gate.clone(), tokio::spawn(std::future::pending::<()>()));
+        let run = lease.run;
+        assert!(gate.apply_gateway(GatewayTransition::Suspend(run)).is_ok());
         let backend = tokio::spawn(async { Ok::<(), &str>(()) });
         finish_gateway_backend(backend, &provider, None, Some(lease), async {
-            // The lease task's in-flight re-acquisition completes here.
-            assert_eq!(gate.reacquired(), None);
+            assert_eq!(
+                gate.apply_gateway(GatewayTransition::Grant(Some(run), run + 1, None)),
+                Err(crate::services::tui_o::ownership::GatewayTransitionError::Retired)
+            );
         })
         .await;
         assert_eq!(gate.admit(|epoch| epoch), None);

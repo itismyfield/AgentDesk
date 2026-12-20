@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Campaign } from "../../api/campaigns";
+import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
-import type { ServerCampaignDocument, ServerCampaignSummary } from "../../api/serverCampaigns";
-import { serverCampaignFixtures } from "../../api/serverCampaignsFixtures";
 import { mergeAgentStatus } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import {
@@ -11,6 +9,14 @@ import {
 } from "./homeModel";
 
 const tr = (ko: string) => ko;
+function ledger(id: string, status: HomeLegacyCampaignSummary["status"], counts: Partial<HomeLegacyCampaignSummary["node_counts"]> = {}): HomeLegacyCampaignSummary {
+  const node_counts = { pending: 0, running: 0, blocked: 0, completed: 0, failed: 0, skipped: 0, ...counts };
+  return {
+    id, title: id, status, auto_queue: false, updated_at: "2026-11-18T00:00:00Z",
+    node_counts, node_total: Object.values(node_counts).reduce((a, b) => a + b),
+    pending_approvals: [], running_nodes: [],
+  };
+}
 const agent = (id: string, extra: Partial<Agent> = {}) => ({ id, name: id, name_ko: id, status: "idle", ...extra }) as Agent;
 const session = (agentId: string, status: string, lastSeen = "2026-11-18T00:00:00Z", info: string | null = null) =>
   ({ id: `${agentId}-${status}`, linked_agent_id: agentId, status, last_seen_at: lastSeen, session_info: info }) as unknown as DispatchedSession;
@@ -72,77 +78,39 @@ describe("home agents", () => {
 });
 
 describe("home to-dos", () => {
-  it("keeps campaigns needing inspection", () => {
-    const items = buildTodoItems({
-      campaigns: [{ definition: { title: "릴레이", goal: "", repository: "adk" }, view: { campaign_id: "relay", display: "needs_inspection", as_of: "", stop_mode: null, failed_count: 0, blocked_count: 0 } }] as ServerCampaignSummary[],
-      tr,
-      isKo: true,
-    });
-    expect(items.map((item) => [item.key, item.chip])).toEqual([["campaign:relay", "상태 확인 필요"]]);
-    expect(items[0].agentId).toBeNull();
-  });
-
-  it("lists server and legacy LAND_READY approval gates first, and leaves work the scheduler assigns", () => {
-    const document = structuredClone(serverCampaignFixtures.prepared);
-    const statuses = ["awaiting_deploy", "awaiting_start", "awaiting_approval"];
-    document.view.nodes.forEach((node, index) => { node.runtime = { ...node.runtime, human_status: statuses[index], wait_started_at: null }; });
+  it("lists ledger LAND_READY approval and leaves work the scheduler assigns", () => {
+    const approval = { id: "n1", title: "착지 대상", assignee: "ada", issue_url: "https://github.com/o/r/issues/812" };
     const legacy = [{
-      id: "ledger-1",
+      ...ledger("ledger-1", "active", { running: 3, completed: 1 }),
       title: "레거시 캠페인",
-      status: "active" as const,
-      auto_queue: false,
-      updated_at: "2026-11-18T00:00:00Z",
-      nodes: [
-        { id: "n1", title: "착지 대상", status: "running" as const, stage: "LAND_READY", next_action: "착지 승인 대기", issue_url: "https://github.com/o/r/issues/812", updated_at: "2026-11-18T00:00:00Z" },
-        { id: "n2", title: "이미 완료", status: "completed" as const, stage: "착지 승인 대기" },
-        { id: "n3", title: "내부 배치 준비", status: "running" as const, stage: "LAND_READY d5040b28cc", next_action: "배치 묶음 대기" },
-        {
-          id: "n4",
-          title: "배포 뒤 확인 중",
-          status: "running" as const,
-          stage: "LAND_READY d5040b28cc → 착지 승인 대기 → 배포 뒤 옛 형식 정지 자동 정리·tick 제출 확인",
-          next_action: "결정 포럼 승인 대기 -> 머지 완료",
-        },
+      pending_approvals: [{ ...approval, updated_at: "2026-11-18T00:00:00Z" }],
+      running_nodes: [
+        { ...approval, stage: "LAND_READY" },
+        { id: "n3", title: "내부 배치 준비", stage: "LAND_READY d5040b28cc", assignee: null, issue_url: null },
+        { id: "n4", title: "배포 뒤 확인 중", stage: "착지 승인 대기 → 배포 뒤 확인", assignee: null, issue_url: null },
       ],
     }];
-    const items = buildTodoItems({ campaigns: [], documents: [document], legacy, tr, isKo: true });
+    const items = buildTodoItems({ legacy, tr, isKo: true });
     expect(items.map((item) => [item.key, item.kind, item.chip])).toEqual([
-      ["node:release:C", "approve", "승인 대기"],
       ["legacy:ledger-1:n1", "approve", "승인 대기"],
-      ["node:release:A", "deploy", "배포 대기"],
     ]);
-    expect(items[1]).toMatchObject({ title: "#812 착지 대상", tone: "warn", to: "/campaigns?mode=legacy&campaign=ledger-1&node=n1" });
+    expect(items[0]).toMatchObject({ title: "#812 착지 대상", agentId: "ada", tone: "warn", to: "/campaigns?mode=legacy&campaign=ledger-1&node=n1" });
   });
 
-  it("strips duplicate leading issue prefixes on server and legacy campaign approval items", () => {
-    const document = structuredClone(serverCampaignFixtures.prepared);
-    document.definition.nodes[2] = {
-      ...document.definition.nodes[2],
-      title: "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행",
-      issue_url: "https://github.com/itismyfield/AgentDesk/issues/8299",
-    };
-    document.view.nodes.forEach((node, index) => {
-      node.runtime = { ...node.runtime, human_status: index === 2 ? "awaiting_approval" : null, wait_started_at: null };
-    });
+  it("strips duplicate leading issue prefixes on ledger campaign approval items", () => {
     const legacy = [{
-      id: "ledger-dup",
+      ...ledger("ledger-dup", "active", { blocked: 1 }),
       title: "레거시 캠페인",
-      status: "active" as const,
-      auto_queue: false,
-      updated_at: "2026-11-18T00:00:00Z",
-      nodes: [{
+      pending_approvals: [{
         id: "n-8299",
         title: "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행",
-        status: "running" as const,
-        stage: "LAND_READY",
-        next_action: "착지 승인 대기",
+        assignee: null,
         issue_url: "https://github.com/itismyfield/AgentDesk/issues/8299",
         updated_at: "2026-11-18T00:00:00Z",
       }],
     }];
-    const items = buildTodoItems({ campaigns: [], documents: [document], legacy, tr, isKo: true });
+    const items = buildTodoItems({ legacy, tr, isKo: true });
     expect(items.map((item) => [item.key, item.title])).toEqual([
-      ["node:release:C", "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행"],
       ["legacy:ledger-dup:n-8299", "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행"],
     ]);
     expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/campaigns", label: "캠페인에서 보기" });
@@ -158,8 +126,8 @@ describe("home to-dos", () => {
     const health: HomeHealth = {
       status: "degraded",
       degraded_reasons: [
-        "turn_presence_unknown:claude:1490141479707086938:none:1:60",
-        "turn_presence_unknown:claude:1490141479707086939:none:1:60",
+        "turn_presence_unknown:claude:1491250000180000000:none:1:60",
+        "turn_presence_unknown:claude:1491250000180000001:none:1:60",
       ],
     };
     expect(describeHealthReasons(health, tr)).toEqual(["claude 턴 상태 미확인 세션 2개"]);
@@ -191,22 +159,18 @@ describe("home to-dos", () => {
 });
 
 describe("home system", () => {
-  it("marks detail-only values unknown on a public summary and reads the server campaign executor", () => {
-    const view = { execution_readiness: "unavailable" } as ServerCampaignDocument["view"];
+  it("marks detail-only values unknown on a public summary", () => {
     const rows = buildSystemRows({
       health: { status: "degraded", publicOnly: "forbidden", queue_depth: 4 } as HomeHealth,
       healthFailed: false,
-      documents: [{ view } as ServerCampaignDocument],
       tr,
     });
     expect(Object.fromEntries(rows.map((row) => [row.key, [row.value, row.tone]]))).toEqual({
-      server: ["주의", "warn"], discord: ["확인 불가", "neutral"], memento: ["확인 불가", "neutral"],
-      campaign: ["서버 실행 기능 꺼짐", "warn"], queue: ["확인 불가", "neutral"],
+      server: ["주의", "warn"], discord: ["확인 불가", "neutral"], memento: ["확인 불가", "neutral"], queue: ["확인 불가", "neutral"],
     });
     const connectedMemento = buildSystemRows({
       health: { status: "healthy", providers: [{ name: "claude", connected: true, active_turns: 0, queue_depth: 0, sessions: 1, restart_pending: false, last_turn_at: null }], queue_depth: 0 },
       healthFailed: false,
-      documents: [],
       memento: { connected: true, status: "connected" },
       tr,
     });
@@ -220,49 +184,38 @@ describe("home system", () => {
 
   it("counts connected bots and the queue from detail health, unless a mailbox went unread", () => {
     const health = { status: "healthy", uptime_secs: 7_200, queue_depth: 0, providers: [{ connected: true }, { connected: false }] } as HomeHealth;
-    const rows = buildSystemRows({ health, healthFailed: false, documents: [], tr });
+    const rows = buildSystemRows({ health, healthFailed: false, tr });
     expect(rows.map((row) => row.value)).toEqual(["정상 · 2시간째", "1/2개 연결", "확인 불가", "0건"]);
-    const blind = buildSystemRows({ health: { ...health, mailbox_observation_failures: [{ channel_id: "1" }] }, healthFailed: false, documents: [], tr });
+    const blind = buildSystemRows({ health: { ...health, mailbox_observation_failures: [{ channel_id: "1" }] }, healthFailed: false, tr });
     expect(blind.at(-1)?.value).toBe("확인 불가");
   });
 
   it("needs attention for an off or unknown line but not for Memento's standing unknown", () => {
     const rows = (patch: Partial<HomeHealth>) =>
-      buildSystemRows({ health: { status: "healthy", queue_depth: 0, providers: [{ connected: true }], ...patch } as HomeHealth, healthFailed: false, documents: [], tr });
+      buildSystemRows({ health: { status: "healthy", queue_depth: 0, providers: [{ connected: true }], ...patch } as HomeHealth, healthFailed: false, tr });
     expect(systemNeedsAttention(rows({}), tr)).toBe(false);
     expect(systemNeedsAttention(rows({ queue_depth: 1 }), tr)).toBe(true);
   });
 });
 
 describe("home campaigns", () => {
-  const summary = (id: string, display: ServerCampaignSummary["view"]["display"]) =>
-    ({ definition: { title: id, goal: "goal", repository: "adk" }, view: { campaign_id: id, display, as_of: "", stop_mode: null, failed_count: 0, blocked_count: 0 } }) as ServerCampaignSummary;
-  const ledger = (id: string, status: string, nodes: string[]) =>
-    ({ id, title: id, status, updated_at: "2026-11-18T00:00:00Z", nodes: nodes.map((value) => ({ status: value })) }) as unknown as Campaign;
-
-  it("puts a server campaign at its slowest task's stage and shows ledger completion", () => {
-    const node = (stage: string) => ({ runtime: { stage } });
-    const document = { view: { campaign_id: "v3", nodes: [node("review"), node("landing")], reasons: [{ code: "review_resources", target: "a" }] } } as unknown as ServerCampaignDocument;
+  it("shows ledger completion for open campaigns", () => {
     const { rows, shown } = buildCampaignRows({
-      legacy: [ledger("planned", "planned", []), ledger("done", "completed", ["completed"]), ledger("live", "active", ["completed", "running", "pending", "pending"])],
-      summaries: [summary("v3", "running"), summary("old", "succeeded")],
-      documents: [document],
+      legacy: [ledger("planned", "planned"), ledger("done", "completed", { completed: 1 }), ledger("live", "active", { completed: 1, running: 1, pending: 2 })],
       tr,
       limit: 2,
     });
-    expect([rows.map((row) => row.key), shown]).toEqual([["server:v3", "legacy:live", "legacy:planned"], 2]);
-    expect(rows[0]).toMatchObject({ segments: ["done", "done", "done", "done", "now", "todo", "todo", "todo"], line: "리뷰 · 리뷰 세션 자원 대기", status: "실행 중 · 작업 2개" });
-    expect(rows[1]).toMatchObject({ ratio: 0.25, line: "4개 중 1개 끝남 · 진행 중 1" });
-    expect(rows[2]).toMatchObject({ ratio: null, line: "0개 중 0개 끝남" });
+    expect([rows.map((row) => row.key), shown]).toEqual([["legacy:live", "legacy:planned"], 2]);
+    expect(rows[0]).toMatchObject({ ratio: 0.25, line: "4개 중 1개 끝남 · 진행 중 1" });
+    expect(rows[1]).toMatchObject({ ratio: null, line: "0개 중 0개 끝남" });
   });
 
-  it("leads with campaigns under way, keeps all of them shown and says when stages were not read", () => {
-    const prepared = ["p1", "p2", "p3", "p4"].map((id) => summary(id, "prepared"));
-    const mixed = buildCampaignRows({ legacy: [ledger("live", "active", ["running"])], summaries: prepared, documents: [], tr, limit: 4 });
-    expect([mixed.rows.map((row) => row.key).slice(0, 2), mixed.shown]).toEqual([["legacy:live", "server:p1"], 4]);
-    const running = buildCampaignRows({ legacy: [], summaries: ["a", "b", "c", "d", "e"].map((id) => summary(id, "running")), documents: [], tr, limit: 4 });
-    expect(running.shown).toBe(5);
-    expect(running.rows[0]).toMatchObject({ segments: null, ratio: null, line: "단계 확인 불가" });
+  it("leads with ledger campaigns under way and keeps all of them shown", () => {
+    const running = ["a", "b", "c", "d", "e"].map((id) => ledger(id, "active"));
+    const { rows, shown } = buildCampaignRows({ legacy: [ledger("planned", "planned"), ...running], tr, limit: 4 });
+    expect(shown).toBe(5);
+    expect(rows.slice(0, shown).every((row) => row.live)).toBe(true);
+    expect(rows.at(-1)?.key).toBe("legacy:planned");
   });
 });
 
@@ -293,8 +246,24 @@ describe("home routines and usage", () => {
       ["Claude", "7일", 83, false, 1_795_033_577_000], ["Claude", "5시간", 0, false, 1_795_033_577_000], ["Gemini", "rpm", null, true, null],
     ]);
     expect(rows[0].stale).toBe(true);
-    expect(autoPauseRule({ current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} })).toEqual({ enabled: true, pct: 90 });
+    expect(autoPauseRule({ current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {}, explicit_keys: [], key_metadata: {} })).toEqual({ enabled: true, pct: 90 });
     expect(autoPauseRule(null)).toBeNull();
+  });
+
+  it("identifies each account when one provider has multiple usage profiles", () => {
+    const bucket = { name: "5h", limit: 100, used: 35, remaining: 65, reset: 0 };
+    const rows = buildUsageRows([
+      { provider: "claude", profile_id: "main", buckets: [bucket], stale: false },
+      { provider: "claude", profile_id: "default", buckets: [{ ...bucket, used: 91, remaining: 9 }], stale: false },
+      { provider: "claude", profile_id: "work", buckets: [{ ...bucket, used: 12, remaining: 88 }], stale: true },
+      { provider: "codex", profile_id: "default", buckets: [bucket], stale: false },
+    ], false);
+    expect(rows.map(({ group, label, pct, stale }) => [group, label, pct, stale])).toEqual([
+      ["Claude · main", "5h", 35, false],
+      ["Claude · default", "5h", 91, false],
+      ["Claude · work", "5h", 12, true],
+      ["Codex", "5h", 35, false],
+    ]);
   });
 
   it("always keeps a danger scale for 100% red tone and names the pause on the row only for a rule at 100% or more", () => {

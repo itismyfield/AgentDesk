@@ -1,0 +1,167 @@
+use poise::serenity_prelude as discord;
+use sqlx::PgPool;
+
+use super::{followup, publication, runtime};
+use crate::db::decisions::discussion as store;
+use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
+use crate::services::discord::{Data, Error, SharedData};
+
+const PAGE: u8 = 100;
+
+pub(in crate::services::discord) async fn component(
+    ctx: &discord::Context,
+    click: &discord::ComponentInteraction,
+    data: &Data,
+) -> Result<bool, Error> {
+    if !click.data.custom_id.starts_with(publication::BUTTON) {
+        return Ok(false);
+    }
+    let ack = click.defer_ephemeral(ctx).await;
+    let answer = match select(click, &data.shared).await {
+        Ok(true) => "선택을 기록했습니다.",
+        Ok(false) => "이 요청에서는 선택을 받을 수 없습니다.",
+        Err(error) => {
+            tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
+            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요."
+        }
+    };
+    ack?;
+    let edit = discord::EditInteractionResponse::new().content(answer);
+    click.edit_response(ctx, edit).await?;
+    Ok(true)
+}
+
+pub(super) async fn select(
+    click: &discord::ComponentInteraction,
+    shared: &SharedData,
+) -> Result<bool, Error> {
+    let owner = publication::owner(shared).await;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(false);
+    };
+    if click.user.bot || owner != Some(click.user.id) {
+        return Ok(false);
+    }
+    let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
+        return Ok(false);
+    };
+    let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
+    let starter = known(
+        &request.publication.forum_message_id,
+        click.message.id.get(),
+    ) && known(&request.provider_bot_id, click.message.author.id.get())
+        && known(&request.provider_application_id, click.application_id.get());
+    let index = (request.button_handles.iter()).position(|id| *id == click.data.custom_id);
+    match index.filter(|_| starter) {
+        Some(index) => {
+            let source = (click.user.id.get(), click.id.get());
+            admit(pool, &request, source, Some(index), "").await
+        }
+        None => Ok(false),
+    }
+}
+
+pub(in crate::services::discord) async fn reply(
+    message: &discord::Message,
+    data: &Data,
+) -> Result<(), Error> {
+    let owner = publication::owner(&data.shared).await;
+    if let (Some(pool), Some(owner)) = (data.shared.pg_pool.as_ref(), owner)
+        && let Some(request) = requests::of_thread(pool, message.channel_id.get()).await?
+    {
+        record(pool, &request, message, owner).await?;
+    }
+    Ok(())
+}
+
+async fn record(
+    pool: &PgPool,
+    request: &RequestRow,
+    message: &discord::Message,
+    owner: discord::UserId,
+) -> Result<(), Error> {
+    let said = message.content.trim();
+    if message.author.id != owner
+        || message.author.bot
+        || message.webhook_id.is_some()
+        || said.is_empty()
+    {
+        return Ok(());
+    }
+    let source = (message.author.id.get(), message.id.get());
+    let index = classify(request, said);
+    admit(pool, request, source, index, &message.content).await?;
+    Ok(())
+}
+
+pub(super) async fn catch_up(
+    pool: &PgPool,
+    http: &discord::Http,
+    request: &RequestRow,
+    owner: discord::UserId,
+) -> Result<(), Error> {
+    let posted = followup::unconfirmed(pool, request.request_id).await?;
+    if request.lifecycle != Lifecycle::Open && posted.is_empty() {
+        return Ok(());
+    }
+    let thread: discord::ChannelId = publication::parsed(&request.publication.forum_thread_id)?;
+    let from = (request.scan_cursor.as_ref()).or(request.publication.forum_message_id.as_ref());
+    let mut cursor: discord::MessageId = publication::parsed(&from.cloned())?;
+    loop {
+        let query = discord::GetMessages::new().after(cursor).limit(PAGE);
+        let mut page = thread.messages(http, query).await?;
+        page.sort_unstable_by_key(|message| message.id);
+        for message in &page {
+            followup::confirm(pool, &posted, message).await?;
+            record(pool, request, message, owner).await?;
+        }
+        let Some(last) = page.last() else { break };
+        cursor = last.id;
+        store::scanned(pool, request.request_id, Some(cursor.get())).await?;
+        if page.len() < PAGE as usize {
+            break;
+        }
+    }
+    store::scanned(pool, request.request_id, None).await?;
+    Ok(())
+}
+
+pub(super) fn classify(request: &RequestRow, said: &str) -> Option<usize> {
+    let number = said.strip_suffix('번').unwrap_or(said);
+    (request.options.iter().enumerate()).position(|(index, option)| {
+        number == (index + 1).to_string()
+            || said == option.label
+            || option.key.as_deref() == Some(said)
+    })
+}
+
+pub(super) async fn admit(
+    pool: &PgPool,
+    request: &RequestRow,
+    source: (u64, u64),
+    index: Option<usize>,
+    said: &str,
+) -> Result<bool, Error> {
+    let (request_ref, title) = (&request.request_ref, &request.title);
+    let text = match index {
+        Some(index) => {
+            let option = request
+                .options
+                .get(index)
+                .ok_or("decision option unavailable")?;
+            let chance = publication::recommendation(option.recommendation_percent);
+            format!(
+                "[사용자 결정 ref={request_ref}] {title} → 선택: {} ({chance})",
+                option.label
+            )
+        }
+        None if request.record_only => said.to_string(),
+        None => format!("[사용자 의견 ref={request_ref}] {title} → 선택지 밖 의견: {said}"),
+    };
+    let ordinal = index.map(|index| index as i16 + 1);
+    let admitted = store::admit(pool, request, source, ordinal, &text).await?;
+    if admitted {
+        runtime::wake();
+    }
+    Ok(admitted)
+}

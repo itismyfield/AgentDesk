@@ -69,6 +69,8 @@ async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 
 /// An ask is stored once per idempotency key, only the capability's hash is kept, another
@@ -80,7 +82,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
     )
     .bind(CHANNEL)
     .execute(&pool)
@@ -192,7 +194,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let other_path = format!("/api/decisions/{other_id}");
     let other_request_id = uuid::Uuid::parse_str(other_id).unwrap();
     for id in [request_id, other_request_id] {
-        begin_publication(&pool, id, 11, 12, 13).await.unwrap();
+        begin_publication(&pool, id, 11, 12, 13, &[]).await.unwrap();
     }
     let question = ask_body("질문");
     for (owner, body, path, outcome, expected) in [
@@ -232,8 +234,12 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
                 .await
                 .unwrap();
         }
+        let asked = match expected[0] {
+            "post_failed" => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::ACCEPTED,
+        };
         for (method, payload, expected_status) in [
-            (post, body, StatusCode::ACCEPTED),
+            (post, body, asked),
             (("GET", path), &Value::Null, StatusCode::OK),
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;
@@ -262,6 +268,92 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         0,
         "an ask posts nothing"
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(root.path(), pool.clone());
+    let mine = "ab".repeat(32);
+    let mut body = ask_body("화면 선택");
+    for images in [
+        json!([{}]),
+        json!([{"file": "/missing.png"}]),
+        json!([{"file": "bm90IGFuIGltYWdl"}]),
+        json!([{"file": "iVBORw0KGgo="}]),
+        json!([{"file": PNG, "caption": "😀".repeat(513)}]),
+        json!([{"file": "A".repeat(3 * 1024 * 1024)}]),
+        json!([{"file": PNG, "place": "option:unknown"}]),
+        json!(vec![json!({"file": PNG}); 5]),
+    ] {
+        body["images"] = images;
+        let (status, reply) = call(&app, ("POST", "/api/decisions"), Some(&mine), &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        for rule in ["4", "MiB", "context", "option:"] {
+            assert!(error.contains(rule), "{error}");
+        }
+    }
+    assert_eq!(count(&pool, REQUESTS).await, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'antigravity', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(root.path(), pool.clone());
+    let mine = "ab".repeat(32);
+    let post = ("POST", "/api/decisions");
+    let mut body = ask_body("질문");
+    body.as_object_mut().unwrap().remove("target");
+
+    let (status, refused) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "target_required");
+    assert_eq!(count(&pool, REQUESTS).await, 0);
+
+    body["record_only"] = json!(true);
+    let (status, asked) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    let path = format!("/api/decisions/{}", asked["request_id"].as_str().unwrap());
+    let (status, shown) = call(&app, ("GET", path.as_str()), Some(&mine), &json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(
+        (&shown["record_only"], &shown["target_channel_id"]),
+        (&json!(true), &json!(CHANNEL))
+    );
+    body["images"] = json!([{"file": PNG}]);
+    let (status, _) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    body["idempotency_key"] = json!("with-images");
+    let (status, with_images) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{with_images}");
+    let (_, replay) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(replay["request_id"], with_images["request_id"]);
+    assert_eq!(replay["created"], false);
     pool.close().await;
     db.drop().await;
 }

@@ -37,6 +37,9 @@ pub(super) async fn automatic_stale_sweep_warrants(
     let Ok(channel_id) = channel.parse::<u64>() else {
         return true;
     };
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
+    }
     if identity_provider != provider {
         return true;
     }
@@ -49,78 +52,12 @@ pub(super) async fn automatic_stale_sweep_warrants(
     let Some((verdict, _)) = snapshot.reachability_observation() else {
         return true;
     };
-    match stale_thread_rule(verdict) {
-        WarrantRule::PassLedger => true,
-        WarrantRule::RequireEpisode => {
-            exact_episode_evidence(&provider, &snapshot) != EpisodeEvidence::Mismatched
-        }
-        WarrantRule::Deny => false,
-    }
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum WarrantRule {
-    PassLedger,
-    RequireEpisode,
-    Deny,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) enum EpisodeEvidence {
-    Matched,
-    Mismatched,
-    OperandAbsent,
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) fn compare_episode_nonces(
-    mailbox_nonce: Option<&str>,
-    inflight_nonce: Option<&str>,
-) -> EpisodeEvidence {
-    let Some(mailbox_nonce) = mailbox_nonce.filter(|nonce| !nonce.is_empty()) else {
-        return EpisodeEvidence::OperandAbsent;
-    };
-    let Some(inflight_nonce) = inflight_nonce.filter(|nonce| !nonce.is_empty()) else {
-        return EpisodeEvidence::OperandAbsent;
-    };
-    if inflight_nonce == mailbox_nonce {
-        EpisodeEvidence::Matched
-    } else {
-        EpisodeEvidence::Mismatched
-    }
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) fn exact_episode_evidence(
-    provider: &ProviderKind,
-    snapshot: &super::WatcherStateSnapshot,
-) -> EpisodeEvidence {
-    let inflight = crate::services::discord::inflight::load_inflight_state_read_only(
-        provider,
-        snapshot.relay_health.channel_id,
-    );
-    compare_episode_nonces(
-        snapshot.mailbox_active_turn_nonce.as_deref(),
-        inflight
-            .as_ref()
-            .and_then(|state| state.turn_nonce.as_deref()),
-    )
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) fn stale_thread_rule(
-    verdict: &super::reachability::verdict::ReachabilityVerdict,
-) -> WarrantRule {
     use super::reachability::verdict::ReachabilityVerdict::*;
-    use WarrantRule::*;
     match verdict {
-        Reachable => PassLedger,
-        Degraded { .. } => RequireEpisode,
-        TransportUnknown { .. } => Deny,
-        Unreachable { .. } => RequireEpisode,
-        Unknown { .. } => RequireEpisode,
-        Expired { .. } => RequireEpisode,
+        Reachable => true,
+        TransportUnknown { .. } => false,
+        Degraded { .. } | Unreachable { .. } | Unknown { .. } | Expired { .. } => {
+            snapshot.mailbox_active_turn_nonce.is_none()
+        }
     }
 }

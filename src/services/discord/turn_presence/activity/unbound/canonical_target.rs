@@ -1,4 +1,3 @@
-//! Read-only canonical locator evidence for a binding-only local target.
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
@@ -30,10 +29,13 @@ pub(super) struct CanonicalTarget {
 }
 
 impl CanonicalTarget {
-    pub(super) fn disconnected(&self, row_id: i64, name: &str) -> bool {
+    pub(super) fn ended_legacy(&self, row_id: i64, name: &str) -> bool {
         self.row.id == row_id
             && self.name == name
-            && self.row.status.as_deref() == Some("disconnected")
+            && matches!(
+                self.row.status.as_deref(),
+                Some("idle" | "disconnected" | "aborted")
+            )
             && self.row.active_dispatch_id.is_none()
             && self.row.thread_channel_id.is_none()
     }

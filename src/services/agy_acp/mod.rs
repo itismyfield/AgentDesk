@@ -1,12 +1,11 @@
-//! Human-authored Antigravity turns through a resident `agy acp` client (ACP v1),
-//! behind `agy_acp.enabled`, read once at boot. Off by default: turns keep `agy --print`.
-
 mod actor;
 #[cfg(unix)]
 pub use actor::recorded_steering;
 mod child;
+mod child_record;
 #[cfg(unix)]
 mod idle;
+pub mod retention;
 // Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 pub mod edit_location;
 #[cfg(unix)]
@@ -29,7 +28,7 @@ pub mod lifecycle_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -43,19 +42,24 @@ use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
-    /// Routes human-authored Antigravity turns through `agy acp`; false keeps `agy --print`.
     #[serde(default)]
     pub enabled: bool,
 }
 
 impl AgyAcpConfig {
-    pub fn is_default(&self) -> bool {
+    pub(crate) fn is_default(&self) -> bool {
         !self.enabled
     }
 }
 
 /// Set once per boot: a config reload never moves running sessions between paths.
-pub static ENABLED: AtomicBool = AtomicBool::new(false);
+pub use boot_switch::ENABLED;
+
+mod boot_switch {
+    use std::sync::atomic::AtomicBool;
+
+    pub static ENABLED: AtomicBool = AtomicBool::new(false);
+}
 
 const ACP_ARGS: [&str; 4] = [
     "acp",
@@ -132,8 +136,26 @@ pub fn run_turn(turn: AcpTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), 
     turn::drive(&actor_for(destination), actor_request, outputs)
 }
 
+static ACTORS: LazyLock<Mutex<HashMap<u64, actor::Handle>>> = LazyLock::new(Default::default);
+
+pub async fn invalidate_selector(destination: u64) -> Result<(), String> {
+    let handle = ACTORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&destination)
+        .cloned();
+    let Some(handle) = handle else { return Ok(()) };
+    let (reply, result) = tokio::sync::oneshot::channel();
+    if !handle.send(actor::Event::Invalidate { reply }) {
+        return Err("agy resident unavailable".into());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), result)
+        .await
+        .map_err(|_| "agy resident invalidation timed out")?
+        .map_err(|_| "agy resident stopped")?
+}
+
 fn actor_for(destination: u64) -> actor::Handle {
-    static ACTORS: LazyLock<Mutex<HashMap<u64, actor::Handle>>> = LazyLock::new(Default::default);
     ACTORS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -147,7 +169,7 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 }
 
 /// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
-pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     if !matches!(
         request.tool_policy.effective_for_stream_json(),
         ToolPolicy::ProviderDefault
@@ -163,7 +185,9 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         .ok_or_else(|| "Antigravity CLI (agy) not found".to_string())?;
     let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
     env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
-    if let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp")) {
+    if crate::config::allows_host_defaults()
+        && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
+    {
         std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
         env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
     }
@@ -204,6 +228,7 @@ while IFS= read -r line; do
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
   *'"method":"session/new"'*) options=
     case "$mode" in
+    selector) sid="selector-$$-$id" ;;
     model_missing) options=",\"configOptions\":$(model_options gemini-3.8-flash)" ;;
     model*) options=",\"configOptions\":$(model_options default)" ;;
     esac

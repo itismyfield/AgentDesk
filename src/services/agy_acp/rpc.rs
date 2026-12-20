@@ -18,6 +18,27 @@ pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 pub(super) struct RpcError {
     pub code: i64,
     pub message: String,
+    pub exact: bool,
+}
+
+fn exact_error(reply: &Value, error: &Value) -> bool {
+    reply["jsonrpc"] == "2.0"
+        && reply.get("method").is_none()
+        && reply.get("result").is_none()
+        && error["code"].as_i64().is_some()
+        && error["message"].as_str().is_some()
+}
+
+pub(super) fn exact_prompt_terminal(reply: &Value) -> bool {
+    if let Some(error) = reply.get("error") {
+        exact_error(reply, error)
+    } else {
+        reply["jsonrpc"] == "2.0"
+            && reply.get("method").is_none()
+            && reply["result"]["stopReason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +76,7 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
         (Some(id), None) => {
             let outcome = match value.get("error") {
                 Some(error) => Err(RpcError {
+                    exact: exact_error(&value, error),
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
                     message: error
                         .get("message")

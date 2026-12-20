@@ -1,63 +1,57 @@
 use super::*;
 use crate::services::routines::action::checkpoint;
-use crate::services::routines::execution_mode::RunnerSpec;
-use crate::services::routines::{check_window, command_runner, run_diagnostics, trigger};
-
-pub(super) async fn detach_command_run(
-    store: &RoutineStore,
-    claimed: ClaimedRoutineRun,
-) -> Result<Option<ClaimedRoutineRun>> {
-    let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    else {
-        return Ok(Some(claimed));
-    };
-    let store = store.clone();
-    tokio::spawn(async move {
-        match command_runner::execute(&store, claimed, program, args, cwd).await {
-            Ok(Some(outcome)) => run_diagnostics::outcome(&store, &outcome).await,
-            Ok(None) => {}
-            Err(error) => tracing::warn!(error = %error, "routine command run close failed"),
-        }
-    });
-    Ok(None)
-}
+use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    if let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    {
-        return command_runner::execute(store, claimed, program, args, cwd).await;
+    let (has_runner, wake, has_deadline) = store.run_script_flags(&claimed).await?;
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
     }
-    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
-        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
-    });
-    if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
-        let result_json = Some(json!({
-            "error": message, "script_ref": claimed.script_ref,
-            "blocked_by": "migrated_launchd_validation",
-        }));
-        let closed = store
-            .fail_run_and_pause_as_migration_invalid(&claimed.run_id, &message, result_json.clone())
-            .await?;
-        return Ok(closed.then_some(RoutineRunOutcome {
-            run_id: claimed.run_id,
-            routine_id: claimed.routine_id,
-            script_ref: claimed.script_ref,
-            action: "error".into(),
-            status: "failed".into(),
-            result_json,
-            error: Some(message),
-            fresh_context_guaranteed: false,
-        }));
+    let mut script = if has_runner {
+        loader.get_script(&claimed.script_ref).and_then(|script| {
+            script.ok_or_else(|| {
+                anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
+            })
+        })
+    } else {
+        Err(anyhow::anyhow!(
+            "unsupported routine runner or delivery target"
+        ))
+    };
+    if script.as_ref().is_ok_and(|script| {
+        crate::services::routines::loader::declares_wake(&script.metadata) != wake
+    }) {
+        script = Err(anyhow::anyhow!(
+            "wake check declaration and routine definition do not match"
+        ));
+    }
+    if wake {
+        if !store.heartbeat_run(&claimed.run_id).await? {
+            return Ok(None);
+        }
+        let action = match script {
+            Ok(loaded) => {
+                tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?
+            }
+            Err(error) => Err(error),
+        };
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
     }
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
@@ -85,14 +79,8 @@ pub async fn execute_claimed_script_run(
             }
             Err(reason) => {
                 let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
-                return close_action(
-                    store,
-                    agent_executor,
-                    claimed,
-                    action,
-                    pause_on_terminal_failure,
-                )
-                .await;
+                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
+                    .await;
             }
         }
     }
@@ -100,7 +88,6 @@ pub async fn execute_claimed_script_run(
         .checkpoint
         .clone()
         .and_then(checkpoint::script_checkpoint);
-    let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
         .fetch_recent_run_observations(
@@ -120,12 +107,6 @@ pub async fn execute_claimed_script_run(
             Vec::new()
         }
     };
-    let observations =
-        if crate::services::routines::legacy_body_census::applies(&claimed.script_ref) {
-            vec![crate::services::routines::legacy_body_census::observation(store).await]
-        } else {
-            observations
-        };
     let observation_count = observations.len();
     let observations = if observations.is_empty() {
         None
@@ -185,8 +166,6 @@ pub async fn execute_claimed_script_run(
             agent_id: claimed.agent_id.clone(),
             script_ref: claimed.script_ref.clone(),
             name: claimed.name.clone(),
-            execution_strategy: claimed.execution_strategy.clone(),
-            fresh_context_guaranteed,
         },
         run: RoutineTickRun {
             id: claimed.run_id.clone(),
@@ -201,7 +180,9 @@ pub async fn execute_claimed_script_run(
         limits: ObservationLimits::default(),
     };
 
-    store.heartbeat_run(&claimed.run_id).await?;
+    if !store.heartbeat_run(&claimed.run_id).await? {
+        return Ok(None);
+    }
     let action = script.and_then(|script| {
         if from_hook && script.metadata["hook"].as_bool() != Some(true) {
             return RoutineAction::validate(
@@ -210,6 +191,29 @@ pub async fn execute_claimed_script_run(
         }
         loader.execute_loaded_tick(&script, context)
     });
+    finish_tick(
+        store,
+        bot_http,
+        claimed,
+        pause_on_terminal_failure,
+        has_deadline,
+        action,
+        quiet_until,
+    )
+    .await
+}
+async fn finish_tick(
+    store: &RoutineStore,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
+    claimed: ClaimedRoutineRun,
+    pause_on_terminal_failure: bool,
+    has_deadline: bool,
+    action: Result<RoutineAction>,
+    quiet_until: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<RoutineRunOutcome>> {
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
     let mut action = match action {
         Ok(action) => action,
         Err(error) => {
@@ -246,7 +250,6 @@ pub async fn execute_claimed_script_run(
                 status: "failed".to_string(),
                 result_json,
                 error: Some(public_reason),
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }));
         }
     };
@@ -261,30 +264,5 @@ pub async fn execute_claimed_script_run(
     .await;
 
     check_window::stage_agent_checkpoint(&mut action, quiet_until);
-    close_action(
-        store,
-        agent_executor,
-        claimed,
-        action,
-        pause_on_terminal_failure,
-    )
-    .await
-}
-
-pub(super) fn validate_claimed_migrated_launchd_run(
-    script: &Result<super::super::loader::LoadedRoutineScript>,
-    claimed: &ClaimedRoutineRun,
-    dirs: &[PathBuf],
-) -> Result<(), String> {
-    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
-        return Ok(());
-    }
-    let script = script.as_ref().map_err(ToString::to_string)?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        dirs,
-    )
-    .map_err(|error| error.to_string())
+    close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
 }

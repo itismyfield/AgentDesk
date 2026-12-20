@@ -353,13 +353,11 @@ fn concrete(template: &str) -> String {
 
 const EXPECTED_RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
-    "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
-    "/api/discord/send-dm",
 ];
 
 #[tokio::test]
@@ -393,7 +391,7 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let calls = Arc::new(AtomicUsize::new(0));
         let received = Arc::new(Mutex::new(Vec::new()));
         let baseline = Router::new().route(
-            "/api/inflight/rebind",
+            "/api/doctor/stale-mailbox/repair",
             axum::routing::post({
                 let calls = Arc::clone(&calls);
                 let received = Arc::clone(&received);
@@ -407,7 +405,12 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let payload = "{\"message\":\"preserve me 한글\"}";
         let expected = send(
             &baseline,
-            browser_request(Method::POST, "/api/inflight/rebind", &headers, payload),
+            browser_request(
+                Method::POST,
+                "/api/doctor/stale-mailbox/repair",
+                &headers,
+                payload,
+            ),
         )
         .await;
         assert_eq!(expected, (StatusCode::ACCEPTED, payload.to_string()));
@@ -419,7 +422,12 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
             for attempt in 1..=2 {
                 let actual = send(
                     &app,
-                    browser_request(Method::POST, "/api/inflight/rebind", &headers, payload),
+                    browser_request(
+                        Method::POST,
+                        "/api/doctor/stale-mailbox/repair",
+                        &headers,
+                        payload,
+                    ),
                 )
                 .await;
                 if mode == BrowserGuardMode::Log {

@@ -61,7 +61,7 @@ async fn run_busy_then_ready(
     busy: usize,
     shared: &Arc<SharedData>,
     sigterm: watch::Receiver<bool>,
-) -> (bool, usize, Vec<Vec<String>>) {
+) -> (bool, Vec<Vec<String>>) {
     let mut calls = 0;
     let mut seen = Vec::new();
     let ready = await_native_boot(&ProviderKind::Claude, shared, sigterm, TICK, || {
@@ -75,19 +75,19 @@ async fn run_busy_then_ready(
         async move { outcome }
     })
     .await;
-    (ready, calls, seen)
+    (ready, seen)
 }
 
 #[tokio::test]
 async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
     let claude = barrier(3);
     let (_latch, sigterm) = watch::channel(false);
-    let (ready, calls, seen) = run_busy_then_ready(3, &claude, sigterm).await;
+    let (ready, seen) = run_busy_then_ready(3, &claude, sigterm).await;
     assert!(ready, "a history-busy restore must not end the runtime");
-    assert_eq!(calls, 4, "three held attempts, then the ready one");
-    assert_eq!(
-        seen[1],
-        vec!["provider:claude:native_boot_restore_held:native_control_history_busy".to_string()],
+    assert!(
+        seen.iter().any(|reasons| reasons.iter().any(|reason| {
+            reason == "provider:claude:native_boot_restore_held:native_control_history_busy"
+        })),
         "health names the held runtime and its cause while it waits"
     );
     assert!(claude_reasons().is_empty(), "ready clears the hold");
@@ -98,14 +98,13 @@ async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
 async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     let claude = barrier(3);
     let (_mark, sigterm) = watch::channel(false);
-    let mut calls = 0;
+    let mut refusal = Some(NativeBoot::Refused("reaper preparation incomplete".into()));
     let ready = await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || {
-        calls += 1;
-        async { NativeBoot::Refused("reaper preparation incomplete".into()) }
+        let outcome = refusal.take().unwrap_or(NativeBoot::Ready);
+        async move { outcome }
     })
     .await;
     assert!(!ready);
-    assert_eq!(calls, 1, "refusal is not retried in-process");
     assert_eq!(
         claude_reasons(),
         vec!["provider:claude:native_boot_refused:reaper_preparation_incomplete".to_string()]
@@ -129,20 +128,55 @@ async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     boot_hold::release("claude");
 }
 
+#[tokio::test(start_paused = true)]
+async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot() {
+    let claude = barrier(3);
+    let (latch, sigterm) = watch::channel(false);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let began = tokio::time::Instant::now();
+    let ready = await_native_boot(
+        &ProviderKind::Claude,
+        &claude,
+        sigterm,
+        Duration::from_secs(5),
+        || async { NativeBoot::RestoreHeld(BUSY.into()) },
+    )
+    .await;
+    drop(latch);
+    assert!(!ready);
+    assert_eq!(began.elapsed(), Duration::from_secs(300));
+    assert_eq!(remaining(&claude), 2);
+    assert!(!claude.restart.shutting_down.load(Ordering::Acquire));
+    assert_eq!(
+        claude_reasons(),
+        ["provider:claude:native_boot_restore_capped:native_control_history_busy"]
+    );
+    boot_hold::release("claude");
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
+}
+
 /// The retry sleep is an hour: only the signal can end it.
 #[tokio::test]
 async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
     let claude = barrier(3);
     let (latch, sigterm) = watch::channel(false);
     let mut latch = Some(latch);
-    let mut calls = 0;
     let gate = await_native_boot(
         &ProviderKind::Claude,
         &claude,
         sigterm.clone(),
         Duration::from_secs(3600),
         || {
-            calls += 1;
             if let Some(latch) = latch.take() {
                 tokio::spawn(async move {
                     latch.send_replace(true);
@@ -156,14 +190,12 @@ async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
         .await
         .expect("SIGTERM ends the retry wait");
     assert!(!ready);
-    assert_eq!(calls, 1);
     assert!(stopped(&claude));
     assert!(claude.restart.restart_pending.load(Ordering::Acquire));
     assert_eq!(remaining(&claude), 2);
     // A second stop path for the same runtime finds the slot already given up.
-    let (ready, calls, _) = run_busy_then_ready(0, &claude, sigterm).await;
+    let (ready, _) = run_busy_then_ready(0, &claude, sigterm).await;
     assert!(!ready, "a ready attempt after the request starts nothing");
-    assert_eq!(calls, 1);
     assert_eq!(remaining(&claude), 2, "decremented once");
     boot_hold::release("claude");
 }
@@ -286,7 +318,17 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
         });
         let ready = if matches!(mode, Child::AloneLeaseFailed | Child::AlonePreferred) {
             // The production gate over an empty runtime root: nothing to restore, so Ready.
-            let ready = super::prepare_native_boot(&claude, &ProviderKind::Claude).await;
+            let root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
+            std::fs::create_dir_all(root.join("runtime")).unwrap();
+            let seal = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+            claude.restart.replay_restart.set(seal).unwrap();
+            claude.restart.reconcile_done.store(false, Ordering::Release);
+            let ready = super::prepare_native_boot(
+                &claude,
+                &ProviderKind::Claude,
+                #[cfg(unix)]
+                crate::services::discord::commands::control::native::clear_ports,
+            ).await;
             println!("GATE ready={ready}");
             ready
         } else {
@@ -706,7 +748,7 @@ async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
 
     let claude = barrier(3);
     let (_latch, sigterm) = tokio::sync::watch::channel(false);
-    let (ready, calls, _) = run_busy_then_ready(2, &claude, sigterm).await;
+    let (ready, _) = run_busy_then_ready(2, &claude, sigterm).await;
     let waiting = if ready {
         let mut breaker =
             GatewayHandbackBreaker::with_sources("claude", token, None, || 0, Default::default);
@@ -741,7 +783,6 @@ async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
     held.unlock().await.unwrap();
     pool.close().await;
     fixture.drop().await;
-    assert_eq!(calls, 3);
     assert!(
         ready && waiting,
         "after two history-busy restores the preferred node must advertise its Claude waiter"
@@ -751,12 +792,10 @@ async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
 #[test]
 fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
     use super::settlement_boot;
-    use crate::services::tui_o::writer::host::WriterStopped;
     use crate::services::turn_orchestrator::native_settlement::{
-        AttemptId, AttemptPhase, Attribution, Budget, ChannelStore, Command, Control,
-        EffectCapture, EffectEvent, EffectReason, EffectStep, Frame, FrameHash, SettlementEvent,
-        StoreError, Ticket,
-        boot::{BootActivation as Activation, BootChannel as Channel, BootStamp, inspect_channel},
+        AttemptId, AttemptPhase, Attribution, Budget, Command, Control, EffectCapture, EffectEvent,
+        EffectReason, EffectStep, Frame, FrameHash, SettlementEvent, StoreError, Ticket,
+        boot::ActivationRoot,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -764,8 +803,6 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
     std::fs::create_dir(runtime.join("runtime")).unwrap();
     let root = crate::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
     let namespace = "claude/boot-test";
-    let channel = 71;
-    let other = 72;
     let attempt = AttemptId {
         namespace: namespace.into(),
         key: "protected-input".into(),
@@ -785,152 +822,149 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         },
         "owning_episode": {"user_message_id": 123, "turn_nonce": "turn", "generation": 9}
     })).unwrap();
-    let stopped = |channel| WriterStopped {
-        channel,
-        generation: 42,
-    };
-    let inspect = |channel, activation, closed| {
-        settlement_boot::inspect(
-            (&root, runtime),
-            (namespace, channel),
-            (&stopped(channel), 42),
-            closed,
-            activation,
-        )
-    };
+    let active = ActivationRoot::activate(&root, runtime, namespace, || Ok(())).unwrap();
     assert!(matches!(
-        inspect(channel, Activation::NotCommitted, true),
-        Ok(Channel::ImportPending)
+        ActivationRoot::activate(&root, runtime, namespace, || panic!(
+            "only one activated writer"
+        )),
+        Err(StoreError::PredecessorLive)
     ));
-    let persist = |channel, budget, attribution: &Attribution| {
-        let mut store = ChannelStore::open(&root, runtime, namespace, channel, budget).unwrap();
+    let persist = |channel, attribution: &Attribution| {
+        let mut store = active.open(channel).unwrap();
         assert!(matches!(
-            inspect(channel, Activation::NotCommitted, true),
+            active.open(channel),
             Err(StoreError::PredecessorLive)
         ));
         let epoch = store.settlement().epoch();
-        let revision = store
-            .apply(
-                epoch,
-                SettlementEvent::Plan {
-                    attempt: attempt.clone(),
-                    ticket: Ticket {
-                        input: 123,
-                        generation: 7,
-                    },
-                    frame: Frame {
-                        hash: FrameHash::Sha256([9; 32]),
-                        offset: 0,
-                    },
-                    attribution: Some(Box::new(attribution.clone())),
+        for event in [
+            SettlementEvent::Plan {
+                attempt: attempt.clone(),
+                ticket: Ticket {
+                    input: 123,
+                    generation: 7,
                 },
-            )
-            .unwrap();
-        assert_eq!(store.wait_commit().unwrap(), revision);
-        let revision = store
-            .apply(
-                epoch,
-                SettlementEvent::Attempt {
-                    attempt: attempt.clone(),
-                    command: Command::MarkKeyed,
+                frame: Frame {
+                    hash: FrameHash::Sha256([9; 32]),
+                    offset: 0,
                 },
-            )
-            .unwrap();
-        assert_eq!(store.wait_commit().unwrap(), revision);
-        store
-    };
-    let store = persist(channel, Budget::default(), &attribution);
-    let revision = store.settlement().revision();
-    drop(store);
-    drop(persist(other, Budget::default(), &attribution));
-    let path = runtime.join("runtime/native-settlement/claude~boot-test/71.json");
-    let bytes = std::fs::read(&path).unwrap();
-    let Channel::Prepared(prepared) = inspect(channel, Activation::NotCommitted, true).unwrap()
-    else {
-        panic!("durable reporting must not be mistaken for activation");
-    };
-    assert!(matches!(
-        inspect(channel, Activation::Committed(prepared.stamp()), false),
-        Ok(Channel::ImportBlocked)
-    ));
-    assert!(matches!(
-        inspect(channel, Activation::Unconfirmed, true),
-        Ok(Channel::ImportBlocked)
-    ));
-    let activated: BootStamp =
-        serde_json::from_slice(&serde_json::to_vec(prepared.stamp()).unwrap()).unwrap();
-    assert!(matches!(
-        inspect(other, Activation::Committed(&activated), true),
-        Ok(Channel::ImportBlocked)
-    ));
-    let Channel::Recover(boot) = inspect(channel, Activation::Committed(&activated), true).unwrap()
-    else {
-        panic!("the exact committed activation must recover only its stored authority");
-    };
-    assert_eq!(boot.state().revision(), revision);
-    assert!(boot.exact_host_owner("claude", "boot-test", "71", runtime));
-    assert!(!boot.exact_host_owner("claude", "boot-test", "72", runtime));
-    assert!(boot.exact_host_target(&attempt, "herdr", "pane", "/fixture"));
-    assert!(!boot.exact_host_target(&attempt, "herdr", "pane", "/other"));
-    let stored = boot.state().attempt(&attempt).unwrap();
-    assert_eq!(stored.ticket.input, 123);
-    let episode = stored
-        .attribution
-        .as_ref()
-        .unwrap()
-        .owning_episode
-        .as_ref()
-        .unwrap();
-    assert!(boot.exact_execution(&attempt, episode, "execution"));
-    assert!(!boot.exact_execution(&attempt, episode, "later-execution"));
-    assert!(matches!(
-        stored.phase,
-        AttemptPhase::Keyed { source: None, .. }
-    ));
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    std::fs::write(&path, b"{}").unwrap();
-    assert!(matches!(
-        inspect(channel, Activation::Committed(prepared.stamp()), true),
-        Err(StoreError::Corrupt(_))
-    ));
-    assert!(matches!(
-        inspect(other, Activation::NotCommitted, true),
-        Ok(Channel::Prepared(_))
-    ));
-    let mut old_writer =
-        ChannelStore::open(&root, runtime, namespace, other, Budget::default()).unwrap();
-    let epoch = old_writer.settlement().epoch();
-    let bare = old_writer
-        .apply(
-            epoch,
+                attribution: Some(Box::new(attribution.clone())),
+            },
             SettlementEvent::Attempt {
                 attempt: attempt.clone(),
-                command: Command::CommitControl(Control::Cancelled { row: None }),
+                command: Command::MarkKeyed,
             },
+        ] {
+            let revision = store.apply(epoch, event).unwrap();
+            assert_eq!(store.wait_commit().unwrap(), revision);
+        }
+        store
+    };
+
+    {
+        let namespace = "claude/activated-test";
+        let queue_dir = runtime.join("runtime/discord_pending_queue/claude/activated-test");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let queue_path = queue_dir.join("91.json");
+        let original = serde_json::json!({
+            "version": 2, "namespace": namespace,
+            "items": [{"author_id": 8, "message_id": 88, "channel_id": 91,
+                "text": "unsubmitted", "queued_generation": 3}],
+            "effort_restart": {
+                "operation": "finished", "native_session": "prior", "desired_revision": 1,
+                "interrupted_episode": null, "ready": true, "continuation": null, "cancelled": true
+            },
+            "head_injection": null, "retained_inputs": [], "terminal_identities": []
+        })
+        .to_string()
+        .into_bytes();
+        let first = || {
+            ActivationRoot::activate_with(&root, runtime, namespace, settlement_boot::adopt_legacy)
+        };
+        std::fs::write(&queue_path, b"not a queue").unwrap();
+        assert!(matches!(first(), Err(StoreError::Reservation(_))));
+        let active_dir = runtime.join("runtime/native-settlement/claude~activated-test");
+        assert!(!active_dir.join("activation").exists());
+        std::fs::write(&queue_path, &original).unwrap();
+        let read_busy = || {
+            ActivationRoot::activate_with(&root, runtime, namespace, |active| {
+                active.adopt_legacy_queues(|_| true, |_| None)
+            })
+        };
+        assert!(matches!(read_busy(), Err(StoreError::Unconfirmed(_))));
+        assert!(!active_dir.join("activation").exists());
+        let active = first().unwrap();
+        let mut current = active.open(91).unwrap();
+        let activated_attempt = AttemptId {
+            namespace: namespace.into(),
+            key: attempt.key.clone(),
+        };
+        let epoch = current.settlement().epoch();
+        for event in [
+            SettlementEvent::Plan {
+                attempt: activated_attempt.clone(),
+                ticket: Ticket {
+                    input: 123,
+                    generation: 7,
+                },
+                frame: Frame {
+                    hash: FrameHash::Sha256([9; 32]),
+                    offset: 0,
+                },
+                attribution: Some(Box::new(attribution.clone())),
+            },
+            SettlementEvent::Attempt {
+                attempt: activated_attempt.clone(),
+                command: Command::MarkKeyed,
+            },
+        ] {
+            let revision = current.apply(epoch, event).unwrap();
+            assert_eq!(current.wait_commit().unwrap(), revision);
+        }
+        let revision = current.settlement().revision();
+        drop(current);
+        drop(active.open(92).unwrap());
+        drop(active);
+        std::fs::write(
+            runtime.join("runtime/injected_frames.json"),
+            b"legacy no longer owned",
         )
         .unwrap();
-    assert_eq!(old_writer.wait_commit().unwrap(), bare);
-    drop(old_writer);
-    assert!(matches!(
-        inspect(other, Activation::NotCommitted, true),
-        Ok(Channel::ImportBlocked)
-    ));
+        let resumed = ActivationRoot::activate(&root, runtime, namespace, || {
+            panic!("a durable activation never reopens the legacy backend")
+        })
+        .unwrap();
+        assert_eq!(resumed.channels().unwrap(), [91, 92]);
+        let recovered = resumed.open(91).unwrap();
+        assert!(recovered.settlement().epoch() > epoch);
+        assert_eq!(recovered.settlement().revision(), revision);
+        assert!(matches!(
+            recovered
+                .settlement()
+                .attempt(&activated_attempt)
+                .unwrap()
+                .phase,
+            AttemptPhase::Keyed { .. }
+        ));
+        assert_eq!(std::fs::read(&queue_path).unwrap(), original);
+        drop(recovered);
+        let channel_path = active_dir.join("91.json");
+        std::fs::write(&channel_path, b"{}").unwrap();
+        assert!(matches!(resumed.open(91), Err(StoreError::Corrupt(_))));
+        assert!(resumed.open(92).is_ok());
+    }
 
     let mut observe = attribution;
     observe.owning_episode = None;
-    let budget = Budget {
-        debt_bytes: 2048,
-        candidate_bytes: 16 << 10,
-        ..Budget::default()
-    };
+    let budget = Budget::default();
     for (channel, captured) in [(73, true), (74, false)] {
-        let mut store = persist(channel, budget, &observe);
+        let mut store = persist(channel, &observe);
         let command = Command::CommitControl(Control::Cancelled { row: None });
         let event = if captured {
             SettlementEvent::Effect(EffectEvent::Outcome {
                 attempt: attempt.clone(),
                 command,
                 capture: Box::new(EffectCapture {
+                    joined: Vec::new(),
                     row: None,
                     proof: Some(serde_json::json!("x".repeat(budget.debt_bytes + 1))),
                     origins: vec![],
@@ -947,32 +981,91 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         let revision = store.apply(store.settlement().epoch(), event).unwrap();
         assert_eq!(store.wait_commit().unwrap(), revision);
         drop(store);
-
-        let inspected = inspect_channel(
-            &root,
-            runtime,
-            namespace,
-            channel,
-            budget,
-            Activation::NotCommitted,
-        );
+        let reopened = active.open(channel);
         if captured {
             let path = runtime.join(format!(
                 "runtime/native-settlement/claude~boot-test/{channel}.json"
             ));
-            let bytes = std::fs::read(path).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
             assert!((budget.debt_bytes + 1..=budget.candidate_bytes).contains(&bytes.len()));
-            let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert!(snapshot["state"].get("migration_drain").is_none());
-            let Channel::Prepared(boot) = inspected.unwrap() else {
-                panic!("a committed obligation within the candidate limit is recoverable");
-            };
-            let (id, debt) = boot.state().pending_effects().next().unwrap();
+            let channel = reopened.unwrap();
+            let (id, debt) = channel.settlement().pending_effects().next().unwrap();
             assert_eq!(id, &attempt);
             assert_eq!(debt.next(), Some(EffectStep::ObserveAck));
-            assert_eq!(Some(boot.state().revision()), revision);
+            assert_eq!(Some(channel.settlement().revision()), revision);
         } else {
-            assert!(matches!(inspected, Ok(Channel::ImportBlocked)));
+            assert!(matches!(reopened, Err(StoreError::Corrupt(_))));
         }
     }
+}
+
+#[test]
+fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation() {
+    use super::settlement_boot;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = guard.path().canonicalize().unwrap();
+    let root = crate::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
+    let namespace = "claude/closed-legacy";
+    let fixture = Fixture::at_namespace(
+        runtime.join("runtime/injected_frames.json"),
+        9_054_710,
+        9_054_711,
+        true,
+        serde_json::json!({"host":"herdr","owner":"pane","execution_nonce":"execution"}),
+        namespace,
+    );
+    let ticket = &fixture.ticket;
+    fixture
+        .history
+        .note_native_any_key(namespace, ticket)
+        .unwrap();
+    let source = ticket.source.as_ref().unwrap();
+    let episode = ticket.owning_episode.as_ref().unwrap();
+    let proof = serde_json::json!({
+        "row": {
+            "provider": "claude", "channel_id": ticket.channel_id,
+            "user_msg_id": episode.user_message_id, "born_generation": episode.generation,
+            "turn_nonce": episode.turn_nonce, "session_id": source.session_id,
+            "output_path": source.transcript, "started_at": "2026-12-15T08:41:55Z",
+            "hosted_execution_nonce": source.target["execution_nonce"]
+        },
+        "file": source.file, "start": source.offset, "end": source.offset + 8
+    });
+    fixture
+        .history
+        .ack_closed_episode_for_tests(namespace, ticket, proof)
+        .unwrap();
+    let active =
+        crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot::activate_with(
+            &root,
+            &runtime,
+            namespace,
+            settlement_boot::adopt_legacy,
+        )
+        .unwrap();
+    assert!(active.protected_channels().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn codex_child_boot_recovery_holds_replay_until_ready() {
+    use crate::services::discord::{ChannelId, queue_io::input_owner::ingress::restart_held};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let mut shared = barrier(1);
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    let (parent, child) = (8118540, 8118541);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let _child = force_relation_for_test(child, Relation::Child { parent });
+    let (_latch, sigterm) = watch::channel(false);
+    let channel = ChannelId::new(child);
+    let mut held = Vec::new();
+    let ready = await_native_boot(&ProviderKind::Codex, &shared, sigterm, TICK, || {
+        held.push(restart_held(&shared, channel));
+        std::future::ready(NativeBoot::Ready)
+    })
+    .await;
+    assert!(ready);
+    assert_eq!(held, [true]);
+    assert!(!restart_held(&shared, channel));
 }

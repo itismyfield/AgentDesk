@@ -28,7 +28,6 @@ pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
 mod routine_script_audit;
-pub(crate) mod routine_services;
 mod startup_preflight;
 pub(crate) mod test_phase_runs;
 mod validation;
@@ -51,7 +50,6 @@ use crate::config::Config;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::health_port::{AxisBSite, stale_sweep_port};
-use crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
@@ -110,9 +108,10 @@ pub(crate) async fn run(
             pool
         }
     };
-    if pg_pool.is_none() {
+    let Some(runtime_pool) = pg_pool.as_ref() else {
         anyhow::bail!("PostgreSQL is required for AgentDesk server runtime");
-    }
+    };
+    crate::logging::pg_census::register_runtime_pool(runtime_pool);
     let startup_pg_pool = if pg_pool.is_some() {
         match crate::db::postgres::connect_for_startup(&config).await {
             Ok(pool) => pool,
@@ -152,7 +151,6 @@ pub(crate) async fn run(
             pool,
             stale_sweep_port(health_registry.as_deref()),
             AxisBSite::BootReconcileSweep,
-            inflight_episode_lookup_for_tmux_name,
         )
         .await?;
     }
@@ -164,6 +162,19 @@ pub(crate) async fn run(
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
     );
+    #[cfg(unix)]
+    {
+        worker_registry.transcript_context = || {
+            if crate::config::test_instance::requested() {
+                return None;
+            }
+            Some((
+                dirs::home_dir()?,
+                crate::config::runtime_root()?,
+                crate::config::session_hosts::local_node(),
+            ))
+        };
+    }
     worker_registry.run_boot_only_steps().await?;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
@@ -208,11 +219,12 @@ pub(crate) async fn run(
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .into_future();
+    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
     Ok(())
 }
 
@@ -358,8 +370,6 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     let now = chrono::Utc::now().timestamp();
     crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool, now).await;
-    // Keeps the activation-path throttle from redundantly re-reading the cache.
-    crate::services::provider_usage::snapshots::mark_snapshots_refreshed(now);
 }
 
 #[cfg(test)]
@@ -727,7 +737,7 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        let target = "channel:1479662682909966499";
+        let target = "channel:1479235289540000009";
         let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
         let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,
@@ -1062,14 +1072,15 @@ async fn schedule_message_outbox_retry_pg(
 
 use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
 
-async fn drain_message_outbox_batch_once<F, Fut>(
+async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
     mut deliver: F,
 ) -> usize
 where
     F: FnMut(PendingMessageOutboxRow) -> Fut,
-    Fut: std::future::Future<Output = (String, String)>,
+    Fut: std::future::Future<Output = Attempt>,
+    Attempt: Into<outbox_actionable_delivery::DeliveryAttempt>,
 {
     let pending =
         claim_pending_message_outbox_batch_pg(pg_pool, claim_owner.unwrap_or("message-outbox"))
@@ -1108,19 +1119,35 @@ where
                 continue;
             }
         }
-        if crate::services::message_outbox::routine_incident::is_incident(
+        if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),
         ) {
             outbox_actionable_delivery::routine_incident::deliver(pg_pool, row, || {
-                deliver(row.clone())
+                use futures::future::{Either, ready};
+                match &row.attachment {
+                    Err(error) => Either::Left(ready(
+                        outbox_actionable_delivery::DeliveryAttempt::BeforePost(
+                            "invalid_attachment".into(),
+                            error.to_string(),
+                        ),
+                    )),
+                    Ok(_) => {
+                        let pending = deliver(row.clone());
+                        Either::Right(async move { pending.await.into() })
+                    }
+                }
             })
             .await;
             continue;
         }
         let (status, err_text) = match &row.attachment {
             Err(error) => ("invalid_attachment".to_string(), error.to_string()),
-            Ok(_) => deliver(row.clone()).await,
+            Ok(_) => {
+                let attempt: outbox_actionable_delivery::DeliveryAttempt =
+                    deliver(row.clone()).await.into();
+                attempt.into_response()
+            }
         };
         if status == "200 OK" {
             if mark_message_outbox_sent_pg(pg_pool, row.id, &row.claim_owner, row.claimed_at)
@@ -1185,15 +1212,6 @@ where
     pending.len()
 }
 
-async fn dm_reply_retry_loop(pg_pool: Arc<PgPool>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-    interval.tick().await; // skip immediate first tick
-    loop {
-        interval.tick().await;
-        crate::services::discord::retry_failed_dm_notifications(Some(pg_pool.as_ref())).await;
-    }
-}
-
 /// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
 /// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]
@@ -1213,7 +1231,7 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::{FakeSendBackend, router_with_send_backend};
+    use crate::services::claude_tui::tui_relay::router_for_test;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -1234,9 +1252,10 @@ mod control_plane_auth_tests {
     }
 
     fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_with_send_backend(Arc::new(FakeSendBackend)).layer(
-            axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
-        )
+        router_for_test().layer(axum::middleware::from_fn_with_state(
+            test_app_state(auth_token),
+            auth_middleware,
+        ))
     }
 
     fn protected_hook_router(auth_token: Option<&str>) -> Router {

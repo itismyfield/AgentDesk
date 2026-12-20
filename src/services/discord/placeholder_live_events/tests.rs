@@ -204,54 +204,69 @@ fn events_from_json_redacts_cookie_headers_without_leaking_the_first_token() {
 
 #[test]
 fn events_from_json_filters_internal_cancellation_tool_error() {
-    let events = events_from_json(&json!({
-        "type": "user",
-        "message": {
-            "content": [{
-                "type": "tool_result",
-                "is_error": true,
-                "content": "Cancelled: parallel tool call Bash(echo hi)"
-            }]
+    for (content, surfaced) in [
+        ("Cancelled: parallel tool call Bash(echo hi)", false),
+        ("Cancelled: terminal card cleanup", true),
+    ] {
+        let events = events_from_json(&json!({
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result", "is_error": true, "content": content
+            }]}
+        }));
+        assert_eq!(events.len(), usize::from(surfaced), "{content}");
+        if surfaced {
+            let line = events[0].render_line();
+            assert!(line.starts_with("[tool error]"));
+            assert!(line.contains("terminal card cleanup"));
         }
-    }));
-
-    assert!(
-        events.is_empty(),
-        "internal cancellation diagnostics must not reach the Recent mirror"
-    );
+    }
 }
 
-#[test]
-fn events_from_json_keeps_genuine_cancelled_prefixed_tool_error() {
-    // A real tool/dispatch failure whose summary merely begins with
-    // "Cancelled:" (but is not the harness parallel-tool-call diagnostic) must
-    // still surface so the Recent mirror preserves real failure visibility.
-    let events = events_from_json(&json!({
-        "type": "user",
-        "message": {
-            "content": [{
-                "type": "tool_result",
-                "is_error": true,
-                "content": "Cancelled: terminal card cleanup"
-            }]
-        }
-    }));
-
-    assert_eq!(events.len(), 1);
-    let line = events[0].render_line();
-    assert!(line.starts_with("[tool error]"));
-    assert!(line.contains("terminal card cleanup"));
+fn panel_state(events: &PlaceholderLiveEvents, channel_id: ChannelId) -> StatusPanelState {
+    let entry = events
+        .status_by_channel
+        .get(&channel_id)
+        .expect("status panel state");
+    let guard = entry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.clone()
 }
 
 fn status_for(events: &PlaceholderLiveEvents, channel_id: ChannelId) -> DerivedStatus {
-    events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state")
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .status
-        .clone()
+    panel_state(events, channel_id).status
+}
+
+fn start_subagent_tool(
+    events: &PlaceholderLiveEvents,
+    channel_id: ChannelId,
+    tool: &str,
+    kind: &str,
+    description: &str,
+    id: Option<&str>,
+    background: bool,
+) {
+    let mut input = json!({"subagent_type": kind, "description": description});
+    if background {
+        input["run_in_background"] = json!(true);
+    }
+    events.push_status_events(
+        channel_id,
+        status_events_from_tool_use_with_id(tool, &input.to_string(), id),
+    );
+}
+
+fn start_explorer(events: &PlaceholderLiveEvents, channel_id: ChannelId, description: &str) {
+    start_subagent_tool(
+        events,
+        channel_id,
+        "Task",
+        "explorer",
+        description,
+        None,
+        false,
+    );
 }
 
 #[test]
@@ -304,7 +319,7 @@ fn multiline_activity_marker_stays_on_first_header_and_out_of_answer_footer() {
 }
 
 #[test]
-fn status_panel_marker_uses_snapshot_before_codex_task_projection() {
+fn status_panel_marker_preserves_terminal_status_after_codex_task() {
     use super::super::{
         formatting::PLACEHOLDER_PROBE_MARKER, placeholder_sweeper::is_message_still_placeholder,
     };
@@ -321,14 +336,7 @@ fn status_panel_marker_uses_snapshot_before_codex_task_projection() {
             let panel = render_status_panel(snapshot, &ProviderKind::Codex, "time".into(), None);
             assert!(!panel.contains(PLACEHOLDER_PROBE_MARKER), "{panel:?}");
             assert!(!is_message_still_placeholder(&panel), "{panel:?}");
-            assert!(
-                panel.starts_with(if stale_task {
-                    "-# 🔧 마지막 도구"
-                } else {
-                    "-# ✅"
-                }),
-                "{panel:?}"
-            );
+            assert!(panel.starts_with("-# ✅"), "{panel:?}");
         }
     }
     for status in [
@@ -452,13 +460,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
         "session_resumed",
         &json!({ "provider_session_id": "session-A", "tmux_reused": true }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Inspect bridge"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Inspect bridge");
     events.push_status_events(
         channel_id,
         status_events_from_tool_use(
@@ -469,13 +471,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
     assert!(events.set_context_panel_usage(channel_id, None, 4000, 80, 10, 1000, 60));
 
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(guard.subagents.len(), 1);
         assert_eq!(guard.tasks.len(), 1);
         assert!(guard.context.is_some());
@@ -490,13 +486,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
         &json!({ "provider_session_id": "session-B", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "subagents must reset on a new provider session"
@@ -513,13 +503,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
 
     // Re-accumulate within session B, then refresh the same instance key and
     // provider ID with a changed legacy tmux value. The slots must be retained.
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Session B work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Session B work");
     assert!(!events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch3087#200"),
@@ -527,13 +511,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
         &json!({ "provider_session_id": "session-B", "tmux_reused": true }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard.subagents.len(),
             1,
@@ -570,13 +548,7 @@ fn status_panel_preserves_accumulation_across_ticks_of_same_fresh_session() {
     ));
 
     // Accumulate mid-session content.
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Mid-session work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Mid-session work");
     events.push_status_events(
         channel_id,
         status_events_from_tool_use(
@@ -600,13 +572,7 @@ fn status_panel_preserves_accumulation_across_ticks_of_same_fresh_session() {
             "session_fresh",
             &details,
         );
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard.subagents.len(),
             1,
@@ -644,13 +610,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_provider_id_same_instance
         "session_fresh",
         &json!({ "reason": "first_turn", "tmux_reused": false }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Pre-init work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Pre-init work");
 
     // Mid-session: the provider id is assigned (None→Some) on the SAME instance.
     // The lifecycle now renders `session_resumed` with the id, but the spawn
@@ -662,13 +622,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_provider_id_same_instance
         &json!({ "provider_session_id": "late-bound-id", "tmux_reused": true }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard.subagents.len(),
             1,
@@ -689,13 +643,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_provider_id_same_instance
         &json!({ "provider_session_id": "late-bound-id", "tmux_reused": true, "recoveryMessageCount": 2 }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard.subagents.len(),
             1,
@@ -721,21 +669,9 @@ fn status_panel_resets_on_each_of_two_distinct_none_id_fresh_sessions() {
         "session_fresh",
         &json!({ "reason": "first_turn", "tmux_reused": false }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Session 1 work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Session 1 work");
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(guard.subagents.len(), 1);
     }
 
@@ -747,13 +683,7 @@ fn status_panel_resets_on_each_of_two_distinct_none_id_fresh_sessions() {
         &json!({ "reason": "goal_fresh", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "a second distinct None-id fresh session must reset the first session's content"
@@ -761,13 +691,7 @@ fn status_panel_resets_on_each_of_two_distinct_none_id_fresh_sessions() {
     }
 
     // Accumulate in session #2, then a THIRD distinct spawn → reset again.
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Session 2 work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Session 2 work");
     assert!(events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch30873#300"),
@@ -775,13 +699,7 @@ fn status_panel_resets_on_each_of_two_distinct_none_id_fresh_sessions() {
         &json!({ "reason": "turn_cap", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "a third distinct None-id fresh session must reset again"
@@ -808,13 +726,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_instance_key_availability
         "session_resumed",
         &json!({ "provider_session_id": "stable-id", "tmux_reused": true }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Pre-key work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Pre-key work");
 
     // Second tick of the SAME session: the instance key is now AVAILABLE
     // (`None`→`Some`), same provider id. This is an availability transition,
@@ -826,13 +738,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_instance_key_availability
         &json!({ "provider_session_id": "stable-id", "tmux_reused": true }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard.subagents.len(),
             1,
@@ -852,13 +758,7 @@ fn status_panel_preserves_accumulation_on_none_to_some_instance_key_availability
         &json!({ "reason": "clear", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "a Some(a)→Some(b) instance-key change (new spawn) must reset"
@@ -888,13 +788,7 @@ fn status_panel_resets_on_same_name_respawn_with_missing_nonce_via_provider_delt
         "session_resumed",
         &json!({ "provider_session_id": "session-A", "tmux_reused": true }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Session A work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "Session A work");
 
     // Respawn reusing the SAME tmux name, but the `.spawn_nonce` marker is
     // unavailable this tick → instance key is `None`. The provider session
@@ -908,13 +802,7 @@ fn status_panel_resets_on_same_name_respawn_with_missing_nonce_via_provider_delt
         &json!({ "provider_session_id": "session-B", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "same-name respawn with a missing nonce must STILL reset via the provider-session delta (no #0 collision)"
@@ -975,13 +863,7 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
         "session_fresh",
         &json!({ "reason": "first_turn", "tmux_reused": false }),
     ));
-    events.push_status_events(
-        channel_id,
-        status_events_from_tool_use(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "TUI spawn 1 work"}).to_string(),
-        ),
-    );
+    start_explorer(&events, channel_id, "TUI spawn 1 work");
 
     // TUI-direct spawn #2 (same tmux name) mints a DISTINCT nonce → distinct key.
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
@@ -999,13 +881,7 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
         &json!({ "reason": "clear", "tmux_reused": false }),
     ));
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "a fresh TUI-direct spawn (distinct stamped nonce) must reset the panel"
@@ -1564,6 +1440,40 @@ fn push_background_bash_task(
     );
 }
 
+fn start_subagent(
+    events: &PlaceholderLiveEvents,
+    channel_id: ChannelId,
+    kind: &str,
+    desc: &str,
+    id: &str,
+    background: bool,
+) {
+    events.push_status_event(
+        channel_id,
+        StatusEvent::SubagentStart {
+            subagent_type: Some(kind.to_string()),
+            desc: Some(desc.to_string()),
+            agent_id: None,
+            tool_use_id: Some(id.to_string()),
+            background,
+        },
+    );
+}
+
+fn finish_subagent(events: &PlaceholderLiveEvents, channel_id: ChannelId, id: &str, success: bool) {
+    events.push_status_event(
+        channel_id,
+        StatusEvent::SubagentEnd {
+            success,
+            agent_id: None,
+            desc: None,
+            tool_use_id: Some(id.to_string()),
+            summary: None,
+            ack_only: false,
+        },
+    );
+}
+
 // #3391: a background task's slot identity keys on its `tool_use_id`.
 fn bg_task_id(tool_use_id: &str) -> super::completion_footer::TerminalSlotId {
     super::completion_footer::TerminalSlotId::Task(super::completion_footer::SlotKey::ToolUseId(
@@ -1760,37 +1670,23 @@ fn footer_line_containing<'a>(block: &'a str, needle: &str) -> &'a str {
 fn completion_footer_evicted_subagent_does_not_survive_migration_carry_over() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(3_391_204);
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("bgworker".to_string()),
-            desc: Some("Finished bg agent".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_bg_done".to_string()),
-            background: true,
-        },
+        "bgworker",
+        "Finished bg agent",
+        "toolu_bg_done",
+        true,
     );
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("bgworker".to_string()),
-            desc: Some("Running bg agent".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_bg_run".to_string()),
-            background: true,
-        },
+        "bgworker",
+        "Running bg agent",
+        "toolu_bg_run",
+        true,
     );
-    events.push_status_event(
-        channel_id,
-        StatusEvent::SubagentEnd {
-            success: true,
-            agent_id: None,
-            desc: None,
-            tool_use_id: Some("toolu_bg_done".to_string()),
-            summary: None,
-            ack_only: false,
-        },
-    );
+    finish_subagent(&events, channel_id, "toolu_bg_done", true);
 
     let delivered = events.render_completion_footer(channel_id, &ProviderKind::Claude, "⠸");
     assert_eq!(
@@ -1853,35 +1749,27 @@ fn footer_residual_entries_carry_to_next_turn_and_finished_entries_do_not() {
             Some("toolu_done_bash"),
         ),
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Carry agent task",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_carry_agent"),
-        ),
+        "Task",
+        "bgworker",
+        "Carry agent task",
+        Some("toolu_carry_agent"),
+        true,
     );
     events.push_status_events(
         channel_id,
         status_events_from_tool_result_with_id(Some("Task"), false, Some("toolu_carry_agent")),
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Finished agent task",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_done_agent"),
-        ),
+        "Task",
+        "bgworker",
+        "Finished agent task",
+        Some("toolu_done_agent"),
+        true,
     );
     events.push_status_events(
         channel_id,
@@ -1927,18 +1815,14 @@ fn footer_residual_entries_carry_to_next_turn_and_finished_entries_do_not() {
             true,
         ),
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Carry agent task replay",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_carry_agent"),
-        ),
+        "Task",
+        "bgworker",
+        "Carry agent task replay",
+        Some("toolu_carry_agent"),
+        true,
     );
 
     let deduped = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
@@ -1981,18 +1865,14 @@ fn carried_residual_entries_finalize_by_exact_tool_use_id_on_latest_state() {
             true,
         ),
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Exact carried agent",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_exact_agent"),
-        ),
+        "Task",
+        "bgworker",
+        "Exact carried agent",
+        Some("toolu_exact_agent"),
+        true,
     );
     events.push_status_events(
         channel_id,
@@ -2139,13 +2019,14 @@ fn status_panel_pairs_subagent_by_tool_use_id_despite_interleaving() {
     let channel_id = ChannelId::new(384);
 
     // Task A starts (long-running), id "task-a".
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "explorer", "description": "Investigate #3084"}).to_string(),
-            Some("task-a"),
-        ),
+        "Task",
+        "explorer",
+        "Investigate #3084",
+        Some("task-a"),
+        false,
     );
     // Foreground Bash use + result resolves first (id "bash-1").
     events.push_status_events(
@@ -2205,23 +2086,23 @@ fn status_panel_subagent_summary_attaches_only_to_matching_slot() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(389);
 
-    // Two subagents start in parallel: "done" (will finish) and "running"
-    // (stays running). A foreground Bash also runs concurrently.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "finisher", "description": "Finishing work"}).to_string(),
-            Some("toolu_done"),
-        ),
+        "Task",
+        "finisher",
+        "Finishing work",
+        Some("toolu_done"),
+        false,
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "worker", "description": "Still running"}).to_string(),
-            Some("toolu_running"),
-        ),
+        "Task",
+        "worker",
+        "Still running",
+        Some("toolu_running"),
+        false,
     );
 
     // One `user` record carries the subagent aggregate (for toolu_done) AND a
@@ -2297,18 +2178,14 @@ fn status_panel_background_subagent_not_marked_done_on_launch_ack() {
     let channel_id = ChannelId::new(871);
 
     // Background subagent launched.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Long background job",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_bg"),
-        ),
+        "Task",
+        "bgworker",
+        "Long background job",
+        Some("toolu_bg"),
+        true,
     );
     // The Task tool_result fires immediately — only a launch ack. For a
     // background dispatch the subagent is still running, so this MUST NOT
@@ -2355,18 +2232,14 @@ fn status_events_json_async_launch_ack_does_not_close_background_subagent() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(875);
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Launch ack record reconstruction",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_launch_ack"),
-        ),
+        "Task",
+        "bgworker",
+        "Launch ack record reconstruction",
+        Some("toolu_launch_ack"),
+        true,
     );
 
     let reconstructed = status_events_from_json(&json!({
@@ -2421,17 +2294,14 @@ fn status_panel_async_agent_subagent_survives_turn_boundary_after_launch_ack() {
     let channel_id = ChannelId::new(3_920_001);
 
     // Spawning turn: Agent tool_use WITHOUT `run_in_background` → foreground slot.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Agent",
-            &json!({
-                "subagent_type": "general-purpose",
-                "description": "Implement #3897 r4"
-            })
-            .to_string(),
-            Some("toolu_agent_3897"),
-        ),
+        "Agent",
+        "general-purpose",
+        "Implement #3897 r4",
+        Some("toolu_agent_3897"),
+        false,
     );
 
     // The async launch-ack (record-level `isAsync`/`async_launched`, no
@@ -2492,17 +2362,14 @@ fn status_panel_async_completion_with_accounting_still_finalizes_subagent() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(876);
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "asyncworker",
-                "description": "Completion accounting"
-            })
-            .to_string(),
-            Some("toolu_async_done"),
-        ),
+        "Task",
+        "asyncworker",
+        "Completion accounting",
+        Some("toolu_async_done"),
+        false,
     );
 
     events.push_status_events(
@@ -2547,18 +2414,14 @@ fn status_panel_background_ack_only_unmatched_id_waits_for_matching_completion()
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(874);
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "bgworker",
-                "description": "Background fallback guard",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_bg_real"),
-        ),
+        "Task",
+        "bgworker",
+        "Background fallback guard",
+        Some("toolu_bg_real"),
+        true,
     );
     events.push_status_events(
         channel_id,
@@ -2627,21 +2490,23 @@ fn status_panel_batched_multi_subagent_summaries_land_on_own_slots() {
     let channel_id = ChannelId::new(392);
 
     // Two subagents start in parallel.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "alpha", "description": "Task A"}).to_string(),
-            Some("toolu_a"),
-        ),
+        "Task",
+        "alpha",
+        "Task A",
+        Some("toolu_a"),
+        false,
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "beta", "description": "Task B"}).to_string(),
-            Some("toolu_b"),
-        ),
+        "Task",
+        "beta",
+        "Task B",
+        Some("toolu_b"),
+        false,
     );
 
     // ONE `user` record batches BOTH finished subagents. Each `tool_result`
@@ -2727,13 +2592,14 @@ fn status_panel_batched_record_level_aggregate_closes_all_parallel_subagents() {
         ("beta", "Scout B", "toolu_4396_b"),
         ("gamma", "Scout C", "toolu_4396_c"),
     ] {
-        events.push_status_events(
+        start_subagent_tool(
+            &events,
             channel_id,
-            status_events_from_tool_use_with_id(
-                "Task",
-                &json!({"subagent_type": subagent_type, "description": desc}).to_string(),
-                Some(id),
-            ),
+            "Task",
+            subagent_type,
+            desc,
+            Some(id),
+            false,
         );
     }
 
@@ -2805,17 +2671,14 @@ fn status_panel_async_completion_agent_id_e2e_pairs_launch_ack_and_task_notifica
     let launch_desc = "Async #4177 primary slot";
     let xml_desc = "Different #4177 terminal caption";
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Agent",
-            &json!({
-                "subagent_type": "general-purpose",
-                "description": launch_desc
-            })
-            .to_string(),
-            Some(launch_tool_use_id),
-        ),
+        "Agent",
+        "general-purpose",
+        launch_desc,
+        Some(launch_tool_use_id),
+        false,
     );
 
     let launch_ack = json!({
@@ -2887,13 +2750,7 @@ fn status_panel_async_completion_agent_id_e2e_pairs_launch_ack_and_task_notifica
     );
     events.push_status_events(channel_id, completion_events);
 
-    let status_entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = status_entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     let slot = guard
         .subagents
         .iter()
@@ -2954,45 +2811,41 @@ fn status_panel_trim_subagents_evicts_finished_before_unfinished() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(4_177_012);
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "agent", "description": "unfinished 0"}).to_string(),
-            Some("toolu_unfinished_0"),
-        ),
+        "Task",
+        "agent",
+        "unfinished 0",
+        Some("toolu_unfinished_0"),
+        false,
     );
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "agent", "description": "finished middle"}).to_string(),
-            Some("toolu_finished_middle"),
-        ),
+        "Task",
+        "agent",
+        "finished middle",
+        Some("toolu_finished_middle"),
+        false,
     );
     events.push_status_events(
         channel_id,
         status_events_from_tool_result_with_id(Some("Task"), false, Some("toolu_finished_middle")),
     );
     for idx in 1..STATUS_PANEL_SUBAGENT_LIMIT {
-        events.push_status_events(
+        start_subagent_tool(
+            &events,
             channel_id,
-            status_events_from_tool_use_with_id(
-                "Task",
-                &json!({"subagent_type": "agent", "description": format!("unfinished {idx}")})
-                    .to_string(),
-                Some(&format!("toolu_unfinished_{idx}")),
-            ),
+            "Task",
+            "agent",
+            &format!("unfinished {idx}"),
+            Some(&format!("toolu_unfinished_{idx}")),
+            false,
         );
     }
 
-    let status_entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = status_entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
 
     assert_eq!(guard.subagents.len(), STATUS_PANEL_SUBAGENT_LIMIT);
     assert!(
@@ -3043,13 +2896,7 @@ fn subagent_tool_inputs_never_become_channel_visible_descriptions() {
             status_events_from_tool_use(name, &input.to_string()),
         );
 
-        let status_entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = status_entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert_eq!(
             guard
                 .last_tool
@@ -3063,8 +2910,6 @@ fn subagent_tool_inputs_never_become_channel_visible_descriptions() {
             Some("subagent"),
             "non-allowlisted subagent input must not become a slot description for {name}"
         );
-        drop(guard);
-        drop(status_entry);
 
         let rendered = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
         assert!(
@@ -3082,35 +2927,31 @@ fn subagent_tool_inputs_never_become_channel_visible_descriptions() {
 fn tool_use_toolsearch_pretty_json_renders_query_not_bare_brace() {
     // #2847: tool input arrives as serde_json::to_string_pretty (multi-line).
     // Before the fix the live-event line collapsed to a bare "[ToolSearch] {".
-    let pretty = serde_json::to_string_pretty(&json!({
-        "query": "select:Read,Edit",
-        "max_results": 5
-    }))
-    .unwrap();
-    let line = RecentPlaceholderEvent::tool_use("ToolSearch", &pretty)
-        .expect("non-empty summary")
-        .render_line();
-    assert!(line.starts_with("[ToolSearch]"), "got: {line}");
-    assert!(line.contains("select:Read,Edit"), "got: {line}");
-    assert!(line.contains("limit 5"), "got: {line}");
-    assert_ne!(line.trim(), "[ToolSearch] {");
-    assert!(!line.trim_end().ends_with('{'), "got: {line}");
-}
-
-#[test]
-fn tool_use_monitor_pretty_json_renders_summary_not_bare_brace() {
-    let pretty = serde_json::to_string_pretty(&json!({
-        "description": "watch CI for PR 2850",
-        "command": "gh pr checks 2850"
-    }))
-    .unwrap();
-    let line = RecentPlaceholderEvent::tool_use("Monitor", &pretty)
-        .expect("non-empty summary")
-        .render_line();
-    assert!(line.starts_with("[Monitor]"), "got: {line}");
-    assert!(line.contains("watch CI for PR 2850"), "got: {line}");
-    assert_ne!(line.trim(), "[Monitor] {");
-    assert!(!line.trim_end().ends_with('{'), "got: {line}");
+    for (name, input, summary, limit) in [
+        (
+            "ToolSearch",
+            json!({"query":"select:Read,Edit","max_results":5}),
+            "select:Read,Edit",
+            Some("limit 5"),
+        ),
+        (
+            "Monitor",
+            json!({"description":"watch CI for PR 2850","command":"gh pr checks 2850"}),
+            "watch CI for PR 2850",
+            None,
+        ),
+    ] {
+        let pretty = serde_json::to_string_pretty(&input).unwrap();
+        let line = RecentPlaceholderEvent::tool_use(name, &pretty)
+            .expect("non-empty summary")
+            .render_line();
+        assert!(line.starts_with(&format!("[{name}]")), "got: {line}");
+        assert!(line.contains(summary), "got: {line}");
+        if let Some(limit) = limit {
+            assert!(line.contains(limit), "got: {line}");
+        }
+        assert!(!line.trim_end().ends_with('{'), "got: {line}");
+    }
 }
 
 #[test]
@@ -3262,17 +3103,14 @@ fn task_notification_xml_background_flips_matching_slot_but_suppresses_card() {
     );
     assert!(!failed_block.contains('⠼'));
 
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "scout",
-                "description": "Scout issues #3275 #3276"
-            })
-            .to_string(),
-            Some("toolu_user_facing_subagent"),
-        ),
+        "Task",
+        "scout",
+        "Scout issues #3275 #3276",
+        Some("toolu_user_facing_subagent"),
+        false,
     );
     let raw_subagent = "<task-notification>\n\
         <task-id>a09e45d12a68015a5</task-id>\n\
@@ -3304,18 +3142,14 @@ fn task_notification_xml_subagent_flips_footer_slot_to_done() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(3_393_002);
     // A running Task subagent slot keyed by its launch tool-use id.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "scout",
-                "description": "Scout issues #3275 #3276",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_018F3HtbweDDNEbi44HKAhhi"),
-        ),
+        "Task",
+        "scout",
+        "Scout issues #3275 #3276",
+        Some("toolu_018F3HtbweDDNEbi44HKAhhi"),
+        true,
     );
     events.push_status_events(
         channel_id,
@@ -3558,18 +3392,14 @@ fn confirmed_task_notification_card_evicts_only_exact_terminal_footer_slot() {
 fn success_subagent_completion_takes_card_path_symmetric_with_failure() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(3_654_002);
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({
-                "subagent_type": "scout",
-                "description": "Scout issue #3654",
-                "run_in_background": true
-            })
-            .to_string(),
-            Some("toolu_subagent_match"),
-        ),
+        "Task",
+        "scout",
+        "Scout issue #3654",
+        Some("toolu_subagent_match"),
+        true,
     );
     events.push_status_events(
         channel_id,
@@ -3620,13 +3450,14 @@ fn task_notification_xml_idless_terminal_closes_unique_agent_id_slot() {
     );
     // Decoy: the NEWEST unfinished foreground slot — a last-unfinished fallback
     // would (wrongly) land here.
-    events.push_status_events(
+    start_subagent_tool(
+        &events,
         channel_id,
-        status_events_from_tool_use_with_id(
-            "Task",
-            &json!({"subagent_type": "scout", "description": "Decoy newest slot"}).to_string(),
-            Some("toolu_4396_decoy"),
-        ),
+        "Task",
+        "scout",
+        "Decoy newest slot",
+        Some("toolu_4396_decoy"),
+        false,
     );
 
     // Real async completion shape: terminal, `<task-id>` only, NO
@@ -3655,13 +3486,7 @@ fn task_notification_xml_idless_terminal_closes_unique_agent_id_slot() {
     );
     events.push_status_events(channel_id, bridged);
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     let async_slot = guard
         .subagents
         .iter()
@@ -3693,15 +3518,13 @@ fn task_notification_xml_idless_terminal_ambiguous_desc_is_dropped() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(4_396_002);
     for tool_use_id in ["toolu_4396_dup_a", "toolu_4396_dup_b"] {
-        events.push_status_event(
+        start_subagent(
+            &events,
             channel_id,
-            StatusEvent::SubagentStart {
-                subagent_type: Some("agent".to_string()),
-                desc: Some("Duplicate 4396 desc".to_string()),
-                agent_id: None,
-                tool_use_id: Some(tool_use_id.to_string()),
-                background: true,
-            },
+            "agent",
+            "Duplicate 4396 desc",
+            tool_use_id,
+            true,
         );
     }
     // Terminal, no `<task-id>`, no `<tool-use-id>`: desc is the only key and it
@@ -3724,13 +3547,7 @@ fn task_notification_xml_idless_terminal_ambiguous_desc_is_dropped() {
     );
     events.push_status_events(channel_id, bridged);
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     assert_eq!(guard.subagents.len(), 2, "no slot may be evicted");
     for slot in guard.subagents.iter() {
         assert_eq!(
@@ -3760,15 +3577,13 @@ fn idless_end_after_finished_slot_eviction_never_closes_the_live_respawn() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(4_396_009);
     // Instance A: background, then TTL-forced ✗ by the periodic render tick.
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("agent".to_string()),
-            desc: Some("research foo".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_4396_r3_a".to_string()),
-            background: true,
-        },
+        "agent",
+        "research foo",
+        "toolu_4396_r3_a",
+        true,
     );
     {
         let entry = events
@@ -3793,13 +3608,7 @@ fn idless_end_after_finished_slot_eviction_never_closes_the_live_respawn() {
         ))],
     );
     {
-        let entry = events
-            .status_by_channel
-            .get(&channel_id)
-            .expect("status panel state");
-        let guard = entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = panel_state(&events, channel_id);
         assert!(
             guard.subagents.is_empty(),
             "precondition: evicted A must have left the state: {:?}",
@@ -3808,15 +3617,13 @@ fn idless_end_after_finished_slot_eviction_never_closes_the_live_respawn() {
     }
 
     // Instance B: same-desc live respawn.
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("agent".to_string()),
-            desc: Some("research foo".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_4396_r3_b".to_string()),
-            background: true,
-        },
+        "agent",
+        "research foo",
+        "toolu_4396_r3_b",
+        true,
     );
 
     // A's real completion, late: id-less, desc is the only key.
@@ -3829,13 +3636,7 @@ fn idless_end_after_finished_slot_eviction_never_closes_the_live_respawn() {
         status_events_from_task_notification_xml_for_footer_mode(raw, true),
     );
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     let slot_b = guard
         .subagents
         .iter()
@@ -3871,13 +3672,7 @@ fn issue_4407_workflow_xml_completion_with_mismatched_task_id_never_closes_live_
         status_events_from_task_notification_xml_for_footer_mode(raw, true),
     );
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     let wf_b = guard
         .workflows
         .iter()
@@ -3919,13 +3714,7 @@ fn issue_4407_idless_workflow_end_for_unique_id_bearing_slot_drops_without_statu
         },
     );
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     assert_eq!(
         guard.workflows.len(),
         1,
@@ -4156,15 +3945,13 @@ fn clear_channel_purges_unfinished_background_zombie_slots_3436() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(3_436_001);
     push_background_bash_task(&events, channel_id, "tailing logs", "toolu_bg_zombie");
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("reviewer".to_string()),
-            desc: Some("never finishes".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_sub_zombie".to_string()),
-            background: true,
-        },
+        "reviewer",
+        "never finishes",
+        "toolu_sub_zombie",
+        true,
     );
     let before = events.render_completion_footer(channel_id, &ProviderKind::Claude, "⠸");
     assert!(
@@ -4377,38 +4164,6 @@ fn rehydration_bound_skips_records_before_compact_boundary() {
 // panel no longer caps terminal rows, so this is now just an arbitrary count.)
 const COMPLETED_SAMPLE: usize = 3;
 
-// Completed Tasks cannot crowd out running slots. Keep the section header and
-// every running title while excluding completed titles from that section.
-#[test]
-fn live_panel_hides_completed_tasks_keeping_running_and_header() {
-    let events = PlaceholderLiveEvents::default();
-    let channel_id = ChannelId::new(3_404_001);
-    let completed = COMPLETED_SAMPLE + 4;
-    for i in 0..completed {
-        let id = format!("toolu_3404_done_{i:02}");
-        push_background_bash_task(&events, channel_id, &format!("Completed job {i:02}"), &id);
-        complete_background_bash_task(&events, channel_id, &id);
-    }
-    push_background_bash_task(&events, channel_id, "Still running", "toolu_3404_run");
-
-    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
-    assert!(!panel.contains("completed)"), "{panel}");
-    assert!(panel.contains("Tasks"), "Tasks header survives: {panel}");
-    assert!(panel.contains("Still running"), "{panel}");
-    assert!(
-        panel
-            .lines()
-            .filter(|line| !line.is_empty())
-            .all(|line| line.starts_with("-# ")),
-        "separate live-panel output must keep every Tasks line in subtext: {panel}"
-    );
-    let tasks = panel
-        .split("\n\n")
-        .find(|section| section.contains("Tasks"))
-        .unwrap_or("");
-    assert!(!tasks.contains("Completed job"), "{panel}");
-}
-
 // #4367 (supersedes #3404 for the Subagents section, mirroring #4093 for Tasks):
 // during a long turn the LIVE panel used to accumulate completed Subagents —
 // #3404 capped the display at a few completions plus a `… (+N completed)`
@@ -4422,37 +4177,23 @@ fn live_panel_hides_completed_subagents_keeping_running_and_header() {
     let channel_id = ChannelId::new(3_404_002);
     for i in 0..(COMPLETED_SAMPLE + 5) {
         let id = format!("toolu_3404_sub_{i:02}");
-        events.push_status_event(
+        start_subagent(
+            &events,
             channel_id,
-            StatusEvent::SubagentStart {
-                subagent_type: Some("reviewer".to_string()),
-                desc: Some(format!("Audit chunk {i:02}")),
-                agent_id: None,
-                tool_use_id: Some(id.clone()),
-                background: false,
-            },
+            "reviewer",
+            &format!("Audit chunk {i:02}"),
+            &id,
+            false,
         );
-        events.push_status_event(
-            channel_id,
-            StatusEvent::SubagentEnd {
-                success: true,
-                agent_id: None,
-                desc: None,
-                tool_use_id: Some(id),
-                summary: None,
-                ack_only: false,
-            },
-        );
+        finish_subagent(&events, channel_id, &id, true);
     }
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("reviewer".to_string()),
-            desc: Some("Live inspection".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_3404_sub_live".to_string()),
-            background: false,
-        },
+        "reviewer",
+        "Live inspection",
+        "toolu_3404_sub_live",
+        false,
     );
 
     let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
@@ -4495,20 +4236,31 @@ fn live_panel_hides_completed_subagents_keeping_running_and_header() {
 fn live_panel_render_preserves_state_for_footer_eviction() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(3_404_003);
-    let completed = COMPLETED_SAMPLE + 3;
-    let mut ids = Vec::new();
+    let completed = COMPLETED_SAMPLE + 4;
     for i in 0..completed {
         let id = format!("toolu_3404_state_{i:02}");
-        push_background_bash_task(&events, channel_id, &format!("Job {i:02}"), &id);
+        push_background_bash_task(&events, channel_id, &format!("Completed job {i:02}"), &id);
         complete_background_bash_task(&events, channel_id, &id);
-        ids.push(id);
     }
+    push_background_bash_task(&events, channel_id, "Still running", "toolu_3404_run");
 
-    // The live render hides the completed slots but must not touch state.
-    let _ = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
+    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
+    assert!(!panel.contains("completed)"), "{panel}");
+    assert!(panel.contains("Tasks"), "Tasks header survives: {panel}");
+    assert!(panel.contains("Still running"), "{panel}");
+    assert!(
+        panel
+            .lines()
+            .filter(|line| !line.is_empty())
+            .all(|line| line.starts_with("-# ")),
+        "separate live-panel output must keep every Tasks line in subtext: {panel}"
+    );
+    let tasks = panel
+        .split("\n\n")
+        .find(|section| section.contains("Tasks"))
+        .unwrap_or("");
+    assert!(!tasks.contains("Completed job"), "{panel}");
 
-    // The completion footer still reports EVERY completed slot as a render-local
-    // candidate — none were silently evicted by the live render.
     let footer = events.render_completion_footer(channel_id, &ProviderKind::Claude, "⠸");
     assert_eq!(
         footer.delivered_terminal_ids.len(),
@@ -4516,6 +4268,13 @@ fn live_panel_render_preserves_state_for_footer_eviction() {
         "live render must not remove slots from state: {:?}",
         footer.delivered_terminal_ids
     );
+    for i in 0..completed {
+        assert!(
+            footer
+                .delivered_terminal_ids
+                .contains(&bg_task_id(&format!("toolu_3404_state_{i:02}")))
+        );
+    }
 }
 
 // ===========================================================================
@@ -4616,13 +4375,7 @@ fn stuck_background_task_slot_dropped_on_turn_boundary_reconciliation() {
     // Turn boundary: the production reconciliation site.
     events.clear_channel_preserving_footer_residuals(channel_id);
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("residual state survives because the fresh slot is preserved");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     assert!(
         guard
             .tasks
@@ -4652,15 +4405,13 @@ fn stuck_background_subagent_slot_force_aborted_and_evicted() {
 
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(4_177_001);
-    events.push_status_event(
+    start_subagent(
+        &events,
         channel_id,
-        StatusEvent::SubagentStart {
-            subagent_type: Some("bgworker".to_string()),
-            desc: Some("stuck subagent".to_string()),
-            agent_id: None,
-            tool_use_id: Some("toolu_stuck_subagent".to_string()),
-            background: true,
-        },
+        "bgworker",
+        "stuck subagent",
+        "toolu_stuck_subagent",
+        true,
     );
 
     {
@@ -4723,16 +4474,7 @@ fn stuck_background_subagent_swept_on_periodic_panel_render_tick() {
         ("stuck subagent", "toolu_4396_tick_stuck"),
         ("fresh subagent", "toolu_4396_tick_fresh"),
     ] {
-        events.push_status_event(
-            channel_id,
-            StatusEvent::SubagentStart {
-                subagent_type: Some("bgworker".to_string()),
-                desc: Some(desc.to_string()),
-                agent_id: None,
-                tool_use_id: Some(tool_use_id.to_string()),
-                background: true,
-            },
-        );
+        start_subagent(&events, channel_id, "bgworker", desc, tool_use_id, true);
     }
     {
         let entry = events
@@ -4756,13 +4498,7 @@ fn stuck_background_subagent_swept_on_periodic_panel_render_tick() {
     // The periodic panel edit tick (NOT a turn boundary).
     let _ = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     let stuck = guard
         .subagents
         .iter()
@@ -4801,16 +4537,7 @@ fn subagent_activity_refreshes_ttl_clock_so_live_slots_survive_render_sweep() {
         ("id-keyed live worker", "toolu_4396_live_a"),
         ("event-touched live worker", "toolu_4396_live_b"),
     ] {
-        events.push_status_event(
-            channel_id,
-            StatusEvent::SubagentStart {
-                subagent_type: Some("bgworker".to_string()),
-                desc: Some(desc.to_string()),
-                agent_id: None,
-                tool_use_id: Some(tool_use_id.to_string()),
-                background: true,
-            },
-        );
+        start_subagent(&events, channel_id, "bgworker", desc, tool_use_id, true);
     }
     {
         let entry = events
@@ -4848,13 +4575,7 @@ fn subagent_activity_refreshes_ttl_clock_so_live_slots_survive_render_sweep() {
 
     let _ = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
 
-    let entry = events
-        .status_by_channel
-        .get(&channel_id)
-        .expect("status panel state");
-    let guard = entry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = panel_state(&events, channel_id);
     for slot in guard.subagents.iter() {
         assert_eq!(
             slot.finished, None,

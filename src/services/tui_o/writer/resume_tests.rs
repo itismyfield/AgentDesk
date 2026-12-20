@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::services::tui_o::cutover::test_override::ChannelsGuard;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::writer::host::start_managed;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -220,4 +221,131 @@ async fn an_out_of_space_spool_append_halts_then_resumes_in_process_and_posts_ea
     for keep in [Keep::Nothing, Keep::Half, Keep::All] {
         out_of_space(keep).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
+    let scene = Scene::hosted().await;
+    let full = fault::plant(&scene.spool(), At::Append(Keep::Nothing), StorageFull, None);
+    let unreadable = fault::plant(
+        &Scene::dir_of(&scene.harness),
+        At::SpoolRecovery,
+        StorageFull,
+        None,
+    );
+    scene.say("m1", "unsettled output");
+    let halted = scene.halt().await;
+    sleep_until(halted + 780 * SECOND).await;
+    assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
+    assert!(scene.posts().is_empty());
+    assert!(
+        scene
+            .io
+            .alarms
+            .halted()
+            .iter()
+            .any(|(channel, detail)| *channel == CHANNEL
+                && detail.contains("store retry cap reached"))
+    );
+    assert_eq!(scene.resumes(), ["pending", "settled"]);
+    assert!(!scene.ready.accepts(CHANNEL));
+    assert_eq!(*scene.harness.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    drop((full, unreadable));
+    sleep_until(halted + 1100 * SECOND).await;
+    assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
+    assert!(scene.posts().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_store_recovery_exhausts_five_retries_without_opening_the_writer() {
+    let (harness, _, _) = switched_over(&row("m0", "before the switch"));
+    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+    let path = Scene::dir_of(&harness);
+    let store = fault::watch(&path);
+    let unreadable = fault::plant(&path, At::SpoolRecovery, StorageFull, None);
+    harness.gate.acquired();
+    let start = || {
+        start_managed(
+            ShadowProvider::Claude,
+            true,
+            cutover::boot_ownership(),
+            || HostParts {
+                io: io.clone(),
+                runtime_root: Some(root(&harness)),
+                gate: harness.gate.clone(),
+                readiness: ready.clone(),
+            },
+        )
+    };
+    let started = Instant::now();
+    let host = start().pop().expect("a hosted channel");
+    sleep_until(started + 780 * SECOND).await;
+    assert_eq!(store.opens().len(), 6);
+    assert!(near(
+        &after(started, store.opens()),
+        &[30, 90, 210, 450, 750]
+    ));
+    assert!(!ready.accepts(CHANNEL));
+    assert!(harness.port.posts().is_empty());
+    assert_eq!(
+        io.alarms.halted(),
+        [(
+            CHANNEL,
+            String::from("writer host: boot store retry cap reached")
+        )]
+    );
+    assert_eq!(*harness.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    assert_eq!(ready.hosted_by(CHANNEL), Some(host.generation()));
+    assert!(start().is_empty());
+    drop(unreadable);
+    sleep_until(started + 1100 * SECOND).await;
+    assert!(
+        start().is_empty(),
+        "new evidence must not restart a quarantined writer"
+    );
+    assert_eq!(store.opens().len(), 6);
+    host.stop_and_join().await.unwrap();
+    assert_eq!(ready.hosted_by(CHANNEL), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn source_proof_wait_exhausts_without_synthesizing_a_proof() {
+    use adk_failure_policy::Alarm;
+    let mut observed = Vec::new();
+    let since = Instant::now();
+    let result = crate::services::tui_o::writer::resume::with_proof_budget(
+        std::future::pending::<()>(),
+        |alarm| observed.push(alarm),
+    )
+    .await;
+    assert_eq!(result, None);
+    assert_eq!(observed, [Alarm::RetryCapReached]);
+    assert_eq!(since.elapsed(), Duration::from_secs(900));
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9935_failed_clear_append_keeps_the_writer_blocked_until_clear_succeeds() {
+    let scene = Scene::hosted().await;
+    scene
+        .harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Refused(400));
+    scene.say("m1", "refused");
+    scene.halt().await;
+    polls(3).await;
+    let ledger = Scene::dir_of(&scene.harness).join("ledger.jsonl");
+    let full = fault::plant(&ledger, At::Append(Keep::Nothing), StorageFull, None);
+    assert!(scene.ready.clear_blocked(CHANNEL).await.is_err());
+    assert!(!scene.ready.accepts(CHANNEL));
+    drop(full);
+    scene.ready.clear_blocked(CHANNEL).await.unwrap();
+    assert!(scene.ready.accepts(CHANNEL));
+    scene.say("m2", "fresh");
+    polls(3).await;
+    assert_eq!(scene.posts(), ["refused", "fresh"]);
+    scene.restart_posts_nothing().await;
 }

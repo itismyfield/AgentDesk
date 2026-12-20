@@ -20,7 +20,8 @@ use super::journal::{check_socket, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, unset_herdr_env};
+use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
@@ -34,7 +35,7 @@ const RELAY: &str = "relay";
 /// resolved, so the relay reads no AgentDesk configuration.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Spec {
+pub(crate) struct Spec {
     header: Header,
     dir: PathBuf,
     program: PathBuf,
@@ -53,6 +54,7 @@ pub struct RelayLaunch {
     dir: PathBuf,
     cwd: PathBuf,
     command: String,
+    profile: Option<PathBuf>,
 }
 
 /// The parts of a host create a relay launch must match.
@@ -112,9 +114,11 @@ impl RelayLaunch {
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
         // Herdr can inspect the child shell before it execs. Publish the binding
         // only in the relay's exec environment, after removing the pane variables.
+        let environment = crate::config::test_instance::environment::relay_shell_environment()
+            .map_err(io::Error::other)?;
         let child = format!(
-            "unset {} && export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
-            HERDR_PANE_ENV.join(" ")
+            "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+            unset_herdr_env(false)
         );
         let command = format!(
             "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
@@ -129,7 +133,54 @@ impl RelayLaunch {
             dir: spec.dir,
             cwd: provider.cwd.clone(),
             command,
+            profile: provider.transcript_profile(),
         })
+    }
+
+    pub(crate) fn inactive(
+        root: &str,
+        execution_nonce: &str,
+        channel_id: &str,
+        owner_node: &str,
+        source: Option<&str>,
+    ) -> io::Result<bool> {
+        let Some(spec) = Self::owned_spec((root, execution_nonce, owner_node), source, channel_id)?
+        else {
+            return Ok(false);
+        };
+        Relay::inactive(&spec.dir, &spec.header, false)
+    }
+
+    pub(crate) fn unadmitted_for_recovery(
+        owner: (&str, &str, &str),
+        source: Option<&str>,
+        (destination, turn_nonce): (std::num::NonZeroU64, uuid::Uuid),
+    ) -> io::Result<bool> {
+        let Some(spec) = Self::owned_spec(owner, source, &destination.to_string())? else {
+            return Ok(false);
+        };
+        if turn_nonce.is_nil() {
+            return Ok(false);
+        }
+        Relay::inactive(&spec.dir, &spec.header, true)
+    }
+
+    pub(crate) fn owned_spec(
+        (root, execution_nonce, owner_node): (&str, &str, &str),
+        source: Option<&str>,
+        channel: &str,
+    ) -> io::Result<Option<Spec>> {
+        let nonce =
+            uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        let base = Path::new(root).join("ar").join(nonce.simple().to_string());
+        super::journal::check_directory(&base)?;
+        let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
+        Ok((spec.header.destination.to_string() == channel
+            && spec.dir == base.join(RELAY)
+            && spec.header.execution_nonce == nonce
+            && spec.header.owner_node.as_deref() == Some(owner_node)
+            && source == Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str()))
+        .then_some(spec))
     }
 
     pub fn reopen(
@@ -172,6 +223,7 @@ impl RelayLaunch {
             dir,
             cwd: spec.cwd,
             command: String::new(),
+            profile: provider.transcript_profile(),
         })
     }
 
@@ -247,8 +299,6 @@ impl RelayLaunch {
     }
 }
 
-/// The resolver's PATH, unless the launch unsets it, then the launch's own variables: the order
-/// the direct child applies them in.
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
     let mut command = std::process::Command::new(&provider.program);
     if let Some(resolution) = &provider.resolution {
@@ -277,18 +327,32 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     for key in &spec.unset_env {
         command.env_remove(key);
     }
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"HERDR_") {
+            command.env_remove(key);
+        }
+    }
     command.env_remove(RELAY_ENV);
-    command.envs(spec.env);
-    crate::config::test_instance::environment::configure_child_command(&mut command)
-        .map_err(io::Error::other)?;
+    command.envs(
+        spec.env
+            .into_iter()
+            .filter(|(key, _)| !key.starts_with("HERDR_")),
+    );
+    if let Err(error) =
+        crate::config::test_instance::environment::configure_child_command(&mut command)
+    {
+        return relay.fail_before_spawn(io::Error::other(error)).await;
+    }
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let child = tokio::process::Command::from(command).spawn()?;
-    relay.run(child).await
+    match command.spawn_reaping() {
+        Ok(child) => relay.run_reaping(child).await,
+        Err(error) => relay.fail_before_spawn(error).await,
+    }
 }
 
 /// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
@@ -303,4 +367,362 @@ pub fn run_from_env() -> Option<Result<(), String>> {
             .map_err(|error| format!("agy acp relay: {error}")),
         Err(error) => Err(format!("agy acp relay runtime: {error}")),
     })
+}
+
+#[cfg(test)]
+mod recorded_tests {
+    use super::{RecordedObserver, RecordedRequest, RelayLaunch};
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::{Header, Relay};
+    use crate::services::agy_acp::relay::{Prefix, Record, output};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::provider::CancelToken;
+    use crate::services::session_host::ServerWitness;
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::test_support::wait::WAIT_CAP;
+    use serde_json::Value;
+    use std::num::NonZeroU64;
+    use std::path::Path;
+    use std::process::Stdio;
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    pub(super) struct Observation {
+        pub(super) recover: bool,
+        pub(super) refuse_bind: bool,
+        pub(super) bound: Option<String>,
+        pub(super) terminal: Option<String>,
+        pub(super) written: Option<std::sync::Arc<tokio::sync::Notify>>,
+    }
+
+    impl RecordedObserver for Observation {
+        fn may_recover(&self) -> bool {
+            self.recover
+        }
+
+        async fn discard(&mut self, selector: &str) -> Result<(), String> {
+            if self.bound.as_deref() != Some(selector) {
+                return Err("fixture selector changed".into());
+            }
+            self.bound = None;
+            Ok(())
+        }
+
+        async fn bind(&mut self, session: &str) -> Result<(), String> {
+            if self.refuse_bind {
+                return Err("fixture bind refused".into());
+            }
+            self.bound = Some(session.into());
+            Ok(())
+        }
+
+        async fn observed(&mut self, prompt: &output::RecordedPrompt) -> Result<(), String> {
+            if let Some(written) = self.written.take() {
+                written.notify_one();
+            }
+            if prompt.terminal.is_some() {
+                self.terminal = Some(prompt.output.body.clone());
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) struct TestRelay {
+        pub(super) launch: RelayLaunch,
+        pub(super) running: tokio::task::JoinHandle<std::io::Result<()>>,
+        pub(super) key: TurnKey,
+    }
+
+    impl TestRelay {
+        pub(super) fn plan() -> RecordedStdio {
+            RecordedStdio {
+                logical_channel: 41,
+                endpoint: HerdrLaunchEndpoint {
+                    execution_node: "test".into(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/herdr-test.sock".into(),
+                    herdr_session: "fixture".into(),
+                },
+                owner: HostedOwner {
+                    provider: "antigravity".into(),
+                    ..owner("41")
+                },
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            }
+        }
+
+        pub(super) fn scripted(
+            root: &Path,
+            script: &str,
+            args: impl IntoIterator<Item = String>,
+        ) -> Self {
+            Self::start(
+                root,
+                &crate::services::agy_acp::Launch {
+                    program: "/bin/sh".into(),
+                    resolution: None,
+                    args: ["-c".into(), script.into(), "fixture".into()]
+                        .into_iter()
+                        .chain(args)
+                        .collect(),
+                    cwd: root.to_owned(),
+                    env: Vec::new(),
+                    unset_env: Vec::new(),
+                },
+            )
+        }
+
+        pub(super) fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
+            Self::start_approved(root, provider, Self::plan())
+        }
+
+        pub(super) fn start_approved(
+            root: &Path,
+            provider: &crate::services::agy_acp::Launch,
+            plan: RecordedStdio,
+        ) -> Self {
+            let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
+            header.owner_node = Some(plan.owner.owner_node.clone());
+            let dir = root.join("relay");
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let child = tokio::process::Command::new(&provider.program)
+                .args(&provider.args)
+                .envs(provider.env.iter().cloned())
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            Self {
+                launch: RelayLaunch {
+                    plan,
+                    header,
+                    dir,
+                    cwd: root.to_owned(),
+                    command: "fixture".into(),
+                    profile: provider.transcript_profile(),
+                },
+                running: tokio::spawn(relay.run(child)),
+                key: TurnKey {
+                    destination: NonZeroU64::new(41).unwrap(),
+                    id: NonZeroU64::new(19).unwrap(),
+                    nonce: Uuid::new_v4(),
+                },
+            }
+        }
+
+        pub(super) fn request<'a>(&self, cancel: Option<&'a CancelToken>) -> RecordedRequest<'a> {
+            RecordedRequest {
+                key: self.key,
+                prompt: "original",
+                system: None,
+                model: None,
+                resume: None,
+                cancel,
+                budget: WAIT_CAP,
+            }
+        }
+
+        pub(super) fn accepted(&self, method: &str) -> usize {
+            self.params(method).len()
+        }
+
+        pub(super) fn params(&self, method: &str) -> Vec<Value> {
+            let mut prefix = Prefix::open(self.launch.dir(), self.launch.header()).unwrap();
+            let end = prefix.durable_end().unwrap();
+            let mut params = Vec::new();
+            while let Some(entry) = prefix.next_until(end).unwrap() {
+                if let Record::Accepted { action, .. } = entry.record {
+                    let frame: Value = serde_json::from_slice(&action.raw).unwrap();
+                    if frame["method"] == method {
+                        params.push(frame["params"].clone());
+                    }
+                }
+            }
+            params
+        }
+    }
+
+    impl Drop for TestRelay {
+        fn drop(&mut self) {
+            self.running.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_media_recorded_recovery_replays_one_foreground_input() {
+        for mode in ["recover", "repeat", "output", "tool", "usage"] {
+            recorded_budget(mode).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_media_recorded_trajectory_stop_replays_without_profile() {
+        recorded_budget("trajectory").await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_recorded_planner_progress_prevents_duplicate_delivery() {
+        recorded_budget("reached").await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
+        recorded_budget("config").await;
+    }
+
+    async fn recorded_budget(mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let program = root.path().join("agy");
+        std::fs::write(&program, r#"#!/usr/bin/env python3
+import json, os, pathlib, sqlite3, sys
+sys.stdout.reconfigure(line_buffering=True)
+mode = os.environ["MODE"]
+folder = pathlib.Path.home() / ".gemini/antigravity-acp/conversations"
+folder.mkdir(parents=True, exist_ok=True)
+session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    response = dict(jsonrpc="2.0", id=frame["id"])
+    if method == "initialize":
+        result = dict(protocolVersion=1, agentCapabilities=dict(sessionCapabilities=dict(resume={})))
+    elif method == "session/resume":
+        assert frame["params"]["sessionId"] == session
+        result = dict(configOptions=[dict(id="model", type="select", currentValue="flash", options=[dict(value="flash")])])
+    elif method == "session/set_config_option":
+        print(json.dumps(dict(**response, error=dict(code=-32602, message="config refused"))))
+        continue
+    elif method == "session/new":
+        session = "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+        result = dict(sessionId=session, configOptions=[dict(id="model", type="select",
+            currentValue="default", options=[dict(value="default"), dict(value="flash")])])
+    else:
+        assert method == "session/prompt" and frame["params"]["sessionId"] == session
+        assert frame["params"]["prompt"][0]["text"] == "original"
+        progress = dict(
+            output=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial")),
+            tool=dict(sessionUpdate="tool_call_update", toolCallId="exec", kind="execute", status="in_progress"),
+            usage=dict(sessionUpdate="usage_update", used=1, size=2),
+        ).get(mode)
+        if progress:
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session, update=progress))))
+        if session.endswith("7") and mode in ("trajectory", "reached"):
+            with sqlite3.connect(folder / (session + ".db")) as db:
+                db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+                db.execute("INSERT INTO steps VALUES (0, ?, ?)", (17 if mode == "trajectory" else 15,
+                    b"exceeds remaining inline media budget" if mode == "trajectory" else b"planner"))
+            if mode == "trajectory":
+                print(json.dumps(dict(**response, result=dict(stopReason="end_turn"))))
+                continue
+        if session.endswith("7") or mode == "repeat":
+            print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
+            continue
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
+            update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer"))))))
+        result = dict(stopReason="end_turn")
+    print(json.dumps(dict(**response, result=result)))
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut relay = TestRelay::start(
+            root.path(),
+            &crate::services::agy_acp::Launch {
+                program,
+                resolution: None,
+                args: crate::services::agy_acp::ACP_ARGS
+                    .map(str::to_owned)
+                    .to_vec(),
+                cwd: root.path().into(),
+                env: vec![
+                    ("HOME".into(), root.path().to_str().unwrap().into()),
+                    ("MODE".into(), mode.into()),
+                ],
+                unset_env: vec!["GEMINI_HOME".into(), "GEMINI_CLI_HOME".into()],
+            },
+        );
+        let answered = matches!(mode, "recover" | "trajectory");
+        let gate = OwnershipGate::default();
+        let progressed = matches!(mode, "output" | "tool" | "usage" | "reached");
+        let mut request = relay.request(None);
+        request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        if mode == "config" {
+            use super::{PromptFailure, prompt_recorded};
+            let epoch = gate.acquired();
+            let mut seen = Observation {
+                recover: true,
+                ..Default::default()
+            };
+            request.model = Some("flash");
+            let failure = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen).await;
+            assert!(
+                matches!(&failure, Err(PromptFailure::Held(why)) if why.contains("config refused")),
+                "{failure:?}"
+            );
+            relay.launch.command.clear();
+            let saved = seen.bound.clone().unwrap();
+            let mut next = relay.request(None);
+            next.key.id = NonZeroU64::new(20).unwrap();
+            next.key.nonce = Uuid::new_v4();
+            next.resume = Some(&saved);
+            next.model = Some("default");
+            prompt_recorded(&relay.launch, next, (&gate, epoch), &mut seen)
+                .await
+                .unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("answer"));
+            return;
+        }
+        let dir = relay.launch.dir();
+        let header = relay.launch.header();
+        crate::services::tui_o::writer::agy_delivery::recovery_tests::check_recovered_delivery(
+            root.path(),
+            &relay.launch,
+            request,
+            &gate,
+            answered,
+        )
+        .await;
+        if mode == "trajectory" {
+            std::fs::rename(root.path().join(".gemini"), root.path().join("offline")).unwrap();
+        }
+        let replay = output::recorded_prompt(dir, header, relay.key)
+            .unwrap()
+            .unwrap();
+        if answered {
+            assert_eq!(replay.output.body, "answer");
+        } else {
+            assert!(matches!(
+                replay.terminal,
+                Some((_, output::RecordedTerminal::Refused))
+            ));
+        }
+        assert_eq!(
+            replay.conversation.to_string(),
+            if progressed {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            } else {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+            }
+        );
+        assert_eq!(
+            relay.accepted("session/prompt"),
+            if progressed { 1 } else { 2 }
+        );
+        let mut prefix = Prefix::open(dir, header).unwrap();
+        let end = prefix.durable_end().unwrap();
+        let mut inputs = 0;
+        while let Some(entry) = prefix.next_until(end).unwrap() {
+            if matches!(entry.record, Record::Intent { body, .. } if body["kind"] == "foreground_prompt")
+            {
+                inputs += 1;
+            }
+        }
+        assert_eq!(inputs, 1);
+    }
 }

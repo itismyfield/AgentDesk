@@ -77,18 +77,11 @@ fn bound(rig: &HerdrRig, channel: u64, logical: &str, nonce: &str) -> HostedExec
 
 /// What one owner attempt left: the rig, the completion, the owner's snapshot, the nonce, and
 /// the head as it stood when ctrl+s reached the pane.
-type Attempted = (
-    HerdrRig,
-    Completion,
-    Value,
-    String,
-    Arc<std::sync::Mutex<Option<Value>>>,
-);
+type Attempted = (HerdrRig, Completion, Value, String);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FaultCase {
     None,
-    StartAfterStash,
     PinAfterPaste,
     EnterReplyLost,
 }
@@ -134,45 +127,10 @@ fn attempt_case(
     let queue = crate::services::discord::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude/input-owner-herdr");
-    let stashed = Arc::new(std::sync::Mutex::new(None));
-    let sender_scope = Arc::new(std::sync::Mutex::new(
-        None::<(
-            tokio::runtime::Handle,
-            crate::services::turn_orchestrator::ChannelMailboxHandle,
-        )>,
-    ));
-    type RestoreFault = Box<dyn FnOnce() + Send>;
-    let restore_fault = Arc::new(std::sync::Mutex::new(None::<RestoreFault>));
     {
         let path = transcript.clone();
         let mut pasted = String::new();
-        let (file, stash) = (queue.join(format!("{channel}.json")), stashed.clone());
-        let (scope, restore) = (sender_scope.clone(), restore_fault.clone());
         rig.on_send(move |params| {
-            if params["keys"] == json!(["ctrl+s"]) {
-                let raw = std::fs::read_to_string(&file).unwrap_or_default();
-                let owner: Value = serde_json::from_str(&raw).unwrap_or_default();
-                *stash.lock().unwrap() = Some(owner["head_injection"].clone());
-                if fault == FaultCase::StartAfterStash {
-                    let (runtime, mailbox) = scope.lock().unwrap().as_ref().unwrap().clone();
-                    let previous = runtime
-                        .block_on(mailbox.v2_request(|slot| {
-                            let owner = slot.as_mut().ok_or("no owner")?;
-                            let previous = owner.fault;
-                            owner.cancel_fault_for_tests(true);
-                            Ok(previous)
-                        }))
-                        .unwrap();
-                    *restore.lock().unwrap() = Some(Box::new(move || {
-                        runtime
-                            .block_on(mailbox.v2_request(move |slot| {
-                                slot.as_mut().ok_or("no owner")?.fault = previous;
-                                Ok(())
-                            }))
-                            .unwrap();
-                    }));
-                }
-            }
             if !logged {
                 return;
             }
@@ -208,7 +166,6 @@ fn attempt_case(
     let _entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    *sender_scope.lock().unwrap() = Some((runtime.handle().clone(), mailbox.clone()));
     if fault == FaultCase::PinAfterPaste {
         use crate::services::session_host::herdr_socket_rig_tests::NEW_SHELL;
         rig.answer_after_send(
@@ -261,13 +218,6 @@ fn attempt_case(
         text: PROMPT.into(),
     }
     .leaf();
-    let leaf: Leaf = Box::new(move |frame| {
-        let result = leaf(frame);
-        if let Some(restore) = restore_fault.lock().unwrap().take() {
-            restore();
-        }
-        result
-    });
     let completion = runtime.block_on(async {
         std::fs::create_dir_all(&queue).unwrap();
         mailbox
@@ -288,11 +238,10 @@ fn attempt_case(
     let snapshot = runtime
         .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))
         .unwrap();
-    *sender_scope.lock().unwrap() = None;
     drop(mailbox);
     drop(registry);
     let retry_leaves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let restarted = (fault != FaultCase::None).then(|| {
+    let restarted = (fault != FaultCase::None || !logged).then(|| {
         runtime.block_on(async {
             let registry = ChannelMailboxRegistry::default();
             let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
@@ -328,7 +277,7 @@ fn attempt_case(
         })
     });
     SafetyAttempt {
-        first: (rig, completion.unwrap(), snapshot, nonce, stashed),
+        first: (rig, completion.unwrap(), snapshot, nonce),
         restarted,
         retry_leaves: retry_leaves.load(std::sync::atomic::Ordering::SeqCst),
     }
@@ -341,18 +290,36 @@ fn alerts(nonce: &str) -> usize {
         .count()
 }
 
-/// An applied paste and Enter that Claude never records is still delivered: the head settles and
-/// nothing is retained, with no alert, no second send and no read after the first key.
 #[test]
-fn owner_herdr_enter_without_receipt_is_delivered_once() {
-    let (rig, completion, snapshot, nonce, _) = attempt(7_272_532, false, None, busy_screen());
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
+fn owner_herdr_enter_without_receipt_stays_unknown_without_resending() {
+    let SafetyAttempt {
+        first,
+        restarted,
+        retry_leaves,
+    } = attempt_case(7_272_532, false, None, busy_screen(), FaultCase::None);
+    let (rig, completion, snapshot, nonce) = first;
+    assert_eq!(
+        completion,
+        Completion::WriteUncertain("not_observed".into()),
+        "{snapshot}"
+    );
     assert_eq!(rig.sends().len(), 2, "{:?}", rig.sends());
     assert_eq!(reads_after_first_key(&rig), 0);
-    std::thread::sleep(busy_inject::TIMING.confirm_window);
-    assert_eq!(alerts(&nonce), 0);
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    assert_eq!(alerts(&nonce), 1);
+    assert_eq!(snapshot["head_injection"]["phase"], "unknown", "{snapshot}");
+    assert_eq!(snapshot["head_injection"]["original"]["text"], PROMPT);
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
+    let restarted = restarted.unwrap();
+    assert!(restarted["head_injection"].is_null(), "{restarted}");
+    assert!(
+        restarted["items"].as_array().unwrap().is_empty(),
+        "{restarted}"
+    );
+    assert_eq!(
+        restarted["retained_inputs"][0]["input"]["original"]["text"],
+        PROMPT
+    );
+    assert_eq!(retry_leaves, 0);
 }
 
 /// An owner bound to another pane gets no byte in: the fence's refusal after the payload started
@@ -360,7 +327,7 @@ fn owner_herdr_enter_without_receipt_is_delivered_once() {
 #[test]
 fn owner_herdr_foreign_pane_gets_no_content() {
     let foreign = Some("/elsewhere#w1-9");
-    let (rig, completion, snapshot, nonce, _) = attempt(7_272_533, true, foreign, busy_screen());
+    let (rig, completion, snapshot, nonce) = attempt(7_272_533, true, foreign, busy_screen());
     assert_eq!(
         completion,
         Completion::WriteUncertain("paste_failed".into())
@@ -385,28 +352,16 @@ fn reads_after_first_key(rig: &HerdrRig) -> usize {
     })
 }
 
-/// A visible draft is parked with Herdr's ctrl+s before the payload starts, whichever channel the
-/// input names; one paste and one Enter follow, and nothing reads the pane after the first key.
 #[test]
-fn owner_herdr_parks_a_visible_draft_before_the_payload_starts() {
-    let (rig, completion, snapshot, nonce, stashed) =
+fn owner_herdr_pastes_directly_after_a_visible_draft() {
+    let (rig, completion, snapshot, nonce) =
         attempt(7_272_534, true, None, draft_screen("half typed"));
     assert_eq!(completion, Completion::Submitted, "{snapshot}");
     let sends = rig.sends();
-    assert_eq!(sends.len(), 3, "{sends:?}");
-    assert_eq!(sends[0]["keys"], json!(["ctrl+s"]));
+    assert_eq!(sends.len(), 2, "{sends:?}");
     let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
-    assert_eq!(sends[1]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
-    assert_eq!(sends[2]["keys"], json!(["enter"]));
-    let at_stash = stashed
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("ctrl+s reached the pane");
-    assert_eq!(
-        at_stash["payload_window"]["kind"], "bootstrap",
-        "start after C-s: {at_stash}"
-    );
+    assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
+    assert_eq!(sends[1]["keys"], json!(["enter"]));
     assert_eq!(reads_after_first_key(&rig), 0);
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
@@ -417,7 +372,7 @@ fn owner_herdr_parks_a_visible_draft_before_the_payload_starts() {
 fn owner_herdr_failed_pane_read_still_submits_once() {
     use crate::services::discord::queue_io::input_owner::held_watch;
     let channel = 7_272_535;
-    let (rig, completion, snapshot, nonce, _) = attempt(channel, true, None, json!({"type": "ok"}));
+    let (rig, completion, snapshot, nonce) = attempt(channel, true, None, json!({"type": "ok"}));
     assert_eq!(completion, Completion::Submitted, "{snapshot}");
     let sends = rig.sends();
     assert_eq!(sends.len(), 2, "{sends:?}");

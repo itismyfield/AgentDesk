@@ -1,4 +1,5 @@
 # #8274 Antigravity 채널의 tui_o 출력 설계
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 저장소 기준은 `881cc5c5d5933cdffc7db87eeb35075d846064a9`다. 스레드 계약과 관련 좌표는 #8118 리뷰 head `78353d7d49e94b088f5e2ee344739bdeeb0dffb8`에서 읽었다. #8291 착지 후에는 아래 전수표의 [8118] 행에서 실제 계약 차이를 확인하고 델타를 남긴다.
 
@@ -10,8 +11,8 @@
 
 | # | 코드 좌표 | 통과 조건과 모델 행동 |
 |---:|---|---|
-| 1 | `src/services/discord/router/message_handler/intake_turn.rs:1009,1898,1926`; `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:49,160` | foreground mailbox claim, 실제 목적지·논리 채널과 nonce를 보존해 `AgyReserve`. |
-| 2 | [당시 intake 종료 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1838-L1889) | 프로듀서·panic·기존 bridge 입구. owner 토큰을 확보한 경우에만 `AgySpawn`; 한 종료 경로로 합친다. |
+| 1 | [기준 커밋의 mailbox claim](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/discord/router/message_handler/intake_turn.rs#L1009), [nonce·논리 채널 기록](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/discord/router/message_handler/intake_turn.rs#L1898-L1926); `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:49,160` | foreground mailbox claim, 실제 목적지·논리 채널과 nonce를 보존해 `AgyReserve`. |
+| 2 | [당시 provider spawn과 `spawn_turn_bridge`](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1758-L1823) | 프로듀서·panic·기존 bridge 입구. owner 토큰을 확보한 경우에만 `AgySpawn`; 한 종료 경로로 합친다. |
 | 3 | `src/services/discord/health/turn_deliver.rs:330,432,510,518` | iMessage 등 인증된 HTTP 사용자 입력은 기존 headless starter를 사용한다. 조각 1의 입장은 Discord foreground로 한정하며 인증된 HTTP는 조각 1b 설계 보강이 필요하다. |
 | 4 | `src/services/discord/router/message_handler/provider_dispatch.rs:277,340,510,866` | StreamJson 분기와 요청 구성. 타입이 지정된 agy 채널 프로듀서만 `AgySpawn`; 루틴은 `AgyHeadlessAnswer`. |
 | 5 | `src/services/stream_json_cli/request.rs:15,31,54`; `src/services/stream_json_cli/mod.rs:18,28`; `src/services/stream_json_cli/dialects/agy.rs` | 요청·인증·dialect 라우팅. spool handle은 채널 턴 호출자만 전달한다. `AgySpawn`, `AgyHeadlessAnswer`. |
@@ -38,12 +39,12 @@
 | 26 | `src/services/discord/turn_bridge/stream_tick/output.rs:71,193,214,305,454`; `src/services/discord/turn_bridge/stream_tick/rollover_guard.rs:14,74` | #8160의 이미 게시된 rollover 동결, W14 계열 gate. 새 경로는 `AgyReceipt`로 조각을 확정하고 `AgyRepeatDone`에서도 유지한다. |
 | 27 | `src/services/discord/inflight/store.rs:497,502,516`; `src/services/discord/turn_bridge/stream_tick/guarded_persist.rs:57,77`; `src/services/discord/turn_bridge/stream_tick/runtime.rs:194,221` | #8160의 역행·저장 거부·권한 상실 중단. 새 경로는 `AgyRejectFinish` 또는 `AgyLoseAuthority` 뒤 `AgyRestore`. |
 | 28 | `src/services/discord/turn_bridge/mod.rs:771,890`; `src/services/discord/turn_bridge/completion_postlude.rs:16,1057`; `src/services/discord/turn_bridge/finalize_epilogue.rs:44`; `src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs:20,52,63` | 기존 본문·정리·다음 입력 개시의 경계. 채널 agy는 단일 종료 의무로 `AgyFinish`, `AgyApplyEnd`, `AgyNextInput`; 실패는 `AgyNotifyFailure`. |
-| 29 | `src/services/routines/agent_executor.rs:112,549,1550,1702`; `src/services/routines/agent_executor/launch.rs:5,213`; `src/services/routines/agent_executor/reliability.rs:76,147` | 가족 프로필을 포함한 루틴 실행·재시도·완료·체크포인트. `AgyHeadlessAnswer`. |
+| 29 | `src/services/routines/agent_executor.rs`; `src/services/routines/agent_executor/launch.rs:5,213`; `src/services/routines/agent_executor/reliability.rs:76,147` | 가족 프로필을 포함한 루틴 실행·재시도·완료·체크포인트. `AgyHeadlessAnswer`. |
 | 30 | `src/services/discord/health/headless_turn.rs:100,246,295,351`; `src/services/discord/router/message_handler/headless_turn/entrypoints.rs:4,200,227`; `src/services/discord/router/message_handler/headless_turn.rs:35,1135,1198` | 이름·DM·owner별 explicit headless 입구와 종료. 루틴과 인증된 HTTP 모두 기존 경로(`AgyHeadlessAnswer`)를 사용하며 조각 1의 foreground 입장과 분리한다. |
 | 31 | `src/services/provider_exec.rs:35,81,102,130` | 별도 simple/headless 실행은 스풀 인자 없이 Text/Done/Error를 수집한다. `AgyHeadlessAnswer`. |
 | 32 | `src/services/discord/turn_bridge/headless_delivery.rs:315,503,588`; `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:909,914` | W17 outbox/direct 및 복구. 기존 루틴과 인증된 HTTP는 `AgyHeadlessAnswer`. 인증된 HTTP의 W17 경계는 조각 1b 설계 보강이 필요하다. |
-| 33 | `src/services/discord/outbound/body_census.rs:133,175,176,201,213`; `src/services/discord/turn_bridge/stream_tick/output.rs:193,305,462` | provider·origin·W14/W14a-c·W17 원본 분류. 관측은 `AgyLegacyRace`와 `AgyHeadlessAnswer`를 구별한다. |
-| 34 | `src/services/legacy_body_census/transport.rs:10,32`; `src/services/legacy_body_census/collector.rs:28`; `src/services/legacy_body_census/evaluation.rs:5,279,444,459`; `src/services/routines/legacy_body_census.rs:30` | Legacy 시도·결과와 O 수신증 수집 및 24시간 평가. `AgyLegacyRace`, `AgyReceipt`, `AgyHeadlessAnswer`. |
+| 33 | [`outbound::body_census` L133,175,176,201,213](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/discord/outbound/body_census.rs#L133-L213); `src/services/discord/turn_bridge/stream_tick/output.rs:193,305,462` | provider·origin·W14/W14a-c·W17 원본 분류. 관측은 `AgyLegacyRace`와 `AgyHeadlessAnswer`를 구별한다. |
+| 34 | [`legacy_body_census::transport` L10,32](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/legacy_body_census/transport.rs#L10-L32); [`legacy_body_census::collector` L28](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/legacy_body_census/collector.rs#L28); [`legacy_body_census::evaluation` L5,279,444,459](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/legacy_body_census/evaluation.rs#L5-L459); [`routines::legacy_body_census` L30](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/routines/legacy_body_census.rs#L30) | Legacy 시도·결과와 O 수신증 수집 및 24시간 평가. `AgyLegacyRace`, `AgyReceipt`, `AgyHeadlessAnswer`. |
 | 35 | `src/services/discord/commands/control.rs:548,598,620`, `src/services/turn_orchestrator/clear_channel.rs:146,150`, `src/services/discord/catch_up/retry_state.rs`의 `clear_channel_discarding_catch_up_backlog`와 `discard_cleared_backlog` | clear·stop·cancel의 정확한 턴 처분을 기존 anchor 해제와 catch-up 전진보다 먼저 내구 기록한다. `AgyDiscard`. |
 
 ## 2. 스풀 형식과 기록 경계
@@ -119,3 +120,5 @@
 - 조각 1b의 인증된 HTTP headless starter 분기, 같은 destination의 routine/비선택 origin, 재시작 후 원본 타입의 내구성. 24시간 DoD의 provider 전체 분모 해석.
 - 정확한 POST 수신증 및 영구적으로 결과를 증명할 수 없을 때의 보류. footer correlation token 노출, 본문 byte 일치, 외부 Discord 확인 포트와 기존 ledger의 차이.
 - 새 writer가 부팅·권한 전환 뒤 종료 의무를 이어받는지, 오래된 child/lease가 후속 턴을 종료할 수 없는지, 스풀·ledger tombstone이 같은 정리 경계에 들어가는지.
+
+<!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs src/services/routines/agent_executor/reliability.rs -->

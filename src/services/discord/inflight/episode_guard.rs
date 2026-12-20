@@ -69,6 +69,19 @@ impl InflightEpisodePin {
             && self.started_at == other.started_at
     }
 
+    pub(in crate::services::discord) fn clear(
+        &self,
+        provider: &ProviderKind,
+    ) -> GuardedClearOutcome {
+        clear_store::identity::clear_episode_with(
+            provider,
+            self.channel_id,
+            InflightTurnIdentity::from_state,
+            self.turn_nonce.as_deref(),
+            |row| self.matches_state(row),
+        )
+    }
+
     pub fn matches_state(&self, state: &InflightTurnState) -> bool {
         *self == Self::from_state(state)
     }
@@ -106,32 +119,6 @@ impl LockedInflightEpisode {
             root,
             path,
             state,
-        }
-    }
-
-    pub fn bind_synthetic_anchor_under_guard(&mut self) -> GuardedSaveOutcome {
-        if self.state.user_msg_id == 0
-            || self.state.current_msg_id != 0
-            || self.state.injected_prompt_message_id != Some(self.state.user_msg_id)
-            || self.state.effective_relay_owner_kind() != RelayOwnerKind::None
-            || self.state.restart_mode.is_some()
-            || self.state.rebind_origin
-        {
-            return GuardedSaveOutcome::AuthorityPinned;
-        }
-        let mut updated = self.state.clone();
-        updated.current_msg_id = updated.user_msg_id;
-        match super::store::persist_under_lock_with_snapshot(
-            &self.root,
-            &self.path,
-            &updated,
-            "synthetic_bridge_anchor_handoff",
-        ) {
-            Ok(Some(saved)) => {
-                self.state = saved;
-                GuardedSaveOutcome::Saved
-            }
-            _ => GuardedSaveOutcome::IoError,
         }
     }
 

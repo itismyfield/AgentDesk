@@ -31,9 +31,6 @@ impl DialogWait {
         session: &str,
         cancel: Option<&CancelToken>,
     ) -> Result<bool, String> {
-        if self.readiness == PromptReadinessKind::ProvenWarmFollowup {
-            return Ok(false);
-        }
         if self.not_before.is_some_and(|at| Instant::now() < at) {
             return Ok(true);
         }
@@ -83,13 +80,7 @@ impl DialogWait {
                     self.attempts += 1;
                     if let Some(menu) = TrustMenu::read(&trust_tail) {
                         *confirmed = input::confirm_workspace_trust(
-                            session,
-                            self.readiness,
-                            &dialog,
-                            &menu,
-                            pin,
-                            cancel,
-                            SETTLE,
+                            session, &dialog, &menu, pin, cancel, SETTLE,
                         )?;
                     }
                     self.not_before = Some(Instant::now() + SETTLE);
@@ -108,7 +99,7 @@ impl DialogWait {
                         attempt = self.attempts,
                         "dismissing approved Claude startup dialog"
                     );
-                    input::dismiss_startup_dialog(session, self.readiness, &dialog, cancel)?;
+                    input::dismiss_startup_dialog(session, &dialog, cancel)?;
                     self.not_before = Some(Instant::now() + SETTLE);
                 }
                 Ok(true)

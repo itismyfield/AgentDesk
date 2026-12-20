@@ -1,6 +1,3 @@
-//! The execution decides whether the TUI owner takes an input; its origin decides whether it
-//! joins a running turn or waits for its own.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputOrigin {
     Discord,
@@ -31,10 +28,8 @@ impl InputOrigin {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
-    /// Whether the input may enter a turn that already runs. A Decision is a person's instruction
-    /// and still waits, as its one original, for the turn boundary and a ready input.
-    pub fn joins_running_turn(self) -> bool {
-        self.is_person() && self != Self::Decision
+    pub fn requires_restart_boundary(self) -> bool {
+        matches!(self, Self::EffortContinue | Self::RestartSeed)
     }
 
     /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
@@ -65,7 +60,7 @@ impl InputOrigin {
     }
 
     /// A channel and the original GUID fix both the reservation and admission across retries.
-    pub(crate) fn imessage_identity(
+    pub fn imessage_identity(
         channel: u64,
         source: Option<&str>,
         metadata: Option<&serde_json::Value>,
@@ -129,6 +124,12 @@ impl InputOrigin {
     ) -> Option<(u64, String)> {
         Self::imessage_identity(channel, source, metadata)
             .or_else(|| Self::decision_identity(channel, source, metadata))
+            .or_else(|| {
+                let metadata = metadata?;
+                let key = metadata.pointer("/human_input/origin_id")?.as_str()?.trim();
+                (!key.is_empty() && !key.starts_with("dlg:"))
+                    .then(|| Self::hashed_identity(b"http-start-origin:", channel, key, "start"))
+            })
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -3,6 +3,7 @@ use serenity::MessageId;
 
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 
 use super::super::formatting::{
     build_streaming_placeholder_text, byte_index_at_discord_message_units, discord_message_units,
@@ -16,9 +17,6 @@ use super::super::placeholder_cleanup::committed_terminal_anchor_protects_delete
 
 mod evidence;
 mod ops;
-#[cfg(test)]
-mod unicode_units_tests;
-
 pub(super) use self::evidence::{
     GuardedDeliveredElsewhereSignal, GuardedNonterminalDeleteDecision, cleanup_current_output_eof,
     guarded_cleanup_delivered_elsewhere_signal, placeholder_real_body_exposure_evidence,
@@ -40,9 +38,6 @@ use self::evidence::{
 use self::ops::strip_placeholder_indicators_for_preserve;
 
 const SUPPRESSED_INTERNAL_LABEL: &str = "(자동으로 처리된 내부 작업이라 여기서 멈췄어요)";
-const SUPPRESSED_RESTART_LABEL: &str =
-    "(서버가 재시작되면서 답변이 중간에 멈췄어요 — 필요하시면 다시 질문해 주세요)";
-
 pub(super) fn watcher_should_render_status_only_placeholder(
     placeholder_exists: bool,
     current_tool_line: Option<&str>,
@@ -147,7 +142,7 @@ fn orphan_suppressed_placeholder_action(
     }
     SuppressedPlaceholderAction::Edit(rewrite_placeholder_as_terminal_suppressed(
         &body,
-        SUPPRESSED_RESTART_LABEL,
+        INCOMPLETE_RESPONSE_NOTICE,
         provider,
     ))
 }
@@ -1029,7 +1024,7 @@ mod placeholder_suppression_tests {
         };
         assert_eq!(
             content,
-            format!("visible assistant body\n\n{SUPPRESSED_RESTART_LABEL}")
+            format!("visible assistant body\n\n{INCOMPLETE_RESPONSE_NOTICE}")
         );
     }
 
@@ -1053,7 +1048,7 @@ No response requested.\n\
         };
         assert!(content.contains("Subagent completed"));
         assert!(content.contains("Review complete."));
-        assert!(content.ends_with(SUPPRESSED_RESTART_LABEL));
+        assert!(content.ends_with(INCOMPLETE_RESPONSE_NOTICE));
         assert!(!content.contains("[Provider Session Reuse]"));
         assert!(!content.contains("No response requested."));
         assert!(!content.contains("<subagent_notification>"));
@@ -1073,7 +1068,7 @@ No response requested.\n\
                 false,
                 TEST_SESSION
             ),
-            SuppressedPlaceholderAction::Edit(SUPPRESSED_RESTART_LABEL.to_string())
+            SuppressedPlaceholderAction::Edit(INCOMPLETE_RESPONSE_NOTICE.to_string())
         );
     }
 

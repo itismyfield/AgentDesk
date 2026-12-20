@@ -23,6 +23,7 @@ pub(crate) const ALARM_SOURCE: &str = "tui_o_alarm";
 pub(crate) const ALARM_REASON_CODE: &str = "tui_o.writer_alarm";
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const ENQUEUE_ATTEMPT_CAP: u32 = 12;
 /// Two hourly sweep opportunities before a below-limit backlog is considered stuck.
 const READER_RETENTION_GRACE: Duration = Duration::from_secs(2 * 3600);
 
@@ -37,6 +38,7 @@ pub struct AlarmHealth {
     raised: Mutex<BTreeSet<String>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
     active: Mutex<BTreeSet<String>>,
+    agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
     waiting: Mutex<HashMap<u64, String>>,
     retained_readers: Mutex<HashMap<u64, HashMap<String, tokio::time::Instant>>>,
     not_found: Mutex<HashMap<u64, VecDeque<Instant>>>,
@@ -46,6 +48,7 @@ pub struct AlarmHealth {
 enum NotificationState {
     Pending,
     RetryWaiting,
+    Exhausted,
     Enqueued,
     Existing,
 }
@@ -86,6 +89,11 @@ impl NotificationAttempt {
 
     fn existing(mut self) {
         self.state(NotificationState::Existing);
+        self.finished = true;
+    }
+
+    fn exhausted(mut self) {
+        self.state(NotificationState::Exhausted);
         self.finished = true;
     }
 
@@ -168,12 +176,19 @@ impl AlarmHealth {
 
     /// A writer recovered in process replaces the halted one, so its halt is no longer in force.
     fn clear_halted(&self, channel: u64) {
-        locked(&self.active).remove(&format!("tui_o:halted:{channel}"));
+        let mut active = locked(&self.active);
+        active.remove(&format!("tui_o:halted:{channel}"));
+        active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
     /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current = locked(&self.active).clone();
+        current.extend(
+            locked(&self.agy_posts)
+                .keys()
+                .map(|(channel, _)| format!("tui_o:{AGY_POST}:{channel}")),
+        );
         locked(&self.not_found).retain(|channel, hits| {
             hits.retain(|hit| within_window(*hit, now));
             if hits.len() >= NOT_FOUND_THRESHOLD {
@@ -209,6 +224,7 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
         WriterAlarm::Blocked { .. } => "blocked",
         WriterAlarm::PausedNoGateway => PAUSED_NO_GATEWAY,
         WriterAlarm::SchemaBlocked { .. } => "schema_blocked",
+        WriterAlarm::ResumeChromeSkipped { .. } => "resume_chrome_skipped",
         WriterAlarm::LedgerViolation { .. } => "ledger_violation",
         WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => "halted",
         WriterAlarm::Released { .. } => "released",
@@ -233,12 +249,23 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
     })
 }
 
+const AGY_POST: &str = "agy_delivery_unconfirmed_post";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UnconfirmedPost {
+    pub(crate) serial: u64,
+    pub(crate) is_card: bool,
+    pub(crate) ambiguous: bool,
+    pub(crate) reason: &'static str,
+}
+
 const NOT_FOUND_FREQUENT: &str = "not_found_frequent";
 const RESUME_PENDING: &str = "resume_pending";
 const PAUSED_NO_GATEWAY: &str = "paused_no_gateway";
 const WAITING_TOO_LONG: &str = "waiting_too_long";
 
 /// Routes each writer incident once; NotFound only alarms past its frequency.
+#[derive(Clone)]
 pub struct AlarmRouter {
     alert_channel: Option<u64>,
     notifier: Option<Arc<dyn AlarmNotifier>>,
@@ -279,7 +306,7 @@ impl AlarmRouter {
         };
         let kind = match alarm_kind(alarm) {
             Some(kind) => {
-                if incident.is_none() {
+                if incident.is_none() && !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
                     self.health.activate(&format!("tui_o:{kind}:{channel}"));
                 }
                 kind
@@ -370,25 +397,27 @@ impl AlarmNotifier for OutboxNotifier {
                 Some(incident) => format!("tui_o:{}:{incident}", alarm.channel),
                 None => format!("tui_o:{}", alarm.channel),
             };
-            enqueue_with_retry(alert_channel, attempt, || {
-                crate::services::message_outbox::enqueue_outbox_best_effort(
-                    Some(&pool),
-                    crate::services::message_outbox::OutboxMessage {
-                        target: &target,
-                        content: &alarm.text,
-                        bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
-                        source: ALARM_SOURCE,
-                        reason_code: Some(&reason_code),
-                        session_key: Some(&session_key),
-                    },
-                )
+            enqueue_with_retry(alert_channel, attempt, || async {
+                let message = crate::services::message_outbox::OutboxMessage {
+                    target: &target,
+                    content: &alarm.text,
+                    bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
+                    source: ALARM_SOURCE,
+                    reason_code: Some(&reason_code),
+                    session_key: Some(&session_key),
+                };
+                if alarm.kind == AGY_POST {
+                    return crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message)
+                        .await.map(|_| true).map_err(|error| error.to_string());
+                }
+                crate::services::message_outbox::enqueue_outbox_best_effort(Some(&pool), message)
+                    .await.map_err(|error| error.to_string())
             })
             .await;
         });
     }
 }
 
-/// Keeps the owned alarm and slot alive independently of the writer, with capped retry delays.
 async fn enqueue_with_retry<F, Fut, E>(
     alert_channel: u64,
     attempt: NotificationAttempt,
@@ -398,7 +427,9 @@ async fn enqueue_with_retry<F, Fut, E>(
     Fut: Future<Output = Result<bool, E>>,
     E: std::fmt::Display,
 {
+    use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let mut delay = Duration::from_secs(1);
+    let mut used = 0;
     loop {
         match tokio::time::timeout(ENQUEUE_TIMEOUT, enqueue()).await {
             Ok(Ok(true)) => {
@@ -411,9 +442,26 @@ async fn enqueue_with_retry<F, Fut, E>(
                 return;
             }
             Ok(Err(error)) => {
-                tracing::warn!(alert_channel, %error, "[tui_o] alarm enqueue failed; will retry");
+                tracing::warn!(alert_channel, %error, "[tui_o] alarm enqueue failed");
             }
-            Err(_) => tracing::warn!(alert_channel, "[tui_o] alarm enqueue timed out; will retry"),
+            Err(_) => tracing::warn!(alert_channel, "[tui_o] alarm enqueue timed out"),
+        }
+        used += 1;
+        let disposition = resolve(
+            Failure::Transient(RetryBudget::Attempts {
+                used,
+                cap: ENQUEUE_ATTEMPT_CAP,
+            }),
+            |alarm| {
+                tracing::error!(
+                    alert_channel, reason = %attempt.reason, used, ?alarm,
+                    "[tui_o] alarm outbox retry cap reached; local alarm retained"
+                )
+            },
+        );
+        if disposition == Disposition::Halt {
+            attempt.exhausted();
+            return;
         }
         attempt.state(NotificationState::RetryWaiting);
         tokio::time::sleep(delay).await;
@@ -425,6 +473,7 @@ async fn enqueue_with_retry<F, Fut, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     const ALERT: u64 = 900;
     const FAILING: u64 = 42;
@@ -533,6 +582,28 @@ mod tests {
         assert!(!locked(&health.notifications).contains_key(&reason));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn alarm_enqueue_exhaustion_preserves_health_and_does_not_claim_delivery() {
+        let health = Arc::new(AlarmHealth::default());
+        let reason = format!("tui_o:halted:{FAILING}");
+        health.activate(&reason);
+        let attempt = NotificationAttempt::begin(health.clone(), reason.clone()).unwrap();
+        let mut used = 0;
+        enqueue_with_retry(ALERT, attempt, || {
+            used += 1;
+            std::future::ready(Err("notification outbox is unavailable"))
+        })
+        .await;
+        assert_eq!(used, ENQUEUE_ATTEMPT_CAP);
+        assert_eq!(health.current_at(Instant::now()), [reason.as_str()]);
+        assert_eq!(
+            locked(&health.notifications).get(&reason),
+            Some(&NotificationState::Exhausted)
+        );
+        assert!(NotificationAttempt::begin(health.clone(), reason.clone()).is_none());
+        assert!(NotificationAttempt::begin(health, format!("{reason}:new")).is_some());
+    }
+
     #[derive(Default)]
     struct Recorder(Mutex<Vec<(u64, String)>>);
 
@@ -558,6 +629,62 @@ mod tests {
 
     fn sent(recorder: &Recorder) -> Vec<(u64, String)> {
         recorder.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn agy_post_alarm_is_incident_scoped_with_or_without_an_operator_channel() {
+        let (router, recorder, health) = router(Some(ALERT));
+        let key = TurnKey {
+            destination: std::num::NonZeroU64::new(FAILING).unwrap(),
+            id: std::num::NonZeroU64::new(700).unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+        };
+        let incident = format!("agy:discord:{FAILING}:700:0");
+        let mut post = UnconfirmedPost {
+            serial: 0,
+            is_card: false,
+            ambiguous: false,
+            reason: "post_acknowledgment_missing",
+        };
+        router.agy_post(key, &post);
+        post.ambiguous = true;
+        post.reason = "multiple_matching_messages";
+        router.agy_post(key, &post);
+        let events = crate::services::observability::events::recent(512);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.payload["correlation_id"] == incident
+                    && e.payload["quality_event_type"] == AGY_POST)
+                .count(),
+            1
+        );
+        let waiting = format!("tui_o:{AGY_POST}:{FAILING}");
+        assert_eq!(health.current_at(Instant::now()), [waiting.clone()]);
+        let notices = sent(&recorder);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, ALERT);
+        assert!(notices[0].1.contains(&incident));
+        let successor = TurnKey {
+            id: std::num::NonZeroU64::new(701).unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+            ..key
+        };
+        let no_alert = AlarmRouter::new(None, None, health.clone());
+        post.serial = 1 << 62;
+        post.is_card = true;
+        no_alert.agy_post(successor, &post);
+        router.clear_agy_post(key, None);
+        assert_eq!(health.current_at(Instant::now()), [waiting]);
+        assert_eq!(sent(&recorder).len(), 1);
+        let same_alert = AlarmRouter::new(Some(FAILING), Some(recorder.clone()), health.clone());
+        post.serial += 1;
+        same_alert.agy_post(successor, &post);
+        assert_eq!(sent(&recorder).len(), 1);
+        router.clear_agy_post(successor, Some(post.serial - 1));
+        assert_eq!(health.current_at(Instant::now()).len(), 1);
+        router.clear_agy_post(successor, Some(post.serial));
+        assert!(health.current_at(Instant::now()).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -642,6 +769,19 @@ mod tests {
         assert!(
             health.current_at(Instant::now()).contains(&reason),
             "c remained stuck while d retired"
+        );
+    }
+
+    #[test]
+    fn skipped_resume_chrome_is_reported_without_degrading_a_running_channel() {
+        let (router, recorder, health) = router(Some(ALERT));
+        let now = Instant::now();
+        router.raise_at(FAILING, &WriterAlarm::ResumeChromeSkipped { at: 42 }, now);
+        router.raise_at(FAILING, &WriterAlarm::ResumeChromeSkipped { at: 99 }, now);
+        assert!(health.current_at(now).is_empty());
+        let sent = sent(&recorder);
+        assert!(
+            matches!(sent.as_slice(), [(ALERT, text)] if text.contains("resume_chrome_skipped on channel 42"))
         );
     }
 
@@ -752,6 +892,7 @@ mod tests {
 #[cfg(test)]
 mod postgres_tests {
     use super::*;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     async fn row_count(pool: &PgPool) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source = $1")
@@ -840,6 +981,42 @@ mod postgres_tests {
             Some(Arc::new(OutboxNotifier { pool: pool.clone() })),
             health,
         ))
+    }
+
+    #[tokio::test]
+    async fn agy_post_notification_does_not_repeat_after_a_router_restart_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_agy_post_alarm",
+            "agy POST alarm incident identity",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let key = TurnKey {
+            destination: std::num::NonZeroU64::new(7).unwrap(),
+            id: std::num::NonZeroU64::new(701).unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+        };
+        for ambiguous in [false, true] {
+            let health = Arc::new(AlarmHealth::default());
+            let router = pg_router(&pool, health.clone());
+            router.agy_post(
+                key,
+                &UnconfirmedPost {
+                    serial: 0,
+                    is_card: false,
+                    ambiguous,
+                    reason: "matching_message_missing",
+                },
+            );
+            settled(&health).await;
+        }
+        let row: (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE target='channel:900' AND bot='notify' AND dedupe_expires_at IS NULL)
+             FROM message_outbox WHERE source=$1 AND session_key='tui_o:7:agy:discord:7:701:0'",
+        ).bind(ALARM_SOURCE).fetch_one(&pool).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(row, (1, 1));
     }
 
     #[tokio::test]

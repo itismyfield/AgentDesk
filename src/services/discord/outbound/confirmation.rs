@@ -15,7 +15,7 @@ pub async fn send_command_confirmation_message(
     content: impl Into<String>,
 ) -> ConfirmationResult<MessageId> {
     let client = HttpOutboundClient::new(
-        reqwest::Client::new(),
+        adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         adk_runtime::services::discord_http::discord_api_base_url(),
     );

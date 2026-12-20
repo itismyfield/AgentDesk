@@ -53,7 +53,7 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     tracing::subscriber::with_default(subscriber, || {
         runtime.block_on(async {
-            let stale_cards = restore_queued_and_inflight_work(&http, &shared, &provider).await;
+            let stale_cards = restore_queued_work(&http, &shared, &provider).await;
             assert!(stale_cards.is_empty());
             assert!(shared.mailboxes.snapshot_all().await.is_empty());
         });
@@ -224,12 +224,22 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         });
         reserved.await.unwrap();
         use crate::services::discord::queue_io::input_owner::effect;
+        use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
         let modal: effect::Leaf = Box::new(|_| {
             crate::services::claude_tui::owner_input::vetoed(effect::MODAL);
-            Ok(effect::Completion::Held(effect::MODAL.into()))
+            Ok(effect::Completion::Held(NoKey::new(
+                Cause::Modal,
+                effect::MODAL,
+            )))
         });
         let held = effect::run(&handle, Arc::new(|| 1), modal).await;
-        assert_eq!(held, Ok(effect::Completion::NotSent(effect::MODAL.into())));
+        assert_eq!(
+            held,
+            Ok(effect::Completion::NotSent(NoKey::new(
+                Cause::Modal,
+                effect::MODAL
+            )))
+        );
         let state = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let state = state.await.unwrap();
         let kinds: Vec<_> = (state["admission_binds"].as_array().unwrap().iter())
@@ -283,7 +293,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
     assert_eq!(cleared_file["admission_sequence"], 1, "{cleared_file}");
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     runtime.block_on(async {
-        restore_queued_and_inflight_work(&http, &shared, &provider).await;
+        restore_queued_work(&http, &shared, &provider).await;
         let mut minted: Vec<u64> = (shared.mailboxes.snapshot_all().await)
             .into_keys()
             .map(|channel| channel.get())
@@ -354,4 +364,69 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         assert_eq!(state["items"].as_array().map(Vec::len), Some(1), "{state}");
         assert_eq!(state["admission_sequence"], 2, "{state}");
     });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_owners() {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let native = ChannelId::new(6_813_361);
+    let kept = ChannelId::new(6_813_362);
+    let base = root.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
+    let activate = || ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+    {
+        let previous = activate();
+        drop(previous.open(native.get()).unwrap());
+    }
+    let owners = ChannelOwners::new(activate()).unwrap();
+    assert!(owners.recovery_channels().any(|id| id == native.get()));
+    assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+    let (scratch, path) = owner_file(&shared, kept.get()).await;
+    attempted(&scratch, Some(queued(kept.get(), 1)), None).await;
+    let before = std::fs::read(&path).unwrap();
+    register_candidates(&shared, &provider, vec![]);
+    let owner_work = shared.remaining_restart_work(RestartWork::Owner);
+    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    restore_queued_work(&http, &shared, &provider).await;
+    for channel in [native, kept] {
+        assert_eq!(
+            shared
+                .mailbox(channel)
+                .v2_request(|slot| Ok(slot.is_some()))
+                .await,
+            Ok(false)
+        );
+    }
+    assert!(owner_work.is_empty());
+    let (_, adopted) = crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
+        &shared, &provider, kept,
+    )
+    .await
+    .unwrap();
+    assert!(!adopted);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let cleared = shared
+        .mailbox(kept)
+        .clear_or_refused(shared.queue_persistence_context(&provider, kept))
+        .await
+        .unwrap();
+    assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
+    assert!(cleared.persistence.count_unknown);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .knows(native.get())
+    );
 }

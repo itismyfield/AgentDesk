@@ -183,6 +183,7 @@ impl Fixture {
             super::super::DiscordSession {
                 session_id: Some("retained-session".into()),
                 memento_context_loaded: false,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: None,
                 history: vec![crate::ui::ai_screen::HistoryItem {

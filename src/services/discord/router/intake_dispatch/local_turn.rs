@@ -29,7 +29,6 @@ pub(super) fn run<'a, 'b: 'a>(
     .or_else(|| {
         (queued_drain
             && submission.provider == ProviderKind::Antigravity
-            && preserve_on_cancel
             && crate::services::tui_input::input_key::is_discord_key(
                 submission.request.user_msg_id.get(),
             ))

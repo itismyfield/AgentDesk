@@ -5,87 +5,21 @@ use crate::services::discord::tmux_watcher_registry::{
 
 const STALE_FOREIGN_CANCEL_IDENTITY_SITE: &str = "tui_direct_stale_foreign_cancel";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ForeignRecoverySource {
-    PendingStart,
-    LeakedRowSweep,
-}
-
-/// What one FOREIGN row recovery did, for the single resume notice its sweep may give.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ForeignRecovery {
-    /// The recovered row is gone or replaced.
-    pub cleared: bool,
-    /// Its finalizer, or a late duplicate's cleanup, released a mailbox token and published.
-    token_released: bool,
-    /// Its finalizer removed the row: a tokenless finalize, or a duplicate's own row clear.
-    finalizer_removed: bool,
-    /// Its own last row clear, when it ran one.
-    last_clear: Option<super::super::inflight::GuardedClearOutcome>,
-    /// That clear ran after the finalizer, so any token publish came before the row went.
-    clear_after_finalizer: bool,
-    /// A row, its own or a successor's, still stands on the channel.
-    row_left: bool,
-}
-
-impl ForeignRecovery {
-    fn after(
-        (finalized, duplicate): (
-            &super::super::turn_finalizer::FinalizeOutcome,
-            super::super::turn_finalizer::cleanup::DuplicateCleanup,
-        ),
-        (last_clear, clear_after_finalizer): (
-            Option<super::super::inflight::GuardedClearOutcome>,
-            bool,
-        ),
-        (cleared, row_left): (bool, bool),
-    ) -> Self {
-        use super::super::turn_finalizer::FinalizeOutcome;
-        let (token_released, finalizer_removed) = match finalized {
-            FinalizeOutcome::Finalized { removed_token, .. } => {
-                (removed_token.is_some(), removed_token.is_none())
-            }
-            FinalizeOutcome::AlreadyFinalized => (duplicate.token_released, duplicate.row_cleared),
-            FinalizeOutcome::Deferred => (false, false),
-        };
-        Self {
-            cleared,
-            token_released,
-            finalizer_removed,
-            last_clear,
-            clear_after_finalizer,
-            row_left,
-        }
-    }
-
-    /// Whether this recovery's last own step removed the channel's row with no publish after it:
-    /// its own clear did (after any token publish when it ran last), or its finalizer did tokenless.
-    pub fn resumes(&self) -> bool {
-        use super::super::inflight::GuardedClearOutcome::{Cleared, Missing};
-        let removed_last = match self.last_clear {
-            Some(Cleared) => self.clear_after_finalizer || !self.token_released,
-            Some(Missing) | None => self.finalizer_removed && !self.token_released,
-            Some(_) => false,
-        };
-        removed_last && !self.row_left
-    }
-}
-
 pub(super) async fn submit_stale_foreign_inflight_cancel(
     shared: &Arc<SharedData>,
     provider: &crate::services::provider::ProviderKind,
     channel_id: poise::serenity_prelude::ChannelId,
     probe: &super::super::destructive_cancel_gate::DestructiveCancelProbeSnapshot,
-    _source: ForeignRecoverySource,
-) -> ForeignRecovery {
+) -> bool {
     let finalizer_turn_id = probe.pin.finalizer_turn_id;
     if finalizer_turn_id == 0 {
-        return ForeignRecovery::default();
+        return false;
     }
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel_id)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel_id).await
+    else {
+        return false;
+    };
     if mailbox_active_user_msg_id != probe.pin.mailbox_active_user_msg_id {
         tracing::info!(
             provider = %provider.as_str(),
@@ -94,7 +28,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
             mailbox_active_user_msg_id = mailbox_active_user_msg_id.unwrap_or(0),
             "tui_direct_pending_start: stale FOREIGN cancel no-op; mailbox episode changed"
         );
-        return ForeignRecovery::default();
+        return false;
     }
     #[cfg(any(test, feature = "test-support"))]
     barriers::pause("leaked_row_cancel_after_mailbox", channel_id.get()).await;
@@ -149,7 +83,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
             ?commit_outcome,
             "tui_direct_pending_start: stale FOREIGN cancel no-op; flock-held pin commit failed"
         );
-        return ForeignRecovery::default();
+        return false;
     }
     #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PreRegistryCas);
@@ -169,14 +103,14 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
                 tmux_session = pinned.tmux_session_name.as_str(),
                 "tui_direct_pending_start: stale FOREIGN cancel committed but watcher incarnation changed; finalizer skipped"
             );
-            return ForeignRecovery::default();
+            return false;
         }
         pinned
             .cancel
             .store(true, std::sync::atomic::Ordering::Release);
     }
     let stale_identity = probe.inflight_identity.clone();
-    let (finalized, duplicate) = shared
+    let _ = shared
         .turn_finalizer
         .submit_recovery_terminal(
             super::super::turn_finalizer::TurnKey::new(
@@ -216,13 +150,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
         gone_or_changed,
         "tui_direct_pending_start: stale FOREIGN finalizer cancel completed under death-evidence gate"
     );
-    let row_left = current.is_some();
-    let last_clear = (Some(lifecycle_clear_outcome), true);
-    ForeignRecovery::after(
-        (&finalized, duplicate),
-        last_clear,
-        (gone_or_changed, row_left),
-    )
+    gone_or_changed
 }
 
 fn delivered_episode(
@@ -246,11 +174,10 @@ async fn submit_committed_foreign_inflight_complete(
     channel_id: poise::serenity_prelude::ChannelId,
     probe: &super::super::destructive_cancel_gate::DestructiveCancelProbeSnapshot,
     restart_orphan_evidence: bool,
-    _source: ForeignRecoverySource,
-) -> ForeignRecovery {
+) -> bool {
     let finalizer_turn_id = probe.pin.finalizer_turn_id;
     if finalizer_turn_id == 0 {
-        return ForeignRecovery::default();
+        return false;
     }
     let Some(current) = super::super::inflight::load_inflight_state(provider, channel_id.get())
     else {
@@ -260,12 +187,13 @@ async fn submit_committed_foreign_inflight_complete(
             finalizer_turn_id,
             "tui_direct_pending_start: committed FOREIGN complete no-op; inflight disappeared before finalizer submit"
         );
-        return ForeignRecovery::default();
+        return false;
     };
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel_id)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel_id).await
+    else {
+        return false;
+    };
     let terminal_envelope_present =
         super::super::destructive_cancel_gate::terminal_envelope_present(provider, probe);
     if !(current.terminal_delivery_committed
@@ -292,14 +220,13 @@ async fn submit_committed_foreign_inflight_complete(
             current_save_generation = current.save_generation,
             "tui_direct_pending_start: committed FOREIGN complete no-op; terminal envelope or identity pin no longer matches"
         );
-        return ForeignRecovery::default();
+        return false;
     }
 
     #[cfg(any(test, feature = "test-support"))]
     barriers::pause("leaked_row_complete_after_mailbox", channel_id.get()).await;
 
     let committed_identity = super::super::inflight::InflightTurnIdentity::from_state(&current);
-    let mut last_clear = None;
     if restart_orphan_evidence {
         let archive_outcome =
             super::super::inflight::archive_inflight_state_if_matches_identity_generation(
@@ -317,11 +244,10 @@ async fn submit_committed_foreign_inflight_complete(
                 ?archive_outcome,
                 "tui_direct_pending_start: restart-orphan archive failed; preserving committed FOREIGN inflight"
             );
-            return ForeignRecovery::default();
+            return false;
         }
-        last_clear = Some(archive_outcome);
     }
-    let (outcome, duplicate) = shared
+    let (outcome, _) = shared
         .turn_finalizer
         .submit_recovery_terminal(
             super::super::turn_finalizer::TurnKey::new(
@@ -354,68 +280,33 @@ async fn submit_committed_foreign_inflight_complete(
         restart_orphan_evidence,
         "tui_direct_pending_start: committed FOREIGN inflight cleared via finalizer Complete under terminal or restart-orphan evidence"
     );
-    let archive = (last_clear, false);
-    ForeignRecovery::after(
-        (&outcome, duplicate),
-        archive,
-        (gone_or_changed, current.is_some()),
-    )
+    gone_or_changed
 }
 
 pub async fn demote_stale_foreign_inflight_if_current(
     shared: &Arc<SharedData>,
     record: &TuiDirectPendingStart,
 ) -> bool {
-    let recovery =
-        demote_stale_foreign_inflight(shared, record, ForeignRecoverySource::PendingStart);
-    recovery.await.cleared
-}
-
-pub async fn demote_leaked_foreign_inflight_if_current(
-    shared: &Arc<SharedData>,
-    record: &TuiDirectPendingStart,
-) -> ForeignRecovery {
-    demote_stale_foreign_inflight(shared, record, ForeignRecoverySource::LeakedRowSweep).await
-}
-
-async fn demote_stale_foreign_inflight(
-    shared: &Arc<SharedData>,
-    record: &TuiDirectPendingStart,
-    source: ForeignRecoverySource,
-) -> ForeignRecovery {
     let Some(provider) = crate::services::provider::ProviderKind::from_str(&record.provider) else {
-        return ForeignRecovery::default();
+        return false;
     };
     let channel = poise::serenity_prelude::ChannelId::new(record.channel_id);
     let Some(state) = super::super::inflight::load_inflight_state(&provider, record.channel_id)
     else {
-        return ForeignRecovery::default();
+        return false;
     };
-    // A restarted Herdr row's end belongs to its dedicated owner, never to this sweep; the sweep
-    // only asks that owner to look again, so a stalled end pass cannot hold the channel.
-    #[cfg(unix)]
-    if super::super::recovery_engine::herdr_row_end::owner::dedicated_cleanup_owner(
-        &provider,
-        &state,
-        shared.restart.current_generation,
-    ) {
-        tracing::info!(
-            provider = %record.provider,
-            channel_id = record.channel_id,
-            "tui_direct_pending_start: left a restarted Herdr row to its dedicated owner"
-        );
-        use super::super::recovery_engine::herdr_row_end::{RowEndAsk, request_row_end};
-        request_row_end(shared, &provider, channel, RowEndAsk::Sweep);
-        return ForeignRecovery::default();
+    if state.terminal_receipt.is_some() {
+        return false;
     }
     let capture_offset = output_capture_offset(&state);
     if foreign_inflight_matches_session(&state, record)
         && (state.terminal_delivery_committed || delivered_episode(&provider, &state))
     {
-        let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel)
-            .await
-            .active_user_message_id
-            .map(|id| id.get());
+        let Ok(mailbox_active_user_msg_id) =
+            super::super::mailbox_active_user_msg_within_deadline(shared, channel).await
+        else {
+            return false;
+        };
         let probe =
             super::super::destructive_cancel_gate::DestructiveCancelProbeSnapshot::from_state(
                 shared.as_ref(),
@@ -451,7 +342,7 @@ async fn demote_stale_foreign_inflight(
                 pane_ready_for_input = restart_evidence.pane_ready_for_input,
                 "tui_direct_pending_start: skipped committed FOREIGN finalize-clear; terminal envelope and restart-orphan evidence missing"
             );
-            return ForeignRecovery::default();
+            return false;
         }
         let recovery = submit_committed_foreign_inflight_complete(
             shared,
@@ -459,10 +350,9 @@ async fn demote_stale_foreign_inflight(
             channel,
             &probe,
             !terminal_envelope_present,
-            source,
         )
         .await;
-        if recovery.cleared {
+        if recovery {
             tracing::warn!(
                 provider = %record.provider,
                 channel_id = record.channel_id,
@@ -480,12 +370,13 @@ async fn demote_stale_foreign_inflight(
         return recovery;
     }
     if !stale_foreign_inflight_is_reclaimable_at(&state, record, chrono::Utc::now().timestamp()) {
-        return ForeignRecovery::default();
+        return false;
     }
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel).await
+    else {
+        return false;
+    };
     let probe = stale_foreign_probe(shared.as_ref(), &state, mailbox_active_user_msg_id, channel);
     let relay_frontier = probe.relay_frontier;
     let gate = super::super::destructive_cancel_gate::evaluate(
@@ -509,14 +400,18 @@ async fn demote_stale_foreign_inflight(
                 .unwrap_or("unselected"),
             "tui_direct_pending_start: skipped destructive stale FOREIGN demotion; death/identity gate did not pass (#4030)"
         );
-        return ForeignRecovery::default();
+        if gate.denied_reason()
+            == Some(super::super::destructive_cancel_gate::MAILBOX_UNREACHABLE_ON_REPROBE)
+        {
+            return false;
+        }
+        return false;
     }
 
     #[cfg(any(test, feature = "test-support"))]
     run_destructive_cancel_post_gate_hook_for_tests(DestructiveCancelHookPoint::PostGate);
-    let recovery =
-        submit_stale_foreign_inflight_cancel(shared, &provider, channel, &probe, source).await;
-    if recovery.cleared {
+    let recovery = submit_stale_foreign_inflight_cancel(shared, &provider, channel, &probe).await;
+    if recovery {
         tracing::warn!(
             provider = %record.provider,
             channel_id = record.channel_id,

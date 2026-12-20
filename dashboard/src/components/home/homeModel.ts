@@ -1,6 +1,5 @@
-import type { Campaign, HomeCampaignNodeSummary, HomeLegacyCampaignSummary } from "../../api/campaigns";
+import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
-import type { ServerCampaignDocument, ServerCampaignSummary, ServerCampaignView } from "../../api/serverCampaigns";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
@@ -19,24 +18,19 @@ import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
-import { campaignProgress } from "../campaigns/campaignModel";
-import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
-import { DISPLAY_LABELS, REASON_LABELS, STAGE_LABELS, campaignLocationQuery, displayText } from "../campaigns/serverCampaignModel";
+import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
-export type HomeLegacyNode = Pick<HomeCampaignNodeSummary, "status"> & Partial<Omit<HomeCampaignNodeSummary, "status">>;
-
-export type HomeLegacySummary = Omit<HomeLegacyCampaignSummary, "nodes"> & {
-  nodes: ReadonlyArray<HomeLegacyNode>;
-};
+export type HomeLegacySummary = HomeLegacyCampaignSummary;
 
 export const CAMPAIGNS_PATH = "/campaigns";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
+const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
 
 // ── Agents & Unlinked Sessions ──
 
@@ -218,7 +212,7 @@ export function buildHomeAgents(
         id: `dispatched:${session.id}`,
         name: title,
         name_ko: title,
-        cli_provider: session.provider,
+        cli_provider: DISPLAY_PROVIDERS.find((provider) => provider === session.provider),
         avatar_emoji: session.avatar_emoji || "📡",
         personality: null,
         status: working ? "working" : "idle",
@@ -435,11 +429,9 @@ export function buildRunningNowTasks({
 
 // ── To do & 3-Second Triage ──
 
-export type TodoKind = "approve" | "decide" | "deploy" | "other";
-
 export interface TodoItem {
   key: string;
-  kind: TodoKind;
+  kind: "approve";
   tone: HomeTone;
   chip: string;
   title: string;
@@ -475,13 +467,6 @@ export interface TriageAlert {
   reasons?: string[];
 }
 
-const HUMAN_TODO = new Map<string, Pick<TodoItem, "kind" | "tone"> & { chip: [string, string] }>([
-  ["awaiting_approval", { kind: "approve", tone: "warn", chip: ["승인 대기", "Approval"] }],
-  ["decision_required", { kind: "decide", tone: "err", chip: ["판단 필요", "Decide"] }],
-  ["awaiting_deploy", { kind: "deploy", tone: "info", chip: ["배포 대기", "Deploy"] }],
-]);
-const KIND_ORDER: TodoKind[] = ["approve", "decide", "deploy", "other"];
-
 function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | null): string {
   const trimmed = rawTitle.trim();
   const leading = trimmed.match(/^#(\d+)\b[\s:·-]*/);
@@ -495,9 +480,7 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ campaigns, documents = [], legacy, tr, isKo }: {
-  campaigns: ServerCampaignSummary[] | null;
-  documents?: ServerCampaignDocument[];
+export function buildTodoItems({ legacy, tr, isKo }: {
   legacy?: ReadonlyArray<HomeLegacySummary> | null;
   tr: Tr;
   isKo: boolean;
@@ -507,31 +490,9 @@ export function buildTodoItems({ campaigns, documents = [], legacy, tr, isKo }: 
     const time = coerceTimestampMs(value);
     return time === null ? null : formatRelativeTime(time, isKo);
   };
-  for (const { definition, view } of documents) {
-    for (const node of view.nodes) {
-      const status = node.runtime.human_status;
-      const human = typeof status === "string" ? HUMAN_TODO.get(status) : undefined;
-      if (!human) continue;
-      const spec = definition.nodes.find((entry) => entry.id === node.id);
-      const issue = spec?.issue_url.match(/\/issues\/(\d+)/)?.[1];
-      const waitedAt = node.runtime.wait_started_at;
-      items.push({
-        key: `node:${view.campaign_id}:${node.id}`,
-        kind: human.kind,
-        tone: human.tone,
-        chip: tr(...human.chip),
-        title: formatTodoIssueTitle(cardTitle(spec?.title ?? node.id), issue),
-        detail: join(definition.title, typeof waitedAt === "string" && ago(waitedAt)),
-        to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: view.campaign_id, node: node.id })}`,
-        agentId: null,
-      });
-    }
-  }
   for (const campaign of legacy ?? []) {
     if (campaign.status === "completed" || campaign.status === "cancelled") continue;
-    for (const node of campaign.nodes) {
-      if (!node.id || node.status === "completed" || node.status === "skipped") continue;
-      if (!isLedgerHumanApprovalPending(node.stage, node.next_action, node.blocker)) continue;
+    for (const node of campaign.pending_approvals) {
       const issue = node.issue_url?.match(/\/issues\/(\d+)/)?.[1];
       items.push({
         key: `legacy:${campaign.id}:${node.id}`,
@@ -545,21 +506,7 @@ export function buildTodoItems({ campaigns, documents = [], legacy, tr, isKo }: 
       });
     }
   }
-  for (const summary of campaigns ?? []) {
-    const { display, campaign_id } = summary.view;
-    if (display !== "needs_inspection" && display !== "unable_to_progress") continue;
-    items.push({
-      key: `campaign:${campaign_id}`,
-      kind: "other",
-      tone: "err",
-      chip: tr(...DISPLAY_LABELS[display]),
-      title: summary.definition.title,
-      detail: displayText(summary.view, tr),
-      to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: campaign_id, node: null })}`,
-      agentId: null,
-    });
-  }
-  return items.sort((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind));
+  return items;
 }
 
 /** Formats epoch ms explicitly in KST (`Asia/Seoul`, +9). */
@@ -761,7 +708,7 @@ export interface HomeMementoStatus {
 }
 
 export interface SystemRow {
-  key: "server" | "discord" | "memento" | "campaign" | "queue";
+  key: "server" | "discord" | "memento" | "queue";
   label: string;
   value: string;
   tone: HomeTone;
@@ -776,10 +723,9 @@ function uptimeText(seconds: number, tr: Tr): string {
   return tr(`${minutes}분째`, `up ${minutes}m`);
 }
 
-export function buildSystemRows({ health, healthFailed, documents, memento, tr }: {
+export function buildSystemRows({ health, healthFailed, memento, tr }: {
   health: HomeHealth | null;
   healthFailed: boolean;
-  documents: ServerCampaignDocument[];
   memento?: HomeMementoStatus | null;
   tr: Tr;
 }): SystemRow[] {
@@ -815,9 +761,6 @@ export function buildSystemRows({ health, healthFailed, documents, memento, tr }
     { key: "server", label: tr("서버", "Server"), value: server, tone: serverTone },
     { key: "discord", label: tr("Discord 봇", "Discord bots"), ...discord },
     { key: "memento", label: "Memento", ...mementoRow },
-    ...(documents.some(({ view }) => view.execution_readiness === "unavailable")
-      ? [{ key: "campaign" as const, label: tr("캠페인 실행", "Campaign runs"), value: tr("서버 실행 기능 꺼짐", "Server execution off"), tone: "warn" as const }]
-      : []),
     {
       key: "queue",
       label: tr("대기열", "Queue"),
@@ -834,8 +777,6 @@ export function systemNeedsAttention(rows: SystemRow[], tr: Tr): boolean {
 
 // ── Campaigns ──
 
-export type StageSegment = "done" | "now" | "fail" | "todo";
-
 export interface CampaignRow {
   key: string;
   live: boolean;
@@ -843,43 +784,14 @@ export interface CampaignRow {
   status: string;
   tone: HomeTone;
   to: string;
-  segments: StageSegment[] | null;
   ratio: number | null;
   line: string;
 }
 
-type Stage = ServerCampaignView["nodes"][number]["runtime"]["stage"];
-const STAGES = (Object.keys(STAGE_LABELS) as Stage[]).filter((stage) => stage !== "complete");
-const CLOSED_DISPLAYS = new Set<ServerCampaignSummary["view"]["display"]>(["succeeded", "stopped"]);
-const LEGACY_ORDER: Campaign["status"][] = ["active", "paused", "planned"];
-
-export function isOpenServerCampaign(summary: ServerCampaignSummary): boolean {
-  return !CLOSED_DISPLAYS.has(summary.view.display);
-}
-
-function serverCampaignRow(summary: ServerCampaignSummary, document: ServerCampaignDocument | undefined, tr: Tr): CampaignRow {
-  const { display, campaign_id, failed_count } = summary.view;
-  const nodes = document?.view.nodes ?? [];
-  const at = nodes.length ? Math.min(...nodes.map(({ runtime }) => (runtime.stage === "complete" ? STAGES.length : STAGES.indexOf(runtime.stage)))) : null;
-  const current: StageSegment = display === "unable_to_progress" || failed_count > 0 ? "fail" : display === "prepared" ? "todo" : "now";
-  const reasons = [...new Set((document?.view.reasons ?? []).map((reason) => reason.code))].slice(0, 2);
-  return {
-    key: `server:${campaign_id}`,
-    live: display !== "prepared",
-    title: summary.definition.title,
-    status: join(displayText(summary.view, tr), nodes.length > 0 && tr(`작업 ${nodes.length}개`, `${nodes.length} tasks`)),
-    tone: display === "running" ? "info" : display === "unable_to_progress" || display === "needs_inspection" ? "err" : "neutral",
-    to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: campaign_id, node: null })}`,
-    segments: at === null ? null : STAGES.map((_, index) => (index < at ? "done" : index === at ? current : "todo")),
-    ratio: null,
-    line: document
-      ? join(at !== null && at < STAGES.length && tr(...STAGE_LABELS[STAGES[at]]), ...reasons.map((code) => tr(...REASON_LABELS[code]))) || summary.definition.goal
-      : tr("단계 확인 불가", "Stages unknown"),
-  };
-}
+const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planned"];
 
 function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
-  const { counts, total } = campaignProgress(campaign.nodes);
+  const { node_counts: counts, node_total: total } = campaign;
   const [label, tone]: [string, HomeTone] = campaign.status === "active"
     ? [tr("진행 중", "Active"), "info"]
     : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];
@@ -890,7 +802,6 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
     status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
     tone,
     to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
-    segments: null,
     ratio: total ? counts.completed / total : null,
     line: join(
       tr(`${total}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${total} done`),
@@ -900,22 +811,17 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
   };
 }
 
-export function buildCampaignRows({ legacy, summaries, documents, tr, limit }: {
+export function buildCampaignRows({ legacy, tr, limit }: {
   legacy: ReadonlyArray<HomeLegacySummary> | null;
-  summaries: ServerCampaignSummary[] | null;
-  documents: ServerCampaignDocument[];
   tr: Tr;
   limit: number;
 }): { rows: CampaignRow[]; shown: number } {
-  const server = (summaries ?? []).filter(isOpenServerCampaign).map((summary) =>
-    serverCampaignRow(summary, documents.find((document) => document.view.campaign_id === summary.view.campaign_id), tr));
   const ledger = (legacy ?? [])
     .filter((campaign) => LEGACY_ORDER.includes(campaign.status))
     .sort((left, right) => LEGACY_ORDER.indexOf(left.status) - LEGACY_ORDER.indexOf(right.status) || right.updated_at.localeCompare(left.updated_at))
     .map((campaign) => legacyCampaignRow(campaign, tr));
-  const all = [...server, ...ledger];
-  const live = all.filter((row) => row.live);
-  return { rows: [...live, ...all.filter((row) => !row.live)], shown: Math.max(limit, live.length) };
+  const live = ledger.filter((row) => row.live);
+  return { rows: [...live, ...ledger.filter((row) => !row.live)], shown: Math.max(limit, live.length) };
 }
 
 // ── Today's routines ──
@@ -978,9 +884,20 @@ export interface UsageRow {
 const unmeasuredBucket = (provider: string | undefined, bucket: string) => provider === "gemini" && (bucket === "rpm" || bucket === "rpd");
 
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
-  return raw.flatMap((source) => transformRLProviders([source]).flatMap((provider): UsageRow[] => {
+  const providers = raw.flatMap((source) => transformRLProviders([source]).map((provider) => ({ source, provider })));
+  const firstProfile = new Map<string, string>();
+  const multipleProfiles = new Set<string>();
+  for (const { provider } of providers) {
+    if (provider.provider !== "Claude" && provider.provider !== "Codex") continue;
+    const first = firstProfile.get(provider.provider);
+    if (first === undefined) firstProfile.set(provider.provider, provider.profileId);
+    else if (first !== provider.profileId) multipleProfiles.add(provider.provider);
+  }
+  return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
-    const name = provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
+    const name = multipleProfiles.has(provider.provider)
+      ? `${provider.provider} · ${provider.profileId}`
+      : provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
     const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
       return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
@@ -1001,7 +918,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
         resetAtMs: unmeasured ? null : bucket.resetAtMs,
       };
     });
-  }));
+  });
 }
 
 export function autoPauseRule(config: RuntimeConfigResponse | null): { enabled: boolean; pct: number | null } | null {

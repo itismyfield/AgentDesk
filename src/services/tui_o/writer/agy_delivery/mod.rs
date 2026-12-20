@@ -11,27 +11,31 @@ pub use live::{LiveReplay, LiveTransport};
 #[cfg(unix)]
 mod producer;
 #[cfg(unix)]
-pub use producer::{ApprovedTurn, Placement, ProduceFailure, prepare_recorded, produce_recorded};
+pub use producer::{
+    ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
+    produce_recorded,
+};
 
 #[cfg(unix)]
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    finish_recorded, finish_unreserved, idle_clear, idle_scan_complete, record_custody_scan,
-    recover_custody,
+    Unfinished, close_for_clear, custody_open, finish_recorded, finish_unreserved, has_clear_work,
+    idle_clear, idle_scan_complete, record_custody_scan, recover_custody, unfinished,
 };
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
-pub use plan::{DONE_FOOTER, Piece, Plan, hash};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
+use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, HistoryFloor, Journal, Receipt, Stage, State,
+    Attempt, HistoryFloor, Journal, Receipt, Stage, State, TurnKey,
 };
-pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TurnLease};
+pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,6 +43,28 @@ pub(crate) enum Progress {
     More,
     Complete,
     Held(String),
+    UnconfirmedPost(UnconfirmedPost),
+}
+
+fn post_held(
+    port: &impl Transport,
+    gate: &OwnershipGate,
+    epoch: u64,
+    key: TurnKey,
+    incident: UnconfirmedPost,
+) -> Result<Progress, Error> {
+    if let Some(router) = port.alarm_router() {
+        gate.admit(|current| (current == epoch).then(|| router.agy_post(key, &incident)))
+            .flatten()
+            .ok_or(Error::Authority)?;
+    }
+    Ok(Progress::UnconfirmedPost(incident))
+}
+
+fn clear_post_alarm(port: &impl Transport, key: TurnKey, serial: Option<u64>) {
+    if let Some(router) = port.alarm_router() {
+        router.clear_agy_post(key, serial);
+    }
 }
 
 #[derive(Debug)]
@@ -46,6 +72,10 @@ pub(crate) enum Error {
     Authority,
     Store(StoreError),
     Unconfirmed(String),
+    PostEvidence {
+        ambiguous: bool,
+        reason: &'static str,
+    },
 }
 
 impl From<StoreError> for Error {
@@ -57,7 +87,7 @@ impl From<StoreError> for Error {
 pub enum Post {
     Created(NonZeroU64),
     NotSent(String),
-    Unknown,
+    Unknown(String),
 }
 
 pub struct Evidence {
@@ -65,11 +95,15 @@ pub struct Evidence {
     pub channel: u64,
     pub bot: u64,
     pub content: String,
-    pub correlation: Option<String>,
 }
 
 pub trait Transport {
     fn bot(&self) -> Option<NonZeroU64>;
+
+    fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
+        None
+    }
+
     fn post(&self, channel: u64, piece: &Piece) -> impl Future<Output = Post> + Send;
     fn history_before(
         &self,
@@ -83,14 +117,16 @@ pub trait Transport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    ClearInflight,
+    SettleSession(Option<uuid::Uuid>),
     ReleaseLease,
 }
 
 pub trait Projection {
+    fn recorded_prompt_ended(&self, _: TurnLease) {}
+
     fn steering_members(
         &self,
-        _: crate::services::tui_o::store::agy_delivery::TurnKey,
+        _: TurnKey,
         _: uuid::Uuid,
     ) -> impl Future<Output = Result<Vec<String>, String>> + Send {
         std::future::ready(Ok(Vec::new()))
@@ -99,8 +135,10 @@ pub trait Projection {
     fn confirm_delivery(
         &self,
         _: TurnLease,
-        _: uuid::Uuid,
+        _: (uuid::Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
+        _: (&[u64], [u8; 32]),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -206,27 +244,42 @@ impl<'a> Replay<'a> {
         if self.gate.current().epoch() != Some(self.epoch) {
             return Err(Error::Authority);
         }
-        let Some(bot) = port.bot() else {
-            return Ok(Progress::Held(
-                "agy delivery bot identity is missing".into(),
-            ));
-        };
-        let match_bot = |receipt: &Receipt| receipt.bot == bot;
+        let lease = self.lease;
         let state = self.journal.state();
         if !state.cards_settled() {
             return Ok(Progress::Held("agy activity remains in custody".into()));
         }
-        if !state
-            .receipts
-            .iter()
-            .chain(state.footer.iter())
-            .all(match_bot)
-        {
-            return Ok(Progress::Held(
-                "agy delivery bot differs from saved receipts".into(),
-            ));
-        }
-        let lease = self.lease;
+        let Some(bot) = port.bot().filter(|bot| {
+            state
+                .receipts
+                .iter()
+                .chain(&state.footer)
+                .all(|receipt| receipt.bot == *bot)
+        }) else {
+            if matches!(
+                state.attempt,
+                Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. })
+            ) {
+                return post_held(
+                    port,
+                    self.gate,
+                    self.epoch,
+                    lease.key,
+                    UnconfirmedPost {
+                        serial: state.receipts.len() as u64,
+                        is_card: false,
+                        ambiguous: false,
+                        reason: "attempt_bot_unverified",
+                    },
+                );
+            }
+            let reason = if port.bot().is_none() {
+                "agy delivery bot identity is missing"
+            } else {
+                "agy delivery bot differs from saved receipts"
+            };
+            return Ok(Progress::Held(reason.into()));
+        };
         match state.ended {
             None => {
                 let index = state.receipts.len();
@@ -242,17 +295,35 @@ impl<'a> Replay<'a> {
                 self.deliver(port, gate_lease, &self.plan.footer, serial, true, bot)
                     .await
             }
-            Some(Stage::Inflight) => {
+            Some(Stage::Settle) => {
                 let outcome = self.plan.outcome();
-                let execution = state.live.as_ref().map(|live| live.execution_nonce);
+                let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
+                let body = self.plan.done_body();
+                let seal = (
+                    &self.plan.stamp().recorded.steered[..],
+                    self.plan.fingerprint,
+                );
+                let live = state
+                    .live
+                    .as_ref()
+                    .map(|live| (live.execution_nonce, live.inputs.clone()));
+                let execution = live.as_ref().map(|(execution, _)| *execution);
                 self.project(
                     async {
-                        if let Some(execution) = execution {
+                        if let Some((execution, inputs)) = &live {
                             projection
-                                .confirm_delivery(lease, execution, outcome)
+                                .confirm_delivery(
+                                    lease,
+                                    (*execution, inputs, transcript.as_ref()),
+                                    outcome,
+                                    body,
+                                    seal,
+                                )
                                 .await?;
                         }
-                        projection.apply(lease, Effect::ClearInflight).await
+                        projection
+                            .apply(lease, Effect::SettleSession(execution))
+                            .await
                     },
                     Stage::Release,
                 )
@@ -276,7 +347,7 @@ impl<'a> Replay<'a> {
                 )
                 .await
             }
-            Some(Stage::Complete) => Ok(Progress::Complete),
+            Some(Stage::Complete | Stage::Cleared) => Ok(Progress::Complete),
         }
     }
 
@@ -293,6 +364,12 @@ impl<'a> Replay<'a> {
         let Some(_held) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
+        let held = |ambiguous, reason| UnconfirmedPost {
+            serial,
+            is_card: false,
+            ambiguous,
+            reason,
+        };
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
             Some(Attempt::Prepared) => {
@@ -304,99 +381,92 @@ impl<'a> Replay<'a> {
                 } else {
                     None
                 };
-                let gate = self.gate;
-                let epoch = self.epoch;
-                let post = guarded(
-                    gate,
-                    epoch,
-                    async { port.post(channel, piece).await },
-                    || Ok(self.journal.commit(|state| state.hand_off(floor, bot))?),
-                );
+                let post = guarded(self.gate, self.epoch, port.post(channel, piece), || {
+                    Ok(self.journal.commit(|state| state.hand_off(floor, bot))?)
+                });
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?;
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
                 match outcome {
                     Post::Created(id) => id,
                     Post::NotSent(reason) => {
                         self.commit(|state| state.attempt = Some(Attempt::Prepared))?;
                         return Ok(Progress::Held(reason));
                     }
-                    Post::Unknown => {
-                        return Ok(Progress::Held("agy POST awaits exact confirmation".into()));
+                    Post::Unknown(_) => {
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(false, "post_acknowledgment_missing"),
+                        );
                     }
                 }
             }
-            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
-                match self.confirm(port, piece, bot).await {
+            Some(attempt) => {
+                let state = self.journal.state();
+                let floor = match attempt {
+                    Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+                        (floor, true)
+                    }
+                    Attempt::HandedOffWithHistory { .. } => {
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(false, "attempt_bot_changed"),
+                        );
+                    }
+                    _ => (
+                        HistoryFloor::After(
+                            state
+                                .receipts
+                                .last()
+                                .map_or(self.plan.key.id, |receipt| receipt.message),
+                        ),
+                        false,
+                    ),
+                };
+                let confirmed =
+                    confirm_piece((self.gate, self.epoch), port, piece, bot, floor, state);
+                match confirmed.await {
                     Ok(id) => id,
-                    Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                    Err(Error::PostEvidence { ambiguous, reason }) => {
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(ambiguous, reason),
+                        );
+                    }
                     Err(error) => return Err(error),
                 }
             }
         };
-        let state = self.journal.state();
-        if state
-            .receipts
-            .iter()
-            .any(|receipt| receipt.message == message)
-        {
-            return Ok(Progress::Held(
-                "agy receipt belongs to an earlier piece".into(),
-            ));
+        if self.journal.state().has_receipt(message) {
+            return post_held(
+                port,
+                self.gate,
+                self.epoch,
+                self.lease.key,
+                held(true, "receipt_already_used"),
+            );
         }
-        self.commit(|state| {
+        let result = self.commit(|state| {
             let receipt = Receipt { message, bot };
             state.attempt = None;
             if footer {
                 state.footer = Some(receipt);
-                state.ended = Some(Stage::Inflight);
+                state.ended = Some(Stage::Settle);
             } else {
                 state.receipts.push(receipt);
             }
-        })
-    }
-
-    async fn confirm(
-        &self,
-        port: &impl Transport,
-        piece: &Piece,
-        bot: NonZeroU64,
-    ) -> Result<NonZeroU64, Error> {
-        let channel = self.plan.key.destination.get();
-        let state = self.journal.state();
-        let (from, anchored) = match state.attempt {
-            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
-                if saved != bot {
-                    return Err(Error::Unconfirmed(
-                        "agy delivery bot differs from saved attempt".into(),
-                    ));
-                }
-                let from = match floor {
-                    HistoryFloor::Empty => 0,
-                    HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                };
-                (from, true)
-            }
-            _ => (
-                state
-                    .receipts
-                    .last()
-                    .map_or(self.plan.key.id.get().saturating_add(1), |receipt| {
-                        snowflake_millisecond_start(receipt.message.get())
-                    }),
-                false,
-            ),
-        };
-        confirm_piece(
-            (self.gate, self.epoch),
-            port,
-            channel,
-            piece,
-            bot,
-            from,
-            anchored,
-        )
-        .await
+        })?;
+        clear_post_alarm(port, self.lease.key, Some(serial));
+        Ok(result)
     }
 
     async fn project(
@@ -423,14 +493,19 @@ impl<'a> Replay<'a> {
 async fn confirm_piece(
     (gate, epoch): (&OwnershipGate, u64),
     port: &impl Transport,
-    channel: u64,
     piece: &Piece,
     bot: NonZeroU64,
-    from: u64,
-    anchored: bool,
+    (after, anchored): (HistoryFloor, bool),
+    state: &State,
 ) -> Result<NonZeroU64, Error> {
+    let (from, floor) = match after {
+        HistoryFloor::Empty => (0, None),
+        HistoryFloor::After(id) => (snowflake_millisecond_start(id.get()), Some(id)),
+    };
+    let channel = state.lease().key.destination.get();
     let mut before = None;
     let mut candidate = None;
+    let echo_hash = hash_echo(&piece.payload);
     loop {
         let page = guarded(
             gate,
@@ -439,25 +514,32 @@ async fn confirm_piece(
             || Ok(()),
         )
         .await?
-        .map_err(Error::Unconfirmed)?;
+        .map_err(|_| Error::PostEvidence {
+            ambiguous: false,
+            reason: "history_unavailable",
+        })?;
         if let Some(before) = before
             && page.iter().any(|evidence| evidence.id >= before)
         {
-            return Err(Error::Unconfirmed("agy history did not advance".into()));
+            return Err(Error::PostEvidence {
+                ambiguous: false,
+                reason: "history_no_progress",
+            });
         }
         for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
             if evidence.channel != channel
                 || evidence.bot != bot.get()
-                || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
+                || Some(evidence.id) == floor
+                || hash_echo(&evidence.content) != echo_hash
+                || state.has_receipt(evidence.id)
             {
                 continue;
             }
-            if hash(&evidence.content) != piece.payload_hash
-                || candidate.is_some_and(|id| id != evidence.id)
-            {
-                return Err(Error::Unconfirmed(
-                    "agy receipt correlation conflict".into(),
-                ));
+            if candidate.is_some_and(|id| id != evidence.id) {
+                return Err(Error::PostEvidence {
+                    ambiguous: true,
+                    reason: "multiple_matching_messages",
+                });
             }
             candidate = Some(evidence.id);
         }
@@ -471,10 +553,15 @@ async fn confirm_piece(
                     || Ok(()),
                 )
                 .await?
-                .map_err(Error::Unconfirmed)?;
+                .map_err(|_| Error::PostEvidence {
+                    ambiguous: false,
+                    reason: "history_unavailable",
+                })?;
             }
-            return candidate
-                .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
+            return candidate.ok_or_else(|| Error::PostEvidence {
+                ambiguous: false,
+                reason: "matching_message_missing",
+            });
         }
         before = oldest;
     }
@@ -526,3 +613,78 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
+
+#[cfg(all(test, unix))]
+pub(crate) mod recovery_tests {
+    use super::*;
+
+    pub(crate) async fn check_recovered_delivery(
+        root: &std::path::Path,
+        launch: &crate::services::agy_acp::relay::launch::RelayLaunch,
+        request: crate::services::agy_acp::relay::launch::RecordedRequest<'_>,
+        gate: &OwnershipGate,
+        answered: bool,
+    ) {
+        use crate::services::agy_acp::relay::launch::{RecordedObserver, prompt_recorded};
+        use crate::services::agy_acp::relay::output::RecordedPrompt;
+        use agy_delivery_tests::{Delivery, Effects, Wire};
+
+        struct Observer<'a> {
+            live: LiveReplay<'a>,
+            plan: Option<Plan>,
+        }
+        impl RecordedObserver for Observer<'_> {
+            fn may_recover(&self) -> bool {
+                self.live.may_recover()
+            }
+
+            async fn discard(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn bind(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+                if prompt.terminal.is_some() {
+                    self.plan = Some(self.live.seal(prompt, None, &[], None).unwrap());
+                }
+                Ok(())
+            }
+        }
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let epoch = gate.acquired();
+        let execution = launch.header().execution_nonce;
+        let live =
+            LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+                .unwrap();
+        let mut observer = Observer { live, plan: None };
+        prompt_recorded(launch, request, (gate, epoch), &mut observer)
+            .await
+            .unwrap();
+        let plan = observer.plan.unwrap();
+        drop(observer.live);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(
+                finish_recorded(root, gate, epoch, &plan, &port, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            port.messages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m.content == "answer")
+                .count(),
+            usize::from(answered)
+        );
+    }
+}

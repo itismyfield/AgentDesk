@@ -231,7 +231,7 @@ exec {real} -L {socket} -f {config} "$@"
     fn control(&self) {
         self.session("control");
         let pinned = SubmissionTmux.pin_guarded("control").unwrap();
-        assert!(pinned.capture_draft().unwrap().contains("control"));
+        assert!(pinned.capture_pane().unwrap().contains("control"));
     }
 
     /// `kill-server` returns before the server process exits; a client started in that gap
@@ -733,7 +733,7 @@ fn cg_b2b_modes_and_attached_writer_refuse_pin_and_capture() {
             SubmissionTmux.pin_guarded(mode).is_err(),
             "pin admitted {mode}"
         );
-        assert!(pinned.capture_draft().is_none(), "snapshot admitted {mode}");
+        assert!(pinned.capture_pane().is_none(), "snapshot admitted {mode}");
         f.assert_enter(mode, 0);
     }
 }
@@ -746,7 +746,7 @@ fn cg_b2b_capture_rechecks_snapshot_in_same_tmux_command() {
     let pinned = SubmissionTmux.pin_guarded("capture-race").unwrap();
     std::fs::write(f.root.path().join("mode"), "capture_resize").unwrap();
     assert!(
-        pinned.capture_draft().is_none(),
+        pinned.capture_pane().is_none(),
         "changed geometry was used as ownership capture"
     );
     f.assert_enter("capture-race", 0);
@@ -780,7 +780,7 @@ fn cg_b2b_linked_window_writer_is_never_admitted() {
         "0"
     );
     assert!(SubmissionTmux.pin_guarded("linked-original").is_err());
-    assert!(pinned.capture_draft().is_none());
+    assert!(pinned.capture_pane().is_none());
     f.assert_enter("linked-original", 0);
     assert!(f.received("linked-original").is_empty());
 }
@@ -820,21 +820,21 @@ fn cg_b2a_replaced_same_name_and_dead_identity_never_capture() {
     f.tmux(&["set-window-option", "-t", &new, "window-size", "manual"]);
     f.wait_ready("new-receiver");
     assert_ne!(old, new);
-    assert!(pinned.capture_draft().is_none());
+    assert!(pinned.capture_pane().is_none());
     f.assert_enter("new-receiver", 0);
     let pane = f.session("post-dead");
     let pinned = SubmissionTmux.pin_guarded("post-dead").unwrap();
     f.tmux(&["set-window-option", "-t", &pane, "remain-on-exit", "on"]);
     f.tmux(&["respawn-pane", "-k", "-t", &pane, "true"]);
     wait_until(|| f.tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"]) == "1");
-    assert!(pinned.capture_draft().is_none());
+    assert!(pinned.capture_pane().is_none());
     f.assert_enter("post-dead", 0);
     let pane = f.session("respawn-original");
     let pinned = SubmissionTmux.pin_guarded("respawn-original").unwrap();
     let command = f.receiver("respawn-new");
     f.tmux(&["respawn-pane", "-k", "-t", &pane, &command]);
     f.wait_ready("respawn-new");
-    assert!(pinned.capture_draft().is_none());
+    assert!(pinned.capture_pane().is_none());
     f.assert_enter("respawn-new", 0);
     f.kill_server();
     let old = f.session("restart");
@@ -858,7 +858,7 @@ fn cg_b2a_replaced_same_name_and_dead_identity_never_capture() {
     f.tmux(&["set-window-option", "-t", &new, "window-size", "manual"]);
     f.wait_ready("restart-new");
     assert_eq!(old, new, "server restart recycles textual pane ids");
-    assert!(pinned.capture_draft().is_none());
+    assert!(pinned.capture_pane().is_none());
     f.assert_enter("restart-new", 0);
 }
 
@@ -881,7 +881,7 @@ fn cg_b2a_capture_stays_on_pinned_pane_after_active_window_change() {
     let command = f.receiver("other-pane");
     f.tmux(&["split-window", "-t", &other, &command]);
     f.wait_ready("other-pane");
-    let capture = pinned.capture_draft().unwrap();
+    let capture = pinned.capture_pane().unwrap();
     assert!(capture.contains("original"), "{capture:?}");
     assert!(!capture.contains("other-"), "{capture:?}");
     f.assert_enter("original", 0);

@@ -241,6 +241,7 @@ fn create_request(
     command: String,
 ) -> HerdrCreateRequest {
     HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: server.launch_endpoint(),
         label: "adk-real".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),

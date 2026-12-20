@@ -152,12 +152,8 @@ pub(super) async fn claim_episode(
         && let Some(row) = row
         && receipt.record_before_clear(shared, row).await
     {
-        let outcome = super::super::inflight::clear_inflight_state_for_captured_episode(
-            provider,
-            key.channel_id.get(),
-            &super::super::inflight::InflightTurnIdentity::from_state(row),
-            row.turn_nonce.as_deref(),
-        );
+        let outcome =
+            shared.retire_captured_row(provider, key.channel_id, row, row.turn_nonce.as_deref());
         row_cleared = outcome == super::super::inflight::GuardedClearOutcome::Cleared;
         if !matches!(
             outcome,
@@ -389,7 +385,6 @@ mod tests {
         let finalizer = TurnFinalizer {
             tx,
             guarded_finish_residues: Default::default(),
-            native_boot_held: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(
@@ -495,69 +490,6 @@ mod tests {
                 }
             ));
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn recovery_retains_captured_nonce_and_refuses_same_id_successor() {
-        super::super::tests::with_isolated_runtime_root(|| async {
-            for nonce in [Some("restored-a"), None] {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let channel = ChannelId::new(575409);
-                // No tmux/process target: this is an isolated mailbox identity check.
-                let mut row = super::super::super::inflight::InflightTurnState::new(
-                    ProviderKind::Codex,
-                    channel.get(),
-                    None,
-                    7,
-                    123,
-                    124,
-                    "restore".to_string(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                row.turn_nonce = nonce.map(str::to_owned);
-                assert!(
-                    crate::services::discord::recovery::reregister_active_turn_from_inflight(
-                        &shared, &row
-                    )
-                    .await
-                );
-                assert_eq!(
-                    shared
-                        .mailbox(channel)
-                        .snapshot()
-                        .await
-                        .active_turn_nonce
-                        .as_deref(),
-                    nonce
-                );
-                let successor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-                    "successor".to_string(),
-                )));
-                shared
-                    .mailbox(channel)
-                    .restore_active_turn(successor.clone(), UserId::new(7), MessageId::new(123))
-                    .await;
-                assert!(
-                    !crate::services::discord::recovery::reregister_active_turn_from_inflight(
-                        &shared, &row
-                    )
-                    .await
-                );
-                let live = shared
-                    .mailbox(channel)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .unwrap();
-                assert!(Arc::ptr_eq(&live, &successor));
-                assert!(!successor.cancelled.load(Ordering::Acquire));
-            }
         })
         .await;
     }
@@ -787,7 +719,7 @@ impl TurnFinalizer {
                 provider: provider.clone(),
                 event: event.clone(),
                 ctx,
-                evidence,
+                evidence: Box::new(evidence),
                 shared: shared.clone(),
                 ack,
             })
@@ -919,67 +851,5 @@ mod host_terminated_tests {
                     Some(channel)
                 );
             });
-    }
-
-    #[test]
-    fn m1_host_terminated_enqueues_no_abandoned_card() {
-        let _lock = crate::config::shared_test_env_lock();
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let shared = super::super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_340_112);
-        let key = TurnKey::new(channel, 42, shared.restart.current_generation);
-        let snapshot = super::super::cleanup::SyntheticClaimSnapshot {
-            recovery_actor: None,
-            user_msg_id: 42,
-            completed_input_generation: None,
-            turn_nonce: None,
-            turn_source_external: false,
-            relay_owner_watcher: false,
-            injected_prompt_message_id: None,
-            tmux_session_name: None,
-            started_at: "2026-10-10T00:00:00Z".into(),
-            status_message_id: Some(43),
-            status_panel_generation: 1,
-            save_generation: 1,
-            current_tool_line: None,
-            turn_start_offset: None,
-            relay_ownership_only: false,
-            relay_owner_kind: RelayOwnerKind::None,
-        };
-        super::super::cleanup::enqueue_terminal_status_panel_reconcile(
-            key,
-            &ProviderKind::Claude,
-            &TerminalEvent::HostTerminated,
-            Some(&snapshot),
-            &shared,
-        );
-        assert!(
-            super::super::super::abandon_request_store::load_pending(
-                &ProviderKind::Claude,
-                &shared.token_hash
-            )
-            .is_empty()
-        );
-        super::super::cleanup::enqueue_terminal_status_panel_reconcile(
-            key,
-            &ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            Some(&snapshot),
-            &shared,
-        );
-        assert_eq!(
-            super::super::super::abandon_request_store::load_pending(
-                &ProviderKind::Claude,
-                &shared.token_hash
-            )
-            .len(),
-            1,
-            "positive control must really enqueue the card"
-        );
     }
 }

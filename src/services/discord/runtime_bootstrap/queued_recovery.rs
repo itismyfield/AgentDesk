@@ -1,6 +1,7 @@
 //! Persisted turn and queue recovery shared by Gateway and REST worker runtimes.
 use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
+use crate::services::discord::shared_state::RestartWork;
 #[path = "native_input.rs"]
 mod native_input;
 pub(super) use native_input::prepare_native_boot;
@@ -14,6 +15,53 @@ mod s2a_tests;
 #[path = "queued_recovery_held.rs"]
 mod held;
 
+#[cfg(unix)]
+fn owner_channels(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    mut files: Vec<ChannelId>,
+) -> Vec<ChannelId> {
+    if !crate::services::provider_hosting::provider_tui_hosting_driver_available(provider) {
+        return Vec::new();
+    }
+    if let Some(native) = shared.restart.native_channel_owners.get() {
+        files.extend(native.recovery_channels().map(ChannelId::new));
+    }
+    files
+}
+
+pub(in crate::services::discord) fn register_candidates(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    checkpoints: Vec<ChannelId>,
+) {
+    use crate::services::turn_orchestrator::boot_queue_channels;
+    if shared.restart.channel_recovery.get().is_some() {
+        return;
+    }
+    let (queues, owners) = boot_queue_channels(provider, &shared.token_hash);
+    let mut candidates: Vec<_> = checkpoints
+        .into_iter()
+        .map(|id| (id, RestartWork::History))
+        .collect();
+    candidates.extend(queues.into_iter().map(|id| (id, RestartWork::Queue)));
+    #[cfg(unix)]
+    let owners = owner_channels(shared, provider, owners);
+    candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
+    candidates.extend(
+        load_pending_dispatch_markers(provider, &shared.token_hash)
+            .into_iter()
+            .map(|marker| (marker.channel_id, RestartWork::Dispatch)),
+    );
+    #[cfg(unix)]
+    candidates.extend(
+        super::super::router::herdr_consent::startup::pending_channels(provider)
+            .into_iter()
+            .map(|id| (ChannelId::new(id), RestartWork::Consent)),
+    );
+    shared.register_restart_recovery(candidates);
+}
+
 pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         tracing::error!(
@@ -22,18 +70,19 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
         );
         return;
     };
-    let stale_cards = restore_queued_and_inflight_work(&http, shared, provider).await;
+    let stale_cards = restore_queued_work(&http, shared, provider).await;
     delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await;
     complete_active_reconcile(shared).await;
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
     spawns::run_bot_spawn_queue_exit_clear_retry(shared);
 }
 
-pub(super) async fn restore_queued_and_inflight_work(
+pub(super) async fn restore_queued_work(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
+    register_candidates(shared, provider, Vec::new());
     agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
     #[cfg(unix)]
@@ -51,16 +100,47 @@ pub(super) async fn restore_queued_and_inflight_work(
             tracing::warn!(%error, "herdr consent recovery kept inputs held; server boot continues");
         }
     }
+    for work in [
+        RestartWork::Queue,
+        RestartWork::Dispatch,
+        RestartWork::Consent,
+    ] {
+        for channel in shared.remaining_restart_work(work) {
+            if !held.iter().any(|restore| restore.channel == channel) {
+                shared.finish_restart_work(channel, work);
+            }
+        }
+    }
     held::spawn_retries(http, shared, provider, held);
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
     {
-        let channels: std::collections::HashSet<_> =
-            crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)
-                .into_iter()
-                .collect();
-        for &channel in &channels {
+        let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
+        let channels: std::collections::HashSet<_> = owner_channels(shared, provider, files)
+            .into_iter()
+            .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
+            .collect();
+        let owners = shared.restart.native_channel_owners.get();
+        let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
+            *provider == ProviderKind::Claude
+                && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
+                    || owners.is_some_and(|owners| owners.knows(channel.get())))
+        });
+        let recover = |channel| async move {
             super::super::router::message_handler::owner_recover(shared, channel).await;
+            shared.finish_restart_work(channel, RestartWork::Owner);
+        };
+        futures::future::join(
+            futures::future::join_all(native.into_iter().map(recover)),
+            async {
+                for channel in ordinary {
+                    recover(channel).await;
+                }
+            },
+        )
+        .await;
+        for channel in shared.remaining_restart_work(RestartWork::Owner) {
+            shared.finish_restart_work(channel, RestartWork::Owner);
         }
         super::super::queue_io::input_owner::early_pending::sweep_boot_outside_recovery(
             shared, &channels,
@@ -79,13 +159,14 @@ async fn restore_and_hold(
     Vec<(ChannelId, MessageId, MessageId)>,
     Vec<held::HeldRestore>,
 ) {
-    // Restore pending intervention queues saved during previous SIGTERM
-    // before inflight turn recovery. Drain-mode queue snapshots are the
-    // source of truth for restart-gap user input; if inflight recovery
-    // recreates an active turn first, the active message id can make a
-    // persisted queue item look "already known" and incorrectly drop it.
-    let (restored_queues, restored_overrides) = load_pending_queues(provider, &shared.token_hash);
-    let restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+    let (mut restored_queues, mut restored_overrides) =
+        load_pending_queues(provider, &shared.token_hash);
+    let mut restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
+    restored_queues.retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
+    restored_overrides
+        .retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
+    restored_dispatch_markers
+        .retain(|marker| shared.restart_work_in_scope(marker.channel_id, RestartWork::Dispatch));
     let allowed_bot_ids_for_restore: Vec<u64> = {
         let settings = shared.settings.read().await;
         settings.allowed_bot_ids.clone()
@@ -140,6 +221,7 @@ async fn restore_and_hold(
                 resolve_queued_channel_binding_status(http, provider, channel_id).await,
                 RuntimeChannelBindingStatus::Owned
             ) {
+                shared.finish_restart_work(channel_id, RestartWork::Queue);
                 skipped_unowned += items.len();
                 continue;
             }
@@ -165,6 +247,7 @@ async fn restore_and_hold(
             }
             let allowed_count = allowed_items.len();
             if allowed_count == 0 {
+                shared.finish_restart_work(channel_id, RestartWork::Queue);
                 continue;
             }
             let candidates = allowed_items.clone();
@@ -189,6 +272,7 @@ async fn restore_and_hold(
                 );
             } else {
                 added += result.absorbed;
+                shared.finish_restart_work(channel_id, RestartWork::Queue);
                 skipped_duplicate += allowed_count - result.absorbed;
             }
         }
@@ -198,34 +282,8 @@ async fn restore_and_hold(
             "  [{ts}] 📋 FLUSH: restored {added} pending queue item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_discarded={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
-    // #2437 (#2427 C wire) boot-time generation
-    // invalidate. Remove non-planned-restart inflight
-    // rows whose `restart_generation` does not match
-    // the current generation so recovery does not
-    // revive a row whose tmux session no longer
-    // exists. Must run BEFORE `restore_inflight_turns`
-    // — otherwise recovery would attempt to revive
-    // ghost rows and the placeholder sweeper would
-    // eventually have to time-guess them at 1800s.
-    // Planned-restart / hot-swap rows survive (their
-    // generation gate in `stale_removal_reason`
-    // already handles them with longer retention).
-    let invalidated =
-        super::inflight::invalidate_stale_generation(provider, shared.restart.current_generation);
-    if invalidated > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🧹 inflight: invalidated {} stale-generation row(s) for {} (current generation {}) — #2437",
-            invalidated,
-            provider.as_str(),
-            shared.restart.current_generation,
-        );
-    }
-
     #[cfg(test)]
     held::pause_after_queue_merges().await;
-    restore_inflight_turns(http, shared, provider).await;
-
     if !restored_dispatch_markers.is_empty() {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
@@ -237,6 +295,7 @@ async fn restore_and_hold(
                 resolve_queued_channel_binding_status(http, provider, marker.channel_id).await,
                 RuntimeChannelBindingStatus::Owned
             ) {
+                shared.finish_restart_work(marker.channel_id, RestartWork::Dispatch);
                 skipped_unowned += 1;
                 continue;
             }
@@ -247,6 +306,7 @@ async fn restore_and_hold(
                 marker.intervention.author_is_bot,
                 &marker.intervention.text,
             ) {
+                shared.finish_restart_work(marker.channel_id, RestartWork::Dispatch);
                 skipped_sender += 1;
                 continue;
             }
@@ -272,24 +332,19 @@ async fn restore_and_hold(
                     "  [{ts}] 📋 FLUSH: persist failed merging restored dispatch marker for channel {}: {error}",
                     channel_id
                 );
-            } else if result.absorbed == 0 {
-                skipped_duplicate += 1;
             } else {
+                shared.finish_restart_work(channel_id, RestartWork::Dispatch);
+                skipped_duplicate += usize::from(result.absorbed == 0);
                 added += result.absorbed;
             }
         }
         let skipped = skipped_unowned + skipped_sender + skipped_duplicate + skipped_persist_error;
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] 📋 FLUSH: restored {added} pending dispatch marker item(s) from disk after inflight recovery (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_active={skipped_duplicate}, persist_error={skipped_persist_error})"
+            "  [{ts}] 📋 FLUSH: restored {added} pending dispatch marker item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_active={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
 
-    // Restore queued placeholder mappings after both queue snapshots and
-    // dispatch markers have been merged. Marker merge must wait for
-    // `restore_inflight_turns` so active turn ids are visible to mailbox
-    // dedup; the placeholder live-queue filter then sees the final
-    // restored queue state before kickoff.
     let mut restored_queued_placeholders =
         super::queued_placeholders_store::load_queued_placeholders(provider, &shared.token_hash);
     // A held channel's undecided owners are not judged by the queued-only filter here.
@@ -325,10 +380,6 @@ async fn restore_and_hold(
         stale_cards_to_delete.extend(uninstalled);
     }
 
-    // Inputs held by a person's draft get their pane protection and release watch back.
-    let live_queue_ids = collect_live_queue_message_ids(shared).await;
-    super::followup::rewatch_draft_holds(shared, provider, &live_queue_ids);
-
     // P1-2: Warn about legacy queue files that cannot be restored
     warn_legacy_pending_queue_files(provider);
 
@@ -336,14 +387,9 @@ async fn restore_and_hold(
 }
 
 #[cfg(all(test, unix))]
-#[path = "queued_recovery_draft_tests.rs"]
-mod draft_tests;
-
-#[cfg(all(test, unix))]
 #[path = "queued_recovery_consent_tests.rs"]
 mod consent_tests;
 
-/// Opens intake only after this active runtime restored its queues and inflight work.
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     #[cfg(unix)]

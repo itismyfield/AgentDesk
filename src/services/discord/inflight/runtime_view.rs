@@ -10,7 +10,7 @@ use crate::services::provider::ProviderKind;
 
 /// Installs the read-only Codex row load before any command can reach an absence check.
 pub fn install_codex_absence_reader() {
-    row::install(read_codex_row);
+    row::install(read_codex_row, crate::services::tui_o::cutover::owns_output);
 }
 
 fn read_codex_row(channel: u64) -> Result<Option<CodexRow>, String> {
@@ -115,6 +115,12 @@ impl crate::services::discord::busy_followup_retry_store::FollowupRetryRow for I
     }
     fn followup_pending_uploads(&self) -> &PendingUploads {
         &self.followup_pending_uploads
+    }
+    fn followup_origin_id(&self) -> Option<&str> {
+        match self.input_origin_ids.as_slice() {
+            [origin] if self.source_message_ids.len() <= 1 => Some(origin),
+            _ => None,
+        }
     }
     fn followup_preserve_on_cancel(&self) -> bool {
         self.followup_preserve_on_cancel

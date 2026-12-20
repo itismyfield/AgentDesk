@@ -314,51 +314,6 @@ pub struct WatcherDeliveryRecordAuthority {
     pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
 }
 
-/// #5071 T1 S7: what the RECOVERY caller must bring to the shadow-mirror funnel
-/// that no other caller does, so that joining the funnel is not a behaviour
-/// change dressed as a refactor.
-///
-/// `generation_mtime_ns` is the load-bearing field. Every other funnel caller
-/// leaves the generation to be read from `coord.confirmed_end_generation_mtime_ns`,
-/// the IN-MEMORY watermark's generation — and that value is only ever stored by
-/// `tmux::advance_watcher_confirmed_end_for_generation` on a real in-memory
-/// advance (plus the two watermark resets in `tmux_session_files.rs`). The
-/// recovery path never advances the in-memory watermark at all (#5071 T1 S7b
-/// owns that question), so on a freshly started process the coord's generation
-/// is still its `AtomicI64::new(0)` initial value while the wrapper's generation
-/// marker on disk is not. Reading the coord there would take the funnel's
-/// unknown-generation early return on exactly the deliveries recovery exists to
-/// make. This field therefore carries the FILESYSTEM generation the recovery
-/// path already resolved (`current_generation_mtime_ns`), which
-/// `write_confirmed_frontier_guarded_at_with_lock_authority` re-reads and
-/// re-compares under the record flock regardless.
-///
-/// `attempts` is carried for the same reason in miniature: the funnel otherwise
-/// re-reads `recovery_relay_attempts` from a fresh inflight load, and the
-/// recovery caller's snapshot is the value the pre-S7 raw write recorded.
-///
-/// `expected_gone_anchor` is `Some` only on the re-anchor path that Discord has
-/// proved the recorded anchor GONE for; it selects
-/// [`EqualRangeAnchorPolicy::ReplaceProvenGone`] instead of the monotonic merge.
-///
-/// The remaining three fields are the delivery's own coordinates, carried here
-/// rather than as loose parameters so `record_recovery_terminal_delivery` stays
-/// inside the argument-count lint without an `allow` (the structural clippy
-/// ratchet, #4519, counts those per file).
-#[derive(Clone, Copy, Debug)]
-pub struct RecoveryDeliveryRecordAuthority {
-    pub(in crate::services::discord) generation_mtime_ns: i64,
-    pub(in crate::services::discord) attempts: u32,
-    pub(in crate::services::discord) expected_gone_anchor: Option<(u64, u64)>,
-    pub(in crate::services::discord) range: (u64, u64),
-    /// `(channel_id, msg_id)` of the Discord message this recovery delivery
-    /// anchored on — same field order as `expected_gone_anchor`.
-    pub(in crate::services::discord) terminal_anchor: (u64, u64),
-    /// The inbound `user_msg_id` this turn answers, already `0`-filtered by the
-    /// caller. Becomes the funnel's `ledger_user_msg_id`.
-    pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
-}
-
 pub(super) fn write_confirmed_frontier_guarded_at_with_before_lock(
     path: &Path,
     tmux_session_name: &str,

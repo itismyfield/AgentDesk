@@ -25,6 +25,121 @@ mod cancel_backstop_e2e;
 mod catch_up_pagination_e2e;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
+pub(in crate::services::discord) mod mock_support {
+    use super::discord_mock::{CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
+    use poise::serenity_prelude as serenity;
+    use serenity::{ChannelId, MessageId, UserId};
+    use std::sync::atomic::Ordering;
+    impl DiscordMockState {
+        pub(crate) fn written_texts(&self) -> Vec<String> {
+            let posts = self.channel_posts.lock().expect("channel posts").clone();
+            let minted = self.messages.lock().expect("messages").clone();
+            posts
+                .into_iter()
+                .map(|(_, text)| text)
+                .chain(minted.into_values().map(|message| message.content))
+                .collect()
+        }
+
+        pub(crate) fn fail_next_history_read(&self) {
+            self.reject_next_history.store(true, Ordering::SeqCst);
+        }
+
+        pub(crate) fn history_reads(&self) -> usize {
+            self.history_queries
+                .lock()
+                .expect("mock history queries")
+                .len()
+        }
+
+        pub(crate) fn post_count(&self, channel: u64, text: &str) -> usize {
+            self.channel_posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, content)| *id == channel && content == text)
+                .count()
+        }
+
+        pub(crate) fn delivered_texts(&self) -> Vec<String> {
+            self.messages
+                .lock()
+                .expect("messages")
+                .values()
+                .map(|message| message.content.clone())
+                .collect()
+        }
+
+        pub(crate) fn seed_message(&self, id: u64, content: &str) {
+            let mut seeded = self.seeded.lock().expect("seeded");
+            seeded.insert(id, content.to_string());
+        }
+
+        pub(crate) fn deleted(&self) -> Vec<u64> {
+            self.deleted.lock().expect("deleted").clone()
+        }
+
+        pub(crate) fn forbid_deletes(&self) {
+            self.forbid_deletes.store(true, Ordering::SeqCst);
+        }
+
+        pub(crate) fn delete_refusals(&self) -> usize {
+            self.delete_refusals.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn visible_delivery_count(&self, text: &str) -> usize {
+            self.visible_where(|message| message.content == text)
+        }
+
+        pub(crate) fn visible_in(&self, channel: u64, text: &str) -> usize {
+            self.visible_where(|message| message.channel == channel && message.content == text)
+        }
+
+        fn visible_where(
+            &self,
+            wanted: impl Fn(&super::discord_mock::MintedMessage) -> bool,
+        ) -> usize {
+            let deleted = self.deleted();
+            self.messages
+                .lock()
+                .expect("messages")
+                .iter()
+                .filter(|(id, message)| wanted(message) && !deleted.contains(id))
+                .count()
+        }
+
+        pub(crate) fn unname_channel(&self, channel: u64) {
+            self.named.lock().expect("named channels").remove(&channel);
+        }
+
+        pub(crate) fn fail_channel(&self, channel: u64) {
+            self.failing.lock().expect("failing").insert(channel);
+        }
+
+        pub(crate) fn heal_channel(&self, channel: u64) {
+            self.failing.lock().expect("failing").remove(&channel);
+        }
+
+        pub(crate) fn failed_channel_reads(&self) -> usize {
+            self.failed_reads.load(Ordering::SeqCst)
+        }
+    }
+    pub(crate) fn user_message(id: u64, text: &str) -> serenity::Message {
+        let mut message = serenity::Message::default();
+        message.id = MessageId::new(id);
+        message.channel_id = ChannelId::new(CHANNEL_ID);
+        message.guild_id = Some(serenity::GuildId::new(GUILD_ID));
+        message.author.id = UserId::new(USER_ID);
+        message.author.name = "queue-user".to_string();
+        message.content = text.to_string();
+        message.timestamp = message.id.created_at();
+        message
+    }
+    pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
+        BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
+        serenity_context,
+    };
+}
 #[path = "discord_mock.rs"]
 pub(in crate::services::discord) mod discord_mock;
 #[cfg(test)]
@@ -149,6 +264,7 @@ pub(super) enum ProviderStub {
     /// A `--resume` launch is rejected as a stale session, as a real CLI rejects the
     /// synthetic id; a fresh launch succeeds.
     StaleResumeThenSuccess,
+    AgyBudget,
 }
 
 /// One line per provider launch the stand-in served, `--version` probes aside.
@@ -162,6 +278,26 @@ fn write_provider_stub(root: &std::path::Path, stub: ProviderStub) -> PathBuf {
     let path = root.join("claude-stub");
     let stale = match stub {
         ProviderStub::Success => "",
+        ProviderStub::AgyBudget => {
+            r#"case "$*" in
+        *inflight-9367*--conversation*|*--conversation*inflight-9367*)
+            python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.recv(1)' "$0.sock" || exit 1
+            echo '{"event":"init","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            exit 0;;
+        *single-9367*) echo '{"event":"result","status":"ERROR","error":"total inline media exceeds 25MB"}'; exit 1;;
+        *denied-9367*) echo '{"event":"result","status":"ERROR","error":"permission denied"}'; exit 1;;
+        *server-9367*) echo '{"event":"result","status":"ERROR","error":"HTTP 500 internal server error"}'; exit 1;;
+        *--conversation*) echo '{"event":"result","status":"ERROR","error":"request inline media budget exceeded"}'; exit 1;;
+        *repeat-9367*)
+            echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+            echo '{"event":"result","status":"ERROR","error":"exceeds remaining inline media budget"}'; exit 1;;
+        esac
+        echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+        echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+        exit 0
+        "#
+        }
         ProviderStub::StaleResumeThenSuccess => {
             "case \"$*\" in *--resume*) echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}'\n\
              echo 'No conversation found with session ID' >&2; exit 1;; esac\n"
@@ -300,8 +436,12 @@ impl RelayE2eHarness {
         );
         // Dispatched turns must not reach a host `claude` or host config: a real
         // CLI rejects the synthetic resume id and triggers a stale-resume re-dispatch.
+        let (provider, variable) = match stub {
+            ProviderStub::AgyBudget => (ProviderKind::Antigravity, "AGENTDESK_AGY_PATH"),
+            _ => (ProviderKind::Claude, "AGENTDESK_CLAUDE_PATH"),
+        };
         let provider_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CLAUDE_PATH",
+            variable,
             &write_provider_stub(root.path(), stub),
         );
         let config_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -315,6 +455,7 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
             use crate::services::discord::runtime_store;
             let generation = runtime_store::generation_path().unwrap();
@@ -334,26 +475,25 @@ impl RelayE2eHarness {
         });
         {
             let mut settings = shared.settings.write().await;
+            settings.provider = provider.clone();
             settings.owner_user_id = Some(USER_ID);
             settings.allow_all_users = true;
         }
         let data = Data {
             shared: shared.clone(),
             token: "test-token".to_string(),
-            provider: ProviderKind::Claude,
+            provider: provider.clone(),
         };
         let channel_id = ChannelId::new(CHANNEL_ID);
         let cwd = root.path().to_str().expect("utf8 test root").to_string();
         if !unbound {
+            let name = match provider {
+                ProviderKind::Antigravity => "relay-e2e-ag",
+                _ => "relay-e2e-cc",
+            };
+            mock.allow_guild_channel(CHANNEL_ID, name);
             let rebind = crate::services::discord::rebind_channel_session;
-            rebind(
-                &shared,
-                &ProviderKind::Claude,
-                channel_id,
-                &cwd,
-                SESSION_UUID,
-            )
-            .await;
+            rebind(&shared, channel_id, &cwd, SESSION_UUID).await;
         }
 
         // Async setup touches only this fixture; guard global dedupe before exposing it.
@@ -553,7 +693,10 @@ impl RelayE2eHarness {
     /// Every message the mock minted, oldest first, as `(reply_to, latest content)`.
     pub(super) fn messages(&self) -> Vec<(Option<u64>, String)> {
         let messages = self.mock.messages.lock().expect("mock messages");
-        messages.values().cloned().collect()
+        messages
+            .values()
+            .map(|message| (message.reply_to, message.content.clone()))
+            .collect()
     }
 
     /// Requests the mock could not answer. A non-empty list means production
@@ -583,6 +726,7 @@ impl RelayE2eHarness {
     /// Registers the channel in the role map with no checkpoint, which is what
     /// makes `catch_up` scan it in `Recent` mode.
     pub(super) fn register_channel_in_role_map(&self) {
+        self.mock.unname_channel(CHANNEL_ID);
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             self.root.path(),
             serde_json::json!([{"id": "adk-cc", "name": "Relay", "provider": PROVIDER_KEY,
@@ -823,4 +967,52 @@ mod headless_turn_provider_tests {
         assert!(shared.core.lock().await.sessions.is_empty());
         assert_eq!(harness.placeholder_posts(), 0);
     }
+}
+
+#[tokio::test]
+async fn restored_message_rejects_an_edit_through_another_channel() {
+    let (parent, thread, id) = (
+        940_487_400_000_101,
+        940_487_400_000_102,
+        940_487_400_000_103,
+    );
+    let state = discord_mock::DiscordMockState::new();
+    state.allow_channel(parent);
+    state.add_thread(thread, parent);
+    let mut restored = history_message_json(id, "기존 메시지", true);
+    restored["channel_id"] = serde_json::json!(thread.to_string());
+    state.seed_history_message(restored);
+    let (proxy, _gateway, server) = discord_mock::start(state.clone()).await;
+    let client = reqwest::Client::new();
+    let edit = |channel: u64, text: &str| {
+        client
+            .patch(format!("{proxy}/api/v10/channels/{channel}/messages/{id}"))
+            .json(&serde_json::json!({ "content": text }))
+            .send()
+    };
+    assert_eq!(edit(parent, "fixture answer").await.unwrap().status(), 404);
+    let unknown = client
+        .patch(format!(
+            "{proxy}/api/v10/channels/{parent}/messages/{}",
+            id + 1
+        ))
+        .json(&serde_json::json!({ "content": "fixture answer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(state.visible_in(parent, "fixture answer"), 0);
+    assert_eq!(state.visible_delivery_count("fixture answer"), 0);
+    let read = client
+        .get(format!("{proxy}/api/v10/channels/{thread}/messages/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(read["content"], "기존 메시지");
+    assert_eq!(edit(thread, "fixture answer").await.unwrap().status(), 200);
+    assert_eq!(state.visible_in(thread, "fixture answer"), 1);
+    server.abort();
 }

@@ -1,13 +1,14 @@
 //! Session restore keeps the original policy and side-effect order.
 use super::*;
+use crate::services::discord::{adk_session, session_locator};
 #[cfg(test)]
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 pub(in crate::services::discord) struct Restore<'a> {
+    pub selector_generation: Option<u64>,
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
-    pub force_fresh: bool,
     pub cleared: bool,
     pub session_key: Option<&'a str>,
     pub tmux: Option<&'a str>,
@@ -19,62 +20,8 @@ pub(in crate::services::discord) async fn restore(
     channel_id: ChannelId,
     state: Restore<'_>,
 ) {
-    if state.session_id.is_none() {
-        if state.force_fresh {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to /goal fresh session request",
-                channel_id.get()
-            );
-        } else if state.cleared {
-            *state.reason = "session_cleared_by_user";
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to prior /clear",
-                channel_id.get()
-            );
-        } else if let Some(key) = state.session_key {
-            let restored = super::super::super::super::adk_session::fetch_provider_session_id(
-                key,
-                provider,
-                shared.api_port,
-            )
-            .await;
-            if let Some(restored_session_id) = restored {
-                *state.reason = "selector_loaded";
-                tracing::info!(
-                    session_key = key,
-                    reason = *state.reason,
-                    "loaded provider session selector"
-                );
-                let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id) {
-                    session.restore_provider_session(Some(restored_session_id.clone()));
-                    *state.memento_context_loaded = session.memento_context_loaded;
-                }
-                *state.session_id = Some(restored_session_id);
-            } else if let Some((recovered, recovered_memento_context_loaded)) =
-                restore_live_tui_provider_session_from_binding(
-                    shared,
-                    channel_id,
-                    provider,
-                    state.tmux,
-                    Some(key),
-                )
-                .await
-            {
-                *state.reason = "live_tui_runtime_binding_restored";
-                *state.memento_context_loaded = recovered_memento_context_loaded;
-                *state.session_id = Some(recovered);
-            } else {
-                *state.reason = "no_cached_provider_session";
-                *state.session_id = None;
-            }
-        } else {
-            *state.reason = "session_key_unavailable";
-        }
-    }
-    // A pane rotation whose settle pass has not run yet still decides the session this turn resumes.
+    let mut state = state;
+    restore_cached(shared, provider, channel_id, &mut state).await;
     #[cfg(unix)]
     if let Some(tmux) = state
         .tmux
@@ -89,14 +36,72 @@ pub(in crate::services::discord) async fn restore(
             *state.reason = "claude_session_rotation_followed";
         }
     }
-    let selected = super::super::unverified_thread_resume::Selected {
-        session_id: state.session_id,
-        memento_context_loaded: state.memento_context_loaded,
-        reason: state.reason,
+}
+
+pub(in crate::services::discord::router::message_handler) async fn restore_cached(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    state: &mut Restore<'_>,
+) {
+    if state.session_id.is_some() {
+        return;
+    }
+    if state.cleared {
+        *state.reason = "session_cleared_by_user";
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to prior /clear",
+            channel_id.get()
+        );
+        return;
+    }
+    let Some(key) = state.session_key else {
+        *state.reason = "session_key_unavailable";
+        return;
     };
-    let target = (state.tmux, state.session_key);
-    super::super::unverified_thread_resume::apply(shared, provider, channel_id, target, selected)
-        .await;
+    *state.reason = "no_cached_provider_session";
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        && !session_locator::can_restore(shared, provider, channel_id.get(), key).await
+    {
+        return;
+    }
+    let restored = adk_session::fetch_provider_session_id(key, provider, shared.api_port).await;
+    if let Some(restored_session_id) = restored {
+        *state.reason = "selector_loaded";
+        tracing::info!(
+            session_key = key,
+            reason = *state.reason,
+            "loaded provider session selector"
+        );
+        let mut data = shared.core.lock().await;
+        if let Some(session) = data.sessions.get_mut(&channel_id) {
+            if state
+                .selector_generation
+                .is_some_and(|generation| generation != session.selector_generation)
+            {
+                *state.reason = "explicit_provider_reset";
+                return;
+            }
+            session.restore_provider_session(Some(restored_session_id.clone()));
+            *state.memento_context_loaded = session.memento_context_loaded;
+        }
+        *state.session_id = Some(restored_session_id);
+    } else if let Some((recovered, recovered_memento_context_loaded)) =
+        restore_live_tui_provider_session_from_binding(
+            shared,
+            channel_id,
+            provider,
+            state.tmux,
+            Some(key),
+            state.selector_generation,
+        )
+        .await
+    {
+        *state.reason = "live_tui_runtime_binding_restored";
+        *state.memento_context_loaded = recovered_memento_context_loaded;
+        *state.session_id = Some(recovered);
+    }
 }
 
 #[cfg(test)]

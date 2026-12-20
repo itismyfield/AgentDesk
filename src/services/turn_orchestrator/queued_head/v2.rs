@@ -32,7 +32,7 @@ pub mod source_admission;
 pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
-pub use attempt::WriterLease;
+pub use attempt::{EffectPermit, WriterLease};
 pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
@@ -50,7 +50,7 @@ pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
-    pub pending: Option<(String, SnapshotV2)>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -74,6 +74,7 @@ pub struct Owner {
     first_key_approved: Option<AttemptRef>,
     /// The uncapped original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
+    modal_notice: Option<(RefusedMember, std::sync::Weak<hold_notice::ModalWait>)>,
     /// Hold episodes already at their cap at boot and still awaiting a readiness judgement.
     unread_boot_holds: Option<Vec<(RefusedMember, u64)>>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
@@ -224,6 +225,12 @@ impl Owner {
     }
 
     pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
+        let owner = Self::restore(path, namespace)?;
+        owner.project_slots();
+        Ok(owner)
+    }
+
+    pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -249,6 +256,7 @@ impl Owner {
                 hold_notices: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
+                native_clear: None,
                 source_bindings: Vec::new(),
                 namespace: Some(namespace),
                 owed_drop_receipts: Vec::new(),
@@ -273,6 +281,7 @@ impl Owner {
             due_refused: None,
             first_key_approved: None,
             granted: None,
+            modal_notice: None,
             unread_boot_holds: None,
             claim_number: 0,
             #[cfg(unix)]
@@ -300,7 +309,6 @@ impl Owner {
             };
         }
         owner.commit(restored)?;
-        owner.project_slots();
         Ok(owner)
     }
 
@@ -376,11 +384,19 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_typed(attempt, payload).map_err(String::from)
+    }
+
+    pub fn reserve_typed(
+        &mut self,
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, BeforeEffect> {
         if self.snapshot.head_injection.is_some() {
             return Err("active head".into());
         }
         if self.effort_blocks(self.snapshot.items.first()) {
-            return Err("NotSent(\"effort_continuation_barrier\")".into());
+            return Err(BeforeEffect::EffortContinuationBarrier);
         }
         self.place(self.snapshot.clone(), attempt, payload)
     }
@@ -392,13 +408,13 @@ impl Owner {
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {
-                return Err("NotSent(\"handoff_not_ready\")".into());
+                return Err(BeforeEffect::HandoffNotReady);
             }
             next.unfinished_handoff = None;
         }
@@ -488,7 +504,7 @@ impl Owner {
         attempt.nonce = nonce;
         let mut next = self.snapshot.clone();
         next.head_injection = None;
-        self.place(next, attempt, payload)
+        self.place(next, attempt, payload).map_err(String::from)
     }
 
     /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
@@ -676,6 +692,10 @@ impl Owner {
             && self.front().is_some_and(|now| is_front(&now, front))
     }
 
+    pub fn owns_claim(&self, front: &Front, number: u64) -> bool {
+        self.claim_number == number && self.claimed(front.1.message_id, front)
+    }
+
     /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
     /// moved since the claim reserves nothing.
     pub fn reserve_claimed(
@@ -683,10 +703,8 @@ impl Owner {
         (front, number): (&Front, u64),
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
-        let claimed = number == self.claim_number
-            && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
-            && self.front().is_some_and(|now| is_front(&now, front));
+    ) -> Result<AttemptRef, BeforeEffect> {
+        let claimed = self.owns_claim(front, number);
         let same_members = payload.followers.len() == self.claimed_followers.len()
             && payload
                 .followers
@@ -694,9 +712,9 @@ impl Owner {
                 .zip(&self.claimed_followers)
                 .all(|(a, b)| same(a, b));
         if !claimed || !same_members {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
-        self.reserve(attempt, payload)
+        self.reserve_typed(attempt, payload)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
@@ -792,46 +810,6 @@ impl Owner {
     }
 }
 
-#[cfg(unix)]
-impl SnapshotV2 {
-    pub(crate) fn native_members(
-        &self,
-        key: &AttemptRef,
-        channel: u64,
-        namespace: &str,
-        frame_hash: &str,
-    ) -> Option<(HeadPhase, Vec<QueueIdentity>)> {
-        use sha2::{Digest, Sha256};
-        let active = self
-            .head_injection
-            .as_ref()
-            .filter(|head| key.matches(head));
-        let retained = self
-            .retained_inputs
-            .iter()
-            .map(|r| &r.input)
-            .filter(|input| key.matches(input));
-        let mut matches = active.into_iter().chain(retained);
-        let input = matches.next()?;
-        let payload = input.payload.as_ref()?;
-        if self.version != 2
-            || self.namespace.as_deref() != Some(namespace)
-            || matches.next().is_some()
-            || sources::identity(&input.original) != key.identity
-            || input.members().any(|m| m.channel_id != Some(channel))
-            || active.is_some() && !front_holds(&self.items, input)
-            || payload.digest != frame_hash
-            || hex::encode(Sha256::digest(payload.frame.as_bytes())) != frame_hash
-        {
-            return None;
-        }
-        Some((
-            input.phase,
-            input.members().skip(1).map(sources::identity).collect(),
-        ))
-    }
-}
-
 impl InputAttempt {
     /// Every original this attempt carries, the head original first, in arrival order.
     pub fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {
@@ -858,7 +836,7 @@ fn render(views: &[MemberView]) -> String {
     let mut author = None;
     let bodies = views.iter().map(|view| {
         let item = &view.original;
-        let who = (item.author_id, item.author_is_bot);
+        let who = item.author_id;
         if author.replace(who).is_none_or(|before| before == who) {
             return view.body.clone();
         }
@@ -896,3 +874,38 @@ pub(crate) mod retry_wait_tests;
 #[cfg(all(test, unix))]
 #[path = "v2/unit_tests.rs"]
 mod unit_tests;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BeforeEffect {
+    EffortContinuationBarrier,
+    HandoffNotReady,
+    FrontChanged,
+    WriterBusy,
+    Other(String),
+}
+
+impl From<String> for BeforeEffect {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for BeforeEffect {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+
+impl From<BeforeEffect> for String {
+    fn from(refusal: BeforeEffect) -> Self {
+        match refusal {
+            BeforeEffect::EffortContinuationBarrier => {
+                "NotSent(\"effort_continuation_barrier\")".into()
+            }
+            BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
+            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
+            BeforeEffect::WriterBusy => "physical writer busy".into(),
+            BeforeEffect::Other(detail) => detail,
+        }
+    }
+}

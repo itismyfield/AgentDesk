@@ -1,23 +1,15 @@
 use sqlx::{PgPool, Row as SqlxRow};
 
 use crate::db::agents::AgentChannelBindings;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::provider::parse_provider_and_channel_from_tmux_name;
 
-pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() >= 15 && suffix.chars().all(|c| c.is_ascii_digit()) {
-        Some((&channel_name[..pos], suffix))
-    } else {
-        None
-    }
-}
-
 pub(crate) fn parse_channel_name_from_session_key(session_key: &str) -> Option<String> {
     let identity = SessionIdentity::parse(session_key)?;
-    let (_, channel_name) = parse_provider_and_channel_from_tmux_name(&identity.tmux_name)?;
-    Some(channel_name)
+    parse_provider_and_channel_from_tmux_name(&identity.tmux_name)
+        .map(|(_, channel)| channel)
+        .or_else(|| identity.provider_from_key.map(|_| identity.tmux_name))
 }
 
 pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<String> {
@@ -26,10 +18,9 @@ pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<Str
     })
 }
 
-/// Key of the channel session a thread session (`...-t<thread id>`) was opened from.
 fn parent_session_key_for_thread(session_key: &str) -> Option<String> {
-    let thread_id = parse_thread_channel_id_from_session_key(session_key)?;
-    let parent = session_key.trim().strip_suffix(&format!("-t{thread_id}"))?;
+    parse_thread_channel_id_from_session_key(session_key)?;
+    let (parent, _) = session_key.trim().rsplit_once('-')?;
     Some(parent.to_string())
 }
 
@@ -89,7 +80,7 @@ async fn resolve_agent_id_from_channel_name_pg(
     }
 
     let rows = sqlx::query(
-        "SELECT id, provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
          FROM agents",
     )
     .fetch_all(pool)
@@ -98,13 +89,7 @@ async fn resolve_agent_id_from_channel_name_pg(
 
     for row in rows {
         let id: String = row.try_get("id").ok()?;
-        let bindings = AgentChannelBindings {
-            provider: row.try_get("provider").ok()?,
-            discord_channel_id: row.try_get("discord_channel_id").ok()?,
-            discord_channel_alt: row.try_get("discord_channel_alt").ok()?,
-            discord_channel_cc: row.try_get("discord_channel_cc").ok()?,
-            discord_channel_cdx: row.try_get("discord_channel_cdx").ok()?,
-        };
+        let bindings = AgentChannelBindings::from_row(&row).ok()?;
         if bindings
             .all_channels()
             .iter()
@@ -250,7 +235,7 @@ pub struct SessionAgentEvidence<'a> {
     pub parent_channel_id: Option<&'a str>,
 }
 
-pub async fn resolve_agent_id_for_session_pg(
+pub(super) async fn resolve_agent_id_for_session_pg(
     pool: &PgPool,
     explicit_agent_id: Option<&str>,
     session_key: Option<&str>,
@@ -392,21 +377,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_channel_name_from_namespaced_session_key() {
+    fn parses_thread_channel_id_from_namespaced_session_key() {
+        let key = "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081";
         assert_eq!(
-            parse_channel_name_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081"
-            )
-            .as_deref(),
+            parse_channel_name_from_session_key(key).as_deref(),
             Some("adk-cdx-t100000000000000081")
         );
-    }
-
-    #[test]
-    fn parses_thread_channel_id_from_namespaced_session_key() {
-        let parsed = parse_thread_channel_id_from_session_key(
-            "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081",
+        let parsed = parse_thread_channel_id_from_session_key(key);
+        assert_eq!(parsed.as_deref(), Some("100000000000000081"));
+        let key = "codex/hash123/mac-mini:점박이-t100000000000000081";
+        assert_eq!(parse_thread_channel_id_from_session_key(key), parsed);
+        assert_eq!(
+            super::parent_session_key_for_thread(key).as_deref(),
+            Some("codex/hash123/mac-mini:점박이")
         );
-        assert!(parsed.as_deref() == Some("100000000000000081"));
+        assert!(
+            parse_thread_channel_id_from_session_key(
+                "codex/hash123/mac-mini:dm-100000000000000081"
+            )
+            .is_none()
+        );
     }
 }

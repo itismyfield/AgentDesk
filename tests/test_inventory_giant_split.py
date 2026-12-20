@@ -44,17 +44,6 @@ def _write(root: Path, rel: str, body: str) -> None:
 
 
 class RoutineStoreSplitTest(unittest.TestCase):
-    def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
-        parent = REPO_ROOT / "src/services/routines/store.rs"
-        children = parent.with_suffix("")
-        definition = re.compile(r"\bfn\s+set_run_owned_tmux_session\s*\(")
-        definitions = [
-            path.relative_to(REPO_ROOT)
-            for path in (parent, *sorted(children.rglob("*.rs")))
-            for _ in definition.finditer(path.read_text(encoding="utf-8"))
-        ]
-        self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
-
     def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
         store = REPO_ROOT / "src/services/routines/store.rs"
         methods = {
@@ -262,27 +251,6 @@ class RuntimeSettingsContractTest(unittest.TestCase):
 
 
 class ProdTestSplitTest(unittest.TestCase):
-    def test_routine_runtime_leader_calls_dedicated_module(self) -> None:
-        server = REPO_ROOT / "src/server"
-        runtime = server / "routine_runtime.rs"
-        self.assertTrue(runtime.is_file(), "the routine loop needs a dedicated module")
-
-        parent, _ = GEN._active_views((server / "mod.rs").read_text(encoding="utf-8"))
-        self.assertRegex(parent, r"\bmod\s+routine_runtime\s*;")
-        self.assertNotRegex(parent, r"\bfn\s+routine_runtime_loop\s*\(")
-        child, _ = GEN._active_views(runtime.read_text(encoding="utf-8"))
-        self.assertRegex(child, r"\basync\s+fn\s+routine_runtime_loop\s*\(")
-
-        registry = server / "worker_registry/registry.rs"
-        code, _ = GEN._active_views(registry.read_text(encoding="utf-8"))
-        worker_arm = re.search(r"\bServerWorkerId\s*::\s*RoutineRuntime\s*=>\s*\{", code)
-        self.assertIsNotNone(worker_arm, "the routine worker must stay registered")
-        arm, _ = GEN.scan_balanced(code, worker_arm.end() - 1, "{", "}")
-        leader = re.search(r"\bself\s*\.\s*register_leader_tokio\s*\(", arm)
-        self.assertIsNotNone(leader, "the routine worker must still register as a leader")
-        registration, _ = GEN.scan_balanced(arm, leader.end() - 1)
-        self.assertRegex(registration, r"\broutine_runtime\s*::\s*routine_runtime_loop\s*\(")
-
     def test_cfg_test_mod_block_counts_as_test(self) -> None:
         text = _src(
             """

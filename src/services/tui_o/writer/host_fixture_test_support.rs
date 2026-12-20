@@ -251,18 +251,23 @@ impl HostIo for TestIo {
             if let Some(error) = error {
                 return Err(error);
             }
-            let facts = self.activation_facts(channel, provider).await?;
+            let mut facts = self.activation_facts(channel, provider).await?;
             let hold = match pool {
                 Some(pool) => {
-                    crate::db::o_channel_activation::fenced_activation_rows(
+                    let (hold, rows, _) = crate::db::o_channel_activation::fenced_activation_rows(
                         &pool,
                         &channel.to_string(),
                         "first-fixture",
-                        false,
+                        Some(if provider == ShadowProvider::Codex {
+                            "codex"
+                        } else {
+                            "claude"
+                        }),
                     )
                     .await
-                    .map_err(|error| error.to_string())?
-                    .0
+                    .map_err(|error| error.to_string())?;
+                    facts.open_intake = rows.open_intake;
+                    hold
                 }
                 None => crate::db::o_channel_activation::IntakeFence::empty_for_test(),
             };

@@ -12,9 +12,6 @@ pub(super) use types::*;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "streaming_status_tick/committed_progress_test_support.rs"]
 pub mod committed_progress_test_support;
-#[cfg(test)]
-#[path = "streaming_status_tick/committed_progress_tests.rs"]
-pub(in crate::services::discord) mod committed_progress_tests;
 #[path = "streaming_status_tick/existing_panel_update.rs"]
 mod existing_panel_update;
 #[path = "streaming_status_tick/legacy_state.rs"]
@@ -191,7 +188,7 @@ pub(super) async fn update_streaming_status_tick(
         // Headless silent trigger (metadata.silent=true): skip both
         // status-panel and streaming-chunk edits to keep the channel
         // at zero bytes for the assistant turn.
-        let (streaming_silent_turn, census_source) = legacy_state::streaming_source(
+        let streaming_silent_turn = legacy_state::streaming_source(
             ctx,
             turn_identity_for_panel.as_ref(),
             suppress.suppress_tui_body,
@@ -476,42 +473,32 @@ pub(super) async fn update_streaming_status_tick(
             };
             let visible_status =
                 crate::services::discord::footer_retirement::visible_anchor(&status_block);
-            if !census_source
-                .clone()
-                .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-                .scope(guard_rollover(
-                    ctx,
-                    msg_id,
-                    raw_current_portion,
-                    &plan.frozen_chunk,
-                ))
-                .await
+            if !Box::pin(guard_rollover(
+                ctx,
+                msg_id,
+                raw_current_portion,
+                &plan.frozen_chunk,
+            ))
+            .await
             {
                 break;
             }
             let freeze = || async {
                 rate_limit_wait(&shared, channel_id).await;
-                BodySource::inherited()
-                    .observe(
-                        BodySite::WatcherStreaming,
-                        BodyOffer::Body,
-                        crate::services::discord::http::edit_channel_message(
-                            &http,
-                            channel_id,
-                            msg_id,
-                            &plan.frozen_chunk,
-                        ),
-                    )
-                    .await
-            };
-            let Ok(BodySend::Sent(frozen)) = census_source
-                .clone()
-                .scope(claim_then_send_at(
-                    BodySite::WatcherStreaming,
-                    Some(body_claim),
-                    freeze,
+                Box::pin(crate::services::discord::http::edit_channel_message(
+                    &http,
+                    channel_id,
+                    msg_id,
+                    &plan.frozen_chunk,
                 ))
                 .await
+            };
+            let Ok(BodySend::Sent(frozen)) = Box::pin(claim_then_send_at(
+                BodySite::WatcherStreaming,
+                Some(body_claim),
+                freeze,
+            ))
+            .await
             else {
                 commit_streaming_status_tick_state!();
                 return StreamingStatusTickOutcome::Fallthrough;
@@ -519,18 +506,12 @@ pub(super) async fn update_streaming_status_tick(
             match frozen {
                 Ok(_) => {
                     rate_limit_wait(&shared, channel_id).await;
-                    match census_source
-                        .clone()
-                        .observe(
-                            BodySite::WatcherStreaming,
-                            BodyOffer::NonBody,
-                            crate::services::discord::http::send_channel_message(
-                                &http,
-                                channel_id,
-                                visible_status,
-                            ),
-                        )
-                        .await
+                    match Box::pin(crate::services::discord::http::send_channel_message(
+                        &http,
+                        channel_id,
+                        visible_status,
+                    ))
+                    .await
                     {
                         Ok(message) => {
                             // #3871: `msg_id` is now a FROZEN prefix — record it for terminal full-body dedup.
@@ -563,23 +544,14 @@ pub(super) async fn update_streaming_status_tick(
                                 error
                             );
                             rate_limit_wait(&shared, channel_id).await;
-                            if census_source
-                                .clone()
-                                .reason(
-                                    crate::services::tui_o::channel_policy::ClaimReason::NoClaim,
-                                )
-                                .observe(
-                                    BodySite::WatcherStreaming,
-                                    BodyOffer::Body,
-                                    crate::services::discord::http::edit_channel_message(
-                                        &http,
-                                        channel_id,
-                                        msg_id,
-                                        &plan.display_snapshot,
-                                    ),
-                                )
-                                .await
-                                .is_ok()
+                            if Box::pin(crate::services::discord::http::edit_channel_message(
+                                &http,
+                                channel_id,
+                                msg_id,
+                                &plan.display_snapshot,
+                            ))
+                            .await
+                            .is_ok()
                             {
                                 last_edit_text = plan.display_snapshot;
                             }
@@ -648,29 +620,23 @@ pub(super) async fn update_streaming_status_tick(
                 match placeholder_msg_id {
                     Some(msg_id) => {
                         rate_limit_wait(&shared, channel_id).await;
-                        let edit = BodySource::inherited().observe(
-                            BodySite::WatcherStreaming,
-                            BodyOffer::body(!raw_current_portion.trim().is_empty()),
-                            edit_channel_message(&http, channel_id, msg_id, &display_text),
-                        );
+                        let edit = Box::pin(edit_channel_message(
+                            &http,
+                            channel_id,
+                            msg_id,
+                            &display_text,
+                        ));
                         edit.await.ok().map(|_| msg_id)
                     }
-                    None => BodySource::inherited()
-                        .observe(
-                            BodySite::WatcherStreaming,
-                            BodyOffer::body(!raw_current_portion.trim().is_empty()),
-                            send_channel_message(&http, channel_id, &display_text),
-                        )
+                    None => Box::pin(send_channel_message(&http, channel_id, &display_text))
                         .await
                         .ok()
                         .map(|msg| msg.id),
                 }
             };
             let claim = (!raw_current_portion.trim().is_empty()).then_some(body_claim);
-            let Ok(BodySend::Sent(written)) = census_source
-                .clone()
-                .scope(claim_then_send_at(BodySite::WatcherStreaming, claim, write))
-                .await
+            let Ok(BodySend::Sent(written)) =
+                Box::pin(claim_then_send_at(BodySite::WatcherStreaming, claim, write)).await
             else {
                 commit_streaming_status_tick_state!();
                 return StreamingStatusTickOutcome::Fallthrough;

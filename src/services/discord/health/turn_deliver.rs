@@ -1,7 +1,8 @@
 //! Human input entry: start a turn when the mailbox is idle, otherwise queue
 //! the input on the channel mailbox with the reason it could not start.
 
-pub(crate) mod decision_target;
+mod decision_ports;
+mod decision_target;
 pub(in crate::services) mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
@@ -55,10 +56,22 @@ pub(crate) async fn preflight_human_input(
     provider: &ProviderKind,
     author_id: u64,
 ) -> Result<(), HumanInputError> {
+    if blocks_remote_channel(channel_id) {
+        return Err(HumanInputError::RuntimeUnavailable(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let shared = resolve_direct_channel_shared(registry, channel_id, provider)
         .await
         .map_err(HumanInputError::RuntimeUnavailable)?;
     authorize_on_shared(&shared, author_id).await
+}
+
+fn blocks_remote_channel(channel: ChannelId) -> bool {
+    crate::config::remote_agents::blocks_local(
+        channel.get(),
+        crate::services::discord::session_runtime::known_thread_parent(channel),
+    )
 }
 
 pub(super) async fn authorize_on_shared(
@@ -119,16 +132,12 @@ enum MailboxHolder {
 /// headless start there could not create its own row and would lose the input.
 /// A prior process's Herdr row holds the channel the same way, whatever source started it.
 pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> bool {
-    #[cfg(unix)]
-    if crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(
-        provider, channel_id,
-    ) {
-        return true;
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
     }
-    crate::services::discord::inflight::load_inflight_state_read_only(provider, channel_id)
-        .is_some_and(|row| {
-            row.turn_source != crate::services::discord::inflight::TurnSource::Managed
-        })
+    crate::services::discord::inflight::legacy_channel_state(provider, channel_id).is_some_and(
+        |row| row.turn_source != crate::services::discord::inflight::TurnSource::Managed,
+    )
 }
 
 /// A turn-mode direct turn leaves no row, so a confirmed channel also reads its transcript fresh.
@@ -304,11 +313,7 @@ struct InjectObservation {
 #[cfg(unix)]
 fn agy_turn_recorded(channel: u64) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel).is_some()
-        || crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Antigravity,
-            channel,
-        )
-        .is_some_and(|state| state.agy_recorded_output)
+        || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 
 #[async_trait]
@@ -414,7 +419,7 @@ impl DeliveryPorts for LivePorts {
 
     async fn owner_takes(&self) -> bool {
         let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_ingress::adopt(&self.shared, provider, channel).await
+        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
             != Ok(false)
     }
 
@@ -478,7 +483,6 @@ impl LivePorts {
             metadata,
             request.channel_name_hint.clone(),
             None,
-            None,
             reservation,
         )
         .await;
@@ -492,35 +496,51 @@ fn queue_entry(
     reply: Option<&ReplyObligation>,
 ) -> (Intervention, String) {
     let reservation = router::reserve_headless_turn();
-    let message_id = reservation.user_msg_id();
+    let source = ADMITTED_DELIVERY
+        .try_with(|_| agy_input::QUEUED_ORIGIN)
+        .ok();
+    let intervention = soft_input(
+        reservation.user_msg_id(),
+        UserId::new(request.author_id),
+        request.text.clone(),
+        request.metadata.as_ref(),
+        source,
+        reply.map(ReplyObligation::contract),
+    );
+    (intervention, reservation.turn_id(request.channel_id))
+}
+
+pub(in crate::services::discord) fn soft_input(
+    message_id: serenity::MessageId,
+    author_id: UserId,
+    text: String,
+    metadata: Option<&serde_json::Value>,
+    origin: Option<&str>,
+    reply_context: Option<String>,
+) -> Intervention {
     let generation = crate::services::discord::runtime_store::process_generation();
     let mut source = SourceMessageQueuedGeneration::user_instruction(message_id, generation);
-    source.origin_id = request
-        .metadata
-        .as_ref()
+    source.origin_id = metadata
         .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
-    if ADMITTED_DELIVERY.try_with(|_| ()).is_ok() {
-        source.origin = Some(agy_input::QUEUED_ORIGIN.into());
-    }
-    let intervention = Intervention {
-        author_id: UserId::new(request.author_id),
+    source.origin = origin.map(str::to_owned);
+    Intervention {
+        author_id,
         author_is_bot: false,
         message_id,
         queued_generation: generation,
         source_message_ids: vec![message_id],
         source_message_queued_generations: vec![source],
         source_text_segments: Vec::new(),
-        text: request.text.clone(),
+        text,
         mode: InterventionMode::Soft,
         created_at: Instant::now(),
-        reply_context: reply.map(ReplyObligation::contract),
+        reply_context,
         has_reply_boundary: false,
         merge_consecutive: false,
         pending_uploads: Vec::new(),
-    };
-    (intervention, reservation.turn_id(request.channel_id))
+    }
 }
 
 pub async fn deliver_human_input(
@@ -590,6 +610,14 @@ async fn deliver_resolved(
     Result<HumanInputDelivery, HumanInputError>,
     InjectObservation,
 ) {
+    if blocks_remote_channel(request.channel_id) {
+        return (
+            Err(HumanInputError::RuntimeUnavailable(
+                crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            )),
+            Default::default(),
+        );
+    }
     let shared = match resolve_direct_channel_shared(
         registry,
         request.channel_id,

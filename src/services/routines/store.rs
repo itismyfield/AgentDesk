@@ -1,39 +1,32 @@
 use anyhow::{Result, anyhow};
-mod agent_start;
 mod automation_inventory;
 mod definition_reads;
 mod definition_writes;
 mod execution_modes;
 mod hook;
-pub use hook::{HookClaim, hook_token_hash};
+pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod metrics;
 mod observation_values;
 mod observations;
 mod pause_resume;
-mod placement;
 mod records;
 mod recovery;
 mod retirement;
 mod run_discord_log;
 mod run_heartbeats;
-mod run_retry;
+mod run_history;
 mod scheduled_claim;
-mod session_interrupt;
 mod stale_run_recovery;
-mod teardown_guards;
 mod terminal_outcomes;
 mod thread_choices;
-#[macro_use]
-mod failure_escalation;
-mod run_history;
 use chrono::{DateTime, Utc};
-#[cfg(any(test, feature = "test-support"))]
-pub use failure_escalation::incident_content;
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
+pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+    RoutineRunSearchRecord,
 };
 pub use retirement::DeleteRoutineResult;
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
@@ -59,7 +52,6 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 /// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
-pub const PAUSE_REASON_MIGRATION_INVALID: &str = "migration_invalid";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
     terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
@@ -68,20 +60,6 @@ pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> 
 fn terminal_failure_pause_reason(pause_on_terminal_failure: bool) -> Option<&'static str> {
     pause_on_terminal_failure.then_some(PAUSE_REASON_FAILURE)
 }
-
-const CONFIRM_AGENT_TURN_STARTED_QUERY: &str = r#"
-            UPDATE routine_runs
-            SET result_json = jsonb_set(
-                    COALESCE(result_json, '{}'::jsonb),
-                    '{fresh_context_guaranteed}',
-                    'true'::jsonb,
-                    true
-                ),
-                updated_at = NOW()
-            WHERE id = $1
-              AND turn_id = $2
-              AND action = 'agent'
-            "#;
 
 #[derive(Debug)]
 pub struct ResumeRoutineRequiresNextDueAt;
@@ -117,7 +95,6 @@ pub struct RoutineStore {
     pool: Arc<PgPool>,
     default_timezone: String,
     max_checkpoint_bytes: usize,
-    claim_node: Option<placement::ClaimNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -137,26 +114,6 @@ pub struct ClaimedRoutineRun {
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct RunningAgentRoutineRun {
-    pub run_id: String,
-    pub routine_id: String,
-    pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
-    pub retry_count: i32,
-    pub script_ref: String,
-    pub name: String,
-    pub execution_strategy: String,
-    pub discord_thread_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub next_retry_at: Option<DateTime<Utc>>,
-    pub attempts: Value,
-    pub result_json: Option<Value>,
-    pub started_at: DateTime<Utc>,
-    pub timeout_secs: Option<i32>,
-}
-
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RecoveredRoutineRun {
     pub run_id: String,
     pub routine_id: String,
@@ -164,36 +121,6 @@ pub struct RecoveredRoutineRun {
     pub script_ref: String,
     pub name: String,
     pub discord_thread_id: Option<String>,
-    /// Routine execution strategy (`fresh` | `persistent`). Only `fresh` runs
-    /// own a throwaway session that boot recovery should reap (#3022).
-    pub execution_strategy: String,
-    /// The ownership token of the session this run created, if it started an
-    /// agent turn (#3022). This is a full `session_key` (`host:<tmux>`) when the
-    /// session row was resolvable at turn-start, or a bare tmux name otherwise.
-    /// `None` means the run owns nothing to reap (it never started a turn, or
-    /// predates ownership tracking), so recovery leaves all sessions alone.
-    pub owned_tmux_session: Option<String>,
-}
-
-impl RecoveredRoutineRun {
-    /// The ownership token recovery must reap for this interrupted run, or
-    /// `None` if the run owns nothing reapable.
-    ///
-    /// Positive ownership proof is required (`owned_tmux_session` set) before
-    /// any teardown, so an interrupted run can never tear down a session it did
-    /// not create. The strategy is re-checked defensively: only `fresh` runs
-    /// create throwaway sessions, and a persistent routine's session must
-    /// survive a restart. The token is trimmed and empty tokens are treated as
-    /// "owns nothing" so a blank legacy value cannot resolve to a wildcard.
-    pub fn boot_recovery_owned_session(&self) -> Option<&str> {
-        if self.execution_strategy != "fresh" {
-            return None;
-        }
-        self.owned_tmux_session
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,9 +171,6 @@ pub struct RoutinePatch {
     /// Replaces both provider and model; the route validated it against the routine's agents.
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
-    /// Omission preserves the selector; null clears it.
-    #[serde(skip)]
-    pub execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -273,7 +197,6 @@ impl RoutineStore {
             pool,
             default_timezone: default_timezone.into(),
             max_checkpoint_bytes: max_checkpoint_bytes.max(1),
-            claim_node: None,
         }
     }
 
@@ -307,10 +230,11 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -336,12 +260,13 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
               AND pause_reason = $1
               AND updated_at < $2
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
               -- Skip schedule-less rows with no next_due_at: they can never be
               -- resumed (ResumeRequiresNextDueAt guard) and would otherwise be
               -- re-attempted (and warn-logged) every tick — a tight loop (#3573).
@@ -390,6 +315,7 @@ impl RoutineStore {
               AND status = 'paused'
               AND pause_reason = $2
               AND updated_at < $3
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE
             "#,
         )
@@ -425,6 +351,7 @@ impl RoutineStore {
               AND status = 'paused'
               AND pause_reason = $2
               AND updated_at < $3
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             "#,
         )
         .bind(routine_id)
@@ -439,27 +366,41 @@ impl RoutineStore {
     }
 
     /// Claim one enabled routine immediately, independent of its schedule.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
+        let Some(placement) = self.run_placement(routine_id, None).await? else {
+            return Ok(None);
+        };
+        self.claim_placed_run_now(routine_id, &placement).await
+    }
+
+    pub async fn claim_placed_run_now(
+        &self,
+        routine_id: &str,
+        placement: &RunPlacement,
+    ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
             SELECT id, agent_id, fallback_agent_id, max_retries,
-                   COALESCE(script_ref, runner->>'program') AS script_ref, name,
+                   COALESCE(script_ref, '') AS script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
-            WHERE id = $1
+            WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
+              AND NOT wake_on_check
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE SKIP LOCKED
             "#,
         )
-        .bind(routine_id)
+        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate, false).await?),
+            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -540,7 +481,6 @@ impl RoutineStore {
     }
 
     async fn insert_running_run(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
         from_hook: bool,
@@ -583,8 +523,7 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        self.pin_run_spec(tx, &run_id, &candidate.id, from_hook)
-            .await?;
+        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
 
         Ok(ClaimedRoutineRun {
             run_id,
@@ -603,7 +542,7 @@ impl RoutineStore {
     }
 
     async fn close_run(&self, run_id: &str, close: CloseRun<'_>) -> Result<bool> {
-        self.close_run_guarded(run_id, close, None).await
+        Ok(self.close_run_guarded(run_id, close, None, false).await? != CloseOutcome::Unchanged)
     }
 }
 
@@ -615,27 +554,6 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn preserve_fresh_context_evidence(
-    mut closing_result: Option<Value>,
-    current_result: Option<&Value>,
-) -> Option<Value> {
-    let verified = current_result
-        .and_then(|value| value.get("fresh_context_guaranteed"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !verified {
-        return closing_result;
-    }
-
-    if closing_result.is_none() {
-        closing_result = Some(json!({}));
-    }
-    if let Some(object) = closing_result.as_mut().and_then(Value::as_object_mut) {
-        object.insert("fresh_context_guaranteed".to_string(), Value::Bool(true));
-    }
-    closing_result
 }
 
 fn checkpoint_size_error(
@@ -700,18 +618,12 @@ mod tests {
         routine_delete_scope_gate, routine_hard_delete_gate,
     };
     use super::{
-        CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error, precomputed_observation_from_kv,
-        preserve_fresh_context_evidence, resume_without_next_due_is_invalid, truncate_chars,
+        checkpoint_size_error, precomputed_observation_from_kv, resume_without_next_due_is_invalid,
+        truncate_chars,
     };
     use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
-
-    // Integration tests that require a live PG connection live in
-    // src/integration_tests.rs and are gated on the `integration` feature.
-    // The store SQL is compiled by `cargo check`; concurrent claim/recovery
-    // behavior should be covered by PG integration tests once the runtime
-    // harness starts executing routines.
 
     #[test]
     fn resume_omitted_next_due_rejects_legacy_schedule_less_rows() {
@@ -728,57 +640,6 @@ mod tests {
         let checkpoint = serde_json::json!({"payload": "abcdef"});
         assert!(checkpoint_size_error(&checkpoint, 8).unwrap().is_some());
         assert!(checkpoint_size_error(&checkpoint, 128).unwrap().is_none());
-    }
-
-    #[test]
-    fn confirmation_can_merge_evidence_after_terminal_close_for_matching_turn() {
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND turn_id = $2"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("AND action = 'agent'"));
-        assert!(!CONFIRM_AGENT_TURN_STARTED_QUERY.contains("status = 'running'"));
-        assert!(CONFIRM_AGENT_TURN_STARTED_QUERY.contains("jsonb_set"));
-        assert!(
-            !CONFIRM_AGENT_TURN_STARTED_QUERY.contains("result_json = $3"),
-            "late confirmation must merge evidence without replacing terminal result metadata"
-        );
-    }
-
-    #[test]
-    fn close_preserves_verified_fresh_context_evidence_from_locked_row() {
-        let closing = Some(serde_json::json!({
-            "status": "completed",
-            "fresh_context_guaranteed": false
-        }));
-        let current = serde_json::json!({
-            "status": "started",
-            "fresh_context_guaranteed": true
-        });
-
-        let merged = preserve_fresh_context_evidence(closing, Some(&current)).expect("result");
-
-        assert_eq!(merged.get("status"), Some(&serde_json::json!("completed")));
-        assert_eq!(
-            merged.get("fresh_context_guaranteed"),
-            Some(&serde_json::json!(true))
-        );
-    }
-
-    #[test]
-    fn close_does_not_invent_unverified_fresh_context_evidence() {
-        let closing = Some(serde_json::json!({
-            "status": "completed",
-            "fresh_context_guaranteed": false
-        }));
-        let current = serde_json::json!({
-            "status": "started",
-            "fresh_context_guaranteed": false
-        });
-
-        let merged = preserve_fresh_context_evidence(closing, Some(&current)).expect("result");
-
-        assert_eq!(
-            merged.get("fresh_context_guaranteed"),
-            Some(&serde_json::json!(false))
-        );
     }
 
     #[test]
@@ -1186,83 +1047,12 @@ mod tests {
         );
     }
 
-    fn recovered_run(
-        execution_strategy: &str,
-        owned_tmux_session: Option<&str>,
-    ) -> super::RecoveredRoutineRun {
-        super::RecoveredRoutineRun {
-            run_id: "run-1".to_string(),
-            routine_id: "routine-1".to_string(),
-            agent_id: Some("agent-1".to_string()),
-            script_ref: "monitoring/x.js".to_string(),
-            name: "Routine".to_string(),
-            discord_thread_id: Some("123".to_string()),
-            execution_strategy: execution_strategy.to_string(),
-            owned_tmux_session: owned_tmux_session.map(ToOwned::to_owned),
-        }
-    }
-
-    #[test]
-    fn boot_recovery_reaps_only_fresh_runs_with_owned_session() {
-        // #3022: positive ownership proof targets the exact orphaned session.
-        assert_eq!(
-            recovered_run("fresh", Some("AgentDesk-claude-routine-x"))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
-    #[test]
-    fn boot_recovery_skips_run_without_owned_session() {
-        // A fresh run that never started an agent turn (or predates ownership
-        // tracking) owns nothing reapable — leave every session alone.
-        assert_eq!(
-            recovered_run("fresh", None).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_never_reaps_persistent_run() {
-        // A persistent routine's session must survive a restart, even if a
-        // stale owned-session value somehow lingered on the row.
-        assert_eq!(
-            recovered_run("persistent", Some("AgentDesk-claude-persistent"))
-                .boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_treats_blank_owned_session_as_nothing() {
-        // A blank/whitespace owned-session must not resolve to a wildcard that
-        // could match an unrelated session; it means "owns nothing".
-        assert_eq!(
-            recovered_run("fresh", Some("   ")).boot_recovery_owned_session(),
-            None
-        );
-        assert_eq!(
-            recovered_run("fresh", Some("")).boot_recovery_owned_session(),
-            None
-        );
-    }
-
-    #[test]
-    fn boot_recovery_trims_owned_session_name() {
-        assert_eq!(
-            recovered_run("fresh", Some("  AgentDesk-claude-routine-x  "))
-                .boot_recovery_owned_session(),
-            Some("AgentDesk-claude-routine-x")
-        );
-    }
-
     // --- pause_reason field tests ---
 
     #[test]
     fn pause_reason_constants_have_correct_values() {
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
     }
 
     #[test]
@@ -1279,22 +1069,8 @@ mod tests {
 
     #[test]
     fn close_run_pause_reason_is_set_only_when_pausing() {
-        // The pause_reason field must be Some on pause paths and None on
-        // non-pause paths; the SQL only writes it when pause_routine = true.
-        // This test validates the shape of the CloseRun values we construct
-        // for the four public close paths:
-        //   fail_run_and_pause_routine  → pause_routine=true, pause_reason=Some("failure")
-        //   fail_run_and_pause_as_migration_invalid → pause_routine=true, pause_reason=Some("migration_invalid")
-        //   pause_after_run             → pause_routine=true, pause_reason=Some("manual")
-        //   fail_run / finish_run / skip_run / fail_agent_run / complete_agent_run
-        //                               → pause_routine=false, pause_reason=None
-        //
-        // We can't call these async fns without a pool, so we verify the
-        // constants and the guard predicate (resume_without_next_due_is_invalid)
-        // that auto_resume_failure_paused_routine relies on.
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
     }
 
     #[test]
@@ -1331,22 +1107,17 @@ mod tests {
     #[test]
     fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
         // Document the eligibility contract: only "failure" is eligible;
-        // "manual", "migration_invalid", and NULL must NOT be eligible.
         // The SQL WHERE clause `pause_reason = PAUSE_REASON_FAILURE` enforces
         // this at the DB layer; this unit test pins the constant values so a
         // refactor cannot silently widen the eligible set.
         let failure = super::PAUSE_REASON_FAILURE;
         let manual = super::PAUSE_REASON_MANUAL;
-        let migration_invalid = super::PAUSE_REASON_MIGRATION_INVALID;
 
         assert_ne!(failure, manual);
-        assert_ne!(failure, migration_invalid);
-        assert_ne!(manual, migration_invalid);
 
         // The auto-resume SQL binds exactly PAUSE_REASON_FAILURE.
         // Any value that differs from it is excluded from auto-resume.
         assert_eq!(failure, "failure");
         assert_ne!(manual, "failure");
-        assert_ne!(migration_invalid, "failure");
     }
 }

@@ -1,11 +1,7 @@
 //! Discord token / guild / channel discovery handlers for the onboarding flow.
-//!
-//! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! read the saved command bot token through `load_onboarding_config`, which the
-//! parent module exposes as `pub(super)`.
 
 use axum::{Json, http::StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app_state::AppState;
@@ -116,9 +112,41 @@ pub struct ValidateTokenBody {
     pub token: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingValidateTokenResponse {
+    valid: bool,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_id: Option<Option<String>>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_name: Option<Option<String>>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<Option<String>>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl OnboardingValidateTokenResponse {
+    fn invalid(error: String) -> Self {
+        Self {
+            valid: false,
+            bot_id: None,
+            bot_name: None,
+            avatar: None,
+            error: Some(error),
+        }
+    }
+}
+
 /// POST /api/onboarding/validate-token
 /// Validates a Discord bot token and returns bot info.
-pub async fn validate_token(body: ValidateTokenBody) -> (StatusCode, Json<serde_json::Value>) {
+pub async fn validate_token(
+    body: ValidateTokenBody,
+) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
     let client = reqwest::Client::new();
     let resp = client
         .get("https://discord.com/api/v10/users/@me")
@@ -131,30 +159,37 @@ pub async fn validate_token(body: ValidateTokenBody) -> (StatusCode, Json<serde_
             let user: serde_json::Value = r.json().await.unwrap_or(json!({}));
             (
                 StatusCode::OK,
-                Json(json!({
-                    "valid": true,
-                    "bot_id": user.get("id").and_then(|v| v.as_str()),
-                    "bot_name": user.get("username").and_then(|v| v.as_str()),
-                    "avatar": user.get("avatar").and_then(|v| v.as_str()),
-                })),
+                Json(OnboardingValidateTokenResponse {
+                    valid: true,
+                    bot_id: Some(user.get("id").and_then(|v| v.as_str()).map(str::to_owned)),
+                    bot_name: Some(
+                        user.get("username")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                    ),
+                    avatar: Some(
+                        user.get("avatar")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                    ),
+                    error: None,
+                }),
             )
         }
         Ok(r) => {
             let status = r.status();
             (
                 StatusCode::OK,
-                Json(json!({
-                    "valid": false,
-                    "error": format!("Discord API error: {status}"),
-                })),
+                Json(OnboardingValidateTokenResponse::invalid(format!(
+                    "Discord API error: {status}"
+                ))),
             )
         }
         Err(e) => (
             StatusCode::OK,
-            Json(json!({
-                "valid": false,
-                "error": format!("Request failed: {e}"),
-            })),
+            Json(OnboardingValidateTokenResponse::invalid(format!(
+                "Request failed: {e}"
+            ))),
         ),
     }
 }
@@ -169,7 +204,34 @@ pub struct ChannelsBody {
     pub token: Option<String>,
 }
 
-async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingChannelsResponse {
+    guilds: Vec<OnboardingGuild>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingGuild {
+    id: String,
+    name: String,
+    channels: Vec<OnboardingChannel>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingChannel {
+    id: Option<String>,
+    name: Option<String>,
+    category_id: Option<String>,
+}
+
+async fn load_channels(
+    token: Option<String>,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     // Use provided token or saved token
     let token = token.or_else(saved_onboarding_bot_token);
 
@@ -190,7 +252,10 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
         _ => {
             return Ok((
                 StatusCode::OK,
-                Json(json!({"guilds": [], "error": "Failed to fetch guilds"})),
+                Json(OnboardingChannelsResponse {
+                    guilds: Vec::new(),
+                    error: Some("Failed to fetch guilds"),
+                }),
             ));
         }
     };
@@ -214,7 +279,7 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
         };
 
         // Filter text channels (type 0)
-        let text_channels: Vec<serde_json::Value> = channels
+        let text_channels: Vec<OnboardingChannel> = channels
             .into_iter()
             .filter(|c| c.get("type").and_then(|v| v.as_i64()) == Some(0))
             .map(|c| {
@@ -222,47 +287,55 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
                     .get("parent_id")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                json!({
-                    "id": c.get("id").and_then(|v| v.as_str()),
-                    "name": c.get("name").and_then(|v| v.as_str()),
-                    "category_id": parent,
-                })
+                OnboardingChannel {
+                    id: c.get("id").and_then(|v| v.as_str()).map(str::to_owned),
+                    name: c.get("name").and_then(|v| v.as_str()).map(str::to_owned),
+                    category_id: parent,
+                }
             })
             .collect();
 
-        result_guilds.push(json!({
-            "id": guild_id,
-            "name": guild_name,
-            "channels": text_channels,
-        }));
+        result_guilds.push(OnboardingGuild {
+            id: guild_id.to_owned(),
+            name: guild_name.to_owned(),
+            channels: text_channels,
+        });
     }
 
-    Ok((StatusCode::OK, Json(json!({"guilds": result_guilds}))))
+    Ok((
+        StatusCode::OK,
+        Json(OnboardingChannelsResponse {
+            guilds: result_guilds,
+            error: None,
+        }),
+    ))
 }
 
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
-    let configured = crate::config::runtime_root()
+    let config = crate::config::runtime_root()
         .as_ref()
-        .and_then(|root| load_onboarding_config(root).ok())
-        .and_then(|config| {
-            config
-                .discord
-                .bots
-                .get("command")
-                .and_then(|bot| bot.token.clone())
-        });
-    crate::credential::resolve_bot_token("command", configured.as_deref())
+        .and_then(|root| load_onboarding_config(root).ok());
+    let (name, token) = config
+        .as_ref()
+        .and_then(|config| config.discord.provider_bot(false))
+        .map(|(name, bot)| (name, bot.token.as_deref()))
+        .unwrap_or(("provider", None));
+    crate::credential::resolve_bot_token(name, token)
 }
 
 /// GET /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels(query: ChannelsQuery) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn channels(
+    query: ChannelsQuery,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     load_channels(query.token).await
 }
 
 /// POST /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token from request body.
-pub async fn channels_post(body: ChannelsBody) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn channels_post(
+    body: ChannelsBody,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     load_channels(body.token).await
 }
 
@@ -300,6 +373,7 @@ mod tests {
         let body = request();
         assert_eq!(body.provider, None);
         let (status, Json(response)) = super::super::complete(&state, body).await;
+        let response = json!(response);
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(response["provider"], "qwen");
@@ -308,6 +382,9 @@ mod tests {
             "provider \"qwen\" is retired; select a supported provider"
         );
         assert_eq!(response["partial_apply"], false);
+        assert_eq!(response["completion_state"], serde_json::Value::Null);
+        assert!(response.get("checklist").is_none());
+        assert!(response.get("artifacts").is_none());
         assert!(!crate::runtime_layout::config_dir(root.path()).exists());
     }
 
@@ -360,9 +437,9 @@ mod tests {
             let saved = crate::config::load_from_path(&path).unwrap();
             assert_eq!(saved.discord.guild_id.as_deref(), Some(expected));
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
-            result.unwrap();
+            result.map_err(|(status, _)| status).unwrap();
             assert_eq!(
-                saved.discord.bots["command"].token.as_deref(),
+                saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())
             );
             assert_eq!(saved.server.auth_token.as_deref(), Some("server-secret"));

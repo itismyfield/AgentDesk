@@ -101,94 +101,6 @@ fn live_bridge_owner(
         || token.native_stop.has_live_bridge()
 }
 
-type StopRowIdentity = (
-    crate::services::discord::inflight::InflightTurnIdentity,
-    Option<String>,
-);
-
-fn row_identity(
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<Option<StopRowIdentity>, String> {
-    crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )
-    .map(|row| {
-        row.as_ref().map(|state| {
-            (
-                crate::services::discord::inflight::InflightTurnIdentity::from_state(state),
-                state.turn_nonce.clone(),
-            )
-        })
-    })
-}
-
-fn terminal_delivered(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    token: &Arc<CancelToken>,
-    session: &str,
-) -> bool {
-    crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )
-    .ok()
-    .flatten()
-    .is_some_and(|row| {
-        row.terminal_delivery_committed
-            && token.turn_nonce().is_some()
-            && row.turn_nonce.as_deref() == token.turn_nonce()
-            && row.tmux_session_name.as_deref() == Some(session)
-    })
-}
-
-fn recovery_admissible(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    token: &Arc<CancelToken>,
-    session: &str,
-    completed: bool,
-) -> Option<bool> {
-    if token.tmux_session_name().as_deref() != Some(session) {
-        return Some(true);
-    }
-    let live_owner = live_bridge_owner(provider, channel, token);
-    match crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    ) {
-        Ok(Some(row)) => {
-            if row
-                .tmux_session_name
-                .as_deref()
-                .is_some_and(|name| name != session)
-                || row
-                    .turn_nonce
-                    .as_deref()
-                    .zip(token.turn_nonce())
-                    .is_some_and(|(row, token)| row != token)
-            {
-                return Some(true);
-            }
-            if live_owner
-                || (token.turn_nonce().is_some()
-                    && row.turn_nonce.as_deref() == token.turn_nonce()
-                    && (!completed || row.terminal_delivery_committed))
-            {
-                Some(false)
-            } else if completed {
-                Some(true)
-            } else {
-                None
-            }
-        }
-        Ok(None) => Some(completed && !live_owner),
-        Err(_) => None,
-    }
-}
-
 impl NativeStop {
     pub async fn begin(
         shared: &Arc<SharedData>,
@@ -233,7 +145,6 @@ impl NativeStop {
             return None;
         }
         let completed = token.native_stop.is_completed();
-        let row_before = row_identity(provider, channel);
         let binding_before = token.tmux_session_name();
         let live_bridge = live_bridge_owner(provider, channel, token);
         #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -246,21 +157,15 @@ impl NativeStop {
                 .has_live_watcher_pending(channel, shared.restart.current_generation)
                 .await
         };
-        if !stop.current().await
-            || row_before != row_identity(provider, channel)
-            || binding_before != token.tmux_session_name()
-        {
+        if !stop.current().await || binding_before != token.tmux_session_name() {
             stop.finished = true;
             return Some(stop);
         }
-        if (token.native_stop.is_completed() && (live_bridge || watcher_pending))
-            || terminal_delivered(provider, channel, token, session)
-        {
+        if token.native_stop.is_completed() && (live_bridge || watcher_pending) {
             stop.finished = true;
             return Some(stop);
         }
-        let recovery = recovery_admissible(provider, channel, token, session, completed);
-        if recovery == Some(true) {
+        if binding_before.as_deref() != Some(session) || (completed && !live_bridge) {
             let weak = Arc::downgrade(token);
             let expected_binding = token.tmux_session_name();
             let expected_source =
@@ -270,15 +175,14 @@ impl NativeStop {
             let witness = Arc::new(move || {
                 weak.upgrade().is_some_and(|token| {
                     !token.is_completion_cleanup()
-                        && !terminal_delivered(&provider, channel, &token, &session)
                         && token.tmux_session_name() == expected_binding
                         && crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
                             &session,
                         )
                         .map(|binding| binding.output_path)
                             == expected_source
-                        && recovery_admissible(&provider, channel, &token, &session, completed)
-                            == Some(true)
+                        && (expected_binding.as_deref() != Some(&session)
+                            || (completed && !live_bridge_owner(&provider, channel, &token)))
                 })
             });
             if token.native_stop.handoff_recovery(witness) {
@@ -287,10 +191,6 @@ impl NativeStop {
         }
         if token.native_stop.is_completed() {
             stop.finished = true;
-            return Some(stop);
-        }
-        if recovery.is_none() {
-            stop.notify = token.native_stop.claim_notice();
             return Some(stop);
         }
         if !crate::services::discord::host_liveness::local_tmux(session, None) {
@@ -326,7 +226,7 @@ impl NativeStop {
         let identity = match &pinned {
             Some(pin) => (binding.as_ref())
                 .filter(|binding| binding.output_path == pin.output_path)
-                .map(|_| ClaudeStopTurnIdentity::pinned(pin, token, channel.get(), &row_before)),
+                .map(|_| ClaudeStopTurnIdentity::pinned(pin, token, channel.get())),
             None => (binding.as_ref())
                 .and_then(|binding| ClaudeStopTurnIdentity::capture(&binding.output_path)),
         };

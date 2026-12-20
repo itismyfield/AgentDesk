@@ -102,7 +102,8 @@ class Fixture(unittest.TestCase):
         self.addCleanup(observed.stop)
         # The smoke and harness read the same server snapshot through their own HTTP helper.
         api = mock.patch.object(smoke_driver._smoke()[0].cell_driver, "_read_api_json",  # noqa: SLF001
-                                side_effect=lambda *_args, **_kwargs: (200, self.detail.return_value))
+                                side_effect=lambda _base, path, *_args, **_kwargs: (
+                                    200, {"sessions": []} if path == "/api/sessions" else self.detail.return_value))
         api.start()
         self.addCleanup(api.stop)
 
@@ -321,6 +322,19 @@ class Driver(Fixture):
         self.assertEqual(len(row["herdr_observations"]), 2)
         for observation in row["herdr_observations"]:
             self.assertEqual(observation["readiness"]["ignored_degraded_reasons_unattributed"], [])
+
+    def test_presence_cell_alarm_only_blocks_its_own_release_cell(self):
+        kind = "turn_presence_unknown_hosted_active_or_unknown"
+        for channel in (30, 20):
+            with self.subTest(channel=channel):
+                detail = {"e2e_cells": {"alarms": [{"kind": kind, "channel_id": channel}]}}
+                report, prompts, _ = self.drive(detail_fields=detail)
+                if channel == 30:
+                    self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
+                else:
+                    self.assertEqual((report["status"], prompts), ("UNEVALUABLE", []))
+                    self.assertEqual(report["preflight_failure"]["reasons"],
+                                     [{"code": "e2e_cell_alarm", "scope": "target"}])
 
     def test_release_cells_keep_running_with_foreign_alarms_and_queued_input(self):
         foreign = ["tui_o:content_transform:30", "tui_o:waiting_too_long:30", FOREIGN_RETENTION,

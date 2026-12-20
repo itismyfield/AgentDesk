@@ -26,23 +26,27 @@ pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
 
-fn queued_binds<'a>(
+fn queued_executions<'a>(
     snapshot: &'a SnapshotV2,
     index: usize,
     member: &'a RefusedMember,
-) -> impl Iterator<Item = &'a AdmissionBind> {
-    snapshot.admission_binds.iter().filter(move |bind| {
+) -> impl Iterator<Item = (&'a AdmissionBind, Option<&'a Value>)> {
+    let binds = snapshot.admission_binds.iter().filter(move |bind| {
         matches!(&bind.at, BindAt::Queued { index: at, item }
             if *at == index && *item == member.fingerprint)
+    });
+    binds.map(|bind| {
+        (
+            bind,
+            bind.context.as_ref().and_then(|c| c.execution.as_ref()),
+        )
     })
 }
 
-fn execution(bind: &AdmissionBind) -> Option<&Value> {
-    bind.context.as_ref()?.execution.as_ref()
-}
-
-fn automatic_headless_start(context: &Value) -> bool {
-    context["origin"] == "headless" && !ChannelMailboxHandle::person_input(Some(context))
+fn automatic_headless_receipt(context: &Value) -> bool {
+    context["origin"] == "headless"
+        && !ChannelMailboxHandle::person_input(Some(context))
+        && metadata_origin_id(context.get("metadata")).is_some()
 }
 
 impl SnapshotV2 {
@@ -57,13 +61,10 @@ impl SnapshotV2 {
     ) -> bool {
         let member = refused::refused_member(original);
         let start = {
-            let mut binds = queued_binds(self, index, &member);
-            binds
-                .next()
-                .filter(|_| binds.next().is_none())
-                .and_then(|bind| execution(bind).map(|context| (bind, context)))
+            let mut binds = queued_executions(self, index, &member);
+            binds.next().filter(|_| binds.next().is_none())
         };
-        let Some((bind, context)) = start else {
+        let Some((bind, Some(context))) = start else {
             return false;
         };
         if context["origin"] == "routine"
@@ -72,19 +73,16 @@ impl SnapshotV2 {
                 .filter(|id| !id.trim().is_empty())
         {
             let origins = vec![run_id.to_owned()];
-            let receipt = bind.receipt.clone();
             let rejection = (
                 source_admission::digest(context),
                 false,
                 Some(reason.to_owned()),
             );
-            self.remember_routine_withdrawal(receipt, rejection);
+            self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
             self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
             return true;
         }
-        automatic_headless_start(context)
-            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
-            && metadata_origin_id(context.get("metadata")).is_some()
+        automatic_headless_receipt(context)
     }
 }
 
@@ -410,6 +408,32 @@ impl Owner {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn retain_host_retry_front(
+        &mut self,
+        front: &Front,
+        now: u64,
+    ) -> Result<(), String> {
+        if !self
+            .front()
+            .is_some_and(|current| is_front(&current, front))
+        {
+            return Err("host retry cap lost its unattempted front".into());
+        }
+        let member = refused::refused_member(&front.1);
+        let hold = ReadinessHold {
+            identity: member.identity,
+            fingerprint: member.fingerprint,
+            cause: "host_retry_cap".into(),
+            started_at_ms: now,
+            due_at_ms: now,
+            identity_held_at_ms: None,
+            cold_pane: None,
+            members: None,
+        };
+        self.retain_capped_front(&hold, now)
+    }
+
     /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
     pub(super) fn retain_capped_front(
@@ -425,9 +449,8 @@ impl Owner {
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
-            let automatic_start = queued_binds(&next, index, &member)
-                .filter_map(execution)
-                .any(automatic_headless_start);
+            let receipt_owed = queued_executions(&next, index, &member)
+                .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
                     identity: member.identity,
@@ -450,8 +473,7 @@ impl Owner {
                 disposition: Some(RetainedDisposition::KnownNotSent),
                 notice: NoticeIntent {
                     kind: "retained_retry_required".into(),
-                    // The automatic start's failure receipt satisfies its reporting obligation.
-                    enqueued: automatic_start,
+                    enqueued: receipt_owed,
                 },
             });
         }
@@ -471,7 +493,9 @@ impl Owner {
         for item in &unit {
             next.handoff_input_left(&sources::identity(item));
         }
-        next.readiness_holds.retain(|hold| hold != expected);
+        next.readiness_holds.retain(|hold| {
+            hold.identity != expected.identity || hold.fingerprint != expected.fingerprint
+        });
         self.commit(next)?;
         self.revoke_front();
         self.granted = None;
@@ -503,6 +527,26 @@ impl Owner {
 
     /// Approves `key`'s first key (C-s included) before its readiness and routine delivery deadlines.
     /// The clock is read only when the original has an applicable deadline.
+    pub fn approve_native_first_key(
+        &mut self,
+        key: &AttemptRef,
+        now: &dyn Fn() -> u64,
+    ) -> Result<(), String> {
+        if self.pending.is_some()
+            || !self.snapshot.head_injection.as_ref().is_some_and(|head| {
+                key.matches(head)
+                    && head.phase == HeadPhase::MayHaveSent
+                    && head
+                        .payload
+                        .as_ref()
+                        .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+            })
+        {
+            return Err("native first key reservation changed".into());
+        }
+        self.approve_first_key(key, now)
+    }
+
     pub fn approve_first_key(
         &mut self,
         key: &AttemptRef,
@@ -587,6 +631,11 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
+        let unpinned = self.end_notice_episode(member);
+        self.readiness_holds.len() != before || unpinned
+    }
+
+    pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
         let mut unpinned = false;
@@ -600,7 +649,7 @@ impl SnapshotV2 {
                 None => notice.started_at_ms = None,
             }
         }
-        self.readiness_holds.len() != before || unpinned
+        unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

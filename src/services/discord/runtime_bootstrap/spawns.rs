@@ -42,6 +42,12 @@ fn capture_reachability_watcher_incarnation(
         .by_tmux_session
         .get(tmux_session_name)
         .map(|handle| Arc::clone(&handle.cancel));
+    if cancel
+        .as_ref()
+        .is_some_and(|token| token.load(Ordering::Acquire))
+    {
+        return None;
+    }
     let snapshot = binding.output_path.as_deref().map(|transcript_path| {
         observation::capture_watcher_incarnation(
             std::path::Path::new(transcript_path),
@@ -153,6 +159,19 @@ fn observe_reachability_watcher(
         snapshot,
     } = capture;
     let channel = binding.owner_channel_id;
+    let captured_token = cancel.as_ref().map(Arc::as_ptr);
+    if watchers.channel_binding(&channel).as_ref() != Some(&binding)
+        || cancel
+            .as_ref()
+            .is_some_and(|token| token.load(Ordering::Acquire))
+        || watchers
+            .by_tmux_session
+            .get(&binding.tmux_session_name)
+            .map(|handle| Arc::as_ptr(&handle.cancel))
+            != captured_token
+    {
+        return;
+    }
     let observe = || {
         use ReachabilityObservationFailure::*;
         let snapshot = snapshot.ok_or(MissingTranscript)?;
@@ -166,7 +185,11 @@ fn observe_reachability_watcher(
             observed_at_epoch_ms,
             || {
                 capture_reachability_watcher_incarnation(watchers, &binding.tmux_session_name)
-                    .and_then(|capture| capture.snapshot.and_then(Result::ok))
+                    .filter(|current| {
+                        current.binding == binding
+                            && current.cancel.as_ref().map(Arc::as_ptr) == captured_token
+                    })
+                    .and_then(|current| current.snapshot.and_then(Result::ok))
             },
         ))
     };
@@ -276,38 +299,6 @@ pub(super) fn run_bot_spawn_reachability_observation(
     });
 }
 
-/// Marks inflight rows for re-attach before the exit. A row whose marker failed retains the
-/// runtime; a scan that could not see every row still exits, as a short scan always has.
-async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
-    let report = inflight::mark_restart_mode_blocking(
-        provider.clone(),
-        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
-    )
-    .await;
-    if report.marked > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔖 marked {} inflight turn(s) as drain_restart",
-            report.marked
-        );
-    }
-    if !report.failed.is_empty() {
-        tracing::error!(
-            provider = provider.as_str(),
-            failed = ?report.failed,
-            "restart_pending inflight persistence failed; retaining marker and runtime"
-        );
-        return false;
-    }
-    if report.incomplete {
-        tracing::error!(
-            provider = provider.as_str(),
-            "restart_pending inflight scan incomplete; unseen rows stay unmarked"
-        );
-    }
-    true
-}
-
 /// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
 /// once its role is settled; each posts placeholders, so each consumes its own orphan deletes.
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
@@ -317,25 +308,17 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     run_bot_spawn_deferred_restart_poller(shared, provider);
     crate::services::discord::decision_drain::spawn_boot_recovery(shared.pg_pool.clone());
     #[cfg(unix)]
-    super::super::hold_bound::spawn_notice_recovery(shared, provider);
-    #[cfg(unix)]
     run_bot_spawn_reachability_observation(shared, provider);
     run_bot_spawn_orphan_delete_retry(shared, provider);
 }
 
 fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
     (
-        std::time::Duration::from_secs(
-            crate::services::discord::placeholder_sweeper::INITIAL_DELAY_SECS,
-        ),
-        std::time::Duration::from_secs(
-            crate::services::discord::placeholder_sweeper::SWEEP_INTERVAL_SECS,
-        ),
+        std::time::Duration::from_secs(180),
+        std::time::Duration::from_secs(30),
     )
 }
 
-/// The runtime's only consumer of its node-local orphan-delete store; the stall sweeper runs on a
-/// gateway alone, so a runner or standby would otherwise never retry a failed delete.
 fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         tracing::warn!(
@@ -447,9 +430,6 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                             provider_for_deferred.as_str(),
                             &ids,
                         );
-                    }
-                    if !deferred_restart_marked(&provider_for_deferred).await {
-                        continue;
                     }
                     if cancellation_guard.cancelled() {
                         continue;
@@ -593,6 +573,17 @@ pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
     });
 }
 
+async fn periodic_recovery_pass(
+    is_utility_bot: bool,
+    catch_up: impl AsyncFnOnce(),
+    agy: impl AsyncFnOnce(),
+) {
+    if !is_utility_bot {
+        catch_up().await;
+    }
+    agy().await;
+}
+
 fn periodic_catch_up_interval() -> std::time::Duration {
     const DEFAULT_SECS: u64 = 60;
     const MIN_SECS: u64 = 10;
@@ -612,26 +603,30 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let shared_for_catch_up = shared.clone();
-    let provider_for_catch_up = provider.clone();
+    let shared = shared.clone();
+    let provider = provider.clone();
     task_supervisor::spawn_observed("periodic_catch_up", async move {
-        let is_utility_bot = {
-            let settings = shared_for_catch_up.settings.read().await;
-            settings.agent.is_some()
-        };
-        if is_utility_bot {
+        let is_utility_bot = shared.settings.read().await.agent.is_some();
+        if is_utility_bot && (!cfg!(unix) || shared.provider != ProviderKind::Antigravity) {
             return;
         }
-
         let interval = periodic_catch_up_interval();
-        tokio::time::sleep(interval).await;
         loop {
-            catch_up_missed_messages(&http, &shared_for_catch_up, &provider_for_catch_up).await;
-            #[cfg(unix)]
-            super::super::inflight::removal::recover_pending(&http, &shared_for_catch_up).await;
-            #[cfg(unix)]
-            super::super::session_idle_cleanup::cleanup_idle_agy(&shared_for_catch_up).await;
             tokio::time::sleep(interval).await;
+            periodic_recovery_pass(
+                is_utility_bot,
+                || catch_up_missed_messages(&http, &shared, &provider),
+                async || {
+                    #[cfg(unix)]
+                    {
+                        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared).await;
+                        super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+                        super::super::turn_finalizer::native_effects::retry_reactions(&shared)
+                            .await;
+                    }
+                },
+            )
+            .await;
         }
     });
 }
@@ -705,8 +700,6 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 #[cfg(test)]
 #[path = "spawns_tests.rs"]
 mod tests;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use tests::commit_restart_for_tests;
 
 #[cfg(all(test, unix))]
 mod reachability_tests {
@@ -808,5 +801,25 @@ mod reachability_tests {
         register(first, session, &transcript);
         tick(5);
         tick(5);
+
+        let cancelled = capture_reachability_watcher_incarnation(&watchers, session).unwrap();
+        cancelled
+            .cancel
+            .as_ref()
+            .unwrap()
+            .store(true, Ordering::Release);
+        assert!(capture_reachability_watcher_incarnation(&watchers, session).is_none());
+        assert!(watchers.remove(&first).is_some());
+        register(first, session, &transcript);
+        let old_count = count.load(Ordering::Relaxed);
+        observe_reachability_watcher(&watchers, &provider, cancelled, &mut failures);
+        assert_eq!(count.load(Ordering::Relaxed), old_count);
+
+        let handed_off = capture_reachability_watcher_incarnation(&watchers, session).unwrap();
+        let removed = watchers.remove(&first).unwrap();
+        register(first, session, &transcript);
+        assert!(!removed.1.cancel.load(Ordering::Acquire));
+        observe_reachability_watcher(&watchers, &provider, handed_off, &mut failures);
+        assert_eq!(count.load(Ordering::Relaxed), old_count);
     }
 }

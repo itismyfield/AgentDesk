@@ -236,6 +236,26 @@ impl SyntheticClaimSnapshot {
             relay_owner_kind: row.effective_relay_owner_kind(),
         }
     }
+    pub fn for_recorded(user_msg_id: u64, turn_nonce: &str) -> Self {
+        Self {
+            recovery_actor: None,
+            user_msg_id,
+            completed_input_generation: None,
+            turn_nonce: Some(turn_nonce.to_owned()),
+            turn_source_external: false,
+            relay_owner_watcher: false,
+            injected_prompt_message_id: None,
+            tmux_session_name: None,
+            started_at: String::new(),
+            status_message_id: None,
+            status_panel_generation: 0,
+            save_generation: 0,
+            current_tool_line: None,
+            turn_start_offset: None,
+            relay_ownership_only: false,
+            relay_owner_kind: crate::services::discord::inflight::RelayOwnerKind::None,
+        }
+    }
     pub(in crate::services::discord) fn for_completed_input(
         row: &crate::services::discord::inflight::InflightTurnState,
     ) -> Self {
@@ -244,76 +264,6 @@ impl SyntheticClaimSnapshot {
                 .then_some(row.born_generation),
             ..Self::from_row(row)
         }
-    }
-}
-
-pub(super) fn enqueue_terminal_status_panel_reconcile(
-    key: TurnKey,
-    provider: &ProviderKind,
-    event: &TerminalEvent,
-    submit_snapshot: Option<&SyntheticClaimSnapshot>,
-    shared: &SharedData,
-) {
-    let snapshot = match submit_snapshot {
-        Some(snapshot) if snapshot.user_msg_id == key.user_msg_id => snapshot.clone(),
-        _ => {
-            let Some(row) = crate::services::discord::inflight::load_inflight_state(
-                provider,
-                key.channel_id.get(),
-            ) else {
-                return;
-            };
-            if key.user_msg_id != 0 && !row.matches_finalizer_turn_id(key.user_msg_id) {
-                return;
-            }
-            SyntheticClaimSnapshot::from_row(&row)
-        }
-    };
-    let Some(panel_message_id) = snapshot.status_message_id else {
-        return;
-    };
-    if crate::services::discord::turn_bridge::normalize_status_panel_message_id(Some(
-        serenity::model::id::MessageId::new(panel_message_id),
-    ))
-    .is_none()
-    {
-        return;
-    }
-    let terminal_status = match event {
-        TerminalEvent::OperatorRelease(_) => return,
-        #[cfg(unix)]
-        TerminalEvent::HostTerminated => return,
-        TerminalEvent::Complete => {
-            crate::services::discord::abandon_request_store::TerminalCardStatus::Completed
-        }
-        TerminalEvent::Cancel | TerminalEvent::GateTimeout { .. } | TerminalEvent::RelayMiss => {
-            crate::services::discord::abandon_request_store::TerminalCardStatus::Aborted
-        }
-    };
-    if let Err(error) = crate::services::discord::abandon_request_store::enqueue(
-        provider,
-        &shared.token_hash,
-        key.channel_id.get(),
-        crate::services::discord::abandon_request_store::AbandonRecord {
-            msg_id: panel_message_id,
-            started_at: snapshot.started_at.clone(),
-            current_tool_line: snapshot.current_tool_line,
-            terminal_status,
-            episode: crate::services::discord::abandon_request_store::AbandonEpisodeIdentity {
-                user_msg_id: snapshot.user_msg_id,
-                started_at: snapshot.started_at,
-                status_panel_generation: snapshot.status_panel_generation,
-                save_generation: snapshot.save_generation,
-            },
-        },
-    ) {
-        tracing::warn!(
-            provider = %provider.as_str(),
-            channel_id = key.channel_id.get(),
-            panel_message_id,
-            error = %error,
-            "failed to persist terminal status-panel reconcile request"
-        );
     }
 }
 
@@ -601,7 +551,6 @@ mod tests {
     };
     use crate::services::provider::{CancelToken, ProviderKind};
     use serenity::model::id::{ChannelId, MessageId, UserId};
-    use std::time::Duration;
 
     fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -638,52 +587,6 @@ mod tests {
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(user_msg_id))
             .await;
         token
-    }
-
-    #[test]
-    fn complete_finalize_snapshot_queues_status_panel_reconcile() {
-        with_isolated_runtime_root(|_root| {
-            let shared = super::super::super::make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(4_340_001);
-            let user_msg_id = 4_340_002;
-            let mut row = InflightTurnState::new(
-                provider.clone(),
-                channel_id.get(),
-                None,
-                7,
-                user_msg_id,
-                4_340_003,
-                "prompt".to_string(),
-                Some("session".to_string()),
-                Some("AgentDesk-claude-4340".to_string()),
-                Some("/tmp/issue-4340.jsonl".to_string()),
-                None,
-                0,
-            );
-            row.status_message_id = Some(4_340_004);
-            let snapshot = SyntheticClaimSnapshot::from_row(&row);
-
-            enqueue_terminal_status_panel_reconcile(
-                TurnKey::new(channel_id, user_msg_id, 0),
-                &provider,
-                &TerminalEvent::Complete,
-                Some(&snapshot),
-                shared.as_ref(),
-            );
-
-            let pending = crate::services::discord::abandon_request_store::load_pending(
-                &provider,
-                &shared.token_hash,
-            );
-            assert_eq!(pending.len(), 1);
-            assert_eq!(pending[0].0, channel_id.get());
-            assert_eq!(pending[0].1.msg_id, 4_340_004);
-            assert_eq!(
-                pending[0].1.terminal_status,
-                crate::services::discord::abandon_request_store::TerminalCardStatus::Completed
-            );
-        });
     }
 
     #[test]
@@ -822,396 +725,226 @@ mod tests {
             .collect()
     }
 
-    /// #3350 ② integration: a terminal finalize over a watcher-owned
-    /// TUI-direct synthetic row ensures the durable DeferredClaim marker
-    /// pinned to the row's OWN identity — and sends NO reaction (delivery
-    /// belongs exclusively to the #3303 reconcilers, so late-committing
-    /// output after a Stopped event can never race a false-⚠ here). RED
-    /// pre-#3350: a turn claimed before the inline-claim record existed (or
-    /// whose record failed) finalized with no marker → eternal anchor ⏳.
-    #[test]
-    fn finalize_ensures_deferred_claim_marker_for_synthetic_watcher_row() {
-        use crate::services::discord::inflight::{
-            InflightTurnState, TurnSource, save_inflight_state,
-        };
-
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_350_100);
-                let tid = 3_350_101_u64;
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                // The watcher-owned TUI-direct synthetic row the finalize reads
-                // (the exact shape the inline claim persists).
-                let mut row = InflightTurnState::new(
-                    ProviderKind::Claude,
-                    ch.get(),
-                    None,
-                    0,
-                    tid,
-                    0,
-                    "/loop tick".to_string(),
-                    None,
-                    Some("tmux-3350".to_string()),
-                    None,
-                    None,
-                    0,
-                );
-                row.turn_source = TurnSource::ExternalInput;
-                row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-                row.injected_prompt_message_id = Some(tid);
-                save_inflight_state(&row).expect("persist synthetic watcher row");
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::bridge(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-
-                let markers = crate::services::discord::tui_direct_abort_marker::load_for_channel(
-                    "claude",
-                    ch.get(),
-                );
-                assert_eq!(
-                    markers.len(),
-                    1,
-                    "RED pre-#3350: finalize left no marker — the anchor ⏳ of a \
-                     turn claimed before the inline record existed had no \
-                     reconcile owner"
-                );
-                let marker = &markers[0];
-                assert_eq!(
-                    marker.origin,
-                    crate::services::discord::tui_direct_abort_marker::MarkerOrigin::DeferredClaim
-                );
-                assert_eq!(marker.anchor_message_id, tid);
-                assert_eq!(
-                    marker.foreign_user_msg_id,
-                    Some(tid),
-                    "the pin is the row's OWN identity (SC1 — never a foreign turn)"
-                );
-                assert_eq!(
-                    marker.foreign_started_at.as_deref(),
-                    Some(row.started_at.as_str())
-                );
-                assert!(
-                    take_reaction_cleanup_records().is_empty(),
-                    "the ensure must never send reactions — delivery is owned by \
-                     the #3303 drain ✅ / sweep TTL ⚠ (I1: zero new reaction sites)"
-                );
-            });
-        });
-    }
-
-    /// #3350 codex r1-1 (the production watcher shape): the watcher clears the
-    /// row BEFORE submitting the finalize, so the row re-load inside
-    /// `do_finalize` proves nothing — the submit-time snapshot must carry the
-    /// identity. RED pre-fix: with the row already gone the ensure was a
-    /// guaranteed no-op on exactly the watcher path it was built for (a turn
-    /// claimed before the inline record existed finalized with no marker —
-    /// eternal anchor ⏳). Also pins the negative: a snapshot pinned to a
-    /// DIFFERENT turn than the submitted key must ensure NOTHING.
     #[test]
     fn finalize_ensures_marker_from_submit_snapshot_when_watcher_precleared_row() {
-        use crate::services::discord::inflight::{
-            InflightTurnState, TurnSource, save_inflight_state,
-        };
+        use crate::services::discord::tui_direct_abort_marker::{MarkerOrigin, load_for_channel};
 
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_350_200);
-                let tid = 3_350_201_u64;
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
+        for (channel, tid, precleared, relay_only, text, session) in [
+            (
+                3_350_100,
+                3_350_101,
+                false,
+                false,
+                "/loop tick",
+                "tmux-3350",
+            ),
+            (
+                3_350_200,
+                3_350_201,
+                true,
+                false,
+                "/loop tick",
+                "tmux-3350-pre",
+            ),
+            (
+                3_334_150,
+                real_message_id(151),
+                true,
+                true,
+                "This session is being continued from a previous conversation",
+                "tmux-3334-relay-only",
+            ),
+        ] {
+            with_isolated_runtime_root(|_| {
+                test_rt().block_on(async {
+                    let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
+                    let ch = ChannelId::new(channel);
+                    shared
+                        .restart
+                        .global_active
+                        .store(1, std::sync::atomic::Ordering::Relaxed);
+                    let token = seed_active_turn(&shared, ch, tid).await;
+                    let fin = TurnFinalizer::spawn();
+                    let key = TurnKey::new(ch, tid, 0);
+                    fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
 
-                let mut row = InflightTurnState::new(
-                    ProviderKind::Claude,
-                    ch.get(),
-                    None,
-                    0,
-                    tid,
-                    0,
-                    "/loop tick".to_string(),
-                    None,
-                    Some("tmux-3350-pre".to_string()),
-                    None,
-                    None,
-                    0,
-                );
-                row.turn_nonce = _token.turn_nonce().map(str::to_owned);
-                row.turn_source = TurnSource::ExternalInput;
-                row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-                row.injected_prompt_message_id = Some(tid);
-                save_inflight_state(&row).expect("persist synthetic watcher row");
-
-                // The watcher's exact production sequence: snapshot, clear, submit.
-                let snapshot = super::SyntheticClaimSnapshot::from_row(&row);
-                assert!(snapshot.turn_source_external && snapshot.relay_owner_watcher);
-                assert_eq!(snapshot.user_msg_id, tid);
-                assert_eq!(snapshot.injected_prompt_message_id, Some(tid));
-                crate::services::discord::inflight::clear_inflight_state(
-                    &ProviderKind::Claude,
-                    ch.get(),
-                );
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal_with_claim_snapshot(
-                        key,
+                    let mut row = InflightTurnState::new(
                         ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::watcher(),
-                        Some(snapshot),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                        ch.get(),
+                        None,
+                        0,
+                        tid,
+                        0,
+                        text.into(),
+                        None,
+                        Some(session.to_owned()),
+                        None,
+                        None,
+                        0,
+                    );
+                    if precleared {
+                        row.turn_nonce = token.turn_nonce().map(str::to_owned);
+                    }
+                    row.turn_source = TurnSource::ExternalInput;
+                    row.set_relay_owner_kind(RelayOwnerKind::Watcher);
+                    row.injected_prompt_message_id = Some(tid);
+                    row.relay_ownership_only = relay_only;
+                    save_inflight_state(&row).expect("persist synthetic watcher row");
 
-                let markers = crate::services::discord::tui_direct_abort_marker::load_for_channel(
-                    "claude",
-                    ch.get(),
-                );
-                assert_eq!(
-                    markers.len(),
-                    1,
-                    "RED pre-r1-1: the row-reload ensure no-op'd on the precleared watcher path"
-                );
-                assert_eq!(markers[0].anchor_message_id, tid);
-                assert_eq!(markers[0].foreign_user_msg_id, Some(tid), "OWN pin (SC1)");
-                assert_eq!(
-                    markers[0].foreign_started_at.as_deref(),
-                    Some(row.started_at.as_str()),
-                    "the pin is the SUBMIT-TIME snapshot identity"
-                );
-                assert!(
-                    take_reaction_cleanup_records().is_empty(),
-                    "the ensure stays reaction-free (#3303 reconcilers own delivery)"
-                );
+                    begin_reaction_cleanup_recording();
+                    let outcome = if precleared {
+                        let snapshot = SyntheticClaimSnapshot::from_row(&row);
+                        assert!(snapshot.turn_source_external && snapshot.relay_owner_watcher);
+                        assert_eq!(snapshot.user_msg_id, tid);
+                        assert_eq!(snapshot.injected_prompt_message_id, Some(tid));
+                        clear_inflight_state(&ProviderKind::Claude, ch.get());
+                        let ctx = if relay_only {
+                            FinalizeContext::gate_backstop()
+                        } else {
+                            FinalizeContext::watcher()
+                        };
+                        fin.submit_terminal_with_claim_snapshot(
+                            key,
+                            ProviderKind::Claude,
+                            TerminalEvent::Complete,
+                            ctx,
+                            Some(snapshot),
+                            shared.clone(),
+                        )
+                        .await
+                    } else {
+                        fin.submit_terminal(
+                            key,
+                            ProviderKind::Claude,
+                            TerminalEvent::Complete,
+                            FinalizeContext::bridge(),
+                            shared.clone(),
+                        )
+                        .await
+                    };
+                    assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                    assert!(
+                        take_reaction_cleanup_records().is_empty(),
+                        "no reaction owner for {session}"
+                    );
 
-                // Negative: a snapshot for a DIFFERENT turn (newer row captured
-                // by mistake) fails the row-is-this-turn gate — no marker.
-                let ch2 = ChannelId::new(3_350_300);
-                let key2 = TurnKey::new(ch2, 3_350_301, 0);
-                let mut foreign = snapshot_for_other_turn(&row, 3_350_999);
-                foreign.tmux_session_name = Some("tmux-3350-pre".to_string());
-                let outcome = fin
-                    .submit_terminal_with_claim_snapshot(
-                        key2,
-                        ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::watcher(),
-                        Some(foreign),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-                assert!(
-                    crate::services::discord::tui_direct_abort_marker::load_for_channel(
-                        "claude",
-                        ch2.get(),
-                    )
-                    .is_empty(),
-                    "a mismatched snapshot must never pin a marker onto the submitted key"
-                );
+                    if !relay_only {
+                        let markers = load_for_channel("claude", ch.get());
+                        assert_eq!(markers.len(), 1, "restore DeferredClaim for {session}");
+                        let marker = &markers[0];
+                        assert_eq!(marker.origin, MarkerOrigin::DeferredClaim);
+                        assert_eq!(marker.anchor_message_id, tid);
+                        assert_eq!(marker.foreign_user_msg_id, Some(tid));
+                        assert_eq!(
+                            marker.foreign_started_at.as_deref(),
+                            Some(row.started_at.as_str())
+                        );
+                    }
+                    if precleared && !relay_only {
+                        let other = ChannelId::new(3_350_300);
+                        let mut foreign = SyntheticClaimSnapshot::from_row(&row);
+                        foreign.user_msg_id = 3_350_999;
+                        foreign.injected_prompt_message_id = Some(3_350_999);
+                        let outcome = fin
+                            .submit_terminal_with_claim_snapshot(
+                                TurnKey::new(other, 3_350_301, 0),
+                                ProviderKind::Claude,
+                                TerminalEvent::Complete,
+                                FinalizeContext::watcher(),
+                                Some(foreign),
+                                shared.clone(),
+                            )
+                            .await;
+                        assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                        assert!(load_for_channel("claude", other.get()).is_empty());
+                    }
+                });
             });
-        });
-    }
-
-    /// Helper for the negative leg: the same row's snapshot re-pinned to a
-    /// different `user_msg_id` (what a buggy caller passing a newer row's
-    /// snapshot would produce).
-    fn snapshot_for_other_turn(
-        row: &crate::services::discord::inflight::InflightTurnState,
-        other_user_msg_id: u64,
-    ) -> super::SyntheticClaimSnapshot {
-        let mut snapshot = super::SyntheticClaimSnapshot::from_row(row);
-        snapshot.user_msg_id = other_user_msg_id;
-        snapshot.injected_prompt_message_id = Some(other_user_msg_id);
-        snapshot
-    }
-
-    #[test]
-    fn reconciler_backstop_finalize_removes_hourglass_and_marks_complete() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_100);
-                let tid = real_message_id(101);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                begin_reaction_cleanup_recording();
-                let deferred = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::GateTimeout {
-                            pane_quiescent: Some(false),
-                        },
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(deferred, FinalizeOutcome::Deferred));
-
-                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-                tokio::task::yield_now().await;
-
-                let records = take_reaction_cleanup_records();
-                assert_eq!(
-                    recorded_actions(&records),
-                    vec![(ch.get(), tid, '⏳', false), (ch.get(), tid, '✅', true)]
-                );
-                assert!(
-                    records
-                        .iter()
-                        .all(|record| record.source == "turn_finalizer_cleanup")
-                );
-            });
-        });
+        }
     }
 
     #[test]
     fn backstop_reaction_cleanup_targets_dispatch_parent_channel() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let parent = ChannelId::new(3_334_120);
-                let thread = ChannelId::new(3_334_121);
-                let tid = real_message_id(121);
-                shared.dispatch.thread_parents.insert(parent, thread);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, thread, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(thread, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
+        for (origin, message_offset, parent, origin_fails) in [
+            (100, 101, None, false),
+            (121, 121, Some(120), true),
+            (123, 123, Some(122), false),
+        ] {
+            with_isolated_runtime_root(|_| {
+                test_rt().block_on(async {
+                    let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
+                    let channel = |offset: u64| ChannelId::new(3_334_000 + offset);
+                    let origin = channel(origin);
+                    let parent = parent.map(channel);
+                    let tid = real_message_id(message_offset);
+                    if let Some(parent) = parent {
+                        shared.dispatch.thread_parents.insert(parent, origin);
+                    }
+                    shared
+                        .restart
+                        .global_active
+                        .store(1, std::sync::atomic::Ordering::Relaxed);
+                    let token = seed_active_turn(&shared, origin, tid).await;
+                    let fin = TurnFinalizer::spawn();
+                    let key = TurnKey::new(origin, tid, 0);
+                    fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
 
-                begin_reaction_cleanup_recording();
-                fail_reaction_cleanup_channel(thread);
-                let deferred = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::GateTimeout {
-                            pane_quiescent: Some(false),
-                        },
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(deferred, FinalizeOutcome::Deferred));
+                    begin_reaction_cleanup_recording();
+                    if origin_fails {
+                        fail_reaction_cleanup_channel(origin);
+                    }
+                    let deferred = fin
+                        .submit_terminal(
+                            key,
+                            ProviderKind::Claude,
+                            TerminalEvent::GateTimeout {
+                                pane_quiescent: Some(false),
+                            },
+                            FinalizeContext::watcher(),
+                            shared.clone(),
+                        )
+                        .await;
+                    assert!(matches!(deferred, FinalizeOutcome::Deferred));
 
-                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-                tokio::task::yield_now().await;
+                    tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
+                    tokio::task::yield_now().await;
 
-                let attempts = take_reaction_cleanup_attempts();
-                assert_eq!(
-                    recorded_actions(&attempts),
-                    vec![
-                        (thread.get(), tid, '⏳', false),
-                        (parent.get(), tid, '⏳', false),
-                        (thread.get(), tid, '✅', true),
-                        (parent.get(), tid, '✅', true)
-                    ],
-                    "dispatch parent is a retry target only after the original thread channel fails"
-                );
-                let records = take_reaction_cleanup_records();
-                assert_eq!(
-                    recorded_actions(&records),
-                    vec![
-                        (parent.get(), tid, '⏳', false),
-                        (parent.get(), tid, '✅', true)
-                    ]
-                );
+                    let target = if origin_fails {
+                        parent.unwrap()
+                    } else {
+                        origin
+                    };
+                    let records = take_reaction_cleanup_records();
+                    let expected = [
+                        (target.get(), tid, '⏳', false),
+                        (target.get(), tid, '✅', true),
+                    ];
+                    assert_eq!(recorded_actions(&records), expected, "origin {origin}");
+                    if parent.is_none() {
+                        assert!(
+                            records
+                                .iter()
+                                .all(|record| record.source == "turn_finalizer_cleanup")
+                        );
+                    }
+                    if parent.is_some() {
+                        let attempts = recorded_actions(&take_reaction_cleanup_attempts());
+                        let expected_attempts = if origin_fails {
+                            vec![
+                                (origin.get(), tid, '⏳', false),
+                                expected[0],
+                                (origin.get(), tid, '✅', true),
+                                expected[1],
+                            ]
+                        } else {
+                            expected.to_vec()
+                        };
+                        assert_eq!(attempts, expected_attempts, "origin {origin}");
+                    }
+                    drop(token);
+                });
             });
-        });
-    }
-
-    #[test]
-    fn backstop_reaction_cleanup_keeps_thread_origin_when_original_succeeds() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared =
-                    super::super::super::make_shared_data_for_tests_with_storage(None);
-                let parent = ChannelId::new(3_334_122);
-                let thread = ChannelId::new(3_334_123);
-                let tid = real_message_id(123);
-                shared.dispatch.thread_parents.insert(parent, thread);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, thread, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(thread, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                begin_reaction_cleanup_recording();
-                let deferred = fin
-                    .submit_terminal(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::GateTimeout {
-                            pane_quiescent: Some(false),
-                        },
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(deferred, FinalizeOutcome::Deferred));
-
-                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-                tokio::task::yield_now().await;
-
-                let attempts = take_reaction_cleanup_attempts();
-                assert_eq!(
-                    recorded_actions(&attempts),
-                    vec![
-                        (thread.get(), tid, '⏳', false),
-                        (thread.get(), tid, '✅', true)
-                    ],
-                    "a live dispatch parent mapping must not retarget a message posted in the thread"
-                );
-                let records = take_reaction_cleanup_records();
-                assert_eq!(
-                    recorded_actions(&records),
-                    vec![
-                        (thread.get(), tid, '⏳', false),
-                        (thread.get(), tid, '✅', true)
-                    ]
-                );
-            });
-        });
+        }
     }
 
     #[test]
@@ -1317,232 +1050,74 @@ mod tests {
 
     #[test]
     fn standby_relay_completion_finalizer_removes_hourglass_and_marks_complete() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared =
-                    super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_170);
-                let tid = real_message_id(171);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(
-                    key,
-                    ProviderKind::Claude,
-                    RelayOwnerKind::StandbyRelay,
-                    &shared,
-                );
-
-                let mut row = InflightTurnState::new(
-                    ProviderKind::Claude,
-                    ch.get(),
-                    None,
-                    0,
-                    tid,
-                    0,
-                    "standby relay completion".to_string(),
-                    None,
-                    Some("tmux-3334-standby".to_string()),
-                    None,
-                    None,
-                    0,
-                );
-                row.set_relay_owner_kind(RelayOwnerKind::StandbyRelay);
-                save_inflight_state(&row).expect("persist standby relay row");
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal(
+        for (offset, terminal, expected) in [
+            (
+                170,
+                TerminalEvent::Complete,
+                &[('⏳', false), ('✅', true)][..],
+            ),
+            (180, TerminalEvent::Cancel, &[][..]),
+        ] {
+            with_isolated_runtime_root(|_| {
+                test_rt().block_on(async {
+                    let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
+                    let ch = ChannelId::new(3_334_000 + offset);
+                    let tid = real_message_id(offset + 1);
+                    shared
+                        .restart
+                        .global_active
+                        .store(1, std::sync::atomic::Ordering::Relaxed);
+                    let token = seed_active_turn(&shared, ch, tid).await;
+                    let fin = TurnFinalizer::spawn();
+                    let key = TurnKey::new(ch, tid, 0);
+                    fin.register_start(
                         key,
                         ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                        RelayOwnerKind::StandbyRelay,
+                        &shared,
+                    );
 
-                let records = take_reaction_cleanup_records();
-                assert_eq!(
-                    recorded_actions(&records),
-                    vec![(ch.get(), tid, '⏳', false), (ch.get(), tid, '✅', true)],
-                    "StandbyRelay-owned normal completions skipped bridge delivery, so finalizer cleanup must add the completion reaction"
-                );
-            });
-        });
-    }
-
-    #[test]
-    fn standby_relay_cancel_does_not_mark_complete() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_180);
-                let tid = real_message_id(181);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(
-                    key,
-                    ProviderKind::Claude,
-                    RelayOwnerKind::StandbyRelay,
-                    &shared,
-                );
-
-                let mut row = InflightTurnState::new(
-                    ProviderKind::Claude,
-                    ch.get(),
-                    None,
-                    0,
-                    tid,
-                    0,
-                    "standby relay cancel".to_string(),
-                    None,
-                    Some("tmux-3334-standby-cancel".to_string()),
-                    None,
-                    None,
-                    0,
-                );
-                row.set_relay_owner_kind(RelayOwnerKind::StandbyRelay);
-                save_inflight_state(&row).expect("persist standby relay row");
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal(
-                        key,
+                    let mut row = InflightTurnState::new(
                         ProviderKind::Claude,
-                        TerminalEvent::Cancel,
-                        FinalizeContext::watcher(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-                assert!(
-                    take_reaction_cleanup_records().is_empty(),
-                    "StandbyRelay completion reactions are only for real Complete terminals"
-                );
-            });
-        });
-    }
+                        ch.get(),
+                        None,
+                        0,
+                        tid,
+                        0,
+                        "standby relay".into(),
+                        None,
+                        Some(format!("tmux-3334-standby-{offset}")),
+                        None,
+                        None,
+                        0,
+                    );
+                    row.set_relay_owner_kind(RelayOwnerKind::StandbyRelay);
+                    save_inflight_state(&row).expect("persist standby relay row");
 
-    async fn retry_once_after_backoff<F, Fut, E>(
-        mut operation: F,
-        backoff: Duration,
-    ) -> Result<(), (E, E)>
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<(), E>>,
-    {
-        match operation().await {
-            Ok(()) => Ok(()),
-            Err(first_error) => {
-                if !backoff.is_zero() {
-                    tokio::time::sleep(backoff).await;
-                }
-                operation()
-                    .await
-                    .map_err(|second_error| (first_error, second_error))
-            }
+                    begin_reaction_cleanup_recording();
+                    let outcome = fin
+                        .submit_terminal(
+                            key,
+                            ProviderKind::Claude,
+                            terminal,
+                            FinalizeContext::watcher(),
+                            shared.clone(),
+                        )
+                        .await;
+                    assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                    let actual = recorded_actions(&take_reaction_cleanup_records());
+                    assert_eq!(
+                        actual,
+                        expected
+                            .iter()
+                            .map(|&(emoji, add)| (ch.get(), tid, emoji, add))
+                            .collect::<Vec<_>>(),
+                        "standby terminal {offset}",
+                    );
+                    drop(token);
+                });
+            });
         }
-    }
-
-    #[test]
-    fn reaction_cleanup_retries_once_after_failed_attempt() {
-        test_rt().block_on(async {
-            let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let attempts_for_op = attempts.clone();
-            let result = retry_once_after_backoff(
-                move || {
-                    let attempts_for_op = attempts_for_op.clone();
-                    async move {
-                        let attempt =
-                            attempts_for_op.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        if attempt == 0 {
-                            Err("first failure")
-                        } else {
-                            Ok(())
-                        }
-                    }
-                },
-                Duration::ZERO,
-            )
-            .await;
-
-            assert!(result.is_ok());
-            assert_eq!(
-                attempts.load(std::sync::atomic::Ordering::SeqCst),
-                2,
-                "cleanup should make the initial attempt plus one retry"
-            );
-        });
-    }
-
-    #[test]
-    fn relay_ownership_only_snapshot_skips_backstop_reaction_cleanup() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                let shared =
-                    super::super::super::make_shared_data_for_tests_with_storage(None);
-                let ch = ChannelId::new(3_334_150);
-                let tid = real_message_id(151);
-                shared
-                    .restart
-                    .global_active
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-                let _token = seed_active_turn(&shared, ch, tid).await;
-                let fin = TurnFinalizer::spawn();
-                let key = TurnKey::new(ch, tid, 0);
-                fin.register_start(key, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-                let mut row = InflightTurnState::new(
-                    ProviderKind::Claude,
-                    ch.get(),
-                    None,
-                    0,
-                    tid,
-                    0,
-                    "This session is being continued from a previous conversation".to_string(),
-                    None,
-                    Some("tmux-3334-relay-only".to_string()),
-                    None,
-                    None,
-                    0,
-                );
-                row.turn_nonce = _token.turn_nonce().map(str::to_owned);
-                row.turn_source = TurnSource::ExternalInput;
-                row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-                row.injected_prompt_message_id = Some(tid);
-                row.relay_ownership_only = true;
-                save_inflight_state(&row).expect("persist relay-only synthetic row");
-                let snapshot = SyntheticClaimSnapshot::from_row(&row);
-                clear_inflight_state(&ProviderKind::Claude, ch.get());
-
-                begin_reaction_cleanup_recording();
-                let outcome = fin
-                    .submit_terminal_with_claim_snapshot(
-                        key,
-                        ProviderKind::Claude,
-                        TerminalEvent::Complete,
-                        FinalizeContext::gate_backstop(),
-                        Some(snapshot),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-                assert!(
-                    take_reaction_cleanup_records().is_empty(),
-                    "relay_ownership_only compact-note anchors must not receive the backstop ⏳ removal / ✅ add reaction lifecycle"
-                );
-            });
-        });
     }
 
     #[test]

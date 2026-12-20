@@ -530,7 +530,34 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let remaining_capacity = catch_up_remaining_queue_capacity(queue_initial_len);
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
+    let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
+        shared.pg_pool.as_ref(),
+        messages.iter().map(|m| m.id.get()).collect(),
+    )
+    .await;
     for msg in messages {
+        let remote_id = msg.id.get();
+        match &owned {
+            Ok(ids) if ids.contains(&remote_id) => {
+                stats.record(CatchUpClassification::Duplicate);
+                frontier.settle(remote_id);
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, %channel_id, remote_id, "remote mailbox custody lookup deferred");
+                frontier.seal(remote_id);
+                retry_exhausted |= rearm_catch_up_retry_after_defer(
+                    shared,
+                    channel_id,
+                    frontier.retry_after(scan_checkpoint, remote_id),
+                    retry_state,
+                    clock,
+                )
+                .is_none();
+                break;
+            }
+        }
         let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
             msg,
             current_bot_user_id,
@@ -553,7 +580,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             continue;
         }
         let text = msg.content.trim().to_string();
-        let intervention_text = catch_up_intervention_text(&text, msg.author.bot);
+        let intervention_text = catch_up_intervention_text(&text);
         let msg_ts = msg.id.created_at();
         let age_reference = tenure_gate::credited_reference(
             shared,
@@ -716,16 +743,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                     newly_recorded =
                         recorded == crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted;
                 }
-                if newly_recorded
-                    && too_old_is_actionable(
-                        outcome,
-                        msg.author.id.get(),
-                        msg.author.bot,
-                        evidence.allowed_bot_ids,
-                        evidence.announce_bot_id,
-                        evidence.notify_bot_id,
-                    )
-                {
+                if newly_recorded {
                     actionable_too_old_count += 1;
                 }
             }

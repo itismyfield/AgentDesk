@@ -20,6 +20,8 @@ pub mod test_support;
 pub mod tests;
 mod wait;
 mod watched;
+#[cfg(unix)]
+pub use watched::running_turn;
 pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;
@@ -98,7 +100,7 @@ struct Ledger {
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
 }
-static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
+pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
     LazyLock::force(&STARTED);
 }
@@ -153,10 +155,8 @@ pub struct Proof {
 }
 impl Proof {
     pub(crate) fn restart(&self) -> bool {
-        matches!(
-            self.origin,
-            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
-        )
+        use ProofOrigin::{RestoredHard, RestoredReply};
+        matches!(self.origin, RestoredHard | RestoredReply)
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
@@ -465,42 +465,85 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
     {
         return None;
     }
-    if !clear::claim(&proof.source, proof.clear.as_ref()) {
+    reserve_source(
+        proof.source,
+        proof.stamp,
+        proof.clear,
+        Some((proof.origin, proof.revision)),
+    )
+}
+
+#[cfg(unix)]
+fn followup_source(session: &str, path: Option<&Path>) -> Option<Source> {
+    use super::source_verify::{FirstRecord, OpenedTranscript, observe_transcript};
+    let source = Source::current(session, path)?;
+    if let OpenedTranscript::Opened {
+        first: FirstRecord::Session(native),
+        ..
+    } = observe_transcript(&source.path).ok()?
+        && native != source.native
+    {
+        return None;
+    }
+    Some(source)
+}
+
+#[cfg(unix)]
+pub(crate) fn reserve_followup(session: &str, path: Option<&Path>) -> Option<Reservation> {
+    let source = followup_source(session, path)?;
+    let clear = clear::current(&source)?;
+    let stamp = Stamp::read(&source.path);
+    reserve_source(source, stamp, clear, None)
+}
+
+#[cfg(unix)]
+pub(crate) fn followup_target(session: &str, path: Option<&Path>) -> bool {
+    followup_source(session, path).is_some_and(|source| clear::current(&source).is_some())
+}
+
+fn reserve_source(
+    source: Source,
+    stamp: Option<Stamp>,
+    clear: Option<clear::Evidence>,
+    proof: Option<(ProofOrigin, u64)>,
+) -> Option<Reservation> {
+    if !clear::claim(&source, clear.as_ref()) {
         return None;
     }
     let mut state = ledger();
-    let Some(entry) = state.entries.get_mut(&proof.source) else {
+    if let Some((_, revision)) = proof
+        && state
+            .entries
+            .get(&source)
+            .is_none_or(|entry| entry.revision != revision || entry.pending.is_some())
+    {
         drop(state);
-        clear::release(&proof.source, proof.clear.as_ref());
-        return None;
-    };
-    if entry.revision != proof.revision || entry.pending.is_some() {
-        drop(state);
-        clear::release(&proof.source, proof.clear.as_ref());
+        clear::release(&source, clear.as_ref());
         return None;
     }
-    if entry.clear_start && current.stamp.is_none_or(|s| s.len == 0) && entry.cleared.is_none() {
+    let entry = state.entries.entry(source.clone()).or_default();
+    if entry.clear_start && stamp.as_ref().is_none_or(|s| s.len == 0) && entry.cleared.is_none() {
         entry.cleared = Some(0);
     }
     entry.revision += 1;
-    entry.pending = Some((proof.stamp.as_ref().map_or(0, |s| s.len), entry.revision));
+    entry
+        .pending
+        .get_or_insert((stamp.as_ref().map_or(0, |s| s.len), entry.revision));
     let revision = entry.revision;
     let recovery = entry.recovery;
     changed(&mut state);
-    let reservation = Reservation {
-        source: proof.source,
-        origin: proof.origin,
-        stamp: proof.stamp,
+    Some(Reservation {
+        source,
+        origin: proof.map(|(origin, _)| origin),
+        stamp,
         revision,
         recovery,
-        clear: proof.clear,
-    };
-    drop(state);
-    Some(reservation)
+        clear,
+    })
 }
 pub struct Reservation {
     source: Source,
-    origin: ProofOrigin,
+    origin: Option<ProofOrigin>,
     stamp: Option<Stamp>,
     revision: u64,
     recovery: Option<(u64, DateTime<Utc>)>,
@@ -528,11 +571,20 @@ impl Reservation {
     }
 
     pub(crate) fn current(&self) -> bool {
-        Source::current(&self.source.session, Some(&self.source.path)).as_ref()
-            == Some(&self.source)
-            && clear::current(&self.source) == Some(self.clear.clone())
-            && Stamp::read(&self.source.path) == self.stamp
-            && (self.origin != ProofOrigin::RestoredReply
+        if Source::current(&self.source.session, Some(&self.source.path)).as_ref()
+            != Some(&self.source)
+            || clear::current(&self.source) != Some(self.clear.clone())
+        {
+            return false;
+        }
+        let stamp = Stamp::read(&self.source.path);
+        let Some(origin) = self.origin else {
+            return self.stamp.as_ref().is_none_or(|before| {
+                stamp.is_some_and(|now| now.file == before.file && now.len >= before.len)
+            });
+        };
+        stamp == self.stamp
+            && (origin != ProofOrigin::RestoredReply
                 || self
                     .stamp
                     .as_ref()
@@ -574,7 +626,7 @@ impl Reservation {
         }
     }
 }
-pub(crate) use wait::{Stopped, prepare};
+pub(crate) use wait::prepare;
 
 /// Both root output blocking and feedback continuation use this same fence before replying.
 pub fn note_hook(
@@ -838,7 +890,7 @@ pub fn note_hook(
 
 /// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
 /// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
-pub fn settle_unanswered_stop(path: &Path, end: u64) {
+pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     let canonical = std::fs::canonicalize(path).ok();
     let same = |other: &Path| {
         other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
@@ -857,75 +909,30 @@ pub fn settle_unanswered_stop(path: &Path, end: u64) {
     }
 }
 
-/// A complete empty input box is draft evidence even when the status footer is clipped.
-pub fn empty_draft(capture: &str) -> bool {
-    matches!(
-        super::busy_inject::screen::input_box(capture),
-        super::busy_inject::screen::Composer::Empty
-    )
-}
-pub fn watch_draft(session: &str, path: Option<&Path>) {
-    watch(session, path, true, None);
-}
-pub fn watch_current(session: &str, path: Option<&Path>) {
-    watch(session, path, false, None);
-}
-#[cfg(unix)]
-pub(crate) fn watch_confirmed_turn(
-    session: &str,
-    path: Option<&Path>,
-    turn: watched::ConfirmedTurn,
-) {
-    watch(session, path, false, Some(turn));
-}
-fn watch(
-    session: &str,
-    path: Option<&Path>,
-    draft_required: bool,
-    turn: Option<watched::ConfirmedTurn>,
-) {
+pub(crate) fn watch_current(session: &str, followup: bool) {
     #[cfg(unix)]
     {
         let session = session.to_owned();
-        let path = path.map(Path::to_path_buf);
         super::owner_input::record_preparation_watch(Box::new(move || {
             use super::busy_inject::Screen;
-            let path = path.as_deref();
-            if turn
-                .as_ref()
-                .is_some_and(|turn| !turn.current(&session, path))
-            {
-                return Screen::Gone;
-            }
-            if let Some(proof) = observe(&session, path)
-                && super::host_input::observe_draft(&session)
+            let ready = if followup {
+                followup_target(&session, None)
+            } else {
+                observe(&session, None).is_some()
+            };
+            if ready
+                && super::host_input::capture_legacy(&session)
                     .as_deref()
-                    .is_none_or(|capture| {
-                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
-                        !idle::focus_modal(capture)
-                            && (!draft_required
-                                || matches!(
-                                    composer_owner_in_session(&session, capture),
-                                    ComposerOwner::Empty | ComposerOwner::Unread
-                                ))
-                    })
-                && turn
-                    .as_ref()
-                    .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
+                    .is_none_or(|capture| !idle::focus_modal(capture))
             {
                 Screen::Ready
-            } else if turn
-                .as_ref()
-                .is_some_and(|turn| turn.active_current(&session, path))
-            {
-                Screen::ActiveTurn
             } else {
                 Screen::Unknown
             }
         }));
     }
     #[cfg(not(unix))]
-    let _ = (session, path, draft_required, turn);
+    let _ = (session, followup);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

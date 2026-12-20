@@ -22,7 +22,7 @@ fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {
     check(&mut ClaudeTuiLaunchConfig {
         tmux_session_name: format!("fixture-claude-effort-{}", uuid::Uuid::new_v4()),
         working_dir: root.path().to_path_buf(),
-        claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/fixture/claude"),
+        claude_bin: ClaudeBinary::from_fixture_path("/fixture/claude"),
         agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
         hook_endpoint: "http://127.0.0.1:1".into(),
         session_id: "81090000-0000-4000-8000-000000000001".into(),
@@ -46,7 +46,7 @@ fn claude_tui_resume_exports_account_dialog_opt_out() {
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
 
         let files = prepare_claude_tui_launch(config).unwrap();
         let output = Command::new("/bin/bash")
@@ -93,7 +93,7 @@ printf '%s\n' "$continuation" >> "$S3_REQUESTS"
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
         let continuation =
             "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
         for effort in [Some("high"), Some("ultra"), None] {
@@ -149,16 +149,18 @@ fn read_launch(files: &ClaudeTuiSessionFiles) -> (serde_json::Value, String) {
 #[test]
 fn ultra_persists_and_normal_effort_turns_ultracode_off() {
     with_launch(|config| {
-        for requested in [
-            None,
-            Some("ultra"),
-            Some("low"),
-            Some("medium"),
-            Some("high"),
-            Some("xhigh"),
-            Some("max"),
+        for (requested, fast) in [
+            (None, None),
+            (Some("ultra"), None),
+            (Some("low"), None),
+            (Some("medium"), None),
+            (Some("high"), None),
+            (Some("xhigh"), None),
+            (Some("max"), None),
+            (Some("ultra"), Some(true)),
+            (Some("high"), Some(false)),
         ] {
-            let files = prepare_claude_tui_launch_with_settings(config, None, requested).unwrap();
+            let files = prepare_claude_tui_launch_with_settings(config, fast, requested).unwrap();
             let (settings, script) = read_launch(&files);
             assert_eq!(
                 settings["ultracode"].as_bool(),
@@ -180,26 +182,13 @@ fn ultra_persists_and_normal_effort_turns_ultracode_off() {
                 requested.is_some(),
                 "{script}"
             );
-            files.cleanup_best_effort();
-        }
-    });
-}
-
-#[test]
-fn merged_settings_keep_hooks_fast() {
-    with_launch(|config| {
-        for (requested, fast) in [("ultra", true), ("high", false)] {
-            let files =
-                prepare_claude_tui_launch_with_settings(config, Some(fast), Some(requested))
-                    .unwrap();
-            let (settings, script) = read_launch(&files);
-            assert_eq!(settings["ultracode"], requested == "ultra");
-            assert_eq!(settings["fastMode"], fast);
-            for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
-                assert!(settings["hooks"][event].is_array(), "{event}: {settings}");
+            if let Some(fast) = fast {
+                assert_eq!(settings["fastMode"], fast);
+                for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
+                    assert!(settings["hooks"][event].is_array(), "{event}: {settings}");
+                }
+                assert!(settings["statusLine"].is_object());
             }
-            assert!(settings["statusLine"].is_object());
-            assert_eq!(script.matches("'--settings'").count(), 1);
             files.cleanup_best_effort();
         }
     });
@@ -219,7 +208,7 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
         let files = if owner_first_submit {
             let launch = ClaudeTuiLaunchSettings {
                 effort,

@@ -31,17 +31,21 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, clear_fresh_session  # noqa: E402
-from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # noqa: E402, F401
+from tui_relay.tests import clear_fresh_session_cases as sessions
 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
-# The driver reads the post-clear Claude JSONL under CLAUDE_CONFIG_DIR; the fake writes it there.
 TRANSCRIPTS = tempfile.TemporaryDirectory()
 RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
 CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(loader.loadTestsFromModule(sessions, pattern=pattern))
+    return tests
 
 
 class LiveShapedDiscord:
@@ -55,18 +59,19 @@ class LiveShapedDiscord:
 
     def __init__(self, *, after_clear: str = "deliver", provider: str = "claude", answer_author: str | None = None):
         self.after_clear = after_clear
+        self.provider = provider
         self.provider_bot = assertions.provider_bot_id(provider)
         self.answer_author = answer_author or self.provider_bot
         self.ids = itertools.count(1_000)
         self.messages: list[dict] = []
         self.channel_id = None
-        self.session_id = "00000000-0000-4000-8000-000000000001"
+        self.session_id = sessions.OLD
         self.secret = None
         self.pairs: list[tuple[str, str]] = []
         self.fetch_failures = 0  # lookups that time out once the T2 prompt is in the channel
 
     def session_evidence(self, base_url, path, *, timeout=5):  # noqa: ARG002
-        return 200, {"channel_id": self.channel_id, "provider": "claude",
+        return 200, {"channel_id": self.channel_id, "provider": self.provider,
                      "raw_provider_session_id": self.session_id}
 
     def _post(self, content: str, *, author: str) -> dict:
@@ -88,7 +93,7 @@ class LiveShapedDiscord:
         sent = self._post(content, author=assertions.OUR_BOT_ID)
         if content.strip() == "!clear":
             if self.after_clear != "resume_old":
-                self.session_id = "00000000-0000-4000-8000-000000000002"
+                self.session_id = sessions.NEW
             self._post(CLEARED, author=self.provider_bot)
             return sent
         secret = re.search(r"\[E2E:[^\]]+:PRIOR_SECRET\]", content)
@@ -114,18 +119,25 @@ class LiveShapedDiscord:
         return sent
 
     def write_first_prompt(self, prompt):
-        """Write the new session JSONL as Claude does after a fresh launch with the restored block."""
+        if self.provider == "codex":
+            path = Path(TRANSCRIPTS.name) / "sessions" / "2026" / f"rollout-fixture-{self.session_id}.jsonl"
+        else:
+            path = Path(TRANSCRIPTS.name) / "projects" / "-fixture-cwd" / f"{self.session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = path.with_name(path.name.replace(self.session_id, sessions.OLD))
+        old.touch()
         pairs = self.pairs[1:] if self.after_clear == "restore_without_t1" else self.pairs
         block = RESTORE_HEADER.format(len(pairs)) + "".join(
             f"\n\n{i}. 사용자:\n{user}\n어시스턴트:\n{reply}" for i, (user, reply) in enumerate(pairs, 1))
+        block = f"[직전 세션 provider={self.provider} session_id={sessions.OLD} path={json.dumps(str(old))}]\n\n{block}"
         prompts = {"no_restore": [prompt], "resumed_history": [pairs[0][0], f"{block}\n\n{prompt}"]}.get(
             self.after_clear, [f"{block}\n\n{prompt}"])
         rows = [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "caveat"}},
                 {"type": "user", "message": {"role": "user", "content": "<command-name>/model</command-name>"}},
                 *({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
                   for text in prompts)]
-        path = Path(TRANSCRIPTS.name) / "projects" / "-fixture-cwd" / f"{self.session_id}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if self.provider == "codex":
+            rows = [{"type": "event_msg", "payload": {"type": "user_message", "message": text}} for text in prompts]
         if self.after_clear != "no_transcript":
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
         else:
@@ -167,7 +179,7 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
         patch("run_tui_relay._collect_wait_timeout_diagnostics", return_value={}),
         patch("run_tui_relay.assert_cell_idle", return_value={"status": "idle"}),
         patch("run_tui_relay._read_api_json", side_effect=client.session_evidence),
-        patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name}),
+        patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name, "CODEX_HOME": TRANSCRIPTS.name}),
     ):
         return driver.run_scenario(
             scenario, args=args, run_id=RUN_ID,
@@ -379,23 +391,27 @@ class HerdrTurnSmoke(unittest.TestCase):
                 "row": dict(channel="41", provider="claude", state="bound", nonce="same",
                             pane="provider_running", launch_evidence="recorded", input_hold=None)}
 
-    def collect(self, after_clear="deliver", answer_author=None):
-        scenario = next(s for s in driver.load_scenarios(SCENARIOS, cell="claude-herdr") if s["id"] == "E-50")
-        args = Namespace(cell="claude-herdr", channel_id="41", base_url="http://127.0.0.1:8797",
+    def collect(self, after_clear="deliver", answer_author=None, cell="claude-herdr"):
+        provider = driver.cell_provider(cell)
+        scenario_id = "E-50" if provider == "claude" else "E-51"
+        scenario = next(s for s in driver.load_scenarios(SCENARIOS, cell=cell) if s["id"] == scenario_id)
+        args = Namespace(cell=cell, channel_id="41", base_url="http://127.0.0.1:8797",
                          dry_run=False, hard_reset_session_each=False, reset_before_each=False,
                          allow_destructive=False, final_refetches=1)
-        client = LiveShapedDiscord(after_clear=after_clear, answer_author=answer_author)
+        client = LiveShapedDiscord(after_clear=after_clear, answer_author=answer_author, provider=provider)
+        evidence = self.evidence()
+        evidence["row"]["provider"] = provider
         clock = [0.0]
 
         def advance(seconds):
             clock[0] += seconds
 
         with (
-            patch.object(driver.herdr, "observe", return_value=self.evidence()),
+            patch.object(driver.herdr, "observe", return_value=evidence),
             patch.object(driver.herdr.time, "sleep", side_effect=advance),
             patch.object(driver.herdr.time, "monotonic", side_effect=lambda: clock[0]),
             patch.object(driver, "_read_api_json", side_effect=client.session_evidence),
-            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name}),
+            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": TRANSCRIPTS.name, "CODEX_HOME": TRANSCRIPTS.name}),
         ):
             return driver.run_scenario(scenario, args=args, run_id=RUN_ID,
                                        client=client)
@@ -499,7 +515,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.config = self.root / "agentdesk.yaml"
+        self.config = self.root / "fixture.yaml"
         self.write_config(herdr=True)
 
     def write_config(self, *, herdr):
@@ -842,30 +858,15 @@ class CellResetTest(unittest.TestCase):
   - id: adk-codex-tui-e2e
     channels: {codex: {id: '333'}}
 """, encoding="utf-8")
-        self.identities = {
-            provider: dict(provider=provider, channel_id=channel, generation=7,
-                           runtime="fixture", user_message_id=444,
-                           turn_nonce=f"{provider}-episode", started_at="2026-10-25T19:02:21.431Z")
-            for provider, channel in (("claude", 222), ("codex", 333))
-        }
-        self.inflight = {"222": True, "333": True}
+        self.identities = {"claude": None, "codex": None}
         self.queue_holds_input = {"222": False, "333": False}
         self.absent_mailboxes = set()
         self.persisted_queues = {"claude": {}, "codex": {}}
-        self.sessions = []
+        self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
         self.cleared = set()
         self.calls = []
-        self.inspects = 0
-        self.change_on_inspect = 0
-        self.change_provider = None
-        self.change_on_release = False
-        self.change_after_release = False
-        self.release_response = None
-        self.release_responses = {}
         self.lock_observations = []
         self.clear_content = "세션을 초기화했어요. 대기 메시지 0건을 비웠어요."
-        self.inspect_override = False
-        self.inspect_payload = None
         self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True}
         self.writers = [self.claude_writer]
         self.writers_after_e1 = None
@@ -883,15 +884,7 @@ class CellResetTest(unittest.TestCase):
 
             def do_GET(self):
                 fixture.calls.append(("GET", self.path, None))
-                if self.path.startswith("/api/turn-lease/"):
-                    provider = self.path.split("/")[3]
-                    if fixture.change_provider in (None, provider):
-                        fixture.inspects += 1
-                    if fixture.inspects == fixture.change_on_inspect and fixture.change_provider in (None, provider):
-                        fixture.identities[provider]["turn_nonce"] = "successor"
-                    value = fixture.inspect_payload if fixture.inspect_override else fixture.identities[provider]
-                    self.reply(value)
-                elif self.path == "/api/health/detail":
+                if self.path == "/api/health/detail":
                     writers = fixture.writers
                     injected = fixture.root / "injected"
                     if (fixture.writers_after_e1 is not None and injected.exists()
@@ -903,7 +896,7 @@ class CellResetTest(unittest.TestCase):
                         {"provider": provider, "channel_id": channel,
                          "agent_turn_status": "active" if fixture.identities[provider] else "idle",
                          "has_cancel_token": fixture.identities[provider] is not None,
-                         "inflight_state_present": fixture.inflight[channel], "queue_depth": 0,
+                         "queue_depth": 0,
                          "queue_holds_input": fixture.queue_holds_input[channel]}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
@@ -923,25 +916,10 @@ class CellResetTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fixture.calls.append(("POST", self.path, body))
-                if self.path == "/api/turn-lease/release":
-                    provider = body["expected"]["provider"]
-                    fixture.lock_observations.append(("release", driver.lease.lease_path_for(f"{provider}-tui").exists()))
-                    if fixture.change_on_release:
-                        fixture.identities[provider]["generation"] += 1
-                    if body["expected"] != fixture.identities[provider]:
-                        self.reply({"error": "lease changed; inspect again"}, 409)
-                        return
-                    fixture.identities[provider] = None
-                    fixture.inflight[str(body["expected"]["channel_id"])] = False
-                    if fixture.change_after_release:
-                        fixture.identities[provider] = {**body["expected"], "turn_nonce": "successor"}
-                    self.reply(fixture.release_responses.get(provider) or fixture.release_response
-                               or {"released": True, "status": "operator_released"})
-                elif self.path == "/api/discord/send":
+                if self.path == "/api/discord/send":
                     cell = {"222": "claude-tui", "333": "codex-tui", "999": "claude-tui"}[body["channel_id"]]
                     fixture.lock_observations.append(("clear", driver.lease.lease_path_for(cell).exists()))
                     fixture.cleared.add(body["channel_id"])
-                    fixture.inflight[body["channel_id"]] = False
                     fixture.sessions = [s for s in fixture.sessions if str(s.get("channel_id")) != body["channel_id"]]
                     self.reply({"message_id": "500"})
                 else:
@@ -972,15 +950,13 @@ class CellResetTest(unittest.TestCase):
     def test_busy_residue_reset_then_real_preflight_idle_for_both_providers(self):
         for cell, channel in (("claude-tui", "222"), ("codex-tui", "333")):
             with self.subTest(cell=cell):
-                expected = copy.deepcopy(self.identities[cell.split("-")[0]])
                 self.assertEqual(self.preflight(cell, channel), 1)
                 self.reset(cell, channel)
                 self.assertEqual(self.preflight(cell, channel), 0)
-                release, clear = self.mutations()[-2:]
-                self.assertEqual(release[2]["expected"], expected)
+                clear = self.mutations()[-1]
                 self.assertEqual(clear[2], {"channel_id": channel, "content": "!clear"})
         self.assertEqual(self.cleared, {"222", "333"})
-        for action in ("allowlist", "inspect", "identity", "release", "!clear", "ack"):
+        for action in ("allowlist", "!clear", "ack"):
             self.assertIn(action, self.output.getvalue())
 
     def test_preflight_consumes_target_mailbox_queue_verdict(self):
@@ -1006,7 +982,6 @@ class CellResetTest(unittest.TestCase):
         self.assertIn("persisted_queues verdict unavailable", self.output.getvalue())
 
     def test_outside_allowlist_refused_without_any_http(self):
-        self.identities["claude"]["channel_id"] = 999
         with self.assertRaisesRegex(ValueError, "allowlist"):
             self.reset(channel="999")
         self.assertEqual(self.calls, [])
@@ -1022,61 +997,23 @@ class CellResetTest(unittest.TestCase):
                     self.reset()
                 self.assertEqual(self.calls, [])
 
-    def test_identity_changes_between_inspects_prevent_release_and_clear(self):
-        self.change_on_inspect = 2
-        with self.assertRaisesRegex((ValueError, RuntimeError), "identity changed|lease changed"):
+    def test_reset_refuses_active_mailbox_without_mutation(self):
+        self.identities["claude"] = True
+        with self.assertRaisesRegex(ValueError, "active"):
             self.reset()
         self.assertEqual(self.mutations(), [])
 
-    def test_every_identity_axis_is_compared_before_release(self):
-        for field, value in (("generation", 8), ("runtime", "other"), ("user_message_id", 445),
-                             ("turn_nonce", "other"), ("started_at", "2026-10-26T00:00:00Z")):
-            with self.subTest(field=field):
-                expected = copy.deepcopy(self.identities["claude"])
-                changed = {**expected, field: value}
-                with patch.object(turn_smoke.cell_driver, "_read_api_json", side_effect=[(200, expected), (200, changed)]):
-                    with self.assertRaisesRegex(ValueError, "identity changed"):
-                        self.reset()
-                self.assertEqual(self.mutations(), [])
-
-    def test_server_cas_refusal_after_second_inspect_preserves_successor(self):
-        self.change_on_release = True
-        with self.assertRaises(Exception):
-            self.reset()
-        self.assertEqual(len(self.mutations()), 1)
-        self.assertEqual(self.cleared, set())
-        self.assertIsNotNone(self.identities["claude"])
-
-    def test_successor_after_release_prevents_clear(self):
-        self.change_after_release = True
-        with self.assertRaisesRegex(ValueError, "identity changed"):
-            self.reset()
-        self.assertEqual(self.cleared, set())
-
-    def test_nonrelease_response_does_not_clear(self):
-        self.release_response = {"released": False, "status": "already_released"}
-        with self.assertRaisesRegex(ValueError, "release"):
-            self.reset()
-        self.assertEqual(self.cleared, set())
-
     def test_idle_cell_preserves_warm_session_without_mutations(self):
         self.identities["claude"] = None
-        self.inflight["222"] = False
+        self.sessions = []
         self.reset()
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.cleared, set())
         self.assertIn("reset not needed", self.output.getvalue())
         self.assertEqual(self.preflight(), 0)
 
-    def test_null_lease_with_inflight_residue_only_clears_session(self):
-        self.identities["claude"] = None
-        self.reset()
-        self.assertEqual([c[1] for c in self.mutations()], ["/api/discord/send"])
-        self.assertEqual(self.preflight(), 0)
-
     def test_session_only_residue_triggers_one_clear(self):
         self.identities["claude"] = None
-        self.inflight["222"] = False
         self.sessions = [{"channel_id": "222", "status": "turn_active"}]
         self.reset()
         self.assertEqual([c[1] for c in self.mutations()], ["/api/discord/send"])
@@ -1110,7 +1047,7 @@ class CellResetTest(unittest.TestCase):
 
     def test_driver_lease_is_held_through_clear_ack_then_released(self):
         self.reset()
-        self.assertEqual(self.lock_observations, [("release", True), ("clear", True), ("ack", True)])
+        self.assertEqual(self.lock_observations, [("clear", True), ("ack", True)])
         self.assertFalse(driver.lease.lease_path_for("claude-tui").exists())
 
     def test_foreign_driver_cli_is_skip_and_retains_its_lease(self):
@@ -1127,24 +1064,12 @@ class CellResetTest(unittest.TestCase):
         self.assertIn("skipped: foreign active turn on cell", self.output.getvalue())
 
     def test_codex_reset_failure_does_not_fail_claude_reset(self):
-        self.change_provider, self.change_on_inspect = "codex", 2
+        self.identities["codex"] = True
         with redirect_stdout(self.output):
             rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config),
                                   "--cell", "claude-tui", "--cell", "codex-tui"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.cleared, {"222"})
-        self.assertEqual([c[2]["expected"]["provider"] for c in self.mutations()
-                          if c[1] == "/api/turn-lease/release"], ["claude"])
-
-    def test_malformed_or_wrong_target_identity_never_mutates(self):
-        for payload in ({}, [], {**self.identities["claude"], "provider": "codex"},
-                        {**self.identities["claude"], "channel_id": 999}):
-            with self.subTest(payload=payload):
-                self.inspect_override, self.inspect_payload = True, payload
-                with self.assertRaises(ValueError):
-                    self.reset()
-                self.assertEqual(self.mutations(), [])
-
     def test_clear_refusal_is_not_reset_success(self):
         self.clear_content = "세션을 초기화하지 못했어요: fixture refusal"
         with self.assertRaisesRegex(ValueError, "clear refused"):
@@ -1164,7 +1089,7 @@ class CellResetTest(unittest.TestCase):
         with self.config.open("a", encoding="utf-8") as handle:
             handle.write("session_hosts: {herdr: {channels: {'222': local, '333': local}}}\n")
         self.test_busy_residue_reset_then_real_preflight_idle_for_both_providers()
-        self.assertEqual(self.lock_observations, [("release", True), ("clear", True), ("ack", True)] * 2)
+        self.assertEqual(self.lock_observations, [("clear", True), ("ack", True)] * 2)
 
     def test_cli_resets_cells_once_then_refreshes_preflight_snapshots(self):
         detail, sessions = self.root / "detail.json", self.root / "sessions.json"
@@ -1173,7 +1098,7 @@ class CellResetTest(unittest.TestCase):
                              "--cell", "claude-tui", "--cell", "codex-tui", "--cell", "claude-tui",
                              "--health-detail-output", str(detail), "--sessions-output", str(sessions)])
         self.assertEqual(rc, 0)
-        self.assertEqual(len(self.mutations()), 4)
+        self.assertEqual(len(self.mutations()), 2)
         self.assertEqual(json.loads(sessions.read_text()), {"sessions": []})
         self.assertTrue(all(row["agent_turn_status"] == "idle" for row in json.loads(detail.read_text())["mailboxes"]))
         self.assertEqual(self.calls[-2][1:], ("/api/health/detail", None))
@@ -1190,15 +1115,10 @@ class CellResetTest(unittest.TestCase):
                 self.assertEqual(self.calls, [])
 
     def deploy_round_trip(self, *, run_all=False):
-        deploy = Path(os.environ.get("DEPLOY_SH_OVERRIDE", ROOT / "scripts/deploy-release.sh")).read_text()
-        names = ["_release_config_path", "_post_deploy_smoke_check_relay_round_trip",
-                 "_post_deploy_smoke_check_durable_record",
-                 "_post_deploy_smoke_run_turn_scenario", "_post_deploy_smoke_check_turn_scenarios"]
-        functions = "\n".join(name + "() {\n" + deploy.split(name + "() {\n", 1)[1].split("\n}\n", 1)[0]
-                              + "\n}" for name in names)
+        smoke = Path(os.environ.get("SMOKE_SH_OVERRIDE", ROOT / "scripts/e2e/post_deploy_smoke.sh"))
         release = self.root / "release"
         (release / "config").mkdir(parents=True, exist_ok=True)
-        (release / "config/agentdesk.yaml").write_bytes(self.config.read_bytes())
+        (release / "config/fixture.yaml").write_bytes(self.config.read_bytes())
         (self.root / "detail.json").write_text(json.dumps({"mailboxes": [
             {"provider": "claude", "channel_id": "222", "has_cancel_token": True,
              "active_user_message_id": 444, "agent_turn_status": "active"}]}))
@@ -1223,6 +1143,7 @@ out.mkdir(parents=True, exist_ok=True)
         script = """set -euo pipefail
 REPO=$1; fixture=$2; REL_PORT=$3; ADK_DEFAULT_LOOPBACK=127.0.0.1
 SCRIPT_DIR=$REPO/scripts
+. "$5"
 unset AGENTDESK_CONFIG
 ADK_REL=$fixture/release
 POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
@@ -1236,6 +1157,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
 POST_DEPLOY_SMOKE_E35_DEADLINE_S=900; POST_DEPLOY_SMOKE_LOG_PATH=$ADK_REL/logs/dcserver.stdout.log
 POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096; POST_DEPLOY_SMOKE_TURN_COVERAGE=''
 POST_DEPLOY_SMOKE_GATEWAY_READY_S=120; POST_DEPLOY_SMOKE_RELAY_PATH=''
+_release_config_path() { printf '%s\\n' "$ADK_REL/config/fixture.yaml"; }
 _post_deploy_smoke_note() { printf '%s\\n' "$1"; }
 _post_deploy_smoke_fail() { printf 'FAIL: %s\\n' "$1"; }
 _notify_channel() { printf 'NOTIFY: %s\\n' "$1"; }
@@ -1255,7 +1177,6 @@ python3() {
     esac
     command python3 "$@"
 }
-""" + functions + """
 rc=0
 _post_deploy_smoke_check_relay_round_trip || rc=1
 if [ "$4" = all ]; then
@@ -1265,8 +1186,8 @@ if [ "$4" = all ]; then
 fi
 exit "$rc"
 """
-        return subprocess.run(["bash", "-c", script, "fixture", str(ROOT), str(self.root),
-                               str(self.server.server_port), "all" if run_all else "e1"],
+        return subprocess.run(["/bin/bash", "-c", script, "fixture", str(ROOT), str(self.root),
+                               str(self.server.server_port), "all" if run_all else "e1", str(smoke)],
                               capture_output=True, text=True, timeout=120)
 
     def test_deploy_resets_both_cells_before_first_idle_guard(self):
@@ -1274,11 +1195,11 @@ exit "$rc"
             result = self.deploy_round_trip()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.root / "injected").exists(), result.stdout + result.stderr)
-        self.assertEqual(len(self.mutations()), 4)
+        self.assertEqual(len(self.mutations()), 2)
         self.assertEqual(self.cleared, {"222", "333"})
 
     def test_deploy_reset_refusal_stops_injection(self):
-        self.change_on_inspect = 2
+        self.identities["claude"] = True
         result = self.deploy_round_trip()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.root / "injected").exists())
@@ -1305,16 +1226,16 @@ exit "$rc"
         self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
 
     def test_codex_partial_reset_failure_preserves_all_claude_scenarios(self):
-        self.release_responses["codex"] = {"released": False, "status": "already_released"}
+        self.identities["codex"] = True
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-35", "E-50"])
         self.assertIn("COVERAGE=E-50=pass E-51=FAIL", result.stdout)
-        self.assertIsNone(self.identities["codex"])
-        self.assertFalse(self.inflight["333"])
+        self.assertTrue(self.identities["codex"])
+        self.assertTrue(any(row["channel_id"] == "333" for row in self.sessions))
 
     def test_claude_reset_failure_does_not_block_codex_scenario(self):
-        self.change_provider, self.change_on_inspect = "claude", 2
+        self.identities["claude"] = True
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-51"])
@@ -1343,10 +1264,10 @@ exit "$rc"
                 self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
             out = self.deploy_round_trip(run_all=True).stdout
             self.assertEqual([line for line in out.splitlines() if line.startswith("NOTIFY: ")], alerts, out)
-            self.assertIn(f"E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
+            self.assertIn("E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
 
     def test_skip_blocked_by_e1_fail_is_not_counted(self):
-        self.change_on_release = True
+        self.identities["claude"] = True
         for _ in range(2):
             out = self.deploy_round_trip(run_all=True).stdout
             self.assertIn("relay E-50=skipped: blocked by E-1 FAIL", out)
@@ -1379,64 +1300,18 @@ exit "$rc"
         self.assertEqual(self.mutations(), [])
 
 
-OLD = "00000000-0000-4000-8000-000000000001"
-NEW = "00000000-0000-4000-8000-000000000002"
-
-
-class ClearFreshSessionTests(unittest.TestCase):
-    def capture(self, record, session, label="before", **changes):
-        payload = {"provider": "claude", "channel_id": "42", "raw_provider_session_id": session}
-        payload.update(changes)
-        return clear_fresh_session.capture(lambda *_: (200, payload), base_url="http://fixture",
-                                           channel_id="42", provider="claude", label=label, record=record)
-
-    def test_distinct_observed_ids_prove_fresh(self):
-        record = {}
-        self.capture(record, OLD)
-        self.capture(record, NEW, "after")
-        clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_resumed_old_id_fails(self):
-        record = {}
-        self.capture(record, OLD)
-        self.capture(record, OLD, "after")
-        with self.assertRaisesRegex(assertions.AssertionError, "resumed"):
-            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_absent_capture_is_not_fresh(self):
-        record = {}
-        self.capture(record, OLD)
-        with self.assertRaisesRegex(assertions.AssertionError, "before/after"):
-            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_empty_null_and_non_uuid_id_fail(self):
-        for session in (None, "", "unknown", OLD + " "):
-            with self.subTest(session=session), self.assertRaisesRegex(assertions.AssertionError, "observed"):
-                self.capture({}, session)
-
-    def test_foreign_channel_and_provider_fail(self):
-        for changes in ({"channel_id": "43"}, {"provider": "codex"}):
-            with self.subTest(changes=changes), self.assertRaisesRegex(assertions.AssertionError, "mismatched"):
-                self.capture({}, OLD, **changes)
-
-    def test_http_failure_is_not_identity(self):
-        with self.assertRaisesRegex(assertions.AssertionError, "unavailable"):
-            clear_fresh_session.capture(lambda *_: (503, {}), base_url="http://fixture", channel_id="42",
-                                       provider="claude", label="before", record={})
-
-
 class ScenarioPlanTests(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[3] / "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml"
         self.scenario = yaml.safe_load(path.read_text())
 
-    def test_each_target_cell_adds_three_explicit_assertions_and_two_captures(self):
+    def test_each_target_cell_adds_four_explicit_assertions_and_two_captures(self):
         for cell in ("claude-tui", "claude-herdr"):
             with self.subTest(cell=cell):
                 planned = clear_fresh_session.plan(self.scenario, cell=cell)
                 driver.validate_scenario_schema(planned)
-                self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 3)
-                self.assertEqual(planned["assertions"][-3:], self.scenario["fresh_session_after_clear"]["assertions"])
+                self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 4)
+                self.assertEqual(planned["assertions"][-4:], self.scenario["fresh_session_after_clear"]["assertions"])
                 self.assertEqual(sum(clear_fresh_session.owns(step) for step in planned["steps"]), 2)
 
     def test_secret_is_private_to_pre_clear_input(self):
@@ -1480,12 +1355,12 @@ class ScenarioPlanTests(unittest.TestCase):
 
 class DriverIntegrationTests(unittest.TestCase):
     def collect(self, cell, behavior="deliver"):
-        if cell == "claude-herdr":
-            return HerdrTurnSmoke().collect(behavior)
-        return run_live_shaped("E-50", cell, after_clear=behavior)
+        if cell.endswith("-herdr"):
+            return HerdrTurnSmoke().collect(behavior, cell=cell)
+        return run_live_shaped("E-50" if cell.startswith("claude-") else "E-51", cell, after_clear=behavior)
 
     def test_both_live_drivers_evaluate_the_session_id_assertion(self):
-        for cell in ("claude-tui", "claude-herdr"):
+        for cell in ("claude-tui", "claude-herdr", "codex-tui", "codex-herdr"):
             with self.subTest(cell=cell), patch.object(clear_fresh_session, "assert_changed", wraps=clear_fresh_session.assert_changed) as observed:
                 result = self.collect(cell)
                 self.assertEqual(result["status"], "pass", result.get("reason"))
@@ -1493,7 +1368,7 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
                 checks = [next(iter(row["spec"])) for row in result["assertions"]
                           if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-3:], list(clear_fresh_session.ASSERTION_OPS))
+                self.assertEqual(checks[-4:], list(clear_fresh_session.ASSERTION_OPS))
 
     def test_unchanged_native_id_fails_in_both_driver_paths(self):
         for cell in ("claude-tui", "claude-herdr"):

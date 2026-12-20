@@ -69,12 +69,12 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 | `history.rs:330-356` | `known()`: class-hash match over every kept frame (`compat::known_v2`) |
 | `v2/reader.rs` `screen_frames`, `screen.rs:63` | screen frames: live and queue-retained entries only |
 | `v2.rs:259-357` | `locked()`: blocking writer transaction; prune hook and confirmed-stamp record |
-| `v2/native_control.rs:427-470` | non-blocking control transactions (no prune); confirmed-stamp skip of directory flush |
+| [native_control (묶음 A 기록 L427–470)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L427-L470) | non-blocking control transactions (no prune); confirmed-stamp skip of directory flush |
 | `v2/native.rs:218-270` | `boot_records`: open settlements only |
 | `v2/native.rs:513-560` | evidence / classification views and revisions |
-| `native_supply.rs:201` | per-channel revision compared before reusing a channel snapshot |
-| `native_restore.rs:405`, `orphan_sweep/intake.rs:308` | boot/restore handles (`Registry::at`) |
-| `native_input_custody.rs:127` | boot custody (`boot_records`) |
+| [native_supply (묶음 A 기록 L201)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L201) | per-channel revision compared before reusing a channel snapshot |
+| [native_restore (묶음 A 기록 L405)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L405), `orphan_sweep/intake.rs:308` | boot/restore handles (`Registry::at`) |
+| `native_input_custody.rs` | boot custody (`boot_records`) |
 | `busy_inject.rs:255`, `human_frame.rs:136,152` | `known()` text judgement |
 | `input_notice_memo.rs:31,43` | memo of the frame ownership answers used by the classifier |
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::SharedData;
 use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
@@ -15,7 +14,6 @@ const B: u64 = 640031;
 /// Candidate `A` beside Legacy neighbour `B`, each with an empty transcript and an open turn.
 struct Pair {
     root: PathBuf,
-    shared: Arc<SharedData>,
     legs: [Leg; 2],
     io: Arc<TestHost>,
     gate: Arc<OwnershipGate>,
@@ -30,14 +28,13 @@ impl Pair {
             .set("test-token".into())
             .unwrap();
         let registry = Arc::new(HealthRegistry::new());
-        registry.register("claude".into(), shared.clone()).await;
+        registry.register("claude".into(), shared).await;
         let legs = [Leg::new(A, &registry), Leg::new(B, &registry)];
         let io = TestHost::new(legs.iter().map(|leg| (leg.channel, leg.source())));
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
         Self {
             root,
-            shared,
             legs,
             io,
             gate,
@@ -106,87 +103,32 @@ fn assert_released(pair: &Pair) {
     assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
 }
 
-async fn hold_answer(leg: &Leg) {
-    let result = leg.finish_turn().await.unwrap();
-    assert_eq!(result, RelaySinkOutcome::TerminalNotDelivered);
-    assert_eq!(leg.legacy_posts(), 0);
-}
-
-async fn recover_once(pair: &Pair) {
-    use crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source as recover;
-    let leg = &pair.legs[0];
-    let row = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
-    let path = Path::new(&leg.binding.expected_rollout_path);
-    let http = pair.shared.serenity_http_or_token_fallback().unwrap();
-    let before = leg.legacy_posts();
-    let publish = || recover(&http, &pair.shared, &row, path, &*leg.gateway);
-    assert!(publish().await);
-    let suffix = if row.user_msg_id == 711 {
-        " second"
-    } else {
-        ""
-    };
-    assert_eq!(row.full_response, format!("{}{suffix}", leg.body));
-    assert!(row.requires_pinned_terminal_recovery());
-    assert!(!publish().await);
-    assert_eq!(leg.legacy_posts(), before + 1);
-    assert!(inflight::load_inflight_state(&ProviderKind::Claude, A).is_none());
-}
-
-async fn open_intake_releases() {
-    let pair = Pair::new().await;
-    let _candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    hold_answer(&pair.legs[0]).await;
-    assert_eq!(adoption(A), Adoption::Pending);
-    pair.io.facts.lock().unwrap().open_intake = 1;
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &pair.root);
-    let store = store.unwrap().unwrap();
-    let log = pair.io.bindings(A, ShadowProvider::Claude);
-    let facts = pair.io.activation_facts(A, ShadowProvider::Claude).await;
-    let result = activation::activate(&store, A, facts, &*log, || Ok(false), &candidate(A));
-    assert_eq!(result, Err("1 open intake rows".into()));
-    assert_eq!(adoption(A), Adoption::Released);
-    let hosts = pair.host(&pair.io);
-    recover_once(&pair).await;
-    finish(&pair.legs[1]).await;
-    settle().await;
-    assert_released(&pair);
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
-}
-
 #[tokio::test(start_paused = true)]
-async fn a_candidate_with_open_intake_is_released_and_its_unit_posts_once_through_legacy() {
-    if isolated(
-        "adoption::a_candidate_with_open_intake_is_released_and_its_unit_posts_once_through_legacy",
+async fn open_intake_blocks_handoff_before_the_first_answer_without_losing_either_delivery() {
+    if !isolated(
+        "adoption::open_intake_blocks_handoff_before_the_first_answer_without_losing_either_delivery",
     ) {
-        open_intake_releases().await;
+        return;
     }
-}
-
-async fn legacy_body_first() {
     let pair = Pair::new().await;
     let _candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    let check = crate::services::tui_o::channel_policy::BodyCheck::watch(A, &pair.legs[0].body);
-    pair.legs[0].gateway.check.set(check.clone()).unwrap();
-    hold_answer(&pair.legs[0]).await;
-    assert_eq!(adoption(A), Adoption::Pending);
-    recover_once(&pair).await;
-    check.assert_settled();
-    assert_eq!(adoption(A), Adoption::Released);
+    pair.io.facts.lock().unwrap().open_intake = 1;
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &pair.root)
+        .unwrap()
+        .unwrap();
+    let bindings = pair.io.bindings(A, ShadowProvider::Claude);
+    let facts = pair.io.activation_facts(A, ShadowProvider::Claude).await;
+    assert!(
+        activation::activate(&store, A, facts, &*bindings, || Ok(false), &candidate(A)).is_err()
+    );
     let hosts = pair.host(&pair.io);
-    finish(&pair.legs[1]).await;
+    for leg in &pair.legs {
+        finish(leg).await;
+    }
     settle().await;
     assert_released(&pair);
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_legacy_body_before_activation_keeps_the_candidate_on_legacy() {
-    if isolated("adoption::a_legacy_body_before_activation_keeps_the_candidate_on_legacy") {
-        legacy_body_first().await;
-    }
 }
 
 async fn body_during_the_write() {
@@ -508,36 +450,6 @@ async fn a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_curso
     ) {
         unit_after_the_pin().await;
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn retained_terminal_custody_blocks_adoption_until_exact_recovery() {
-    if !isolated("adoption::retained_terminal_custody_blocks_adoption_until_exact_recovery") {
-        return;
-    }
-    let pair = Pair::new().await;
-    let leg = &pair.legs[0];
-    std::fs::write(&leg.binding.expected_rollout_path, first_turn(&leg.body)).unwrap();
-    let eof = rehydrated(leg);
-    pair.io
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(A, leg.binding.expected_session_name.clone());
-    row_custody(&pair);
-    let _candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    hold_answer(leg).await;
-    let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(adoption(A), Adoption::Deferred);
-    assert!(!pair.init_exists());
-    recover_once(&pair).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
-    assert_eq!(pair.o_start(), eof);
-    assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 async fn adopted_by_the_host() {

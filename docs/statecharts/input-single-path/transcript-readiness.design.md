@@ -1,4 +1,5 @@
 # Claude Idle 입력 준비 확정 — #8080 설계 d2
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 구현 A+B 및 compact 완료 수리 source SHA: e46154b856cdc6ce4f00b3a628c045e26e16fd0e. 최신 compact 완료 계약과 검증은 [보고서](transcript-readiness.report.md)의 B 완료 수리 절을 따른다.
 
@@ -8,6 +9,8 @@ main: 4f30c67d9a48eacad96a99faff9fd442d0d4dd3c.
 r2 문서 기준: 0b0f39c582a9073fdb20b62512bc7794a18d1281. 리뷰 P1/P2와 코디네이터의 busy 불변 결정을 반영했다.
 설계 d2 레그는 문서·모델만 변경했다. 구현 A 보완은 문서 끝 절을 따른다. [이슈와 DoD](https://github.com/itismyfield/AgentDesk/issues/8080)를 gh issue view로 읽었다.
 아래 코드 표에서 src/services/ 접두어는 생략한다.
+
+초안 보호와 복구는 d2 설계 당시의 전제다. #9791에서 입력창 본문에 따른 보류·보관·재생성을 제거했다. 현행 제출 조건은 [#9791 적용 기준](../../design/8328-owner-input-busy-inject.md#9791-적용-기준)을 따른다.
 
 ## 0. 운영 전제와 상태 차트
 
@@ -90,10 +93,10 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 | input.rs:1414, :1456, :1499 | recorded-turn이 없으면 marker 대기 | empty/init-only는 current Start, 완료 턴은 strict current Idle |
 | input/submission.rs:17, :27, :137, :153 | proven-warm은 wait 생략, composer/fence | Idle 전용 submission kind만 최종 R 재검증. Busy leaf에 R을 끼우지 않음; 기존 composer/fence/one Enter |
 | hosting/warm_followup.rs:238, :248, :303 | reuse recheck/wait/post-wait screen | Idle 재사용 확인만 R 공유. 기존 Busy selection/leaf를 readiness wait로 치환하지 않음 |
-| hosting/followup_support.rs:152, :164 | Idle 통과 뒤 draft snapshot veto | 공통 R + 기존 D |
-| followup_support.rs:228 | stranded draft를 transcript+screen으로 판정 | D/귀속 정리 정책이며 ready로 승격하지 않음 |
-| followup_support.rs:263 | zero-advance 뒤 input buffer에 prompt가 남았는지 화면 진단 | D/own-draft 진단. 성공 proof/자동 replay 권한 아님 |
-| `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed`; hosting/host_draft.rs:209 | Unknown에서 Baked/Tools 문구로 draft recreate 후보 | 보류 정책5의 실제 caller. 삭제/권한 확대하지 않음 |
+| `hosting/followup_support.rs`의 `claude_tui_followup_busy_before_submit_from_snapshot` | pane 생존과 transcript busy를 확인 | #9791 이후 초안은 거절 사유에서 제외 |
+| [d2의 `claude_tui_followup_stranded_prompt_draft_state`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/followup_support.rs#L228-L247) | transcript와 화면으로 남은 초안 판정 | #9791에서 제거 |
+| `hosting/followup_support.rs`의 `claude_tui_prompt_remained_in_input_buffer` | transcript가 진행하지 않았을 때 입력창에 전송한 prompt가 남았는지 진단 | 진단 결과로 성공을 확정하거나 자동 재전송하지 않음 |
+| [d2의 `draft_outcome`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/host_draft.rs#L209-L226)과 [`claude_tui_unknown_transcript_draft_recreate_allowed`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/hosting/followup_support.rs#L352-L370) | Unknown에서 Baked/Tools 문구로 재생성 후보 판정 | #9791에서 제거 |
 | claude_tui/host_input.rs:704, :737 | recovery classify가 marker+busy/auth | Claude consumer에 R+D 전달. liveness/identity refusal 유지 |
 | claude/herdr_turn/composer.rs:50, :73, :125 | first input도 final_prompt_ready | #8077 D 재사용, first variant만 R 교체. exit variant 별도 유지 |
 | herdr_turn/first_input.rs:97, :117, :122 | run과 Held probe 둘 다 화면 wait | K/custody 동일, run/probe가 같은 R+D를 관측 |
@@ -149,9 +152,8 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 | discord/turn_stop/claude_stop_pane.rs:56, claude_stop_delivery.rs:225 | /stop 판정은 #8081 |
 | claude/herdr_turn/composer.rs:95, :111; claude/herdr_return.rs:178; claude/session_handoff.rs:122 | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
-| claude_tui/hosting/host_draft.rs:209; `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed` | 보류 정책5의 기존 own-draft 복구 후보 판정 |
 
-“화면은 draft veto만”은 일반 Claude prompt 준비 확정에 적용한다. 제품 전체 screen reader 0을 주장하지 않는다.
+d2에서 “화면은 draft veto만”은 일반 Claude prompt 준비 확정에 한정한 설명이었다. #9791 이후에도 모달 등 위 경계에서는 화면을 읽는다.
 
 ## 2. 신호 설계
 
@@ -296,7 +298,7 @@ PermanentUnread의 진행성은 RED다. DoD4의 GREEN은 transient failure→자
 | bot Discord | 기존 intake filter와 admission context | body/이름으로 사람 추정 금지, 기존 admission/ignore 보존 |
 | HTTP/routine/scheduled | origin.rs:38; input_owner/start.rs:56; owner_input.rs:213 | 지금처럼 자기 turn까지 큐 대기 |
 | AgentDesk compact | claude_compact_trigger.rs:430 | user 원본으로 위장하지 않는 generation-bound control |
-| terminal 직접 입력/초안 | composer_lock.rs:144; UserPromptSubmit/current transcript | 초안 보존, 관측된 native start는 proof 무효화 |
+| terminal 직접 입력 | UserPromptSubmit/current transcript, [d2의 `composer_admission`](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/composer_lock.rs#L144-L156) | 관측된 native start는 proof를 무효화한다. #9791에서 초안에 따른 쓰기 제한을 제거했다. |
 | Process/remote/Codex | origin.rs:81 | placement/소유권 그대로, 이 ledger 대상 아님 |
 
 현재 main person 입력은 active hand_busy(:232), intake_turn.rs:1558→:1763 into_busy_pane,

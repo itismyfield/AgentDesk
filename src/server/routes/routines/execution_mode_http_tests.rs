@@ -3,13 +3,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine, resume_routine, run_routine_now};
+use super::{attach_routine, get_routine, patch_routine};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
-use crate::services::routines::execution_mode::{
-    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
-};
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
@@ -20,154 +17,71 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg() {
+async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-
-    let (status, _, Json(created)) = attach_routine(
-        State(state.clone()),
-        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
-    )
-    .await
-    .expect("legacy attach");
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["routine"]["execution_mode"], Value::Null);
-    assert_eq!(
-        created["routine"]["execution_compatibility"],
-        "legacy_fresh"
-    );
-    assert_eq!(created["routine"]["headless_failure_notice_limit"], 3);
-    let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
-    let before = rows(&pool).await;
-
-    for mode in ["thread", "channel"] {
-        let body = json!({"script_ref": "other.js", "execution_mode": mode});
-        let refused = attach_routine(
-            State(state.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-        .await
-        .expect_err("explicit mode attach");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
-    }
-    for mode in [json!("thread"), json!("channel"), Value::Null] {
-        let body = json!({"name": "renamed", "execution_mode": mode});
-        let refused = patch_routine(
-            State(state.clone()),
-            Path(routine_id.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-        .await
-        .expect_err("explicit mode patch");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
-    }
-    assert_eq!(rows(&pool).await, before, "refused requests must not write");
-
-    let store = crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
-        std::sync::Arc::new(pool.clone()),
-        "UTC",
-        4096,
-    );
-    for body in [
-        json!({"script_ref": "headless.js", "execution_mode": "headless"}),
-        json!({"name": "report", "execution_mode": "script",
-               "runner": {"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"}}),
-    ] {
-        let (status, _, Json(created)) = attach_routine(
-            State(state.clone()),
-            Json(serde_json::from_value(body.clone()).unwrap()),
-        )
-        .await
-        .expect("available explicit mode");
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        let id = created["routine"]["id"].as_str().unwrap();
-        let claimed = store.claim_run_now(id).await.unwrap().expect("claim");
-        let mode: Option<String> = sqlx::query_scalar(
-            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
-        )
-        .bind(&claimed.run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
-    }
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inherited_values_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('duo','Duo','claude','7101','7102'), ('solo','Solo','claude','7201',NULL)")
-        .execute(&pool).await.unwrap();
-    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
     let attach = |body: Value| {
         attach_routine(
             State(state.clone()),
             Json(serde_json::from_value(body).unwrap()),
         )
     };
-    for body in [
-        json!({"script_ref": "a.js", "fallback_agent_id": "duo", "provider": "codex"}),
-        json!({"script_ref": "a.js", "agent_id": "solo", "provider": "codex"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "model": "gpt-x"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "provider": "nope"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "fallback_agent_id": "solo", "provider": "codex"}),
-    ] {
-        let refused = attach(body.clone()).await.expect_err("unrunnable choice");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    }
-    assert!(
-        rows(&pool).await.is_empty(),
-        "refused attaches must not write"
-    );
 
-    let body =
-        json!({"script_ref": "a.js", "agent_id": "duo", "provider": "codex", "model": "gpt-x"});
-    let (_, _, Json(created)) = attach(body).await.expect("runnable choice");
-    let routine = &created["routine"];
-    assert_eq!(
-        (&routine["provider"], &routine["model"]),
-        (&json!("codex"), &json!("gpt-x"))
-    );
-    assert_eq!(routine["provider_source"], "explicit");
-    let id = routine["id"].as_str().unwrap().to_string();
-    let patch = |body: Value| {
-        patch_routine(
-            State(state.clone()),
-            Path(id.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-    };
-    let before = rows(&pool).await;
-    for body in [
-        json!({"agent_id": "solo"}),
-        json!({"provider": null}),
-        json!({"agent_id": null}),
-    ] {
-        let refused = patch(body.clone()).await.expect_err("unrunnable patch");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    }
-    assert_eq!(rows(&pool).await, before, "refused patches must not write");
+    let refused = attach(json!({"script_ref": "daily.js", "execution_mode": "headless"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(rows(&pool).await.is_empty());
 
-    let Json(patched) = patch(json!({"provider": null, "model": null, "agent_id": "solo"}))
+    for mode in ["thread", "channel", "script"] {
+        let (status, _, Json(created)) = attach(json!({
+            "script_ref": format!("{mode}.js"), "execution_mode": mode
+        }))
         .await
         .unwrap();
-    let routine = &patched["routine"];
-    assert_eq!(
-        (&routine["agent_id"], &routine["provider"]),
-        (&json!("solo"), &Value::Null)
-    );
-    assert_eq!(routine["effective_provider"], "claude");
-    assert_eq!(
-        (&routine["provider_source"], &routine["model_source"]),
-        (&json!("inherited"), &json!("inherited"))
-    );
+        assert_eq!(status, StatusCode::CREATED);
+        let id = created["routine"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["routine"]["effective_execution_mode"], mode);
+        let refusal = patch_routine(
+            State(state.clone()),
+            Path(id.clone()),
+            Json(serde_json::from_value(json!({"execution_mode": "headless"})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
+        let recorded_mode: Option<String> = sqlx::query_scalar(
+            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
+        )
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded_mode.as_deref(), Some(mode));
+    }
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn routine_requests_reject_retired_engine_options() {
+    for field in [
+        "fallback_agent_id",
+        "max_retries",
+        "execution_strategy",
+        "timeout_secs",
+        "headless_failure_notice_limit",
+        "provider",
+        "model",
+    ] {
+        let body = json!({(field): null});
+        assert!(serde_json::from_value::<super::AttachRoutineBody>(body.clone()).is_err());
+        assert!(serde_json::from_value::<super::PatchRoutineBody>(body).is_err());
+    }
 }
 
 use axum::{
@@ -201,58 +115,46 @@ fn conditional_router(state: AppState) -> Router {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn routine_placement_survives_definition_edits_in_run_history_pg() {
+async fn routine_claim_omits_inactive_placement_and_follows_channel_policy_pg() {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, ObservedIntakeOutcome, pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+
     let scripts = tempfile::tempdir().unwrap();
     std::fs::write(
-        scripts.path().join("placement.js"),
-        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
+        scripts.path().join("daily.js"),
+        "agentdesk.routines.register({name:'daily',tick(){return {action:'complete'};}});",
     )
     .unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(r#"
+        INSERT INTO agents (id, name, provider, discord_channel_cc, preferred_intake_node_labels)
+            VALUES ('routine-agent', 'Routine Agent', 'claude', '8484001', '["routine-worker"]');
+        INSERT INTO worker_nodes (instance_id, labels, capabilities, last_heartbeat_at)
+            VALUES ('worker-a', '["routine-worker"]', '{"intake_worker":{"enabled":true,"providers":["claude"]}}', NOW());
+        "#)
+        .execute(&pool).await.unwrap();
     let state = conditional_state(pool.clone(), scripts.path());
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let peer = "100.64.0.1:1";
     let (status, _, created) = conditional_request(
-        &app,
-        "POST",
-        "/api/routines",
-        peer,
-        r#"{"script_ref":"placement.js","next_due_at":"2000-01-01T00:00:00Z","execution_node":"worker-label"}"#,
+        &app, "POST", "/api/routines", peer,
+        r#"{"agent_id":"routine-agent","script_ref":"daily.js","next_due_at":"2000-01-01T00:00:00Z"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["routine"]["execution_node"], "worker-label");
-
-    // A registry fixture supplies observations for the scheduled claim.
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, labels, last_heartbeat_at)
-         VALUES ('worker-instance', '[\"worker-label\"]', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let id = created["routine"]["id"].as_str().unwrap();
     let path = format!("/api/routines/{id}");
     let manual_path = format!("{path}/run-now");
     let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
     assert_eq!(claimed.routine_id, id);
-
     let (status, _, renamed) =
         conditional_request(&app, "PATCH", &path, peer, r#"{"name":"renamed"}"#).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(renamed["routine"]["execution_node"], "worker-label");
-    let (status, _, updated) = conditional_request(
-        &app,
-        "PATCH",
-        &path,
-        peer,
-        r#"{"execution_node":"routine-instance"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["routine"]["execution_node"], "routine-instance");
+    assert_eq!(renamed["routine"]["name"], "renamed");
     let (status, _, _) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(
@@ -261,204 +163,35 @@ async fn routine_placement_survives_definition_edits_in_run_history_pg() {
             .await
             .unwrap()
     );
-
     let (status, _, manual) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::OK, "{manual}");
     assert_eq!(manual["outcome"]["status"], "succeeded");
-    let (status, _, cleared) =
-        conditional_request(&app, "PATCH", &path, peer, r#"{"execution_node":null}"#).await;
+    let (status, _, history) =
+        conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(cleared["routine"].get("execution_node"), Some(&Value::Null));
-    let (status, _, unassigned) = conditional_request(&app, "POST", &manual_path, peer, "").await;
-    assert_eq!(status, StatusCode::OK, "{unassigned}");
-
-    let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     let runs = history["runs"].as_array().unwrap();
-    assert_eq!(runs.len(), 3);
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
-    assert_eq!(
-        placement(&claimed.run_id),
-        &json!({
-            "requested_node": "worker-label",
-            "requested_instance_id": "worker-instance",
-            "requested_node_status": "online",
-            "requested_node_ready": null,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": "placement_inactive",
-        })
-    );
-    assert_eq!(
-        placement(manual["outcome"]["run_id"].as_str().unwrap()),
-        &json!({
-            "requested_node": "routine-instance",
-            "requested_instance_id": "routine-instance",
-            "requested_node_status": "local",
-            "requested_node_ready": true,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": null,
-        })
-    );
-    let unassigned = placement(unassigned["outcome"]["run_id"].as_str().unwrap());
-    assert_eq!(unassigned.get("requested_node"), Some(&Value::Null));
-    assert_eq!(unassigned.get("fallback_reason"), Some(&Value::Null));
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn routine_placement_label_ignores_stale_offline_node_pg() {
-    let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(
-        scripts.path().join("placement.js"),
-        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
-    )
-    .unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
-    let peer = "100.64.0.1:1";
-
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, status, labels, last_heartbeat_at) VALUES
-         ('worker-old', 'offline', '[\"worker-label\"]', NOW() - INTERVAL '1 hour'),
-         ('worker-new', 'online', '[\"worker-label\"]', NOW()),
-         ('routine-instance-old', 'offline', '[\"local-label\"]', NOW() - INTERVAL '1 hour'),
-         ('routine-instance', 'online', '[\"local-label\"]', NOW()),
-         ('worker-only-offline', 'offline', '[\"offline-label\"]', NOW() - INTERVAL '1 hour')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let (status, _, created) = conditional_request(
-        &app,
-        "POST",
-        "/api/routines",
-        peer,
-        r#"{"script_ref":"placement.js","execution_node":"worker-label"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let id = created["routine"]["id"].as_str().unwrap();
-    let path = format!("/api/routines/{id}");
-    let manual_path = format!("{path}/run-now");
-
-    let run_selector = |selector: &str| {
-        let app = app.clone();
-        let path = path.clone();
-        let manual_path = manual_path.clone();
-        let body = json!({"execution_node": selector}).to_string();
-        async move {
-            let (status, _, patched) = conditional_request(&app, "PATCH", &path, peer, &body).await;
-            assert_eq!(status, StatusCode::OK, "{patched}");
-            let (status, _, manual) =
-                conditional_request(&app, "POST", &manual_path, peer, "").await;
-            assert_eq!(status, StatusCode::OK, "{manual}");
-            (
-                patched,
-                manual["outcome"]["run_id"].as_str().unwrap().to_owned(),
-            )
-        }
-    };
-
-    let (_, remote_run) = run_selector("worker-label").await;
-    let (_, local_run) = run_selector("local-label").await;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, status, labels, last_heartbeat_at)
-         VALUES ('worker-peer', 'online', '[\"worker-label\"]', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (_, ambiguous_run) = run_selector("worker-label").await;
-    let (_, offline_run) = run_selector("offline-label").await;
-    let (_, missing_run) = run_selector("no-such-node").await;
-    let (blank_patch, blank_run) = run_selector("   ").await;
-    assert_eq!(
-        blank_patch["routine"].get("execution_node"),
-        Some(&Value::Null)
-    );
-
-    let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
-    let runs = history["runs"].as_array().unwrap();
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
-    let expect = |node: Option<&str>,
-                  instance: Option<&str>,
-                  status: Option<&str>,
-                  ready: Option<bool>,
-                  fallback: Option<&str>| {
-        json!({
-            "requested_node": node,
-            "requested_instance_id": instance,
-            "requested_node_status": status,
-            "requested_node_ready": ready,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": fallback,
-        })
-    };
-    for (run_id, expected) in [
-        (
-            &remote_run,
-            expect(
-                Some("worker-label"),
-                Some("worker-new"),
-                Some("online"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &local_run,
-            expect(
-                Some("local-label"),
-                Some("routine-instance"),
-                Some("local"),
-                Some(true),
-                None,
-            ),
-        ),
-        (
-            &ambiguous_run,
-            expect(
-                Some("worker-label"),
-                None,
-                Some("ambiguous"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &offline_run,
-            expect(
-                Some("offline-label"),
-                Some("worker-only-offline"),
-                Some("offline"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &missing_run,
-            expect(
-                Some("no-such-node"),
-                None,
-                Some("missing"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (&blank_run, expect(None, None, None, None, None)),
+    assert_eq!(runs.len(), 2);
+    for id in [
+        claimed.run_id.as_str(),
+        manual["outcome"]["run_id"].as_str().unwrap(),
     ] {
-        assert_eq!(placement(run_id), &expected, "{run_id}");
+        let spec = &runs.iter().find(|run| run["id"] == id).unwrap()["run_spec"];
+        assert_eq!(spec["agent_id"], "routine-agent");
+        assert_eq!(spec["runner"]["script_ref"], "daily.js");
+        assert!(spec.get("placement").is_none(), "{spec}");
     }
-
+    assert!(created["routine"].get("execution_node").is_none());
+    assert!(renamed["routine"].get("execution_node").is_none());
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Observe, "routine-child");
+    ctx.policy_channel_id = "8484001";
+    assert_eq!(
+        try_route_intake(&pool, &ctx).await,
+        IntakeRouterDecision::Observed {
+            outcome: ObservedIntakeOutcome::WouldAssignNoOwnerToTarget {
+                target_instance_id: "worker-a".into(),
+            },
+        }
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -548,9 +281,9 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
         .await;
         assert_eq!(status, StatusCode::CREATED);
         let start = std::time::Instant::now();
-        let roots = [root.path().into()];
-        let runs = await_within(
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+
+        let (_, runs) = await_within(
+            run_due_tick(&store, &loader, None, None, 1, false),
             WAIT_CAP,
         )
         .await
@@ -572,266 +305,16 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     db.drop().await;
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn conditional_routine_quiet_until_pg() {
-    check_window_settlement(false).await;
-    check_window_settlement(true).await;
-}
-
-#[cfg(unix)]
-async fn check_window_settlement(empty_response: bool) {
-    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
-    use crate::services::discord::{health, runtime_store};
-    use crate::services::routines::agent_executor::{
-        owner_hook_tests::{OWNER, ReservedStart, STARTS},
-        test_access::bind_observer,
-    };
-    use crate::services::routines::{CHECK_NOW, poll_agent_turns};
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
-    use std::{cell::RefCell, os::unix::fs::PermissionsExt};
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
-    let channel = ChannelId::new(78595002 + u64::from(empty_response));
-    let owner = ChannelMailboxRegistry::default().handle(channel);
-    owner
-        .v2_adopt(
-            runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("quiet-owner.json"),
-            "conditional-quiet".into(),
-        )
-        .await
-        .unwrap();
-
-    let check = root.path().join("check.sh");
-    std::fs::write(
-        &check,
-        "#!/bin/sh\nprintf 'check\\n' >> calls\nprintf alert-A\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let calls =
-        || std::fs::read_to_string(root.path().join("calls")).map_or(0, |log| log.lines().count());
-    std::fs::write(root.path().join("quiet.js"), r#"
-        agentdesk.routines.register({
-            name: "quiet", metadata: {check: {entrypoint: "check.sh",
-                window: {days: ["Mon", "Tue"], start: "09:00", end: "17:00"},
-                oncePerWindow: true}},
-            tick(ctx) {
-                if (ctx.trigger?.exitCode !== 0) throw new Error("check failed");
-                const seen = ctx.trigger.stdout;
-                if (seen === ctx.checkpoint?.seen) return {action: "skip", reason: "same_detection"};
-                return {action: "agent", prompt: seen, checkpoint: {seen}};
-            }
-        });
-    "#).unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
-        .bind(channel.to_string()).execute(&pool).await.unwrap();
-    let state = || conditional_state(pool.clone(), root.path());
-    let executor = super::helpers::routine_agent_executor(&state()).unwrap();
-    let store = super::helpers::routine_store(&state()).unwrap();
-    let app = conditional_router(state());
-    let peer = "100.64.0.1:1";
-    let (status, _, created) = conditional_request(
-        &app, "POST", "/api/routines", peer,
-        r#"{"script_ref":"quiet.js","agent_id":"quiet-agent","execution_strategy":"persistent","schedule":"@every 3600s","next_due_at":"2000-01-01T00:00:00Z"}"#,
-    ).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let path = format!(
-        "/api/routines/{}",
-        created["routine"]["id"].as_str().unwrap()
-    );
-    let manual = format!("{path}/run-now");
-    let monday = "2025-01-06T00:00:00Z";
-    let run_now = |now: &str| {
-        CHECK_NOW.scope(
-            now.parse().unwrap(),
-            conditional_request(&app, "POST", &manual, peer, ""),
-        )
-    };
-    let loader = RoutineScriptLoader::new().unwrap();
-    loader.load_dir(root.path()).unwrap();
-    let roots = [root.path().into()];
-    let runs = CHECK_NOW
-        .scope(
-            "2025-01-05T00:00:00Z".parse().unwrap(),
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        calls(),
-        0,
-        "Sunday in KST must never start the check process"
-    );
-    assert_eq!(runs[0].status, "skipped");
-
-    let turn = health::reserve_headless_agent_turn(channel)
-        .turn_id()
-        .to_string();
-    let (status, _, fired) = OWNER
-        .scope(
-            owner.clone(),
-            STARTS.scope(
-                RefCell::new(
-                    [Some(ReservedStart {
-                        turn_id: turn.clone(),
-                        channel: channel.get(),
-                    })]
-                    .into(),
-                ),
-                run_now(monday),
-            ),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{fired}");
-    assert_eq!(fired["outcome"]["action"], "agent");
-    assert_eq!(fired["outcome"]["status"], "running");
-    assert_eq!(calls(), 1);
-    let running = store.list_running_agent_runs(10).await.unwrap();
-    assert_eq!(running.len(), 1);
-    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
-    owner.v2_arm_head_for_tests("quiet-attempt").await.unwrap();
-    assert!(
-        bind_observer(&store, &running[0], &owner, "quiet-attempt", None)
-            .await
-            .unwrap()
-    );
-    if empty_response {
-        sqlx::query(
-            "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload)
-                     VALUES ($1, $1, 'turn_error', $2)",
-        )
-        .bind(&turn)
-        .bind(json!({"details": {"outcome": "empty_response"}}))
-        .execute(&pool)
-        .await
-        .unwrap();
-    } else {
-        assert!(
-            persist_turn_db(
-                Some(&pool),
-                PersistSessionTranscript {
-                    turn_id: &turn,
-                    session_key: None,
-                    channel_id: None,
-                    agent_id: Some("quiet-agent"),
-                    provider: Some("claude"),
-                    dispatch_id: None,
-                    user_message: "alert-A",
-                    assistant_message: "Alert handled",
-                    events: &[],
-                    duration_ms: None,
-                    turn_started_at_millis: None,
-                }
-            )
-            .await
-            .unwrap()
-        );
-    }
-    let settled = OWNER
-        .scope(owner, poll_agent_turns(&store, &executor, 10, false))
-        .await
-        .unwrap();
-    assert_eq!(settled.len(), 1);
-    assert_eq!(settled[0].status, "succeeded");
-
-    let (status, _, quiet) = run_now("2025-01-06T07:59:59Z").await;
-    assert_eq!(status, StatusCode::OK, "{quiet}");
-    let (same_window_reason, same_window_calls, saved_end) = if empty_response {
-        ("same_detection", 2, Value::Null)
-    } else {
-        ("quiet_until", 1, json!("2025-01-06T08:00:00Z"))
-    };
-    assert_eq!(
-        quiet["outcome"]["result_json"]["reason"],
-        same_window_reason
-    );
-    assert_eq!(calls(), same_window_calls);
-
-    let reopened = conditional_router(state());
-    let (_, _, reloaded) = conditional_request(&reopened, "GET", &path, peer, "").await;
-    let checkpoint = &reloaded["routine"]["checkpoint"];
-    assert_eq!(checkpoint["seen"], "alert-A");
-    assert_eq!(checkpoint["$adk"]["quiet_until"], saved_end);
-    let after_reload = same_window_calls + usize::from(empty_response);
-    for (now, reason, count) in [
-        ("2025-01-06T07:59:59Z", same_window_reason, after_reload),
-        ("2025-01-06T08:00:00Z", "check_window_closed", after_reload),
-        ("2025-01-07T00:00:00Z", "same_detection", after_reload + 1),
-    ] {
-        let (status, _, result) = CHECK_NOW
-            .scope(
-                now.parse().unwrap(),
-                conditional_request(&reopened, "POST", &manual, peer, ""),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-        assert_eq!(result["outcome"]["result_json"]["reason"], reason);
-        assert_eq!(calls(), count, "{now}");
-    }
-    let (_, _, history) =
-        conditional_request(&reopened, "GET", &format!("{path}/runs"), peer, "").await;
-    assert_eq!(
-        history["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|run| run["turn_id"].is_string())
-            .count(),
-        1
-    );
-
-    pool.close().await;
-    db.drop().await;
-}
-
 #[tokio::test]
 async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_available_pg() {
-    use crate::services::discord::{health, runtime_store};
-    use crate::services::routines::agent_executor::owner_hook_tests::{
-        OWNER, ReservedStart, STARTS,
-    };
-    use crate::services::routines::store::NextDueAtUpdate;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
-    use std::cell::RefCell;
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
-    let channel = ChannelId::new(78595001);
-    let owner = ChannelMailboxRegistry::default().handle(channel);
-    owner
-        .v2_adopt(
-            runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("conditional-owner.json"),
-            "conditional-hook".into(),
-        )
-        .await
-        .unwrap();
-    let turn = health::reserve_headless_agent_turn(channel)
-        .turn_id()
-        .to_string();
+    let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("event.js"), r#"
         agentdesk.routines.register({
             name: "event", metadata: {hook: true, check: {entrypoint: "missing.sh"}},
             tick(ctx) {
                 if (ctx.trigger?.source === "hook" && ctx.trigger.deliveryId === "delivery-A"
                     && ctx.trigger.body.value === 42 && !ctx.checkpoint?.$adk)
-                    return {action:"agent", prompt:"received", checkpoint:{$adk:"ignored", accepted:true},
-                            nextDueAt:"2100-01-01T00:00:00Z"};
+                    return {action:"complete", result: "received", checkpoint:{$adk:"ignored", accepted:true}};
                 if (ctx.trigger?.source === "check" && ctx.trigger.status === "error")
                     return {action:"complete", result:{checkRan:true}};
                 throw new Error("unexpected trigger");
@@ -840,46 +323,31 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     "#).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('hook-agent', 'Hook', 'claude', '78595001')")
-        .execute(&pool).await.unwrap();
     let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let (status, headers, attached) = conditional_request(
         &app,
         "POST",
         "/api/routines",
         "100.64.0.1:1",
-        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s", "execution_node":"routine-instance",
-                "agent_id":"hook-agent", "execution_strategy":"persistent", "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
+        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s",
+                "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
         .to_string(),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let hook = attached["hook"]["path"].as_str().expect("hook path");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(attached["routine"]["execution_node"], "routine-instance");
     let id = attached["routine"]["id"].as_str().unwrap();
     let due_at = &attached["routine"]["next_due_at"];
     let send = || conditional_request(&app, "POST", hook, "100.64.0.1:1", r#"{"value":42}"#);
-    let starts = RefCell::new(
-        [Some(ReservedStart {
-            turn_id: turn.clone(),
-            channel: channel.get(),
-        })]
-        .into(),
-    );
-    let ((status_a, _, a), (status_b, _, b)) = OWNER
-        .scope(
-            owner,
-            STARTS.scope(starts, async { tokio::join!(send(), send()) }),
-        )
-        .await;
+    let ((status_a, _, a), (status_b, _, b)) = tokio::join!(send(), send());
     assert_eq!((status_a, status_b), (StatusCode::OK, StatusCode::OK));
     let (first, duplicate) = if a["run_id"].is_null() {
         (b, a)
     } else {
         (a, b)
     };
-    assert_eq!(first["action"], "agent");
+    assert_eq!(first["action"], "complete");
     let run_id = first["run_id"].as_str().unwrap();
     assert_eq!(
         duplicate,
@@ -888,30 +356,12 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
 
     let routine_path = format!("/api/routines/{id}");
     let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
-    let running = store.list_running_agent_runs(10).await.unwrap();
-    assert_eq!(running.len(), 1);
-    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
-    let result = running[0].result_json.as_ref().unwrap();
-    let next = serde_json::from_value(result["next_due_at"].clone()).unwrap();
-    assert!(
-        store
-            .complete_agent_run(
-                run_id,
-                None,
-                Some(result["checkpoint"].clone()),
-                None,
-                NextDueAtUpdate::Set(next)
-            )
-            .await
-            .unwrap()
-    );
-
     let (_, _, routine) = conditional_request(&app, "GET", &routine_path, "100.64.0.1:1", "").await;
     assert_eq!(&routine["routine"]["next_due_at"], due_at);
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let runs = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
@@ -920,11 +370,11 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "PATCH",
         &routine_path,
         "100.64.0.1:1",
-        r#"{"execution_node":"another-instance"}"#,
+        r#"{"name":"renamed-hook"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["routine"]["execution_node"], "another-instance");
+    assert_eq!(updated["routine"]["name"], "renamed-hook");
     assert_eq!(send().await.2, duplicate);
     let (_, _, history) = conditional_request(
         &app,
@@ -938,10 +388,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(runs.len(), 2);
     let hook_run = runs.iter().find(|run| run["id"] == run_id).unwrap();
     assert_eq!(hook_run["run_spec"]["source"], "hook");
-    let placement = &hook_run["run_spec"]["placement"];
-    assert_eq!(placement["requested_node"], "routine-instance");
-    assert_eq!(placement["execution_instance_id"], "routine-instance");
-    assert_eq!(placement.get("execution_node_ready"), Some(&Value::Null));
+    assert!(hook_run["run_spec"].get("placement").is_none());
     let started = hook_run["discord_log_sections"]["started"]
         .as_str()
         .unwrap();
@@ -1009,12 +456,11 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
-    use super::{
-        delete_routine, detach_routine, kill_routine_session, pause_routine, reset_routine_session,
-        resume_routine,
-    };
+    use super::{delete_routine, detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
-    let ok = |Json(body)| (StatusCode::OK, Json(body));
+    fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
+        (StatusCode::OK, Json(json!(body)))
+    }
     let result = match name {
         "pause" => pause_routine(s, p).await.map(ok),
         "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
@@ -1025,8 +471,6 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         }
         "detach" => detach_routine(s, p).await.map(ok),
         "delete" => delete_routine(s, p, axum::http::HeaderMap::new(), None).await,
-        "reset" => reset_routine_session(s, p).await.map(ok),
-        "kill" => kill_routine_session(s, p).await.map(ok),
         _ => unreachable!("{name}"),
     };
     let (status, Json(body)) = result.unwrap_or_else(|error| error.into_json_response());
@@ -1035,20 +479,75 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() {
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, ProviderChoice, ProviderRouteError,
+    };
+    use crate::services::routines::store::RoutinePatch;
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
     let (_, _, Json(created)) = attach_routine(
         State(state.clone()),
-        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
+        Json(serde_json::from_value(json!({"script_ref": "migrated-launchd/daily.js"})).unwrap()),
     )
     .await
     .expect("attach");
     let id = created["routine"]["id"].as_str().unwrap().to_string();
     let rid = id.as_str();
+    let store = super::helpers::routine_store(&state).unwrap();
+    let raced = store
+        .patch_routine(
+            rid,
+            RoutinePatch {
+                headless_failure_notice_limit: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let (status, Json(body)) = super::responses::definition_store_error(raced).into_json_response();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "conflict");
+
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES
+         ('agent not found', 'first', 'claude', '6038771'),
+         ('agent-invalid', 'second', 'claude', '6038771'),
+         ('no-channel', 'third', 'claude', NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        AgentProviderChannels::load(&pool, "absent-agent").await,
+        Err(ProviderRouteError::AgentNotFound(_))
+    ));
+    let unconfigured = AgentProviderChannels::load(&pool, "no-channel")
+        .await
+        .unwrap();
+    assert!(matches!(
+        unconfigured.route("no-channel", &ProviderChoice::default()),
+        Err(ProviderRouteError::NotConfigured(_))
+    ));
+    let codex = ProviderChoice {
+        provider: Some("codex".into()),
+        model: None,
+    };
+    for agent in ["agent not found", "agent-invalid"] {
+        let channels = AgentProviderChannels::load(&pool, agent).await.unwrap();
+        let error = channels.route(agent, &codex).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("agent {agent} has no codex provider channel for this routine")
+        );
+        assert!(matches!(
+            error,
+            ProviderRouteError::MissingProviderChannel(_)
+        ));
+    }
 
     let missing = "missing-routine";
-    let session = "routine {t} requires execution_strategy=persistent for session control";
     let detached = "routine {t} must be detached before delete; current status is enabled";
     for (name, target, status, error) in [
         ("pause", missing, 404, "enabled routine {t} not found"),
@@ -1060,10 +559,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
             "routine {t} is missing, already detached, or currently running",
         ),
         ("delete", missing, 404, "routine {t} not found"),
-        ("reset", missing, 404, "routine {t} not found"),
-        ("kill", missing, 404, "routine {t} not found"),
-        ("reset", rid, 409, session),
-        ("kill", rid, 409, session),
         ("delete", rid, 409, detached),
         ("pause", rid, 200, ""),
         ("pause", rid, 200, ""),
@@ -1091,32 +586,41 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         }
     }
 
+    let app = conditional_router(state.clone());
+    for operation in ["reset", "kill"] {
+        let path = format!("/api/routines/{id}/session/{operation}");
+        let (status, _, _) = conditional_request(&app, "POST", &path, "127.0.0.1:1", "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{operation}");
+    }
+
     let mut no_pool = state.clone();
     no_pool.pg_pool = None;
-    for name in ["pause", "resume", "detach", "delete", "reset", "kill"] {
+    for name in ["pause", "resume", "detach", "delete"] {
         let (status, body) = control(&no_pool, name, &id).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
     }
+    let constraint_name = "routines_execution_mode_check";
     pool.close().await;
+    let failed = store
+        .patch_routine(constraint_name, Default::default())
+        .await
+        .unwrap_err();
+    let (status, Json(body)) =
+        super::responses::definition_store_error(failed).into_json_response();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
+    let (status, _, body) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{constraint_name}/resume"),
+        "127.0.0.1:1",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
     db.drop().await;
-}
-
-fn command_routine() -> NewRoutine {
-    NewRoutine {
-        agent_id: None,
-        fallback_agent_id: None,
-        max_retries: None,
-        script_ref: None,
-        name: "report".into(),
-        status: Some("paused".into()),
-        execution_strategy: "fresh".into(),
-        schedule: None,
-        next_due_at: None,
-        checkpoint: None,
-        discord_thread_id: None,
-        timeout_secs: None,
-    }
 }
 
 async fn get_view(state: &AppState, id: &str) -> Value {
@@ -1127,69 +631,89 @@ async fn get_view(state: &AppState, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get_pg() {
+async fn retired_command_row_remains_readable_without_poisoning_quickjs_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-    let store =
-        RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 4096);
-    let runner = RunnerSpec::Command {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), "true".into()],
-        cwd: "/tmp".into(),
-    };
-    let definition = ExecutionDefinition {
-        mode: RoutineExecutionMode::Script,
-        runner,
-    };
-    let attached = store
-        .attach_routine_with_execution(command_routine(), Some(&definition), 3)
-        .await
-        .expect("command row is storable without a script_ref");
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT script_ref FROM routines WHERE id = $1")
-            .bind(&attached.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(stored, None);
+    let directory = tempfile::tempdir().unwrap();
+    let runner = json!({
+        "kind": "command", "program": std::env::current_exe().unwrap(), "args": [], "cwd": directory.path()
+    });
+    sqlx::query(
+        "INSERT INTO routines (id, script_ref, name, status, execution_mode, runner)
+         VALUES ('old-command', NULL, 'old', 'enabled', 'script', $1),
+                ('valid-quickjs', 'daily.js', 'daily', 'paused', 'script', $2)",
+    )
+    .bind(&runner)
+    .bind(json!({"kind": "quickjs", "script_ref": "daily.js"}))
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    let view = get_view(&state, &attached.id).await;
-    assert_eq!(view["script_ref"], Value::Null, "{view}");
+    let view = get_view(&state, "old-command").await;
+    assert_eq!(view.get("script_ref"), Some(&Value::Null));
     assert_eq!(view["execution_mode"], "script");
+    assert_eq!(view.get("effective_execution_mode"), Some(&Value::Null));
+    assert_eq!(view["execution_compatibility"], "retired");
+    assert_eq!(view["runner"], runner);
+
+    let app = conditional_router(state.clone());
+    let peer = "100.64.0.1:1";
+    let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list.get("default_timeout_secs").is_none());
+    let items = list["routines"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let old = items
+        .iter()
+        .find(|item| item["id"] == "old-command")
+        .unwrap();
+    let mut expected = view;
+    expected["last_run"] = Value::Null;
+    assert_eq!(old, &expected);
+    let live = items
+        .iter()
+        .find(|item| item["id"] == "valid-quickjs")
+        .unwrap();
+    assert_eq!(live["effective_execution_mode"], "script");
     assert_eq!(
-        view["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
+        live["runner"],
+        json!({"kind": "quickjs", "script_ref": "daily.js"})
     );
 
-    let Json(_) = resume_routine(
+    let (status, _, metrics) =
+        conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metrics["metrics"]["routines_paused"], 1);
+    assert_eq!(metrics["filters"], json!({"agent_id":null,"since":null}));
+    let (status, _, resumed) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines/valid-quickjs/resume",
+        peer,
+        r#"{"next_due_at":"2030-01-01T00:00:00Z"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resumed["ok"], true);
+    assert_eq!(resumed["routine_id"], "valid-quickjs");
+    assert!(resumed.get("discord_log").is_some());
+    assert_eq!(get_view(&state, "valid-quickjs").await["status"], "enabled");
+
+    let refusal = patch_routine(
         State(state.clone()),
-        Path(attached.id.clone()),
-        Json(serde_json::from_value(json!({"next_due_at": "2030-01-01T00:00:00Z"})).unwrap()),
+        Path("old-command".to_string()),
+        Json(
+            serde_json::from_value(
+                json!({"execution_mode": "script", "runner": runner, "name": "replaced"}),
+            )
+            .unwrap(),
+        ),
     )
     .await
-    .expect("a runnable command runner resumes");
-    assert_eq!(get_view(&state, &attached.id).await["status"], "enabled");
-
-    let Json(patched) = patch_routine(
-        State(state.clone()),
-        Path(attached.id.clone()),
-        Json(serde_json::from_value(json!({"execution_mode": "script"})).unwrap()),
-    )
-    .await
-    .expect("an omitted runner keeps the stored command runner");
-    assert_eq!(
-        patched["routine"]["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
-    );
-
-    let scripts = tempfile::tempdir().unwrap();
-    let runnable = conditional_state(pool.clone(), scripts.path());
-    let Json(ran) = run_routine_now(State(runnable), Path(attached.id.clone()))
-        .await
-        .expect("run-now runs a command runner through the common claim");
-    assert_eq!(ran["outcome"]["action"], "command", "{ran}");
-    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
+    .expect_err("an explicit command cannot be registered again");
+    assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get_view(&state, "old-command").await["name"], "old");
 
     for (id, mode, runner) in [
         ("no-runner", None, None),
@@ -1222,7 +746,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn quickjs_routine_view_bytes_are_unchanged_pg() {
+async fn quickjs_routine_view_hides_retired_engine_options_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -1237,15 +761,12 @@ async fn quickjs_routine_view_bytes_are_unchanged_pg() {
     let expected = json!({
         "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
         "discord_thread_id": null, "effective_execution_mode": "thread",
-        "effective_provider": null, "execution_compatibility": "legacy_fresh",
-        "execution_mode": null, "execution_node": null, "execution_strategy": "fresh",
-        "fallback_agent_id": null, "headless_failure_notice_limit": 3, "id": "golden",
-        "in_flight_run_id": null, "last_result": null, "last_run_at": null, "max_retries": 0,
-        "model": null, "model_source": "inherited", "name": "daily", "next_due_at": null,
-        "pause_reason": null, "provider": null, "provider_source": "inherited",
+        "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
+        "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
-        "script_ref": "daily.js", "status": "enabled", "timeout_secs": null,
-        "updated_at": "2026-01-01T00:00:00Z",
+        "script_ref": "daily.js", "status": "enabled",
+        "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
     });
     assert_eq!(
         serde_json::to_string(&get_view(&state, "golden").await).unwrap(),
@@ -1257,43 +778,24 @@ async fn quickjs_routine_view_bytes_are_unchanged_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn malformed_command_runners_are_refused_with_422_pg() {
+async fn command_registration_is_refused_without_storing_the_runner_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-    let cases = [
-        (
-            json!({"program": "sh", "args": [], "cwd": "/tmp"}),
-            "absolute path",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": "-c true", "cwd": "/tmp"}),
-            "valid fields",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": [], "cwd": "/no/such/dir"}),
-            "existing absolute directory",
-        ),
-    ];
-    for (mut runner, expected) in cases {
-        runner["kind"] = json!("command");
+    let executable = std::env::current_exe().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for runner in [
+        json!({"kind": "command", "program": executable, "args": [], "cwd": directory.path()}),
+        json!({"kind": "command"}),
+    ] {
         let body = json!({"name": "report", "execution_mode": "script", "runner": runner});
         let refused = attach_routine(
             State(state.clone()),
             Json(serde_json::from_value(body).unwrap()),
         )
         .await
-        .expect_err("malformed command runner");
-        assert_eq!(
-            refused.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{runner}"
-        );
-        assert!(
-            refused.message().contains(expected),
-            "{runner}: {}",
-            refused.message()
-        );
+        .expect_err("no command runner may be registered");
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM routines")
         .fetch_one(&pool)
@@ -1303,4 +805,309 @@ async fn malformed_command_runners_are_refused_with_422_pg() {
 
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
+    use crate::server::routine_runtime::execution_deadline;
+    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    use chrono::Utc;
+    use std::time::Duration as Wait;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+         VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+        std::sync::Arc::new(pool.clone()),
+        "Asia/Seoul",
+        256 * 1024,
+    );
+    let mut wakeup = subscribe(store.pool(), Topic::RoutineDue);
+    tokio::time::timeout(Wait::from_secs(5), wakeup.changed())
+        .await
+        .unwrap();
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
+
+    let due = Utc::now() + chrono::Duration::minutes(10);
+    let scheduled = NewRoutine {
+        agent_id: Some("boot-agent".into()),
+        fallback_agent_id: None,
+        max_retries: Some(0),
+        script_ref: Some("notify.js".into()),
+        name: "notify".into(),
+        status: None,
+        execution_strategy: "persistent".into(),
+        schedule: None,
+        next_due_at: Some(due),
+        checkpoint: None,
+        discord_thread_id: Some("111".into()),
+        timeout_secs: None,
+    };
+    let row = store.attach_routine(scheduled).await.unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    let observed = execution_deadline(store.pool()).await.unwrap().1.unwrap();
+    assert_eq!(observed.timestamp_millis(), due.timestamp_millis());
+    assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+
+    sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE id = $1")
+        .bind(&row.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO routines (id, status, name, script_ref, next_due_at)
+         SELECT 'foreign-' || n, 'enabled', 'foreign', 'foreign.js', NOW() - interval '10 minutes'
+         FROM generate_series(1, 65) AS n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let placement_store = &store;
+    let claimed = store
+        .claim_placed_due_runs(1, |(id, agent, _)| async move {
+            Ok(agent.is_some()
+                && placement_store
+                    .get_routine(&id)
+                    .await?
+                    .is_some_and(|r| r.agent_id.as_deref() == Some("boot-agent")))
+        })
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].routine_id, row.id);
+    sqlx::query("UPDATE routines SET status = 'paused' WHERE id LIKE 'foreign-%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
+    drop(wakeup);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn wake_check_rejects_shell_text_and_manual_or_hook_activation_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+         VALUES ('watch-agent', 'Watch Agent', 'claude', '8484002')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let scripts = tempfile::tempdir().unwrap();
+    let state = conditional_state(pool.clone(), scripts.path());
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","wake_on_check":true,"command":"printf invalid"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"hook":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, created) = conditional_request(
+        &app, "POST", "/api/routines", peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"one_shot":true,"expires_at":"2100-01-01T00:00:00Z"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["routine"]["wake_on_check"], true);
+    assert_eq!(created["routine"]["one_shot"], true);
+    let id = created["routine"]["id"].as_str().unwrap();
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{id}/run-now"),
+        peer,
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM routine_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+mod placement {
+    use super::*;
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+
+    #[tokio::test]
+    async fn manual_placement_pg() {
+        exercise("channel", false, true).await;
+    }
+
+    #[tokio::test]
+    async fn webhook_placement_pg() {
+        exercise("thread", true, true).await;
+    }
+
+    #[tokio::test]
+    async fn gateway_default_placement_pg() {
+        exercise("channel", false, false).await;
+    }
+
+    async fn exercise(mode: &str, hook: bool, assigned: bool) {
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let f = Fixture::new("8484012").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _loopback = allow_loopback_for_test(address);
+        let origin = format!("http://{address}");
+        let scripts = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::write(
+            scripts.path().join("run.js"),
+            r#"agentdesk.routines.register({
+            name:"run",metadata:{hook:true},tick(){return {action:"skip",reason:"wrong node"};}
+        });"#,
+        )
+        .unwrap();
+        std::fs::write(remote.path().join("run.js"), r#"agentdesk.routines.register({
+            name:"run",metadata:{hook:true},tick(ctx){
+                if(ctx.trigger?.source==="hook" && (ctx.trigger.deliveryId!=="delivery-A" || ctx.trigger.body.value!==42))
+                    throw new Error("bad delivery");
+                return {action:"complete"};
+            }
+        });"#).unwrap();
+        let mut state = conditional_state(f.pool.clone(), scripts.path());
+        state.cluster_instance_id = Some("mac-b".into());
+        let config = Arc::make_mut(&mut state.config);
+        config.server.auth_token = Some("routine-fixture".into());
+        config.cluster.enabled = true;
+        config.cluster.instance_id = state.cluster_instance_id.clone();
+        config.cluster.intake_routing.enabled = true;
+        config.cluster.intake_routing.mode = crate::config::ClusterIntakeRoutingMode::Enforce;
+        config.cluster.nodes.insert(
+            "mac-a".into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+                ..Default::default()
+            },
+        );
+        crate::config_live_reload::install(config.clone());
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=(capabilities-'execution_capacity') || $2, effective_role=CASE WHEN instance_id=$3 THEN 'hub' ELSE 'worker' END")
+            .bind(i64::from(std::process::id()))
+            .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+            .bind(if assigned { "mac-b" } else { "mac-a" })
+            .execute(&f.pool).await.unwrap();
+        sqlx::query("UPDATE agents SET discord_channel_cc=discord_channel_id,default_execution_node_id=$1 WHERE id='custody-agent'")
+            .bind(assigned.then_some("mac-a")).execute(&f.pool).await.unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        let bot = register_inject_runtime(&registry, &[8484012], None).await;
+        if mode == "thread" {
+            use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+            f.home(&OwnerIdentity::new("claude", &f.channel), Some("mac-b"))
+                .await;
+        }
+        let gateway =
+            || crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash);
+        state.health_registry = Some(registry.clone());
+        let store = super::super::helpers::routine_store(&state).unwrap();
+        let mut worker = state.clone();
+        worker.cluster_instance_id = Some("mac-a".into());
+        let cfg = Arc::make_mut(&mut worker.config);
+        cfg.cluster.instance_id = worker.cluster_instance_id.clone();
+        cfg.routines.dir = remote.path().into();
+        let app = conditional_router(state).layer(axum::middleware::map_request(
+            |mut request: Request<Body>| async move {
+                if !request.uri().path().contains("/hook/") {
+                    request.headers_mut().insert(
+                        header::AUTHORIZATION,
+                        "Bearer routine-fixture".parse().unwrap(),
+                    );
+                }
+                request
+            },
+        ));
+        let peer = "100.64.0.1:1";
+        let (status,_,created) = conditional_request(&app,"POST","/api/routines",peer,
+            &json!({"agent_id":"custody-agent","execution_mode":mode,"script_ref":"run.js","hook":hook,"next_due_at":"2000-01-01T00:00:00Z"}).to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        if assigned {
+            let service =
+                conditional_router(worker).into_make_service_with_connect_info::<SocketAddr>();
+            let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+            let path = if hook {
+                created["hook"]["path"].as_str().unwrap().to_owned()
+            } else {
+                format!("/api/routines/{id}/run-now")
+            };
+            let send = || conditional_request(&app, "POST", &path, peer, r#"{"value":42}"#);
+            assert_eq!(send().await.0, StatusCode::CONFLICT);
+            let runs: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM routine_runs WHERE routine_id=$1")
+                    .bind(id)
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(runs, 0);
+            let lease = gateway().await;
+            let (status, _, result) = send().await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            let outcome = if hook { &result } else { &result["outcome"] };
+            assert_eq!(outcome["action"], "complete", "{result}");
+            if hook {
+                assert_eq!(send().await.2["reason"], "duplicate_delivery");
+            }
+            server.abort();
+            lease.unlock().await.unwrap();
+        } else {
+            let lease = gateway().await;
+            for (node, expected) in [("mac-a", 0), ("mac-b", 1)] {
+                let cluster = ClusterRuntime::test_node(node, node == "mac-a");
+                let claimed = store
+                    .claim_placed_due_runs(1, |candidate| {
+                        crate::server::routine_runtime::is_local_routine(
+                            &store,
+                            &cluster,
+                            Some(&registry),
+                            candidate,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(claimed.len(), expected, "{node}");
+            }
+            lease.unlock().await.unwrap();
+        }
+        f.finish().await;
+    }
 }

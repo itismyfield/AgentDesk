@@ -44,6 +44,10 @@ impl ForegroundEvidence {
         }
     }
 
+    pub(super) fn foreground(&self) -> Foreground {
+        self.snapshot.foreground
+    }
+
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
@@ -115,7 +119,7 @@ impl TmuxForegroundProbe {
         Ok(())
     }
 
-    fn send(&self, session: &str) -> Result<(), String> {
+    pub(super) fn send(&self, session: &str) -> Result<HostMutation, String> {
         if !self
             .rechecked
             .take()
@@ -124,17 +128,8 @@ impl TmuxForegroundProbe {
             return Err("Claude foreground evidence changed before Escape".into());
         }
         match send_escape(&TmuxHost, HostSessionRef::tmux(session)) {
-            Ok(HostMutation::Confirmed) => Ok(()),
+            Ok(result @ (HostMutation::Confirmed | HostMutation::Indeterminate(_))) => Ok(result),
             result => Err(format!("Claude Escape delivery failed: {result:?}")),
         }
     }
-}
-
-pub(super) fn send_tmux_escape(
-    session: &str,
-    probe: Option<&TmuxForegroundProbe>,
-) -> Result<(), String> {
-    probe
-        .ok_or("Claude stop has no foreground probe")?
-        .send(session)
 }

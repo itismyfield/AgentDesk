@@ -50,6 +50,45 @@ impl QueueIdentity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ClearMarker {
+    identity: QueueIdentity,
+    digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeQueueClear {
+    originals: Vec<QueueIdentity>,
+    reservation: Option<v2_types::AttemptRef>,
+    retained: Vec<(v2_types::AttemptRef, Vec<QueueIdentity>)>,
+    marker: Option<ClearMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unattempted: Vec<(QueueIdentity, Vec<QueueIdentity>)>,
+}
+
+impl NativeQueueClear {
+    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
+        self.originals
+            .iter()
+            .chain(self.retained.iter().flat_map(|(_, items)| items))
+            .chain(self.unattempted.iter().flat_map(|(_, items)| items))
+            .chain(self.marker.iter().map(|marker| &marker.identity))
+            .flat_map(|item| item.sources.iter().map(|source| source.message_id))
+            .collect()
+    }
+
+    pub fn reservation(&self) -> Option<&v2_types::AttemptRef> {
+        self.reservation.as_ref()
+    }
+
+    pub fn markers(&self) -> std::collections::BTreeSet<u64> {
+        self.marker
+            .iter()
+            .map(|marker| marker.identity.primary)
+            .collect()
+    }
+}
+
 /// Reserved: no paste has started. MayHaveSent: a paste may have reached the pane. Unknown: it may
 /// have, and nothing resolves that on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -116,17 +155,21 @@ pub mod v2_types;
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
 pub(super) use snapshot::parse_snapshot;
 pub use snapshot::snapshot_json;
-pub use v2_types::effort_restart as effort_intent;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
-fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
+fn read_snapshot_meta(
+    path: &Path,
+    writer: Option<&ProviderKind>,
+) -> Result<Option<SnapshotMeta>, String> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(queue_unread(format!("read {}: {error}", path.display()))),
     };
-    // A V2 file holds the channel for a V2-capable binary: every claim and legacy mutation waits.
+    if writer.is_some_and(|provider| compat::ownerless_v2(provider, &content).is_some()) {
+        return Ok(None);
+    }
     if let Ok(compat::SnapshotRead::ReadOnlyV2(_)) = compat::inspect(&content) {
         let held = format!("{} is a read-only V2 queue", path.display());
         return Err(queue_unread(held));
@@ -139,7 +182,7 @@ fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
 /// Whether an actorless force purge must keep this namespace's files: its queue file holds a head
 /// or submitted sources, or cannot be read or parsed.
 pub(super) fn purge_keeps(queue_file: &Path) -> bool {
-    let reason = match read_snapshot_meta(queue_file) {
+    let reason = match read_snapshot_meta(queue_file, None) {
         Ok(None) => return false,
         Ok(Some(_)) => "the snapshot holds a head or submitted sources".to_string(),
         Err(error) => error,
@@ -177,6 +220,66 @@ pub(super) struct HeadLedger {
     pub(super) persisted_meta: Option<serde_json::Value>,
 }
 
+#[cfg(unix)]
+impl HeadLedger {
+    pub(super) fn holds_native_primary(
+        &self,
+        message: MessageId,
+        nonce: &str,
+        identity: Option<(&str, &str)>,
+    ) -> bool {
+        let Some(owner) = self.v2.as_ref() else {
+            return false;
+        };
+        let owns = |input: &v2_types::InputAttempt| {
+            input.identity.primary == message.get()
+                && identity.is_none_or(|(namespace, key)| {
+                    owner.snapshot.namespace.as_deref() == Some(namespace)
+                        && input
+                            .attempt
+                            .as_ref()
+                            .is_some_and(|attempt| attempt.nonce == key)
+                })
+                && input.payload.as_ref().is_some_and(|payload| {
+                    let primary = &payload.attribution["native_intent"]["Primary"];
+                    primary["user_message_id"].as_u64() == Some(message.get())
+                        && primary["turn_nonce"].as_str() == Some(nonce)
+                })
+        };
+        owner.snapshot.head_injection.iter().any(owns)
+            || owner
+                .snapshot
+                .retained_inputs
+                .iter()
+                .any(|entry| entry.native_held() && owns(&entry.input))
+    }
+    pub(super) fn settle_native_release(
+        &mut self,
+        message: MessageId,
+        nonce: &str,
+        (namespace, attempt): (&str, &str),
+        key: &v2_types::AttemptRef,
+        originals: &[QueueIdentity],
+    ) -> Result<(), String> {
+        if key.attempt.nonce != attempt || key.identity.primary != message.get() {
+            return Err("native lease release claim changed".into());
+        }
+        let held = self.holds_native_primary(message, nonce, Some((namespace, attempt)));
+        let owner = self.v2.as_mut().ok_or("native queue not adopted")?;
+        if held {
+            owner.settle_native(
+                key,
+                originals,
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            )
+        } else if owner.confirms_native_release(namespace, key, originals)? {
+            Ok(())
+        } else {
+            Err("native lease release claim changed".into())
+        }
+    }
+}
+
 /// Reads this namespace's head and terminal record before the first write; a snapshot the
 /// reader cannot classify refuses, so no write replaces state it never read.
 pub(super) fn adopt(
@@ -199,7 +302,7 @@ pub(super) fn adopt(
         .ok_or_else(|| format!("pending queue root unavailable for channel {channel_id}"))?;
     // A file a clear could not rewrite holds no head or record this actor may adopt.
     ledger.meta = match state.remint_fence.trusts_queue(&key) {
-        true => read_snapshot_meta(&path)?.unwrap_or_default(),
+        true => read_snapshot_meta(&path, Some(provider))?.unwrap_or_default(),
         false => SnapshotMeta::default(),
     };
     ledger.persisted_meta = meta_value(&ledger.meta);
@@ -228,6 +331,7 @@ fn validate_disk(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
+    writer: Option<&ProviderKind>,
 ) -> Result<(), String> {
     adopt(state, channel, persistence)?;
     let namespace = super::remint_fence::namespace(persistence);
@@ -236,7 +340,7 @@ fn validate_disk(
     }
     let path = pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel)
         .ok_or("pending queue root unavailable")?;
-    let meta = read_snapshot_meta(&path)?.unwrap_or_default();
+    let meta = read_snapshot_meta(&path, writer)?.unwrap_or_default();
     if meta_value(&meta) != state.queued_head.persisted_meta {
         return Err(format!(
             "channel {channel} snapshot metadata changed outside its owner"
@@ -250,7 +354,7 @@ pub(super) fn refuse_destructive(
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel, persistence)?;
+    validate_disk(state, channel, persistence, None)?;
     reap(&mut state.queued_head);
     if let Some(head) = &state.queued_head.meta.head_injection {
         return Err(format!(
@@ -289,7 +393,7 @@ pub(super) fn release_for_clear(
 /// Adds the submitted sources a trusted queue file records to the ledger before a clear rewrites
 /// it; an unreadable file adds none.
 pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
-    let disk = match read_snapshot_meta(path) {
+    let disk = match read_snapshot_meta(path, None) {
         Ok(disk) => disk.unwrap_or_default(),
         Err(error) => {
             tracing::warn!(%error, "clear kept no submitted sources from an unreadable queue file");
@@ -323,9 +427,8 @@ fn set_phase(ledger: &mut HeadLedger, phase: HeadPhase) {
     }
 }
 
-fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
-    let payload = |item: &PendingQueueItem| {
-        let mut item = item.clone();
+fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
+    let payload = |mut item: PendingQueueItem| {
         item.queue_notice_claimed = None;
         // Restoring queue age may fill absent source clocks; clocks are not frozen payload.
         for source in &mut item.source_message_queued_generations {
@@ -333,9 +436,12 @@ fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: Chann
         }
         serde_json::to_value(item).ok()
     };
-    let same = |a: &PendingQueueItem, b: &PendingQueueItem| payload(a) == payload(b);
+    payload(a).is_some_and(|value| Some(value) == payload(b))
+}
+
+fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
     QueueIdentity::of(item) == head.identity
-        && same(&canonical_item(item, channel_id), &head.original)
+        && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }
 
 /// Runs before every queue write: submitted sources leave every item and a reserved head must
@@ -345,7 +451,7 @@ pub(super) fn prepare_write(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel_id, persistence)?;
+    validate_disk(state, channel_id, persistence, Some(&persistence.provider))?;
     reap(&mut state.queued_head);
     strip_submitted_sources(state, channel_id);
     let Some(head) = state.queued_head.meta.head_injection.as_ref() else {
@@ -427,7 +533,7 @@ pub(super) fn withhold_take(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Option<TakeNextSoftResult> {
-    let error = validate_disk(state, channel_id, persistence).err();
+    let error = validate_disk(state, channel_id, persistence, Some(&persistence.provider)).err();
     reap(&mut state.queued_head);
     if error.is_none() && state.queued_head.meta.head_injection.is_none() {
         return None;
@@ -461,7 +567,8 @@ pub(super) fn blocks_claims(
             None => owner.blocks_claim(message, order),
         };
     }
-    if persistence.is_some_and(|p| validate_disk(state, channel_id, p).is_err()) {
+    if persistence.is_some_and(|p| validate_disk(state, channel_id, p, Some(&p.provider)).is_err())
+    {
         return true;
     }
     reap(&mut state.queued_head);
@@ -587,8 +694,7 @@ mod claim {
             HeadMsg::V2(msg) => {
                 let v1_holds =
                     !state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some();
-                let turn_active = state.cancel_token.is_some();
-                msg.run(&mut state.queued_head.v2, v1_holds, turn_active)
+                msg.run(&mut state.queued_head.v2, v1_holds)
             }
             HeadMsg::Claim {
                 expected,

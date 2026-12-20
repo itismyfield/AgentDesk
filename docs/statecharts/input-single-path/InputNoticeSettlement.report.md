@@ -50,7 +50,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | Handoff | `src/server/routes/agents.rs` `agent_handoff`, `settle_delegation_route` | same accepted-start abstraction; resolved channel delegated to tests |
 | Scheduled message creation (removed in #8710) | Former scheduled REST and owner-input paths | Metadata supplied the scheduled execution source, outside echo |
 | Discord send | `src/services/discord/outbound/send_api.rs:57` | outbound producer source, outside native input |
-| Send-to-agent / send-DM | `src/server/routes/domains/ops.rs:43`, `:46` | outbound routes; no native input source contract |
+| Send-to-agent | `src/server/routes/domains/ops.rs:43` at the design SHA, `:27` after #8813 | outbound route; no native input source contract |
 | Agent message | `src/server/routes/agents/message.rs` `AgentMessageBody`, `agent_message` | no source-bearing input DTO |
 | Messages | `src/server/routes/messages.rs:36` | message storage DTO has no source |
 | Stop/cancel/resume/queue | `src/server/routes/domains/runtime.rs:90`, `:122` | no new source-bearing prompt; no new model action |
@@ -94,7 +94,7 @@ Counterexample correspondence with the baseline:
    R5b must distinguish the current baseline Pending from the proposed fix Posted.
 3. Backend accepted → crash before enqueue, or backend effect with error/409 → no echo:
    `src/services/imsg_reply/admission.rs:196` explicitly permits an error after effects, and
-   `src/services/discord/router/message_handler/headless_turn.rs:1197` maps owner Pending
+   `src/services/discord/router/message_handler/headless_turn.rs` maps owner Pending
    to conflict. This is the accepted design gap, requiring diagnostic logging in the implementation.
 
 Transport recovery and execution through the accepted-to-enqueue interval are assumptions of

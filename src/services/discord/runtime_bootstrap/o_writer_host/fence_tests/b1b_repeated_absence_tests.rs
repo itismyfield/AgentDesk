@@ -94,7 +94,7 @@ pub(super) async fn unproved_successor_holds_actual_input(
         matches!(
             &admission,
             IntakeAdmission::WriterBlocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed { detail }
+                reason: IntakeBlockedReason::RoutingDependencyFailed { detail }, ..
             } if detail == &held_reason
         ),
         "actual D intake must hold the unproved successor: {admission:?}",
@@ -223,19 +223,14 @@ pub(super) async fn repeat_absence(
                         observed.matches_token_for_test(token)
                             && observed.recheck_for_test(CANARY_CHANNEL, CANARY_TMUX)
                     });
-                    let row =
+                    assert!(
                         crate::services::discord::inflight::load_inflight_state_read_only_result(
                             &ProviderKind::Codex,
                             CANARY_CHANNEL,
                         )
                         .unwrap()
-                        .unwrap();
-                    assert_eq!(row.provider, "codex");
-                    assert_eq!(row.channel_id, CANARY_CHANNEL);
-                    assert_eq!(row.user_msg_id, CANARY_CHANNEL + 103);
-                    assert_eq!(row.request_owner_user_id, 1);
-                    assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
-                    assert_eq!(row.tmux_session_name.as_deref(), Some(CANARY_TMUX));
+                        .is_none()
+                    );
                     observed_tx.send((Arc::clone(token), exact_self)).unwrap();
                 },
             ));

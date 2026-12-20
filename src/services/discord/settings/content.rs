@@ -1,5 +1,14 @@
+mod profile;
+
 use super::*;
+use crate::services::discord::prompt_builder::runtime_guide::{Bindings, Rendered, render_section};
+use crate::services::discord::response_sanitizer::PromptSection;
+use profile::{LoadedPrompt, TRUNCATION_MARKER, read_profile_prompt};
+pub(in crate::services::discord) use profile::{
+    matching_profile_sections, render_profile_prompt_text,
+};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
@@ -10,14 +19,6 @@ struct RolePromptCacheEntry {
 }
 
 static ROLE_PROMPT_CACHE: OnceLock<Mutex<HashMap<PathBuf, RolePromptCacheEntry>>> = OnceLock::new();
-
-const TRUNCATION_MARKER: &str = "\n[... truncated]";
-
-#[derive(Clone, Debug)]
-pub(in crate::services::discord) struct LoadedPrompt {
-    pub text: String,
-    pub truncated: bool,
-}
 
 fn cap_prompt(mut text: String, path: &Path, max_chars: usize) -> LoadedPrompt {
     let truncated = text.chars().nth(max_chars).is_some();
@@ -37,8 +38,11 @@ impl RoleBinding {
         read_role_prompt(&path)
     }
 
-    pub(in crate::services::discord) fn inspection_peer_guidance(&self) -> Option<String> {
-        render_peer_agent_guidance_with_cache(&self.role_id, false)
+    pub(in crate::services::discord) fn peer_directory(
+        &self,
+        inspection: bool,
+    ) -> Option<Rendered> {
+        peer_directory(&self.role_id, !inspection)?.render()
     }
 }
 
@@ -160,7 +164,7 @@ mod role_prompt_cache_tests {
                 .get()
                 .is_none_or(|cache| !cache.lock().unwrap().contains_key(&path))
         );
-        assert_eq!(binding.inspection_peer_guidance(), None);
+        assert!(binding.peer_directory(true).is_none());
         assert!(
             !peer_guidance_cache()
                 .lock()
@@ -243,197 +247,16 @@ fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> 
     read_profile_prompt(path, profile, 12_000, std::convert::identity).map(|prompt| prompt.text)
 }
 
-pub(in crate::services::discord) fn read_profile_prompt(
-    path: &Path,
-    profile: &str,
-    max_chars: usize,
-    render_section: impl Fn(String) -> String,
-) -> Option<LoadedPrompt> {
-    let raw = fs::read_to_string(path).ok()?;
-    let sections: Vec<_> = matching_profile_sections(&raw, profile)
-        .into_iter()
-        .map(render_section)
-        .collect();
-    let (mut text, truncated) = join_complete_sections_with_limit(&sections, max_chars);
-    if truncated {
-        if text.chars().count() + TRUNCATION_MARKER.len() > max_chars {
-            (text, _) = join_complete_sections_with_limit(
-                &sections,
-                max_chars.saturating_sub(TRUNCATION_MARKER.len()),
-            );
-        }
-        tracing::warn!(
-            target: "agentdesk.shared_prompt",
-            path = %path.display(),
-            profile,
-            max_chars,
-            kept_chars = text.chars().count(),
-            "profile prompt exceeded character budget; truncated at a complete section boundary"
-        );
-        text.push_str(TRUNCATION_MARKER);
-    }
-    (!text.trim().is_empty()).then_some(LoadedPrompt { text, truncated })
-}
-
-#[derive(Debug)]
-enum ProfileSectionNode {
-    Text(String),
-    Profile {
-        name: String,
-        open_marker: String,
-        close_marker: Option<String>,
-        children: Vec<ProfileSectionNode>,
-    },
-}
-
-fn profile_open_marker(line: &str) -> Option<String> {
-    line.trim()
-        .strip_prefix("<!-- profile:")
-        .and_then(|rest| rest.strip_suffix("-->"))
-        .map(|profile| profile.trim().to_ascii_lowercase())
-}
-
-fn parse_profile_nodes(
-    lines: &[&str],
-    cursor: &mut usize,
-    nested: bool,
-) -> (Vec<ProfileSectionNode>, bool) {
-    let mut nodes = Vec::new();
-    while *cursor < lines.len() {
-        let line = lines[*cursor];
-        if let Some(name) = profile_open_marker(line) {
-            let open_marker = format!("{line}\n");
-            *cursor += 1;
-            let (children, closed) = parse_profile_nodes(lines, cursor, true);
-            nodes.push(ProfileSectionNode::Profile {
-                name,
-                open_marker,
-                close_marker: closed.then(|| "<!-- /profile -->\n".to_string()),
-                children,
-            });
-            continue;
-        }
-        if line.trim() == "<!-- /profile -->" {
-            *cursor += 1;
-            if nested {
-                return (nodes, true);
-            }
-            continue;
-        }
-
-        let mut text = String::new();
-        while *cursor < lines.len()
-            && profile_open_marker(lines[*cursor]).is_none()
-            && lines[*cursor].trim() != "<!-- /profile -->"
-        {
-            text.push_str(lines[*cursor]);
-            text.push('\n');
-            *cursor += 1;
-        }
-        if !text.is_empty() {
-            nodes.push(ProfileSectionNode::Text(text));
-        }
-    }
-    (nodes, false)
-}
-
-fn render_profile_nodes(
-    nodes: &[ProfileSectionNode],
-    target: &str,
-    parent_matches: bool,
-    force_keep: bool,
-) -> String {
-    let mut rendered = String::new();
-    for node in nodes {
-        match node {
-            ProfileSectionNode::Text(text) => {
-                if parent_matches || force_keep {
-                    rendered.push_str(text);
-                }
-            }
-            ProfileSectionNode::Profile {
-                name,
-                open_marker,
-                close_marker,
-                children,
-            } => {
-                if force_keep || close_marker.is_none() {
-                    rendered.push_str(open_marker);
-                    rendered.push_str(&render_profile_nodes(children, target, true, true));
-                    if let Some(close_marker) = close_marker {
-                        rendered.push_str(close_marker);
-                    }
-                } else {
-                    let section_matches = parent_matches && (name == "all" || name == target);
-                    rendered.push_str(&render_profile_nodes(
-                        children,
-                        target,
-                        section_matches,
-                        false,
-                    ));
-                }
-            }
-        }
-    }
-    rendered
-}
-
-fn matching_profile_sections(raw: &str, profile: &str) -> Vec<String> {
-    let lines: Vec<_> = raw.lines().collect();
-    let mut cursor = 0;
-    let (nodes, _) = parse_profile_nodes(&lines, &mut cursor, false);
-    let target = profile.trim().to_ascii_lowercase();
-    nodes
-        .iter()
-        .map(|node| render_profile_nodes(std::slice::from_ref(node), &target, true, false))
-        .filter(|section| !section.trim().is_empty())
-        .collect()
-}
-
-fn compact_blank_lines(raw: &str) -> String {
-    let mut compact = String::with_capacity(raw.len());
-    let mut previous_blank = false;
-    for line in raw.lines() {
-        let blank = line.trim().is_empty();
-        if !blank || !previous_blank {
-            compact.push_str(line);
-            compact.push('\n');
-        }
-        previous_blank = blank;
-    }
-    compact.trim_end().to_string()
-}
-
-fn join_complete_sections_with_limit(sections: &[String], max_chars: usize) -> (String, bool) {
-    let mut accepted = String::new();
-    let mut rendered = String::new();
-    for section in sections {
-        let mut candidate = accepted.clone();
-        candidate.push_str(section);
-        let compact = compact_blank_lines(&candidate);
-        if compact.chars().count() > max_chars {
-            return (rendered, true);
-        }
-        accepted = candidate;
-        rendered = compact;
-    }
-    (rendered, false)
-}
-
-/// Strip `<!-- profile: X -->` ... `<!-- /profile -->` blocks whose `X` does not
-/// match `profile` (case-insensitive). Blocks tagged `all`, untagged content, and
-/// matching blocks are preserved. Marker lines for balanced sections are removed
-/// for clean output. Unbalanced sections keep their marker lines so malformed input
-/// is not silently discarded.
-#[cfg(test)]
-fn strip_non_matching_profile_sections(raw: &str, profile: &str) -> String {
-    let sections = matching_profile_sections(raw, profile);
-    compact_blank_lines(&sections.concat())
-}
-
 #[cfg(test)]
 mod shared_prompt_profile_tests {
-    use super::*;
+    use super::profile::{
+        compact_blank_lines, join_complete_sections_with_limit, matching_profile_sections,
+    };
+
+    fn strip_non_matching_profile_sections(raw: &str, profile: &str) -> String {
+        let sections = matching_profile_sections(raw, profile);
+        compact_blank_lines(&sections.concat())
+    }
 
     const SAMPLE: &str = "head\n\
         <!-- profile: all -->\n\
@@ -558,8 +381,7 @@ fn peer_guidance_cache() -> &'static std::sync::Mutex<PeerGuidanceCacheState> {
 #[derive(Default)]
 struct PeerGuidanceCacheState {
     fingerprint: Option<PeerSourceFingerprint>,
-    /// (role_id → cached rendering). `None` means "no peers for this role".
-    entries: std::collections::HashMap<String, Option<String>>,
+    entries: HashMap<String, Option<Arc<PeerDirectoryVm>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -613,7 +435,7 @@ pub(in crate::services::discord) fn invalidate_peer_guidance_cache_for_tests() {
 }
 
 pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
-    render_peer_agent_guidance_with_cache(current_role_id, true)
+    Some(peer_directory(current_role_id, true)?.render()?.text)
 }
 
 pub(in crate::services::discord) fn render_secretary_delegation(
@@ -668,13 +490,33 @@ pub(in crate::services::discord) fn render_secretary_delegation(
         lines.push("No peer agents are listed.".to_string());
     } else {
         lines.push("Available peer agents:".to_string());
-        append_peer_agent_list(&mut lines, peers, true);
+        append_secretary_peers(&mut lines, peers);
     }
     Some(lines.join("\n"))
 }
 
-fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -> Option<String> {
-    // Reuse a rendering only while its captured config is still installed.
+struct PeerDirectoryVm {
+    peers: Vec<PeerAgentInfo>,
+}
+
+impl PeerDirectoryVm {
+    fn render(&self) -> Option<Rendered> {
+        let values = Bindings::default().rows(
+            "peers",
+            ["peer.label", "peer.name", "peer.keywords"],
+            self.peers.iter().map(|peer| {
+                [
+                    Some(peer_label(peer).to_owned()),
+                    Some(peer.display_name.clone()),
+                    peer_keywords(peer),
+                ]
+            }),
+        );
+        render_section(PromptSection::Peers, &values)
+    }
+}
+
+fn peer_directory(current_role_id: &str, memoize: bool) -> Option<Arc<PeerDirectoryVm>> {
     let fingerprint = current_peer_source_fingerprint();
     if memoize {
         let guard = peer_guidance_cache()
@@ -695,34 +537,7 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
         .into_iter()
         .filter(|agent| agent.role_id != current_role_id)
         .collect();
-    if peers.is_empty() {
-        if memoize {
-            let mut guard = peer_guidance_cache()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.fingerprint.as_ref() != Some(&fingerprint) {
-                guard.fingerprint = Some(fingerprint);
-                guard.entries.clear();
-            }
-            guard.entries.insert(current_role_id.to_string(), None);
-        }
-        return None;
-    }
-
-    let mut lines = vec![
-        "[Peer Agent Directory]".to_string(),
-        "Other specialist agents work in this AgentDesk. For requests mostly outside your scope:".to_string(),
-        "1. Name 1-2 peer agents that fit better and why.".to_string(),
-        "2. Ask \"해당 에이전트에게 전달할까요?\" and wait for approval.".to_string(),
-        "3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false> [--channel-kind cc|cdx]` to forward context via the announce bot so the peer intake_gate can trigger. Use `true` when a reply is needed, otherwise `false`.".to_string(),
-        "If the user wants your perspective anyway, answer within your scope and note the handoff option.".to_string(),
-        String::new(),
-        "Available peer agents:".to_string(),
-    ];
-    append_peer_agent_list(&mut lines, peers, false);
-
-    let rendered = lines.join("\n");
-    // A new snapshot invalidates all role renderings.
+    let directory = (!peers.is_empty()).then(|| Arc::new(PeerDirectoryVm { peers }));
     if memoize {
         let mut guard = peer_guidance_cache()
             .lock()
@@ -733,30 +548,34 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
         }
         guard
             .entries
-            .insert(current_role_id.to_string(), Some(rendered.clone()));
+            .insert(current_role_id.to_owned(), directory.clone());
     }
-    Some(rendered)
+    directory
 }
 
-fn append_peer_agent_list(lines: &mut Vec<String>, peers: Vec<PeerAgentInfo>, include_ids: bool) {
+fn peer_label(peer: &PeerAgentInfo) -> &str {
+    if peer.identity_label.is_empty() {
+        &peer.role_id
+    } else {
+        &peer.identity_label
+    }
+}
+
+fn peer_keywords(peer: &PeerAgentInfo) -> Option<String> {
+    (!peer.keywords.is_empty()).then(|| peer.keywords[..peer.keywords.len().min(4)].join(", "))
+}
+
+fn append_secretary_peers(lines: &mut Vec<String>, peers: Vec<PeerAgentInfo>) {
     for peer in peers {
-        let keywords = if peer.keywords.is_empty() {
-            String::new()
-        } else {
-            let short = peer.keywords.iter().take(4).cloned().collect::<Vec<_>>();
-            format!(" — best for: {}", short.join(", "))
-        };
-        let label = if peer.identity_label.is_empty() {
-            peer.role_id.clone()
-        } else {
-            peer.identity_label.clone()
-        };
-        let id = if include_ids {
-            format!(" [id: {}]", peer.role_id)
-        } else {
-            String::new()
-        };
-        lines.push(format!("- {label} ({}){id}{keywords}", peer.display_name));
+        let keywords = peer_keywords(&peer)
+            .map(|short| format!(" — best for: {short}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "- {} ({}) [id: {}]{keywords}",
+            peer_label(&peer),
+            peer.display_name,
+            peer.role_id
+        ));
     }
 }
 

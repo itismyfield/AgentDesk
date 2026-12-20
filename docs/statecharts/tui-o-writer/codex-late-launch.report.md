@@ -1,6 +1,7 @@
 DESIGN_READY
 
 # Codex 첫 턴 buffered output 채택 설계 — 독립 리뷰 요청
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs -->
 
 기준 소스: `ce14302831181da6b75e4242f322537700e7d012`. 부분 A의 시작 대화창/argv 신뢰 변경과 별도다. **부분 B Rust 구현은 이 커밋에 없다. 독립 리뷰 승인 뒤 구현한다.** 이 문서와 `docs/statecharts/tui-o-writer/WriterAdoption.tla`는 기존 “native 출력 전만 채택” 계약을 변경하는 제안이다. 부분 A만으로 #8165를 닫지 않는다. 실제 짧은 응답/!clear 메시지 ID 검증은 B 구현 뒤 필요하다.
 

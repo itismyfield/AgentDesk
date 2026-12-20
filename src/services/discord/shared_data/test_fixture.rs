@@ -10,7 +10,6 @@ fn unexpected_port(port: &str) -> ! {
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
-    checkpoint_waits: |_| unexpected_port("checkpoint_waits"),
     promote_readiness_blocked: |_, _, _| unexpected_port("promote_readiness_blocked"),
     admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),
     start_exact_retry: |_, _, _, _| unexpected_port("start_exact_retry"),
@@ -39,9 +38,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
-    clear_restart_report_for_orphan: |_, _| unexpected_port("clear_restart_report_for_orphan"),
-    load_restart_report: |_, _| unexpected_port("load_restart_report"),
-    clear_loaded_restart_report: |_| unexpected_port("clear_loaded_restart_report"),
     idle_tmux_repair_ready_for_input:
         super::super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,
     #[cfg(unix)]

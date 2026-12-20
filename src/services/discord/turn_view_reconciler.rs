@@ -14,9 +14,7 @@ use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use serenity::{ChannelId, MessageId};
 
-#[cfg(not(any(test, feature = "test-support")))]
-use super::settings;
-use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store};
+use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
 
 // #4278: descendant module owns orphan-`⏳` defense while retaining access to
 // the reconciler's private target store and persistence helpers.
@@ -38,6 +36,7 @@ mod store;
 pub mod anchor_completion;
 pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
+const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
@@ -56,6 +55,7 @@ enum_labels!(
         QueuedMerged => "queued_merged",
         QueuedReconcile => "queued_reconcile",
         Pending => "pending",
+        Joined => "joined",
         Completed => "completed",
         Failed => "failed",
         Stopped => "stopped",
@@ -100,6 +100,7 @@ impl TurnViewState {
             "queued_merged" => Some(Self::QueuedMerged),
             "queued_reconcile" => Some(Self::QueuedReconcile),
             "pending" => Some(Self::Pending),
+            "joined" => Some(Self::Joined),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "stopped" => Some(Self::Stopped),
@@ -249,7 +250,6 @@ pub enum TurnViewIdentity {
 struct ResolvedIdentity {
     label: String,
     token_hash: Option<String>,
-    #[cfg(not(any(test, feature = "test-support")))]
     http: Arc<serenity::http::Http>,
 }
 
@@ -357,6 +357,8 @@ pub struct TurnViewReconciler {
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    test_recording_http: std::sync::OnceLock<Arc<serenity::Http>>,
     #[cfg(any(test, feature = "test-support"))]
     test_reaction_route: std::sync::OnceLock<reaction_hook_test_support::Route>,
     #[cfg(any(test, feature = "test-support"))]

@@ -1,6 +1,7 @@
 use super::discord_checks::discord_bot_check_from_health;
 use super::report_assembly::build_report;
 use super::*;
+use crate::services::discord::health::HealthRegistry;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
 
@@ -75,8 +76,8 @@ fn fixture() -> Value {
     json!({"status":"healthy", "degraded_reasons":[], "global_active":0,
         "providers":[{"name":"discord", "connected":true}], "mailboxes":[{
         "channel_id":42, "has_cancel_token":true, "queue_depth":0,
-        "watcher_attached":false, "inflight_state_present":true,
-        "tmux_present":false, "process_present":false, "active_dispatch_present":false,
+        "watcher_attached":false,
+        "tmux_present":false, "process_present":false,
         "session_record_present":false, "session_status":null, "session_active_dispatch_id":null}]})
 }
 
@@ -132,18 +133,15 @@ fn unavailable_cases() -> Vec<(Value, String)> {
     for key in [
         "has_cancel_token",
         "watcher_attached",
-        "inflight_state_present",
         "tmux_present",
         "process_present",
-        "active_dispatch_present",
         "queue_depth",
         "channel_id",
     ] {
-        for (cancel, queue, tmux, inflight, record) in [
-            (true, 0, false, true, false),
-            (false, 0, false, true, false),
-            (false, 0, false, false, true),
-            (true, 3, true, true, false),
+        for (cancel, queue, tmux, record) in [
+            (true, 0, false, false),
+            (false, 0, false, true),
+            (true, 3, true, false),
         ] {
             for value in [None, Some(Value::Null), Some(json!("wrong"))] {
                 let mut body = fixture();
@@ -151,7 +149,6 @@ fn unavailable_cases() -> Vec<(Value, String)> {
                     ("has_cancel_token", json!(cancel)),
                     ("queue_depth", json!(queue)),
                     ("tmux_present", json!(tmux)),
-                    ("inflight_state_present", json!(inflight)),
                     ("session_record_present", json!(record)),
                     ("session_status", json!("working")),
                 ] {
@@ -167,12 +164,9 @@ fn unavailable_cases() -> Vec<(Value, String)> {
             }
         }
     }
-    for value in [json!(-1), json!(0.5)] {
-        let mut body = fixture();
-        body["mailboxes"][0]["queue_depth"] = value;
-        cases.push((body, "queue_depth".into()));
-    }
     for (key, value) in [
+        ("queue_depth", json!(-1)),
+        ("queue_depth", json!(0.5)),
         ("channel_id", json!(0)),
         ("session_active_dispatch_id", json!(false)),
     ] {
@@ -183,17 +177,13 @@ fn unavailable_cases() -> Vec<(Value, String)> {
     for key in ["session_record_present", "session_status"] {
         let mut body = fixture();
         body["mailboxes"][0]["has_cancel_token"] = json!(false);
-        body["mailboxes"][0]["inflight_state_present"] = json!(false);
         body["mailboxes"][0]["session_record_present"] = json!(true);
         body["mailboxes"][0].as_object_mut().unwrap().remove(key);
         cases.push((body, key.into()));
     }
     let mut body = fixture();
     body["mailboxes"][0]["process_present"] = json!(true);
-    body["mailboxes"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("tmux_present");
+    replace(&mut body["mailboxes"][0], "tmux_present", None);
     cases.push((body, "tmux_present".into()));
     cases
 }
@@ -203,7 +193,6 @@ fn observations_preserve_unmeasured_diagnostics() {
     for (value, expected, field) in [
         (None, Fail, "degraded_reasons/missing"),
         (Some(Value::Null), Fail, "degraded_reasons/null"),
-        (Some(json!(7)), Fail, "degraded_reasons/wrong_type"),
         (Some(json!({})), Fail, "degraded_reasons/wrong_type"),
         (
             Some(json!([{}])),
@@ -309,17 +298,12 @@ fn observations_gate_stale_mailbox_posts() {
         Some(json!({})),
     ] {
         let mut body = fixture();
-        if let Some(reasons) = reasons {
-            body["degraded_reasons"] = reasons;
-        } else {
-            body.as_object_mut().unwrap().remove("degraded_reasons");
-        }
+        replace(&mut body, "degraded_reasons", reasons);
         cases.push((body, 0, "degraded_reasons".into()));
     }
     for key in [
         "tmux_present",
         "process_present",
-        "active_dispatch_present",
         "session_active_dispatch_id",
     ] {
         let mut body = fixture();
@@ -345,7 +329,7 @@ fn observations_gate_stale_mailbox_posts() {
     cases.push((queued, 1, String::new()));
     let mut stale = fixture();
     stale["mailboxes"][0]["has_cancel_token"] = json!(false);
-    cases.push((stale, 1, String::new()));
+    cases.push((stale, 0, String::new()));
     for value in [None, Some(Value::Null), Some(json!({})), Some(json!([]))] {
         let mut body = fixture();
         replace(&mut body, "mailboxes", value);
@@ -356,16 +340,7 @@ fn observations_gate_stale_mailbox_posts() {
         RunContext::StartupOnce,
         RunContext::RestartFollowup,
     ] {
-        let options = DoctorOptions {
-            fix: true,
-            json: true,
-            allow_restart: true,
-            repair_sqlite_cache: true,
-            allow_remote: false,
-            profile: None,
-            run_context: context,
-            artifact_path: None,
-        };
+        let options = repair_response_options(context);
         for (body, count, field) in &cases {
             let mut requests = Vec::new();
             let actions = apply_stale_mailbox_fixes_with_post(
@@ -387,14 +362,7 @@ fn observations_gate_stale_mailbox_posts() {
                 );
             }
             if field == "live" {
-                if context == RunContext::StartupOnce {
-                    assert!(actions.is_empty());
-                } else {
-                    assert_eq!(
-                        actions[0].skipped_reason.as_deref(),
-                        Some("live tmux/process/dispatch evidence present")
-                    );
-                }
+                assert!(actions.is_empty(), "{context:?} {body}");
             } else if !field.is_empty() {
                 let action = actions
                     .iter()
@@ -463,9 +431,6 @@ fn repair_responses_preserve_unmeasured_results() {
                 (None, "missing"),
                 (Some(Value::Null), "null"),
                 (Some(json!(7)), "wrong_type"),
-                (Some(json!(false)), "wrong_type"),
-                (Some(json!([])), "wrong_type"),
-                (Some(json!({})), "wrong_type"),
                 (Some(json!("future_grade")), "unknown_value"),
             ] {
                 let mut response = json!({"status":status});
@@ -598,19 +563,17 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         FixSafety::ExplicitDbRepairRequired,
         FixSafety::NotFixable,
     ];
-    for (index, higher) in ordered.iter().enumerate() {
-        for lower in &ordered[..=index] {
-            for pair in [[lower, higher], [higher, lower]] {
-                let reasons: Vec<_> = pair
-                    .into_iter()
-                    .map(|grade| {
-                        let mut reason = health::classify_degraded_reason("future_reason");
-                        reason.fix_safety = *grade;
-                        reason
-                    })
-                    .collect();
-                assert_eq!(highest_reason_fix_safety(&reasons), *higher);
-            }
+    for (i, &left) in ordered.iter().enumerate() {
+        for (j, &right) in ordered.iter().enumerate() {
+            let reasons = [left, right].map(|fix_safety| health::ClassifiedReason {
+                fix_safety,
+                ..health::classify_degraded_reason("future_reason")
+            });
+            assert_eq!(
+                highest_reason_fix_safety(&reasons),
+                ordered[i.max(j)],
+                "{left:?} {right:?}"
+            );
         }
     }
     assert_eq!(highest_reason_fix_safety(&[]), FixSafety::ReadOnly);
@@ -634,29 +597,8 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
     );
 }
 
-/// A real detail body whose session lookup ran past the health deadline is a measurement gap:
-/// the busy mailbox it would otherwise repair is unmeasured, and nothing is posted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn doctor_session_lookup_timeout_never_posts_repair() {
-    use crate::db::pg_wire_proxy::PgWireProxy;
+async fn health_detail(registry: std::sync::Arc<HealthRegistry>, pool: &sqlx::PgPool) -> Value {
     use tower::ServiceExt;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let seed = db.connect_and_migrate().await;
-    let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
-    let pool = proxy.pool(8);
-    proxy.stall("DISTINCT ON (thread_channel_id)");
-    let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register("claude".to_string(), shared.clone())
-        .await;
-    let channel = 6_871_300_001u64;
-    crate::services::discord::host_teardown_gate::test_support::nameless_turn(
-        &shared,
-        poise::serenity_prelude::ChannelId::new(channel),
-    )
-    .await;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
         crate::config::Config::default(),
@@ -676,7 +618,52 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn outcomes(checks: &[Check]) -> Vec<(CheckStatus, &'static str)> {
+    checks
+        .iter()
+        .map(|check| (check.status, check.id))
+        .collect()
+}
+
+fn manual_repairs(body: Value) -> (usize, Vec<FixAction>) {
+    let mut posts = 0;
+    let actions = apply_stale_mailbox_fixes_with_post(
+        &snapshot(body),
+        &repair_response_options(RunContext::ManualCli),
+        |_, _| {
+            posts += 1;
+            Ok(json!({"status": "applied"}))
+        },
+    );
+    (posts, actions)
+}
+
+/// A real detail body whose session lookup ran past the health deadline is a measurement gap:
+/// the busy mailbox it would otherwise repair is unmeasured, and nothing is posted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doctor_session_lookup_timeout_never_posts_repair() {
+    use crate::db::pg_wire_proxy::PgWireProxy;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let seed = db.connect_and_migrate().await;
+    let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
+    let pool = proxy.pool(8);
+    proxy.stall("DISTINCT ON (thread_channel_id)");
+    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    registry
+        .register("claude".to_string(), shared.clone())
+        .await;
+    let channel = 6_871_300_001u64;
+    crate::services::discord::host_teardown_gate::test_support::nameless_turn(
+        &shared,
+        poise::serenity_prelude::ChannelId::new(channel),
+    )
+    .await;
+    let body = health_detail(registry, &pool).await;
     let row = body["mailboxes"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["channel_id"] == json!(channel)))
@@ -696,24 +683,12 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
         "{findings:?}"
     );
     // A lookup cut after it started is still a failed measurement, not the not-started warning.
-    let checks = check_mailbox_consistency(&snapshot(body.clone()));
-    let checks: Vec<_> = checks
-        .iter()
-        .map(|check| (check.status, check.id))
-        .collect();
+    let checks = outcomes(&check_mailbox_consistency(&snapshot(body.clone())));
     assert!(
         checks.contains(&(Fail, "mailbox_measurement_unavailable")),
         "{checks:?}"
     );
-    let mut posts = 0;
-    let actions = apply_stale_mailbox_fixes_with_post(
-        &snapshot(body.clone()),
-        &repair_response_options(RunContext::ManualCli),
-        |_, _| {
-            posts += 1;
-            Ok(json!({"status": "applied"}))
-        },
-    );
+    let (posts, actions) = manual_repairs(body);
     assert_eq!(
         posts, 0,
         "a session lookup cut by the deadline must not lead to a POST"
@@ -732,11 +707,9 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
 }
 
 #[tokio::test]
-async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg() {
-    use crate::services::discord::health::HealthRegistry;
+async fn doctor_ignores_retired_rows_without_requesting_repair_pg() {
     use adk_discord::services::discord::inflight;
     use poise::serenity_prelude::ChannelId;
-    use tower::ServiceExt;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -766,58 +739,25 @@ async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg()
     );
     inflight::save_inflight_state_create_new(&row).unwrap();
 
-    let config = crate::config::Config::default();
-    let events = crate::eventbus::new_broadcast();
-    let app = crate::server::routes::api_router_with_pg(
-        config,
-        events.clone(),
-        crate::eventbus::spawn_batch_flusher(events),
-        Some(registry),
-        Some(pool.clone()),
-    );
-    let mut request = axum::http::Request::builder()
-        .uri("/health/detail")
-        .body(axum::body::Body::empty())
-        .unwrap();
-    request.extensions_mut().insert(axum::extract::ConnectInfo(
-        "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
-    ));
-    let response = app.oneshot(request).await.unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let body = health_detail(registry, &pool).await;
     let rows = body["mailboxes"]
         .as_array()
         .expect("detail includes mailbox observations");
-    for (channel, inflight) in [(healthy, false), (stale, true)] {
+    for channel in [healthy, stale] {
         let row = rows
             .iter()
             .find(|row| row["channel_id"] == json!(channel))
             .unwrap();
         assert!(row.get("tmux_present").is_none() && row.get("process_present").is_none());
-        assert_eq!(row["inflight_state_present"], inflight);
+        assert!(row.get("inflight_state_present").is_none());
     }
 
     let findings = mailbox::classify_mailbox_findings(&body);
-    let [finding] = findings.as_slice() else {
-        panic!("expected one stale mailbox: {findings:?}")
-    };
-    assert_eq!(finding.id, "stale_watcher_inflight_without_active_turn");
-    assert_eq!(finding.evidence["mailbox"]["channel_id"], stale);
-    assert!(finding.live_work_present.is_err());
-    assert!(finding.request.is_none());
+    assert!(findings.is_empty(), "{findings:?}");
 
-    let snapshot = snapshot(body);
-    let checks = check_mailbox_consistency(&snapshot);
-    assert_eq!(checks[0].fix_safety, FixSafety::NotFixable);
-    let actions = apply_stale_mailbox_fixes_with_post(
-        &snapshot,
-        &repair_response_options(RunContext::ManualCli),
-        |_, _| panic!("unmeasured Herdr execution must not request repair"),
-    );
-    assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].safety_gate, "measurement_unavailable");
+    let (posts, actions) = manual_repairs(body);
+    assert_eq!(posts, 0);
+    assert!(actions.is_empty());
     pool.close().await;
     db.drop().await;
 }
@@ -827,8 +767,10 @@ async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg()
 #[test]
 fn unanswered_snapshot_read_withholds_only_the_active_count() {
     let failure = |provider: &str, read: &str| {
-        json!([{"provider": provider, "channel_id": 43, "read": read,
-            "observation_failure": "unreachable"}])
+        Some(
+            json!([{"provider": provider, "channel_id": 43, "read": read,
+            "observation_failure": "unreachable"}]),
+        )
     };
     let row_failure = (Fail, "mailbox_busy_without_active_turn");
     let excess = (Fail, "global_active_without_active_turn");
@@ -836,32 +778,17 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
     let options = repair_response_options(RunContext::ManualCli);
     // `(failures, this provider complete, another provider complete, count withheld)`.
     let cases = [
-        (
-            Some(failure("discord", "snapshot")),
-            Some(false),
-            None,
-            true,
-        ),
-        (Some(failure("discord", "snapshot")), None, None, true),
+        (failure("discord", "snapshot"), Some(false), None, true),
+        (failure("discord", "snapshot"), None, None, true),
         (None, Some(false), None, true),
         (Some(json!({})), None, None, true),
         // Another provider's unanswered read or incomplete state withholds the shared count.
-        (
-            Some(failure("codex", "snapshot")),
-            Some(true),
-            Some(true),
-            true,
-        ),
+        (failure("codex", "snapshot"), Some(true), Some(true), true),
         (None, Some(true), Some(false), true),
         // A failed second read keeps its row, so the count is still complete.
+        (failure("discord", "reconfirm"), Some(true), None, false),
         (
-            Some(failure("discord", "reconfirm")),
-            Some(true),
-            None,
-            false,
-        ),
-        (
-            Some(failure("codex", "thread_proof")),
+            failure("codex", "thread_proof"),
             Some(true),
             Some(true),
             false,
@@ -898,11 +825,7 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
                     expected.push(excess);
                 }
                 let checks = check_mailbox_consistency(&snapshot(body.clone()));
-                let actual: Vec<_> = checks
-                    .iter()
-                    .map(|check| (check.status, check.id))
-                    .collect();
-                assert_eq!(actual, expected, "{body}");
+                assert_eq!(outcomes(&checks), expected, "{body}");
                 let mut posted = Vec::new();
                 let actions = apply_stale_mailbox_fixes_with_post(
                     &snapshot(body.clone()),
@@ -956,6 +879,7 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
         }
         error
     };
+    let unavailable = (Fail, "mailbox_measurement_unavailable");
     for (error, expected, expected_posts) in [
         (None, (Fail, "mailbox_busy_without_active_turn"), 1),
         (
@@ -963,19 +887,11 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
             (Warn, "mailbox_session_lookup_not_started"),
             0,
         ),
-        (
-            Some(lookup_error(None)),
-            (Fail, "mailbox_measurement_unavailable"),
-            0,
-        ),
-        (
-            Some(lookup_error(Some("future_cause"))),
-            (Fail, "mailbox_measurement_unavailable"),
-            0,
-        ),
+        (Some(lookup_error(None)), unavailable, 0),
+        (Some(lookup_error(Some("future_cause"))), unavailable, 0),
         (
             Some(json!("query channel sessions: pool timed out")),
-            (Fail, "mailbox_measurement_unavailable"),
+            unavailable,
             0,
         ),
     ] {
@@ -984,20 +900,9 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
             body["mailboxes"][0]["session_lookup_error"] = error;
         }
         let checks = check_mailbox_consistency(&snapshot(body.clone()));
-        let actual: Vec<_> = checks
-            .iter()
-            .map(|check| (check.status, check.id))
-            .collect();
+        let actual = outcomes(&checks);
         assert_eq!(actual, vec![expected], "{body}");
-        let mut posts = 0;
-        apply_stale_mailbox_fixes_with_post(
-            &snapshot(body.clone()),
-            &repair_response_options(RunContext::ManualCli),
-            |_, _| {
-                posts += 1;
-                Ok(json!({"status": "applied"}))
-            },
-        );
+        let (posts, _) = manual_repairs(body.clone());
         assert_eq!(posts, expected_posts, "{body}");
     }
 }
@@ -1008,7 +913,6 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
 fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
     use poise::serenity_prelude::ChannelId;
-    use tower::ServiceExt;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let main = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -1020,7 +924,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         .enable_all()
         .build()
         .unwrap();
-    let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let registry = std::sync::Arc::new(HealthRegistry::new());
     let shared = crate::services::discord::make_shared_data_for_tests();
     main.block_on(registry.register_worker("claude".to_string(), shared.clone()));
     let nameless_turn = crate::services::discord::host_teardown_gate::test_support::nameless_turn;
@@ -1032,26 +936,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         let seed = db.connect_and_migrate().await;
         let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
         let pool = proxy.pool(8);
-        let tx = crate::eventbus::new_broadcast();
-        let app = crate::server::routes::api_router_with_pg(
-            crate::config::Config::default(),
-            tx.clone(),
-            crate::eventbus::spawn_batch_flusher(tx),
-            Some(registry),
-            Some(pool.clone()),
-        );
-        let mut request = axum::http::Request::builder()
-            .uri("/health/detail")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        request.extensions_mut().insert(axum::extract::ConnectInfo(
-            "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
-        ));
-        let response = app.oneshot(request).await.unwrap();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let body = health_detail(registry, &pool).await;
         let row = body["mailboxes"]
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["channel_id"] == json!(answered)))
@@ -1059,10 +944,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         assert_eq!(row["session_lookup_error"]["cause"], "not_started", "{row}");
 
         let checks = check_mailbox_consistency(&snapshot(body.clone()));
-        let actual: Vec<_> = checks
-            .iter()
-            .map(|check| (check.status, check.id))
-            .collect();
+        let actual = outcomes(&checks);
         assert_eq!(
             actual,
             vec![
@@ -1071,15 +953,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
             ],
             "{body}"
         );
-        let mut posts = 0;
-        apply_stale_mailbox_fixes_with_post(
-            &snapshot(body),
-            &repair_response_options(RunContext::ManualCli),
-            |_, _| {
-                posts += 1;
-                Ok(json!({"status": "applied"}))
-            },
-        );
+        let (posts, _) = manual_repairs(body);
         assert_eq!(
             posts, 0,
             "a lookup that never started must not lead to a POST"

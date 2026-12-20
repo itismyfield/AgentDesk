@@ -356,7 +356,7 @@ def omissions(scenario):
             items.append({"check": key, "status": "not_applicable", "reason": "tmux-only step; Herdr has no tmux session"})
         if "wait_for_provider_hold_state" in step:
             items.append({"check": "durable_provider_hold", "status": "not_applicable",
-                          "reason": "durable inflight file is not a Herdr health/status observation"})
+                          "reason": "Herdr observes provider output and host status"})
     if scenario.get("durable_delivery_probe"):
         items.append({"check": "durable_receipt_frontier", "status": "not_applicable",
                       "reason": "legacy disk receipt/frontier probe has no Herdr health/status equivalent"})
@@ -507,6 +507,10 @@ def _run_checked(driver, scenario, args, client, run_id, result):
     if scenario.get("e36_normal_intake") and (args.reset_before_each or args.phase_deadline_s != 3540):
         result.update(status="fail", reason="Herdr E36 requires --no-reset-before-each --phase-deadline-s 3540")
         return result
+    if scenario["id"] == "E-8322":
+        from . import interrupted_run
+
+        return interrupted_run.Run(driver, args, scenario, client, run_id, result).execute()
     window = assertions.Window("")
     gap_token = None
     gap_trials = []

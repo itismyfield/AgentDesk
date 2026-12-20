@@ -334,7 +334,9 @@ async fn post_start(
         .method(axum::http::Method::POST)
         .uri(format!("/agents/{agent}/turn/start"))
         .header("content-type", "application/json")
-        .body(axum::body::Body::from(r#"{"prompt": "status?"}"#))
+        .body(axum::body::Body::from(
+            r#"{"prompt":"status?","origin_id":"owner-route-status"}"#,
+        ))
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -471,8 +473,9 @@ async fn snapshot_cutover_before_0230_unblocks_turn_start_pg() {
             assert_starts_once(&rig, &app).await;
         } else {
             let (status, body) = post_start(&app, "e1-route").await;
-            assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
-            assert_eq!(body["reason"], "turn_activity_unknown");
+            assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+            assert_eq!(body["status"], "queued");
+            assert_eq!(post_start(&app, "e1-route").await, (status, body));
         }
         server.abort();
     }
@@ -585,8 +588,7 @@ async fn assert_starts_once(rig: &Rig, app: &axum::Router) {
         turn_id,
         format!("discord:{channel}:{}", inflight.user_msg_id)
     );
-    let (again, refused) = post_start(app, "e1-route").await;
-    assert_eq!(again, axum::http::StatusCode::CONFLICT, "{refused}");
+    assert_eq!(post_start(app, "e1-route").await, (status, body));
     assert!(INPUT_EFFECT_PROBE.lock().unwrap().is_none());
     release.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), completion)
@@ -668,7 +670,6 @@ async fn unresolved_hold_leaf_is_logged_once_per_transition_pg() {
         r#"unresolved_owners=["AgentDesk-claude-stray"]"#.into(),
         "unresolved_owner_count=1".into(),
         "exact_matches_canonical=true".into(),
-        "inflight=false".into(),
     ] {
         assert!(line.contains(&field), "{field} missing: {line}");
     }

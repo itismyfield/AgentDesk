@@ -11,7 +11,10 @@ pub use operator_release::idle_released_turn_pg;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
 mod provider_session_selector;
-pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
+pub use provider_session_selector::{
+    ProviderSessionIds, claude_resume_bound_elsewhere_pg, load_provider_session_ids_pg,
+    rebind_session_provider_by_id_pg,
+};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 #[cfg(unix)]
@@ -161,13 +164,30 @@ pub async fn load_session_rebind_context_pg(
 pub async fn load_live_bound_session_ids_pg(
     pool: &PgPool,
 ) -> Result<std::collections::HashSet<String>, String> {
+    load_bound_session_ids_pg(pool, None).await
+}
+
+pub async fn load_transcript_retained_session_ids_pg(
+    pool: &PgPool,
+    closed_idle_limit: std::time::Duration,
+) -> Result<std::collections::HashSet<String>, String> {
+    load_bound_session_ids_pg(pool, Some(closed_idle_limit.as_secs_f64())).await
+}
+
+async fn load_bound_session_ids_pg(
+    pool: &PgPool,
+    closed_idle_secs: Option<f64>,
+) -> Result<std::collections::HashSet<String>, String> {
     let rows = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT claude_session_id FROM sessions
-         WHERE claude_session_id IS NOT NULL AND BTRIM(claude_session_id) <> ''
-         UNION
-         SELECT raw_provider_session_id FROM sessions
-         WHERE raw_provider_session_id IS NOT NULL AND BTRIM(raw_provider_session_id) <> ''",
+        "SELECT DISTINCT bound.id FROM sessions,
+         LATERAL (VALUES (claude_session_id), (raw_provider_session_id)) AS bound(id)
+         WHERE bound.id IS NOT NULL AND BTRIM(bound.id) <> ''
+         AND ($1::FLOAT8 IS NULL
+              OR COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
+              OR GREATEST(last_heartbeat, claude_session_id_recorded_at, created_at)
+                 > NOW() - make_interval(secs => $1))",
     )
+    .bind(closed_idle_secs)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load live-bound session ids: {error}"))?;
@@ -218,32 +238,6 @@ pub async fn rebind_session_provider_pg(
     .await
     .map(|result| result.rows_affected())
     .map_err(|error| format!("rebind session {session_key} provider binding: {error}"))
-}
-
-pub async fn rebind_session_provider_by_id_pg(
-    pool: &PgPool,
-    session_id: i64,
-    target_cwd: &str,
-    target_session_id: &str,
-) -> Result<u64, String> {
-    sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE id = $1",
-    )
-    .bind(session_id)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("rebind session #{session_id} provider binding: {error}"))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -395,37 +389,12 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_session_id_by_key_pg, clear_stale_session_id_pg,
-            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+            clear_stale_session_id_pg, load_provider_session_ids_pg,
             mark_raw_provider_transcript_growth_if_observed_pg,
-            reconcile_orphaned_tmuxless_session_pg,
+            reconcile_orphaned_tmuxless_session_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
-
-        #[tokio::test]
-        async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-stale-by-key";
-
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-key"),
-            )
-            .await;
-
-            assert_eq!(
-                disconnect_stale_fixed_session_by_key_pg(&pool, session_key).await,
-                1
-            );
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
 
         /// #2861: an idle row whose tmux already vanished must be reconciled to
         /// `disconnected` (selectors preserved) so it leaves the idle-kill pool.
@@ -831,7 +800,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key")
+            reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1169,43 +1138,6 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
     }
 }
 
-pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "stale session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return 0,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] stale-session locator resolution failed"
-                );
-                return 0;
-            }
-        };
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             active_dispatch_id = NULL
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() as usize,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to disconnect stale session {}: {}",
-                session_key,
-                error
-            );
-            0
-        }
-    }
-}
 pub async fn load_session_by_id_pg(
     pool: &PgPool,
     id: i64,
@@ -1442,7 +1374,64 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Result<u64, String> {
+pub use provider_session_selector::SelectorClear;
+
+pub async fn begin_selector_save<'a>(
+    pool: &'a PgPool,
+    key: &str,
+    provider: &str,
+    token_hash: &str,
+    channel: &str,
+    selector: &str,
+    raw: Option<&str>,
+) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, String> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, begin_hook_session_pg,
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: token_hash,
+        channel_id: channel,
+    };
+    let params = HookSessionUpsert {
+        session_key: key,
+        provider,
+        status: crate::db::session_status::normalize_incoming_session_status(None),
+        channel_id: Some(channel),
+        claude_session_id: Some(selector),
+        raw_provider_session_id: raw,
+        instance_id: None,
+        agent_id: None,
+        session_info: None,
+        model: None,
+        tokens: None,
+        cwd: None,
+        active_dispatch_id: None,
+        thread_channel_id: None,
+        turn_start_nonce: None,
+        dispatched_origin: false,
+    };
+    let (tx, _) = begin_hook_session_pg(pool, params, Some(identity), None, None, None)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(tx)
+}
+
+pub async fn reset_provider_session_pg(
+    pool: &PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<u64, String> {
+    let (tx, cleared) = clear_session_id_by_key_pg(pool, session_key, close_row).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(u64::from(cleared.is_some()))
+}
+
+pub async fn clear_session_id_by_key_pg<'a>(
+    pool: &'a PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<(sqlx::Transaction<'a, sqlx::Postgres>, Option<SelectorClear>), String> {
     let mut tx = pool
         .begin()
         .await
@@ -1455,31 +1444,35 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
         .await
         .map_err(|error| format!("resolve session selector clear locator: {error:?}"))?;
     let cleared = match session_id {
-        Some(session_id) => sqlx::query(
-            "UPDATE sessions
+        Some(session_id) => sqlx::query_as(
+            "WITH prior AS MATERIALIZED (
+                 SELECT provider, identity_kind, COALESCE(NULLIF(thread_channel_id,''),channel_id) AS channel,
+                        discord_token_hash AS token, claude_session_id AS shared, raw_provider_session_id AS raw
+                 FROM sessions WHERE id=$1
+             )
+             UPDATE sessions
              SET claude_session_id = NULL,
                  raw_provider_session_id = NULL,
                  claude_session_id_recorded_at = NULL,
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
-                 raw_provider_transcript_growth_proven = FALSE
-             WHERE id = $1
+                 raw_provider_transcript_growth_proven = FALSE,
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
+                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
+             FROM prior WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
-               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
+               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[]) RETURNING prior.*",
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
-        .execute(&mut *tx)
+        .bind(close_row)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| format!("clear postgres session selectors: {error}"))?
-        .rows_affected(),
-        None => 0,
+        .map_err(|error| format!("clear postgres session selectors: {error}"))?,
+        None => None,
     };
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit session selector clear transaction: {error}"))?;
-    Ok(cleared)
+    Ok((tx, cleared))
 }
 
 pub async fn update_session_pg(
@@ -1500,7 +1493,7 @@ pub async fn update_session_pg(
          SET status = COALESCE($1, status),
              active_dispatch_id = CASE
                  WHEN $1 IS NOT NULL AND lower($1) IN ('disconnected', 'aborted') THEN NULL
-                 WHEN $2 IS NOT NULL THEN $2
+                 WHEN $2::TEXT IS NOT NULL THEN $2
                  ELSE active_dispatch_id
              END,
              model = COALESCE($3, model),

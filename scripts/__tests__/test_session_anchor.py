@@ -70,14 +70,40 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class AnchorTests(unittest.TestCase):
-    compact_default = os.environ.get("SESSION_ANCHOR_TEST_COMPACT_DEFAULT", "500000")
+    compact_default = "650000"
 
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        text = ZSHRC.read_text()
-        cls.wrappers = text[text.index("# Claude Code shortcut"):].split("alias gem=", 1)[0]
+        cls.wrappers = ZSHRC.read_text() + r"""
+cc() {
+    case "${1:-}" in attach|logs|stop|kill|rm|respawn) command claude "$@" ;; *)
+        _adk_anchor_cli claude --dangerously-skip-permissions "$@" ;;
+    esac
+}
+cdx() { _adk_anchor_cli codex --no-alt-screen --dangerously-bypass-approvals-and-sandbox "$@" }
+_fixture_tmux() {
+    local provider=$1; shift
+    if tmux has-session -t fixture 2>/dev/null; then
+        tmux switch-client -t fixture
+        return
+    fi
+    local -a args=("$ADK_SESSION_ANCHOR_PYTHON" "$ADK_SESSION_ANCHOR_HELPER" "$provider")
+    local window=${CC_COMPACT_WINDOW:-650000}
+    if [[ $provider == claude ]]; then
+        case "${1:-}" in <->[kK]) window=$(( ${1%[kK]} * 1000 )); shift ;; esac
+        args+=(--dangerously-skip-permissions)
+    else
+        args+=(--no-alt-screen --dangerously-bypass-approvals-and-sandbox)
+    fi
+    args+=("$@")
+    tmux new-session -d -s fixture "env CLAUDE_CODE_AUTO_COMPACT_WINDOW=$window ${(j: :)${(@q)args}}"
+}
+cct() { _fixture_tmux claude "$@" }
+cdxt() { _fixture_tmux codex "$@" }
+"""
+
 
     @classmethod
     def tearDownClass(cls):
@@ -298,15 +324,6 @@ class AnchorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 anchor.extract_anchors({"anchorCount": 1, "anchors": {"permanent": [{"content": "first"}]},
                                         "injectionText": "[ANCHOR MEMORY]\n- first" + bad})
-
-
-class MacMiniAnchorTests(AnchorTests):
-    compact_default = "1000000"
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.wrappers = SCRIPT.with_name("session-anchor-mac-mini.zsh").read_text()
 
 
 INPUT_FIXTURES = SCRIPT.parent.parent / "tests/fixtures/tui_input"

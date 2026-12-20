@@ -5,8 +5,8 @@ use super::{
     prompt_readiness_snapshot_from_capture, submission,
 };
 use crate::services::claude_tui::{
-    composer_lock::{self, ComposerAdmission},
-    host_input::{HerdrInput, InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
+    composer_lock,
+    host_input::{InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
     readiness,
 };
 use crate::services::session_host::HerdrTarget;
@@ -122,9 +122,6 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
         pane.capture_checked(-80).ok().is_some_and(|screen| {
             !readiness::idle::focus_modal(&screen)
                 && final_prompt_ready(&prompt_readiness_snapshot_from_capture(Some(&screen), true))
-                && readiness::empty_draft(&screen)
-                && composer_lock::composer_admission(logical, || Some(screen))
-                    == ComposerAdmission::Any
         })
     };
     loop {
@@ -142,7 +139,6 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
                     Some(outcome(run_plan(
                         &InputTarget::Herdr(pane.clone()),
                         &gate,
-                        &mut HerdrInput::new(pane),
                         &actions,
                         None,
                     )))
@@ -161,9 +157,9 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
     }
 }
 
-struct CurrentPane<'a> {
-    pane: &'a HerdrTarget,
-    current: &'a dyn Fn() -> bool,
+pub(crate) struct CurrentPane<'a> {
+    pub(crate) pane: &'a HerdrTarget,
+    pub(crate) current: &'a dyn Fn() -> bool,
 }
 
 impl MutationGate for CurrentPane<'_> {

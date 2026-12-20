@@ -7,6 +7,7 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {
@@ -98,30 +99,24 @@ fn process_stream_line_with_body_policy(
         Err(_) => return true,
     };
 
-    let msg_type = json
-        .get("type")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
-    let claude = crate::services::provider::ProviderKind::Claude;
-    use crate::services::tui_turn_state::{TuiTurnState, envelope_is_turn_end_terminator};
-    if tui_transcript && let Some(prompt) = TuiTurnState::claude_prompt_id(&json) {
+    let row = ClaudeRecord::new(&json);
+    if tui_transcript && let Some(prompt) = row.prompt_id() {
         state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
     }
     let classifier_stopped = state
         .claude_prompt
         .as_ref()
         .is_some_and(|(prompt, session)| {
-            TuiTurnState::claude_classifier_target(&json, session.as_deref())
-                == Some(prompt.as_str())
+            row.classifier_target(session.as_deref()) == Some(prompt.as_str())
         });
-    if classifier_stopped || envelope_is_turn_end_terminator(&claude, &json) {
+    if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
-        state.interrupted |= classifier_stopped || msg_type == "user";
+        state.interrupted |= classifier_stopped || row.kind == Kind::User;
         state.claude_prompt = None;
     }
 
-    if msg_type == "assistant" {
-        if let Some(message) = json.get("message") {
+    if row.kind == Kind::Assistant {
+        if let Some(message) = row.message.as_object() {
             let current_model = message
                 .get("model")
                 .and_then(|value| value.as_str())
@@ -173,7 +168,7 @@ fn process_stream_line_with_body_policy(
         }
     }
 
-    if msg_type == "result" {
+    if row.kind == Kind::Result {
         // #1918/#3344: provenance + magnitude gated. Codex-legacy terminal usage
         // is known-cumulative and suppressed so analytics re-parse never carries
         // poisoned context numbers. See [`adopt_terminal_result_usage`].
@@ -208,35 +203,29 @@ fn process_stream_line_with_body_policy(
         return false;
     }
 
-    if tui_transcript && msg_type == "assistant" {
-        if let Some(blocks) = json.pointer("/message/content").and_then(Value::as_array) {
-            for block in blocks {
-                let message =
-                    crate::services::claude_tui::transcript_tail::visible_assistant_block_text(
-                        block,
-                    )
+    if tui_transcript && row.kind == Kind::Assistant {
+        for block in row.blocks() {
+            let message =
+                crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
                     .filter(|text| !text.is_empty())
                     .map(|text| StreamMessage::Text {
                         content: text.to_owned(),
                     })
-                    .or_else(|| {
-                        match block.get("type").and_then(Value::as_str) {
-                            Some("tool_use") => parse_claude_tool_use(block),
-                            Some("thinking") => Some(StreamMessage::redacted_thinking()),
-                            _ => None,
-                        }
+                    .or_else(|| match block.get("type").and_then(Value::as_str) {
+                        Some("tool_use") => parse_claude_tool_use(block),
+                        Some("thinking") => Some(StreamMessage::redacted_thinking()),
+                        _ => None,
                     });
-                let Some(message) = message else { continue };
-                let bytes = match &message {
-                    StreamMessage::Text { content } => content.len() as u64,
-                    _ => 0,
-                };
-                if sender.send(message).is_err() {
-                    return false;
-                }
-                state.forwarded_message_count += 1;
-                state.forwarded_assistant_text_bytes += bytes;
+            let Some(message) = message else { continue };
+            let bytes = match &message {
+                StreamMessage::Text { content } => content.len() as u64,
+                _ => 0,
+            };
+            if sender.send(message).is_err() {
+                return false;
             }
+            state.forwarded_message_count += 1;
+            state.forwarded_assistant_text_bytes += bytes;
         }
         return true;
     }
@@ -560,7 +549,7 @@ pub fn classify_task_notification_kind(
     if let Some(kind) = json
         .get("task_notification_kind")
         .and_then(|value| value.as_str())
-        .and_then(TaskNotificationKind::from_str)
+        .and_then(TaskNotificationKind::from_label)
     {
         return kind;
     }
@@ -796,13 +785,10 @@ mod tests {
     fn typed_completion_shadow_has_zero_stream_authority_even_on_replay() {
         let (sender, receiver) = mpsc::channel();
         let mut state = StreamLineState::new();
-        let typed =
-            crate::services::task_completion_v1::TaskCompletionV1::codex_background_completed()
-                .encode_canonical()
-                .unwrap();
+        let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
         for _ in 0..4 {
-            assert!(process_stream_line(&typed, &sender, &mut state));
+            assert!(process_stream_line(typed, &sender, &mut state));
         }
 
         assert!(receiver.try_iter().next().is_none());
@@ -825,13 +811,10 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let mut state = StreamLineState::new();
         let legacy = r#"{"type":"system","subtype":"task_notification","task_id":"codex-background-event","status":"completed","summary":"CI green","task_notification_kind":"background"}"#;
-        let typed =
-            crate::services::task_completion_v1::TaskCompletionV1::codex_background_completed()
-                .encode_canonical()
-                .unwrap();
+        let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
         assert!(process_stream_line(legacy, &sender, &mut state));
-        assert!(process_stream_line(&typed, &sender, &mut state));
+        assert!(process_stream_line(typed, &sender, &mut state));
 
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(matches!(

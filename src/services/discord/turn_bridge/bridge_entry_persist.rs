@@ -27,8 +27,6 @@ pub async fn capture_bridge_clear_fence(
     rx: mpsc::Receiver<StreamMessage>,
     fence: &tokio::sync::OnceCell<ChannelClearFence>,
 ) -> StreamMessageReceiverAdapter {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    let channel = resume_pin_tests::capture_channel(channel);
     crate::db::session_transcripts::observe_channel_clear_fence_once(
         fence,
         shared.pg_pool.as_ref(),
@@ -136,17 +134,6 @@ pub(super) fn signal_bridge_entry_abort_completion(
 /// and its rationale cannot diverge between them, while the distinct `site`
 /// keeps the readout able to say WHICH fence carried the durable bytes in.
 /// #5938 r3 P0-2: record the BIRTH of the bridge-local body.
-///
-/// `turn_bridge/mod.rs` seeds its `full_response` local from
-/// `TurnBridgeContext.full_response`, and two of the five production
-/// constructions of that context fill it from a durable inflight row —
-/// `recovery_engine/restore_inflight.rs` on restart recovery and
-/// `tui_prompt_relay/claude_idle_bridge.rs` on TUI-direct idle continuation.
-/// Those are durable-row adoptions that happen BEFORE the bridge task exists, so
-/// nothing downstream can report them: [`adopt_full_response_from_inflight_row`]
-/// skips `local == durable`, which means the first reconcile after such a seed
-/// is structurally guaranteed to be silent, and the watcher bytes already in the
-/// row would never appear in the readout at all.
 ///
 /// Called from `turn_bridge/mod.rs` as a ONE-LINE replacement for the former
 /// `bridge.full_response.clone()`, because that file sits at its 968-line
@@ -275,24 +262,6 @@ pub(super) fn clear_last_edit_text_if_current_message_changed(
     }
 }
 
-pub(super) fn resumed_long_running_placeholder_notice_message_id(
-    bridge_clear_applied: bool,
-    before: &InflightTurnState,
-    merged: &InflightTurnState,
-) -> Option<MessageId> {
-    (bridge_clear_applied
-        && before.long_running_placeholder_active
-        && !merged.long_running_placeholder_active
-        && before.current_msg_id != 0
-        && (before.current_msg_id, before.current_msg_len)
-            == (merged.current_msg_id, merged.current_msg_len)
-        && before.full_response == merged.full_response
-        && before.response_sent_offset == merged.response_sent_offset
-        && merged.effective_relay_owner_kind()
-            == crate::services::discord::inflight::RelayOwnerKind::None)
-        .then(|| MessageId::new(merged.current_msg_id))
-}
-
 /// Saves bridge-entry mutations without recreating or overwriting a row this
 /// turn no longer owns. A successful store patch replaces `inflight_state` with
 /// the lock-held merge; mirror that merge into detached loop locals so the next
@@ -363,13 +332,11 @@ pub(super) struct BridgeEntryAuthorityContext<'a> {
     pub(super) captured_nonce: Option<&'a str>,
 }
 
-/// Proves durable bridge authority, then materializes an absent Discord anchor. Guards may be
-/// built only after `Ok`; an identity refusal hands back its notice for after the unwind.
 pub(super) async fn establish_bridge_entry_authority(
     ctx: BridgeEntryAuthorityContext<'_>,
     mut runtime: BridgeEntryRuntimeState<'_>,
     anchor_text: &str,
-) -> Result<(), Option<EntryAbortNotice>> {
+) -> bool {
     let outcome = persist_bridge_entry_inflight_state(
         &ctx.bridge.inflight_state,
         ctx.shared,
@@ -382,7 +349,7 @@ pub(super) async fn establish_bridge_entry_authority(
         outcome == crate::services::discord::inflight::GuardedSaveOutcome::RowAbsent;
     if !bridge_entry_disposition_continues(outcome, !anchor_was_absent) {
         signal_bridge_entry_abort_completion(&mut ctx.bridge.completion_tx);
-        return Err(capture_entry_abort_notice(ctx.bridge, outcome));
+        return false;
     }
 
     let identity = crate::services::discord::inflight::InflightTurnIdentity::from_state(
@@ -414,7 +381,7 @@ pub(super) async fn establish_bridge_entry_authority(
         .await
     {
         signal_bridge_entry_abort_completion(&mut ctx.bridge.completion_tx);
-        return Err(None);
+        return false;
     }
     // The Discord send above is an await boundary. Anchor bind/reuse refreshes
     // the lock-held row so watcher progress during that gap cannot be flushed
@@ -426,83 +393,13 @@ pub(super) async fn establish_bridge_entry_authority(
             ctx.last_edit_text.push_str(anchor_text);
         }
     }
-    Ok(())
+    true
 }
 
-/// Channel, finalizer turn id, nonce and start stamp of a turn row.
-type EntryAbortNoticeKey = (u64, u64, Option<String>, String);
-
-fn entry_abort_notice_key(row: &InflightTurnState) -> EntryAbortNoticeKey {
-    (
-        row.channel_id,
-        row.effective_finalizer_turn_id(),
-        row.turn_nonce.clone(),
-        row.started_at.clone(),
-    )
-}
-
-/// Attempted turns and blocking rows already noticed; bounded, since losing an old key
-/// only risks one repeated notice.
-static ENTRY_ABORT_NOTICED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::VecDeque<EntryAbortNoticeKey>>,
-> = std::sync::LazyLock::new(Default::default);
-const ENTRY_ABORT_NOTICE_MEMORY: usize = 256;
-const ENTRY_ABORT_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// A captured entry-refusal notice owning only the gateway, channel and finished text, so
-/// sending it can hold no cancel token, receiver or registration of the refused turn.
-pub(super) struct EntryAbortNotice {
-    gateway: std::sync::Arc<dyn TurnGateway>,
-    channel_id: ChannelId,
-    text: String,
-}
-
-/// Builds one notice per attempted turn, and per blocking row, whose identity refused the
-/// entry; other refusals and repeats get none. Reads the row only, deletes nothing.
-fn capture_entry_abort_notice(
-    bridge: &TurnBridgeContext,
-    outcome: crate::services::discord::inflight::GuardedSaveOutcome,
-) -> Option<EntryAbortNotice> {
-    if !outcome.is_identity_mismatch_legacy() {
-        return None;
-    }
-    let attempted = &bridge.inflight_state;
-    let preserved = crate::services::discord::inflight::load_inflight_state_read_only(
-        &bridge.provider,
-        attempted.channel_id,
-    );
-    let keys: Vec<_> = std::iter::once(attempted)
-        .chain(preserved.as_ref())
-        .map(entry_abort_notice_key)
-        .collect();
-    {
-        let mut noticed = ENTRY_ABORT_NOTICED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if keys.iter().any(|key| noticed.contains(key)) {
-            return None;
-        }
-        for key in keys {
-            if noticed.len() >= ENTRY_ABORT_NOTICE_MEMORY {
-                noticed.pop_front();
-            }
-            noticed.push_back(key);
-        }
-    }
-    Some(EntryAbortNotice {
-        gateway: bridge.gateway.clone(),
-        channel_id: bridge.channel_id,
-        text: bridge_entry_abort_notice(outcome, attempted, preserved.as_ref()),
-    })
-}
-
-/// Unwinds the refused turn, then starts its notice unawaited. A row still solely its own ends
-/// failed once the unwind released its own claim; a row another owner holds is that owner's.
-pub(super) async fn unwind_and_notify(
+pub(super) async fn unwind_refused_entry(
     shared: &std::sync::Arc<SharedData>,
     channel_id: ChannelId,
     cancel: &std::sync::Arc<crate::services::provider::CancelToken>,
-    notice: Option<EntryAbortNotice>,
 ) {
     if crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, cancel)
         .await
@@ -514,70 +411,6 @@ pub(super) async fn unwind_and_notify(
         )
         .await;
     }
-    spawn_entry_abort_notice(notice);
-}
-
-/// Sends a captured notice on its own bounded task; the turn is already unwound and nothing
-/// awaits this, so its success, error or timeout changes no turn state.
-fn spawn_entry_abort_notice(notice: Option<EntryAbortNotice>) {
-    let Some(notice) = notice else {
-        return;
-    };
-    tokio::spawn(async move {
-        let sent =
-            TurnGateway::send_message(notice.gateway.as_ref(), notice.channel_id, &notice.text);
-        let error = match tokio::time::timeout(ENTRY_ABORT_NOTICE_TIMEOUT, sent).await {
-            Ok(Ok(_)) => return,
-            Ok(Err(error)) => error,
-            Err(_) => "timed out".to_string(),
-        };
-        tracing::warn!(
-            channel_id = notice.channel_id.get(),
-            error = %error,
-            "bridge-entry identity abort notice failed to send"
-        );
-    });
-}
-
-/// Cause, attempted turn, the row left in place and what to do next; never the prompt text.
-fn bridge_entry_abort_notice(
-    outcome: crate::services::discord::inflight::GuardedSaveOutcome,
-    attempted: &InflightTurnState,
-    preserved: Option<&InflightTurnState>,
-) -> String {
-    use crate::services::discord::inflight::GuardedSaveOutcome;
-    let (code, cause) = match outcome {
-        GuardedSaveOutcome::SuccessorOwned => {
-            ("successor_owned", "다른 턴의 진행 기록이 채널을 점유 중")
-        }
-        GuardedSaveOutcome::AuthorityPinned => (
-            "authority_pinned",
-            "기존 진행 기록의 권한(재시작·재바인딩 표시, 저장 전제 등)이 쓰기를 막음",
-        ),
-        GuardedSaveOutcome::Unnameable => (
-            "unnameable",
-            "이 턴의 식별 정보로 진행 기록을 특정할 수 없음",
-        ),
-        _ => ("identity_mismatch", "진행 기록 소유자 불일치"),
-    };
-    let preserved = preserved.map_or_else(
-        || "확인되지 않음".to_string(),
-        |row| {
-            format!(
-                "턴 {} ({:?}, 시작 {})",
-                row.effective_finalizer_turn_id(),
-                row.turn_source,
-                row.started_at
-            )
-        },
-    );
-    format!(
-        "⚠️ 이번 턴을 시작하지 못했습니다: {cause} (사유 코드: {code}).\n\
-         시도한 턴: {}\n\
-         보존한 기존 기록: {preserved} (삭제하지 않음)\n\
-         기존 턴이 끝난 뒤 다시 보내 주세요. 계속 막히면 운영자에게 남은 inflight 기록 확인을 요청하세요.",
-        attempted.effective_finalizer_turn_id()
-    )
 }
 
 #[cfg(test)]
@@ -612,6 +445,7 @@ mod tests {
             response_sent_offset: 0,
             full_response: seed.to_string(),
             tmux_last_offset: None,
+            selector_generation: None,
             new_session_id: None,
             defer_watcher_resume: false,
             reuse_status_panel_message: false,
@@ -626,7 +460,7 @@ mod tests {
             ProviderKind::Codex,
             5_938_031,
             None,
-            343_742_347_365_974_026,
+            343_588_345_401_000_000,
             77_013,
             18,
             String::new(),
@@ -640,13 +474,6 @@ mod tests {
         row
     }
 
-    /// #5938 r3 P0-2. `recovery_engine/restore_inflight.rs` and
-    /// `tui_prompt_relay/claude_idle_bridge.rs` build a `TurnBridgeContext` whose
-    /// `full_response` IS a durable inflight row, so the bridge-local body is born
-    /// already holding bytes it did not produce. Nothing downstream can report it:
-    /// `adopt_full_response_from_inflight_row` skips `local == durable`, so the
-    /// first reconcile after such a seed is structurally silent. Driven through
-    /// the REAL adapter `turn_bridge/mod.rs` calls.
     #[test]
     fn seeding_the_bridge_local_body_from_a_durable_row_is_recorded() {
         use crate::services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::captured_logs;
@@ -879,65 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn durable_placeholder_clear_and_response_advance_suppresses_restart_notice_edit() {
-        let mut before = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_003,
-            Some("notice-race".to_string()),
-            343_742_347_365_974_026,
-            77_010,
-            18,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-notice-race".to_string()),
-            Some("/tmp/notice-race.jsonl".to_string()),
-            Some("/tmp/notice-race.input".to_string()),
-            512,
-        );
-        before.long_running_placeholder_active = true;
-        before.current_msg_id = 901;
-        before.current_msg_len = 12;
-        before.full_response = "partial".to_string();
-
-        let mut durable = before.clone();
-        durable.long_running_placeholder_active = false;
-        durable.current_msg_id = 902;
-        durable.current_msg_len = 24;
-        durable.full_response = "partial watcher completion".to_string();
-        durable.response_sent_offset = durable.full_response.len();
-
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None
-        );
-        durable.current_msg_id = before.current_msg_id;
-        durable.current_msg_len = before.current_msg_len;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None,
-            "same-id watcher response progress must also suppress the destructive edit"
-        );
-
-        let mut bridge_cleared = before.clone();
-        bridge_cleared.long_running_placeholder_active = false;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            Some(MessageId::new(901))
-        );
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(false, &before, &bridge_cleared),
-            None,
-            "a durable writer that already cleared the flag owns the visible result"
-        );
-        bridge_cleared.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            None,
-            "a live external relay owns visible response edits"
-        );
-    }
-
-    #[test]
     fn pre_authority_abort_signals_waiter_without_completed_broadcast() {
         let (completion_tx, mut completion_rx) = tokio::sync::oneshot::channel();
         let mut completion_tx = Some(completion_tx);
@@ -1014,13 +782,11 @@ mod tests {
         assert_eq!(std::fs::read(path).expect("successor survives"), before);
     }
 
-    /// Runs the real entry once for `bridge` and returns the notice text it hands back; the
-    /// entry itself must abort, signal EntryAborted and send nothing.
-    async fn refused_entry_notice(
+    async fn assert_refused_entry(
         shared: &SharedData,
         bridge: &mut TurnBridgeContext,
         gateway: &super::super::stream_tick::provider_output_guard_tests::CapturingGateway,
-    ) -> Option<String> {
+    ) {
         let (completion_tx, mut completion_rx) = tokio::sync::oneshot::channel();
         bridge.completion_tx = Some(completion_tx);
         let mut durable = bridge.inflight_state.clone();
@@ -1038,17 +804,12 @@ mod tests {
             resumed_placeholder_clear_applied: &mut cleared,
             captured_nonce: nonce.as_deref(),
         };
-        let Err(notice) =
-            establish_bridge_entry_authority(ctx, harness.runtime, "processing").await
-        else {
-            panic!("entry must abort");
-        };
+        assert!(!establish_bridge_entry_authority(ctx, harness.runtime, "processing").await);
         assert_eq!(
             completion_rx.try_recv(),
             Ok(BridgeCompletionSignal::EntryAborted)
         );
         assert!(gateway.sends.lock().expect("sends lock").is_empty());
-        notice.map(|notice| notice.text)
     }
 
     fn notice_row(channel_id: u64, user_msg_id: u64, user_text: &str) -> InflightTurnState {
@@ -1056,7 +817,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some(format!("notice-{channel_id}")),
-            343_742_347_365_974_026,
+            343_588_345_401_000_000,
             user_msg_id,
             91,
             user_text.to_string(),
@@ -1068,22 +829,8 @@ mod tests {
         )
     }
 
-    fn bridge_with(
-        row: InflightTurnState,
-        gateway: &std::sync::Arc<
-            super::super::stream_tick::provider_output_guard_tests::CapturingGateway,
-        >,
-    ) -> TurnBridgeContext {
-        let mut bridge = seed_context("", row);
-        let dyn_gateway: std::sync::Arc<dyn TurnGateway> = gateway.clone();
-        bridge.gateway = dyn_gateway;
-        bridge
-    }
-
-    /// An entry refused because another episode owns the row hands back one notice per turn
-    /// and blocking row, without the prompt, and leaves that row and the mailbox as they were.
     #[tokio::test(flavor = "current_thread")]
-    async fn an_identity_refused_entry_notifies_the_channel_once_and_keeps_the_row() {
+    async fn a_retried_headless_id_preserves_the_owner_without_a_channel_warning() {
         let temp = tempfile::TempDir::new().expect("runtime root");
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -1103,95 +850,22 @@ mod tests {
             channel_id,
         );
         let before = std::fs::read(&path).expect("read successor bytes");
-        let gateway = std::sync::Arc::new(Default::default());
-        let mut bridge = bridge_with(stale, &gateway);
+        let gateway = std::sync::Arc::new(
+            super::super::stream_tick::provider_output_guard_tests::CapturingGateway::default(),
+        );
+        let mut bridge = seed_context("", stale);
+        bridge.gateway = gateway.clone();
 
-        let mut notices = Vec::new();
         for attempt in 0..3 {
             if attempt == 2 {
-                // A fresh attempt held off by the same row adds no second notice.
                 bridge.inflight_state.started_at = "next-attempt-started-at".to_string();
             }
-            notices.extend(refused_entry_notice(&shared, &mut bridge, &gateway).await);
+            assert_refused_entry(&shared, &mut bridge, &gateway).await;
         }
-
-        assert_eq!(
-            notices.len(),
-            1,
-            "one notice per turn and blocking row: {notices:?}"
-        );
-        assert!(notices[0].contains("시도한 턴: 77648"), "{}", notices[0]);
-        assert!(
-            notices[0].contains("보존한 기존 기록: 턴 77648 (Managed, 시작 "),
-            "{}",
-            notices[0]
-        );
-        assert!(
-            !notices[0].contains("prompt"),
-            "no prompt text: {}",
-            notices[0]
-        );
         assert_eq!(std::fs::read(&path).expect("successor survives"), before);
         let mailbox =
             crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel_id)).await;
         assert!(mailbox.cancel_token.is_none() && mailbox.intervention_queue.is_empty());
-    }
-
-    /// Each identity refusal the guarded store produces names its own cause in the notice.
-    #[tokio::test(flavor = "current_thread")]
-    async fn each_identity_refusal_names_its_own_cause() {
-        use crate::services::discord::inflight::patch_bridge_entry_state_if_identity_unchanged;
-
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let gateway = std::sync::Arc::new(Default::default());
-        let mut causes = Vec::new();
-        for (channel_id, expected, code) in [
-            (
-                4_259_651,
-                GuardedSaveOutcome::SuccessorOwned,
-                "successor_owned",
-            ),
-            (
-                4_259_652,
-                GuardedSaveOutcome::AuthorityPinned,
-                "authority_pinned",
-            ),
-            (4_259_653, GuardedSaveOutcome::Unnameable, "unnameable"),
-        ] {
-            let user_msg_id = if expected == GuardedSaveOutcome::Unnameable {
-                0
-            } else {
-                77_650
-            };
-            let mut durable = notice_row(channel_id, user_msg_id, "durable prompt");
-            let mut attempted = durable.clone();
-            match expected {
-                GuardedSaveOutcome::SuccessorOwned => {
-                    attempted.started_at = "older-started-at".to_string();
-                }
-                GuardedSaveOutcome::AuthorityPinned => durable.rebind_origin = true,
-                _ => attempted.turn_start_offset = None,
-            }
-            crate::services::discord::inflight::save_inflight_state(&durable).expect("seed row");
-            let mut probe = attempted.clone();
-            assert_eq!(
-                patch_bridge_entry_state_if_identity_unchanged(&attempted, &mut probe, "test"),
-                expected
-            );
-            let mut bridge = bridge_with(attempted, &gateway);
-            let notice = refused_entry_notice(&shared, &mut bridge, &gateway)
-                .await
-                .unwrap_or_else(|| panic!("{expected:?} must hand back a notice"));
-            assert!(notice.contains(&format!("(사유 코드: {code})")), "{notice}");
-            let cause = notice.lines().next().unwrap().to_string();
-            assert!(
-                !causes.contains(&cause),
-                "{expected:?} reuses a cause: {cause}"
-            );
-            causes.push(cause);
-        }
     }
 
     #[test]

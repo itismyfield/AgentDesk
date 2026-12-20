@@ -248,20 +248,18 @@ def _alive(pid: int, started: str) -> bool:
     return proc is not None and proc.started == started and not proc.stat.startswith("Z")
 
 
-def _turn_still_running(driver, hold: dict[str, Any]) -> str | None:
-    """Why the held turn's inflight row no longer shows it mid-turn, or None while it still does."""
-    row = driver._read_provider_inflight(Path(str(hold.get("path") or "")))
-    if not isinstance(row, dict):
-        return "current turn inflight row is gone or unreadable"
-    mismatch = driver._provider_hold_identity_mismatch(row, hold.get("turn_identity") or {})
-    response = str(row.get("full_response") or "")
-    if mismatch:
-        return f"inflight row belongs to another turn: {mismatch}"
-    if hold.get("ok_marker") not in response or hold.get("late_marker") in response:
-        return "inflight row lost the early marker or already has the final marker"
-    if row.get("terminal_delivery_committed") is True:
-        return "inflight row already committed terminal delivery"
-    return None
+def _verify_turn(driver, hold, base_url, provider, channel):
+    identity = hold["turn_identity"]
+    if identity["channel_id"] != str(channel):
+        raise Refused("held turn belongs to a different channel")
+    try:
+        source = driver.hold_source(base_url, provider, identity)
+        current = driver.provider_hold.observe(source, provider, identity, hold["input_marker"],
+                                               hold["ok_marker"], hold["late_marker"])
+    except assertions.AssertionError as error:
+        raise Refused(f"provider hold lost before kill: {error}") from error
+    if not current or current != hold:
+        raise Refused("provider hold changed or unavailable before kill")
 
 
 def judge(rows, *, deleted_ids, exclude_ids, mailbox_busy, health_error, marker, provider_author) -> dict[str, Any]:
@@ -312,10 +310,7 @@ def run_step(driver, step, *, cell, channel_id, args, record, window, refresh) -
         changed = {key: (baseline[key], current[key]) for key in IDENTITY_KEYS if baseline[key] != current[key]}
         if changed:
             raise Refused(f"provider identity changed since preflight: {changed}")
-        # Delivery-only busy reasons outlive the turn; the inflight row must still show it mid-turn.
-        ended = _turn_still_running(driver, hold)
-        if ended:
-            raise Refused(f"turn no longer mid-turn before kill: {ended}")
+        _verify_turn(driver, hold, args.base_url, provider, channel_id)
         _kill(current["pid"], signal.SIGKILL)
         state["kill"] = {"identity": current, "signal": "SIGKILL", "mailbox_busy_before": busy,
                          "killed_at": dt.datetime.now(dt.timezone.utc).isoformat()}

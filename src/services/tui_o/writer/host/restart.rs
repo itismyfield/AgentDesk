@@ -1,17 +1,34 @@
 //! A joined writer can restart once under its original claim.
 
+use super::super::actor::native_input::hold_after_policy;
 use super::recover::recover;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::resume;
 
+impl Readiness {
+    pub async fn clear_blocked(&self, channel: u64) -> Result<(), String> {
+        let sender = locked(&self.live)
+            .get(&channel)
+            .and_then(|live| live.clear_blocked.clone());
+        let Some(sender) = sender else { return Ok(()) };
+        let (reply, result) = oneshot::channel();
+        sender
+            .try_send(reply)
+            .map_err(|_| "blocked writer unavailable")?;
+        result
+            .await
+            .map_err(|_| "writer stopped before readiness")?
+    }
+}
+
 impl<I: HostIo> Hosted<'_, I> {
     pub(super) async fn serve(self, mut store: ChannelStore) {
         let channel = self.channel;
         let mut retried = false;
+        let mut cleared = None;
         let mut observed = missing::Observation::default();
         loop {
-            // Preserve evidence from before this run, including changes before it joined.
             let known: Vec<_> = store
                 .cursors()
                 .map(|cursor| {
@@ -19,19 +36,56 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
-            let Some(absent) = unless_stopped(&self.stopping, observed.starting(&self)).await
-            else {
+            #[cfg(unix)]
+            let epoch = self.gate.current().epoch();
+            let start = resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    channel,
+                    "missing-source restart metadata wait cap reached",
+                    alarm,
+                );
+            });
+            let Some(observation) = unless_stopped(&self.stopping, start).await else {
+                break;
+            };
+            let Some(absent) = observation else {
+                self.quarantine().await;
                 break;
             };
             #[cfg(unix)]
-            let absent = absent && !missing::pending_predecessor_needs_retry(&self, &store);
-            let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
+            let absent = absent
+                && match missing::prepare_absence(&self, &mut store, epoch) {
+                    Ok(park) => park,
+                    Err(error) => {
+                        hold(
+                            &self.alarms,
+                            channel,
+                            &format!("missing source retirement: {error:?}"),
+                        );
+                        self.quarantine().await;
+                        break;
+                    }
+                };
+            let run = self.run(store, u32::from(retried), absent, cleared.take());
+            let Some((cause, ready)) = Box::pin(run).await else {
                 break;
             };
             let alarm = &cause.alarm;
-            tracing::error!(channel, ?alarm, "[tui_o] writer stopped and stays stopped");
+            tracing::error!(channel, ?alarm, "[tui_o] writer actor stopped");
             if retried {
                 self.alarms.resume_pending(channel, false);
+            }
+
+            if matches!(alarm, WriterAlarm::Blocked { .. }) {
+                let Some((recovered, reply)) = self.await_clear(&cause).await else {
+                    break;
+                };
+                store = recovered;
+                cleared = Some(reply);
+                retried = false;
+                observed = missing::Observation::default();
+                continue;
             }
 
             let missing = match alarm {
@@ -60,11 +114,11 @@ impl<I: HostIo> Hosted<'_, I> {
                     self.io.writer_unavailable(channel);
                     break;
                 }
-                if !retried {
-                    self.allow_fresh(replayed.as_ref(), claude.as_ref());
-                }
                 if replayed.is_some() && !retried {
-                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_deref())
+                    if claude.is_none() {
+                        self.allow_fresh(replayed.as_ref(), None);
+                    }
+                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_ref())
                         .await
                 } else {
                     None
@@ -103,13 +157,13 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    fn allow_fresh(
+    pub(super) fn allow_fresh(
         &self,
-        store: Option<&ChannelStore>,
+        codex_store: Option<&ChannelStore>,
         claude: Option<&Arc<missing::ClaudeMissing>>,
     ) {
         if let Some(live) = locked(&self.claim.readiness.live).get_mut(&self.channel) {
-            live.halted_fresh = self.provider == ShadowProvider::Codex && store.is_some();
+            live.halted_fresh = self.provider == ShadowProvider::Codex && codex_store.is_some();
             live.claude_missing = claude.cloned();
         }
     }
@@ -120,24 +174,39 @@ impl<I: HostIo> Hosted<'_, I> {
         source: &SourceId,
         known: &[(SourceId, bool)],
         observed: &mut missing::Observation,
-        claude: Option<&missing::ClaudeMissing>,
+        claude: Option<&Arc<missing::ClaudeMissing>>,
     ) -> Option<ChannelStore> {
+        let mut budget = resume::ProofBudget::default();
+        let mut retry = false;
         loop {
-            let successor = unless_stopped(
+            let proof = async {
+                if retry {
+                    tokio::time::sleep(actor::POLL_INTERVAL).await;
+                }
+                observed
+                    .wait_for_evidence(self, source, known, claude)
+                    .await
+            };
+            let evidence = unless_stopped(
                 &self.stopping,
-                observed.wait_for_evidence(self, source, known, claude),
+                budget.wait(Box::pin(proof), |alarm| {
+                    hold_after_policy(
+                        &self.alarms,
+                        self.channel,
+                        "missing-source evidence wait cap reached",
+                        alarm,
+                    );
+                }),
             )
-            .await?;
+            .await??;
             let mut store = self.replay(cause)?;
-            let Some((claude, successor)) = claude.zip(successor) else {
+            let Some((claude, evidence)) = claude.zip(evidence) else {
                 return Some(store);
             };
             unless_stopped(&self.stopping, until_owned(self.gate)).await?;
-            match claude.retire(self, &mut store, &successor) {
+            match claude.retire(self, &mut store, &evidence) {
                 Ok(true) => return Some(store),
-                Ok(false) => {
-                    unless_stopped(&self.stopping, tokio::time::sleep(actor::POLL_INTERVAL)).await?
-                }
+                Ok(false) => retry = true,
                 Err(error) => {
                     hold(
                         &self.alarms,
@@ -150,18 +219,51 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    async fn quarantine(&self) {
+    async fn await_clear(&self, cause: &StopCause) -> Option<(ChannelStore, ClearReply)> {
+        let (sender, mut requests) = mpsc::channel(1);
+        locked(&self.claim.readiness.live)
+            .get_mut(&self.channel)?
+            .clear_blocked = Some(sender);
+        self.mark_unavailable();
+        while let Some(Some(reply)) = unless_stopped(&self.stopping, requests.recv()).await {
+            let result = self
+                .replay(cause)
+                .ok_or_else(|| "blocked ledger recovery failed".to_owned())
+                .and_then(|mut store| {
+                    if !owned_now(self.gate) {
+                        return Err("writer ownership lost".into());
+                    }
+                    store
+                        .clear_rejected()
+                        .map_err(|error| format!("{error:?}"))?;
+                    Ok(store)
+                });
+            match result {
+                Ok(store) => return Some((store, reply)),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        }
+        None
+    }
+
+    fn mark_unavailable(&self) {
         self.allow_fresh(None, None);
         if !*self.stopping.borrow() {
             self.io.writer_unavailable(self.channel);
         }
+    }
+
+    async fn quarantine(&self) {
+        self.mark_unavailable();
         // Keep refresh from claiming a second writer even when new evidence arrives.
         stopped(self.stopping.clone()).await;
     }
 
     fn replay(&self, cause: &StopCause) -> Option<ChannelStore> {
         match recover(self.runtime_root, self.channel, cause.unsent.as_ref()) {
-            Ok(Recovered::Store(store)) => self.safe_replay(store),
+            Ok(Recovered::Store(store)) => self.safe_replay(*store),
             Ok(Recovered::Fresh(_)) => {
                 hold(&self.alarms, self.channel, "init missing on resume");
                 None
@@ -190,7 +292,14 @@ impl<I: HostIo> Hosted<'_, I> {
     async fn retry_io(&self, cause: &StopCause) -> Option<ChannelStore> {
         let mut backoff = resume::Backoff::default();
         loop {
-            let wait = backoff.next_wait();
+            let wait = backoff.next_wait(|alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    self.channel,
+                    "writer store retry cap reached",
+                    alarm,
+                );
+            })?;
             tracing::warn!(
                 channel = self.channel, ?wait,
                 io = ?cause.io, "[tui_o] waiting to replay after a transient store halt"
@@ -200,7 +309,7 @@ impl<I: HostIo> Hosted<'_, I> {
             let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {
-                Ok(Recovered::Store(store)) => return self.safe_replay(store),
+                Ok(Recovered::Store(store)) => return self.safe_replay(*store),
                 Err(error) if error.transient => {
                     tracing::warn!(
                         channel = self.channel,

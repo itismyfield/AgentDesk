@@ -16,6 +16,7 @@ async fn admit_origin(
         metadata,
         delegation,
         route,
+        ..
     } = handoff_origin(pool, from, to, delegation, origin, metadata).await?;
     if let Some(route) = route {
         route.commit().await.unwrap();
@@ -57,7 +58,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         async move {
             let minted = admit_origin(pool, "requester", worker, true, None, None);
             let (metadata, delegation) = minted.await.unwrap();
-            record_target(pool, metadata.as_ref(), channel, None)
+            record_target(pool, metadata.as_ref(), channel, None, None)
                 .await
                 .unwrap();
             delegation.unwrap().origin.id()
@@ -74,9 +75,15 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     } = handoff_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
         .await
         .unwrap();
-    record_target(&pool, metadata.as_ref(), 7_340_901, route.as_mut())
-        .await
-        .unwrap();
+    record_target(
+        &pool,
+        metadata.as_ref(),
+        7_340_901,
+        Some("  discord:7000001:15  "),
+        route.as_mut(),
+    )
+    .await
+    .unwrap();
     route.unwrap().commit().await.unwrap();
     let caller_origins = metadata_receipt_origins(metadata.as_ref()).collect::<Vec<_>>();
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
@@ -251,6 +258,32 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     assert_eq!(cards().await, staged);
     assert_eq!(withheld().await, refused);
 
+    use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
+    sqlx::query("INSERT INTO session_transcripts (turn_id, agent_id) VALUES ($1, 'worker-a')")
+        .bind(caller_turn)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let child = list_transcripts_pg(&pool, "worker-a", 1).await.unwrap();
+    assert_eq!(child[0]["parent_turn_id"], "discord:7000001:15");
+    let (joined, _) = admit_origin(&pool, "requester", "worker-a", true, None, None)
+        .await
+        .unwrap();
+    record_target(
+        &pool,
+        joined.as_ref(),
+        7_340_901,
+        Some("discord:7000001:16"),
+        None,
+    )
+    .await
+    .unwrap();
+    let extra = metadata_receipt_origins(joined.as_ref()).next().unwrap();
+    end_turn(&pool, caller_turn, &[&extra], TerminalOutcome::Completed).await;
+    let merged = list_transcripts_pg(&pool, "worker-a", 1).await.unwrap();
+    assert_eq!(merged[0]["turn_id"], caller_turn);
+    assert!(merged[0].get("parent_turn_id").is_none());
+
     pool.close().await;
     db.drop().await;
 }
@@ -325,11 +358,11 @@ async fn secretary_worker_origin_pins_one_child_and_one_parent_result_card_pg() 
             Some((400, "origin_id_conflict"))
         );
     }
-    assert!(admission.bind_child(&pool, parent).await.is_err());
-    admission.bind_child(&pool, child).await.unwrap();
+    assert!(admission.bind_child(&pool, parent, None).await.is_err());
+    admission.bind_child(&pool, child, None).await.unwrap();
     assert!(
         admission
-            .bind_child(&pool, ChannelId::new(7_100_003))
+            .bind_child(&pool, ChannelId::new(7_100_003), None)
             .await
             .is_err()
     );

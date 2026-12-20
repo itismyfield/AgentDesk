@@ -1,4 +1,7 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/circuit_alert.rs -->
+
+이 문서의 C(census) 좌표와 관측 불변식은 #8705 은퇴 이전의 역사 자료다. 현역 outbox에는 C가 없고, source 허용·중복 방지·출력 권한 증거는 그대로 남는다.
 <!-- doc-path-refs: removed src/db/auto_queue/completion_write.rs src/db/auto_queue/consultation.rs src/db/auto_queue/entries.rs src/db/auto_queue/runs.rs src/dispatch/dispatch_cancel.rs -->
 <!-- doc-path-refs: removed src/dispatch/dispatch_status.rs src/engine/ops/auto_queue_ops.rs src/engine/ops/kanban_ops.rs src/engine/ops/message_ops.rs src/kanban/transition_cleanup.rs -->
 <!-- doc-path-refs: removed src/server/routes/dispatches/crud.rs src/server/routes/kanban.rs src/server/routes/kanban/card_delete.rs src/services/auto_queue/activate_command.rs -->
@@ -8,6 +11,8 @@
 <!-- doc-path-refs: removed src/services/auto_queue/transactions/retry.rs src/services/auto_queue/view_admin_routes.rs src/services/discord/turn_bridge/completion_guard/completion_postgres.rs -->
 <!-- doc-path-refs: removed src/services/dispatch_watchdog.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/kanban_cards/entry_transactions.rs -->
 # Outbox 진입점 전수표
+<!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/inflight/removal/custody_notice.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
 
 좌표 기준 `92c480f00afc91d795607e4d15bf992d99a4f8c4` (S13 완료, 2026-11-12). 검색 모집단·원시 로그·정적 일치 행 수는 설계 기준 `5c3ed37cddc80036fa8a274419b0219f49926704`의 집계를 유지한다. 운영 설정·운영 DB는 열지 않았다. 함수·cfg(test)·입력/tx는 해당 소스와 대조했으며 숫자는 호출/실행 횟수가 아니다.
 
@@ -35,12 +40,12 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/message_outbox.rs:378` exact/origin|:376|V :363→cancel :365→D :369(pool acquire, tx 전)→begin :376→INSERT→새 행 C :405→commit :408|headless 및 generic exact DTO, exact key·원문 session/nonce|
 |`src/services/message_outbox.rs:561` TTL-on-tx|외부 tx 또는 :472|pool V :430→duplicate :434→cancel :460→begin; core V :543→expired-key UPDATE :557→D :559→INSERT→새 행 C :592→commit :482|generic DTO/TTL/attachment/origin|
 |`src/services/message_outbox.rs:660` held stage|:655|V :640(tx 전); key release :656→D :658(tx 안)→INSERT held→새 행 C :685→충돌 기존 id 조회 :691→commit :701|legacy circuit 또는 generic stage|
-|`src/services/message_outbox.rs:852` plain/completion|외부 tx; 아래 완료 폐쇄 포함|V :840→D :844→INSERT→C :869→savepoint store :870; 모두 같은 tx. S14a 뒤 조립: `enqueue_session_notice_pg_on_tx`(`src/services/message_outbox/session_notice.rs:174`, explicit_completion=true) → `message_outbox::enqueue_plain_on_tx`(`src/services/message_outbox.rs:836`, V·D) → `plain::insert_on_tx`(`src/services/message_outbox/plain.rs:10`, 정규화·INSERT·C)|일반 plain producer / 자동큐 system 완료|
+|`src/services/message_outbox.rs:852` plain/completion|외부 tx; 아래 완료 폐쇄 포함|V :840→D :844→INSERT→C :869→savepoint store :870; 모두 같은 tx. S14a 뒤 조립: `enqueue_session_notice_pg_on_tx`(`src/services/message_outbox/session_notice.rs:167`, explicit_completion=true) → `message_outbox::enqueue_plain_on_tx`(`src/services/message_outbox.rs:836`, V·D) → `plain::insert_on_tx`(`src/services/message_outbox/plain.rs:10`, 정규화·INSERT·C)|일반 plain producer / 자동큐 system 완료|
 |`src/services/message_outbox.rs:922` lifecycle|:905|V :881→중복조회 :885(tx 전); key release :906→D :907(정규화한 reason/session DTO)→INSERT→새 행 C :943→commit :946|lifecycle 고정 source|
-|`src/db/replay_disposition/hold_notice/outbox.rs:25` replay hold|`src/db/replay_disposition/write/hold_notice.rs:21` 또는 `:128`|V `src/db/replay_disposition/hold_notice/outbox.rs:17` tx 안(`src/domain/outbound/outbox/source.rs:141`); session 정규화 호출 `src/db/replay_disposition/hold_notice/outbox.rs:22`→`src/domain/outbound/outbox/identity.rs:45`; 동적 known-agent/D/C 없음. 영구 dedupe와 payload 동일성 조건 `src/db/replay_disposition/hold_notice/outbox.rs:31` 유지|replay lifecycle 상수 DTO, routing bot/session|
+|`src/db/replay_disposition/hold_notice/outbox.rs:25` replay hold|`src/db/replay_disposition/write/hold_notice.rs:21` 또는 `:128`|V `src/db/replay_disposition/hold_notice/outbox.rs:17` tx 안([`outbox::source` L141](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/domain/outbound/outbox/source.rs#L141)); session 정규화 호출 `src/db/replay_disposition/hold_notice/outbox.rs:22`→`src/domain/outbound/outbox/identity.rs:45`; 동적 known-agent/D/C 없음. 영구 dedupe와 payload 동일성 조건 `src/db/replay_disposition/hold_notice/outbox.rs:31` 유지|replay lifecycle 상수 DTO, routing bot/session|
 |`src/services/message_outbox_circuit_authority.rs:317` stamped held|:299|V :281(tx 전)→channel/owner/authority fence :300~307→expired-held delete :309→INSERT→commit :346. D/C 없음|circuit producer stall_watchdog DTO|
 
-직접 source 검증 호출: `src/services/message_outbox.rs` **:234, :267, :363, :430, :543, :640, :804, :840, :881**, replay `src/db/replay_disposition/hold_notice/outbox.rs:17`(정적 허용 검사), `src/services/message_outbox_circuit_authority.rs:281`, redrive `src/services/message_outbox_recovery.rs:67`. 마지막은 새 INSERT 없이 row 상태를 바꾸는 운영자 명령이다. validate_outbox_source 본체는 `src/services/message_outbox.rs:55`→`src/services/message_outbox/source_registry.rs:75`/`:81`이며 direct-send gate `send_gate.rs:447`도 아래에 분리했다. 정적 표·허용 판단의 정본은 `src/domain/outbound/outbox/source.rs:57`/`:135`이다.
+직접 source 검증 호출: `src/services/message_outbox.rs` **:234, :267, :363, :430, :543, :640, :804, :840, :881**, replay `src/db/replay_disposition/hold_notice/outbox.rs:17`(정적 허용 검사), `src/services/message_outbox_circuit_authority.rs:281`, redrive `src/services/message_outbox_recovery.rs:67`. 마지막은 새 INSERT 없이 row 상태를 바꾸는 운영자 명령이다. validate_outbox_source 본체는 `src/services/message_outbox.rs:55`→`src/services/message_outbox/source_registry.rs:75`/`:81`이며 direct-send gate `send_gate.rs:447`도 아래에 분리했다. 정적 표·허용 판단의 정본은 [`outbox::source` L57,135](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/domain/outbound/outbox/source.rs#L57-L135)이다.
 
 ## Production 호출 행 전체
 
@@ -68,9 +73,7 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/discord/queue_io/retained_notice.rs:96` (`carried_unverified_closed`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_overflow_dlq.rs:110` (`maybe_notify_orphan_queue_overflow`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|queue overflow 시스템; queue_overflow_notice|
 |`src/services/discord/recovery_engine/manual_rebind/adoption.rs:453` (`announce_adopt_fence_forward`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|운영자 rebind 명령 결과; adopt_fence_forward_notice|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:55` (`legacy_enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:131` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
-|`src/services/discord/router/message_handler/goal_lifecycle.rs:149` (`send_codex_goal_lifecycle_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자 goal 제어 명령 lifecycle; lifecycle_notifier|
+|`src/services/discord/relay_recovery/circuit_alert.rs` (`PgCircuitAlertEnqueue::enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; 새 행은 비스탬프|
 |`src/services/discord/router/message_handler/pre_admission_control.rs:171` (`send_pre_admission_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자 제어 명령의 admission 전 거절 안내; lifecycle_notifier|
 |`src/services/discord/task_notification_delivery/footer_only_marker.rs:66` (`enqueue_footer_only_marker`)|`src/services/discord/task_notification_delivery/footer_only_marker.rs:65`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|도구/background 작업 완료 시스템; lifecycle_notifier|
 |`src/services/discord/tmux.rs:581` (`emit_context_compacted_lifecycle_from_watcher`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|context compact lifecycle fallback; lifecycle_notifier|
@@ -111,7 +114,7 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/message_outbox.rs:831` (`enqueue_outbox_pg_on_tx_with_attachment`)|`src/services/message_outbox.rs:827`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/message_outbox.rs:840` (`enqueue_plain_on_tx`)|`src/services/message_outbox.rs:835`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/message_outbox.rs:881` (`enqueue_lifecycle_notification_pg`)|pool tx 시작 message_outbox.rs:905|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox/session_notice.rs:174` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:836` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox/plain.rs:10` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
+|`src/services/message_outbox/session_notice.rs:167` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:836` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox/plain.rs:10` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
 |`src/services/message_outbox_circuit_authority.rs:281` (`stage_held`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 circuit 경보 producer DTO; 소유자/authority SQL fence 유지|
 |`src/services/message_outbox_recovery.rs:67` (`redrive_failed_rows`)|`src/services/message_outbox_recovery.rs:61`|tx 안 :61→:67; INSERT 없음|운영자 redrive 명령; 기존 DB row source를 tx 안에서 다시 검증|
 |`src/services/observability/turn_lifecycle.rs:410` (`emit_turn_lifecycle`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TurnEvent lifecycle 시스템; lifecycle_notifier|
@@ -142,7 +145,7 @@ raw `Option<&str>`와 원문 source/reason/session을 보유하는 값 생성이
 |`src/services/discord/queue_io/retained_notice.rs:98` (`carried_unverified_closed`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_overflow_dlq.rs:112` (`maybe_notify_orphan_queue_overflow`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|queue overflow 시스템; queue_overflow_notice|
 |`src/services/discord/recovery_engine/manual_rebind/adoption.rs:445` (`announce_adopt_fence_forward`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|운영자 rebind 명령 결과; adopt_fence_forward_notice|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:26` (`legacy_message`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
+|`src/services/discord/relay_recovery/circuit_alert.rs` (`alert_message`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; 새 행은 비스탬프|
 |`src/services/discord/task_notification_delivery/footer_only_marker.rs:68` (`enqueue_footer_only_marker`)|`src/services/discord/task_notification_delivery/footer_only_marker.rs:65`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|도구/background 작업 완료 시스템; lifecycle_notifier|
 |`src/services/discord/tmux_watcher/terminal_token_update.rs:145` (`run_watcher_terminal_token_update`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|context 자동 압축 시스템; system|
 |`src/services/turn_orchestrator/followup/preparation_notice.rs:34` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|follow-up 준비 시스템; system|
@@ -238,10 +241,10 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`message_outbox/source_registry.rs:62~71`(`is_known_agent`)→`discord/org_schema.rs:422~424`(`org_schema_exists`), `:427~430`(`is_known_agent`)|runtime config None 뒤 org 경로 exists/load; SQL tx로 잠기지 않음|org map 포함/부재 또는 unavailable→false. 이 레인은 실제 파일/설정값을 열지 않음|
 |`message_outbox/session_notice.rs:78~99`|D: 같은 전달 connection으로 agents SELECT; exact만 pool acquire로 tx 전|raw bindings 0/1/복수; empty rows면 locator fallback :87; 존재하나 ambiguous/unknown인 row는 None이며 locator fallback하지 않음; 첫 실패에서 루프 중단|
 |`services/agent_channels.rs:36~59`→:18~20→`provider/runtime.rs:46~51`|D: primary fallback이 필요한 각 row에서만 live reload current(); 쿼리 뒤, INSERT 전|explicit cc/cdx/alt wins; 양쪽 match→None; configured provider가 있으면 default 미관측. legacy primary마다 default를 별도 관측, 복수 row의 서로 다른 provider→None (:102~106)|
-|`body_census.rs:8`→`source_registry.rs:50~54`|C: INSERT 결과가 실제 새 row인 뒤; 같은 task/tx 안; raw source|config::snapshot Some이며 같은 source id agent가 없고 static notice kind일 때만 NonBody. config 없음/agent 충돌이면 None. live known-agent 검사와 별도 snapshot/시점|
-|`body_census.rs:16`→`discord/outbound/raw_output.rs:29~33`|C: source=headless_turn인 경우만 task-local CONTEXT.census clone|None 또는 보존된 body tag. 같은 future에서 읽음; spawned task로 옮기면 자동 전파되지 않음. sibling task가 이 task-local 값을 변경하지 않음|
-|`body_census.rs:13,:18`→`legacy_body_census/mod.rs:154~164`|C: 위 Some 분기에서만 producer stamp 관측; capture 함수 안의 순서 그대로|JOURNAL 초기화 여부에 따른 host null/문자열; process_boot initialize의 UUID. task tag→producer 순서; restart는 새 boot이며 저장된 옛 stamp를 다시 쓰지 않음|
-|`body_census.rs:105~136`|capture 뒤 같은 tx에서 SAVEPOINT :113, UPDATE :114, rollback :123 또는 release :130|begin Err는 전파. UPDATE Err+savepoint rollback 성공은 notice 성공/metadata 없음; rollback/release Err는 warn 뒤 다음 statement/COMMIT가 sqlx pending rollback 결과를 드러냄. 성공을 임의로 만들어내지 않음|
+|[`message_outbox::body_census` L8](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L8)→`source_registry.rs:50~54`|C: INSERT 결과가 실제 새 row인 뒤; 같은 task/tx 안; raw source|config::snapshot Some이며 같은 source id agent가 없고 static notice kind일 때만 NonBody. config 없음/agent 충돌이면 None. live known-agent 검사와 별도 snapshot/시점|
+|[`message_outbox::body_census` L16](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L16)→`discord/outbound/raw_output.rs:29~33`|C: source=headless_turn인 경우만 task-local CONTEXT.census clone|None 또는 보존된 body tag. 같은 future에서 읽음; spawned task로 옮기면 자동 전파되지 않음. sibling task가 이 task-local 값을 변경하지 않음|
+|[`message_outbox::body_census` L13,18](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L13-L18)→[`legacy_body_census::mod` L154~164](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/legacy_body_census/mod.rs#L154-L164)|C: 위 Some 분기에서만 producer stamp 관측; capture 함수 안의 순서 그대로|JOURNAL 초기화 여부에 따른 host null/문자열; process_boot initialize의 UUID. task tag→producer 순서; restart는 새 boot이며 저장된 옛 stamp를 다시 쓰지 않음|
+|[`message_outbox::body_census` L105~136](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L105-L136)|capture 뒤 같은 tx에서 SAVEPOINT :113, UPDATE :114, rollback :123 또는 release :130|begin Err는 전파. UPDATE Err+savepoint rollback 성공은 notice 성공/metadata 없음; rollback/release Err는 warn 뒤 다음 statement/COMMIT가 sqlx pending rollback 결과를 드러냄. 성공을 임의로 만들어내지 않음|
 
 모델의 source 범위는 위 경로에서 확인한 system, lifecycle_notifier, headless_turn, configured-agent/unknown/padded의 동작 동치류다. provider는 실제 enum(src/domain/provider.rs:19)의 Claude/Codex 두 대표값만 사용하며 나머지 값별 해석은 모델 밖 동등성 시험으로 남긴다. member는 config snapshot의 source-id 충돌 여부, host는 초기화 전/후 대표값이다. task-local은 같은 실행 중 동시 변경으로 모델링하지 않고 fresh-task 결함 변형만 둔다.
 
@@ -256,11 +259,11 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/footer_view_reconciler/mod.rs:333`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/footer_view_reconciler/mod.rs:525`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/org_schema.rs:427`|관측 leaf/경로: 위 표 참조|
-|`src/services/discord/outbound/body_census.rs:21`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:188`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/body_census.rs:234`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|[`outbound::body_census` L21](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L21)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|[`outbound::body_census` L188](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L188)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|[`outbound::body_census` L234](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L234)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/outbound/raw_output.rs:29`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/raw_output.rs:144`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|[`outbound::raw_output` L144](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/raw_output.rs#L144)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/message_outbox/source_registry.rs:50`|관측 leaf/경로: 위 표 참조|
 |`src/services/message_outbox/source_registry.rs:63`|관측 leaf/경로: 위 표 참조|
 |`src/services/message_outbox/source_registry.rs:66`|관측 leaf/경로: 위 표 참조|
@@ -273,17 +276,17 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/turn_bridge/terminal_controller_cutover.rs:1941`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/turn_bridge/terminal_controller_cutover.rs:2169`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs:65`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/legacy_body_census/mod.rs:154`|관측 leaf/경로: 위 표 참조|
-|`src/services/message_outbox/body_census.rs:8`|관측 leaf/경로: 위 표 참조|
-|`src/services/message_outbox/body_census.rs:13`|관측 leaf/경로: 위 표 참조|
-|`src/services/message_outbox/body_census.rs:16`|관측 leaf/경로: 위 표 참조|
-|`src/services/message_outbox/body_census.rs:18`|관측 leaf/경로: 위 표 참조|
+|[`legacy_body_census::mod` L154](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/legacy_body_census/mod.rs#L154)|관측 leaf/경로: 위 표 참조|
+|[`message_outbox::body_census` L8](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L8)|관측 leaf/경로: 위 표 참조|
+|[`message_outbox::body_census` L13](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L13)|관측 leaf/경로: 위 표 참조|
+|[`message_outbox::body_census` L16](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L16)|관측 leaf/경로: 위 표 참조|
+|[`message_outbox::body_census` L18](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census.rs#L18)|관측 leaf/경로: 위 표 참조|
 |`src/services/provider/channel_rules.rs:95`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/provider/channel_rules.rs:237`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/provider/runtime.rs:22`|관측 leaf/경로: 위 표 참조|
 |`src/services/provider/runtime.rs:46`|관측 leaf/경로: 위 표 참조|
 |`src/services/tui_o/cutover/channel_gate.rs:297`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/tui_o/cutover/channel_gate/tests.rs:253`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|`src/services/tui_o/cutover/channel_gate/tests.rs`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 
 ## 시험 fixture 좌표 (production 집계 제외)
 
@@ -366,14 +369,14 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/message_outbox/source_registry.rs:184`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:186`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:194`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:274`|extra-calls.git-grep.txt|`activate_unknown_status_fails_safe_without_reopen_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/relay_recovery/circuit_alert.rs`|extra-calls.git-grep.txt|`activate_unknown_status_fails_safe_without_reopen_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:133`|dto.git-grep.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:141`|i7353-d1314-calls.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:30`|i7353-d1314-calls.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:32`|dto.git-grep.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/tmux_watcher/discrete_trigger_marker.rs:214`|i7353-d1314-calls.txt|`background_marker_provider_outbox_survives_restart_replay_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/tmux_watcher/o_evidence_tests.rs:683`|i7353-d1314-calls.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/tmux_watcher/o_evidence_tests.rs:685`|dto.git-grep.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/tmux_watcher/o_evidence_tests.rs:683` (removed)|i7353-d1314-calls.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/tmux_watcher/o_evidence_tests.rs:685` (removed)|dto.git-grep.txt|`headless_restart_frame`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/durable_outbox.rs:262`|dto.git-grep.txt|`output_origin_delayed_producer_consumer_restore_and_old_format_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs`|dto.git-grep.txt|`output_origin_delayed_producer_consumer_restore_and_old_format_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:27`|i7353-d1314-calls.txt|`enqueue`|fixture가 pool API에 위임; fixture 자체 관측 없음|
@@ -425,8 +428,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/message_outbox.rs:1302`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs:1313`|i7353-d1314-calls.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs:1315`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox/body_census_tests.rs:21`|dto.git-grep.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|src/services/message_outbox/body_census_tests.rs:20|
-|`src/services/message_outbox/body_census_tests.rs:29`|i7353-d1314-calls.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|src/services/message_outbox/body_census_tests.rs:20|
+|[`message_outbox::body_census_tests` L21](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L21)|dto.git-grep.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|[`message_outbox::body_census_tests` L20](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L20)|
+|[`message_outbox::body_census_tests` L29](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L29)|i7353-d1314-calls.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|[`message_outbox::body_census_tests` L20](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L20)|
 |`src/services/message_outbox_circuit_authority_tests.rs:40`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox_circuit_authority_tests.rs:258`|extra-calls.git-grep.txt|`vouch_then_new_epoch_reopens_and_old_activation_is_stale_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox_circuit_authority_tests.rs:282`|extra-calls.git-grep.txt|`vouch_then_new_epoch_reopens_and_old_activation_is_stale_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

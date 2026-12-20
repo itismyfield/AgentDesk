@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::LedgerState;
 use super::exclusion_reason::{ExclusionReason, TOOL_CALL_CARD};
+use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -25,18 +25,31 @@ impl Exclusions {
         })
     }
 
-    pub(super) fn record(&mut self, key: UnitKey, reason: ExclusionReason) {
+    fn record(&mut self, key: UnitKey, reason: ExclusionReason) {
         self.groups
             .entry((key.channel_id, key.provider, key.kind))
             .or_default()
             .insert(key.native_key, reason);
     }
 
-    pub(super) fn get(&self, key: &UnitKey) -> Option<&str> {
+    pub(super) fn get(&self, key: UnitKeyRef<'_>) -> Option<&str> {
         self.groups
             .get(&(key.channel_id, key.provider, key.kind))?
-            .get(key.native_key.as_str())
+            .get(key.native_key)
             .map(ExclusionReason::as_str)
+    }
+
+    fn cleared_turn(&self, mark: UnitKeyRef<'_>) -> bool {
+        let Some(native_key) = mark.native_key.strip_suffix("#turn") else {
+            return false;
+        };
+        [UnitKind::Body, UnitKind::Tool].into_iter().any(|kind| {
+            self.get(UnitKeyRef {
+                native_key,
+                kind,
+                ..mark
+            }) == Some(super::CLEAR_REJECTED)
+        })
     }
 
     fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
@@ -61,6 +74,39 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32) {
+        self.latest_probe
+            .insert(latest_fingerprint(key, index), serial);
+        if let Some(previous) = self.latest.insert((key.clone(), index), serial) {
+            self.budget_roots.remove(&previous);
+        }
+        self.budget_roots.remove(&serial);
+    }
+
+    pub(super) fn index_resolved(&mut self, serial: u64) {
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.outcome == Some(PieceOutcome::NotFound)
+            && piece.local_retry == Some(LocalRetryMark::Budget)
+            && self
+                .latest_piece(&piece.unit_key, piece.piece_index)
+                .is_some_and(|(latest, _)| latest == serial)
+            && self.excluded(&piece.unit_key).is_none()
+        {
+            self.budget_roots.insert(serial);
+        } else {
+            self.budget_roots.remove(&serial);
+        }
+    }
+
+    pub(super) fn record_exclusion(&mut self, key: UnitKey, reason: ExclusionReason) {
+        self.budget_roots.retain(|serial| {
+            self.pieces
+                .get(serial)
+                .is_some_and(|piece| piece.unit_key != key)
+        });
+        self.excluded.record(key, reason);
+    }
+
     /// Native tools whose recorded disposition must survive a runtime switch change.
     pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
         self.excluded
@@ -92,6 +138,7 @@ impl LedgerState {
         self.excluded
             .iter()
             .filter(|(_, reason)| *reason == "turn_summary_open")
+            .filter(|(key, _)| !self.excluded.cleared_turn(*key))
             .map(|(key, _)| key.native_key.to_owned())
             .collect()
     }

@@ -85,10 +85,6 @@ async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
 async fn lookup_failure_keeps_custody_until_recovery() {
     const INPUT: &str = "a request while the replay lookup is down";
     let (harness, database, lookup_definition) = harness_with_replay_lookup_down().await;
-    assert!(
-        crate::services::discord::router::replay_producers_dormant(&CHANNEL_ID.to_string()),
-        "the producer switch does not disable existing-receipt reads"
-    );
     harness.register_channel_in_role_map();
     harness.cache_relay_transport();
     harness.answer_placeholders_immediately();
@@ -142,8 +138,11 @@ async fn lookup_failure_keeps_custody_until_recovery() {
                     .lock()
                     .expect("mock messages")
                     .values()
-                    .any(|(_, body)| {
-                        crate::services::discord::session_banner::relays_body(body, "ok")
+                    .any(|message| {
+                        crate::services::discord::session_banner::relays_body(
+                            &message.content,
+                            "ok",
+                        )
                     })
             })
         }

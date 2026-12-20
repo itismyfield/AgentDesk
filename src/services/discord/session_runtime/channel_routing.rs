@@ -1,12 +1,42 @@
 use super::*;
 use crate::logging::intake_stage::Span;
 
+type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
+
+tokio::task_local! {
+    static INTAKE_READS: Option<ChannelReads>;
+}
+
+pub fn scope_intake_reads<F: Future>(enabled: bool, handler: F) -> impl Future<Output = F::Output> {
+    INTAKE_READS.scope(enabled.then(ChannelReads::default), handler)
+}
+
+async fn fresh_channel_read(
+    http: &Arc<serenity::Http>,
+    channel: ChannelId,
+    stage: &'static str,
+) -> Result<serenity::Channel, serenity::Error> {
+    scope_intake_reads(false, timed_channel_read(http, channel, stage)).await
+}
+
 pub(super) async fn timed_channel_read(
     http: &Arc<serenity::Http>,
     channel: ChannelId,
     stage: &'static str,
 ) -> Result<serenity::Channel, serenity::Error> {
     let timing = Span::current(stage);
+    let cached = INTAKE_READS.try_with(|reads| {
+        reads
+            .as_ref()?
+            .borrow()
+            .iter()
+            .find(|(client, value)| Arc::ptr_eq(client, http) && value.id() == channel)
+            .map(|(_, value)| value.clone())
+    });
+    if let Ok(Some(value)) = cached {
+        timing.finish("cached");
+        return Ok(value);
+    }
     let response = channel.to_channel(http).await;
     let result = match &response {
         Ok(_) => "read",
@@ -19,6 +49,15 @@ pub(super) async fn timed_channel_read(
         Err(_) => "read_failed",
     };
     timing.finish(result);
+    if let Ok(value) = &response
+        && value.id() == channel
+    {
+        let _ = INTAKE_READS.try_with(|reads| {
+            if let Some(reads) = reads {
+                reads.borrow_mut().push((http.clone(), value.clone()));
+            }
+        });
+    }
     response
 }
 
@@ -53,9 +92,7 @@ pub(super) fn choose_restore_channel_name(
 }
 
 pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm: bool) -> bool {
-    // Prefer the gateway-provided DM hint when available so a transient
-    // Discord channel lookup failure cannot disable DM default-agent fallback.
-    dm_hint.unwrap_or(live_channel_lookup_says_dm)
+    dm_hint == Some(true) || live_channel_lookup_says_dm
 }
 
 /// Resolve the channel name and parent category name for a Discord channel.
@@ -158,7 +195,7 @@ pub async fn validate_rest_channel_routing_with_parent(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
-    let channel = timed_channel_read(http, channel_id, "policy_http_validation_target")
+    let channel = fresh_channel_read(http, channel_id, "policy_http_validation_target")
         .await
         .ok();
     let is_dm = resolve_is_dm_channel(
@@ -166,15 +203,18 @@ pub async fn validate_rest_channel_routing_with_parent(
         matches!(channel, Some(serenity::model::channel::Channel::Private(_))),
     );
     let (channel_name, parent) = match channel {
-        Some(serenity::model::channel::Channel::Guild(gc)) => (
+        Some(serenity::model::channel::Channel::Guild(gc)) if !is_dm => (
             Some(gc.name),
             gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind)),
         ),
         _ => (None, None),
     };
+    if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
+        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {
-        match timed_channel_read(http, parent_id, "policy_http_validation_parent").await {
+        match fresh_channel_read(http, parent_id, "policy_http_validation_parent").await {
             Ok(serenity::model::channel::Channel::Guild(gc)) => Some(gc.name),
             _ => None,
         }
@@ -319,7 +359,12 @@ pub async fn provider_handles_channel(
     .await
     {
         Some(crate::services::agent_recovery::RecoveryIntake::Skip) => return false,
-        Some(crate::services::agent_recovery::RecoveryIntake::Allow) => return true,
+        Some(crate::services::agent_recovery::RecoveryIntake::Allow) => {
+            return matches!(
+                fresh_channel_read(&ctx.http, channel_id, "policy_http_validation_target").await,
+                Ok(serenity::Channel::Guild(channel)) if channel.id == channel_id
+            );
+        }
         None => {}
     }
     validate_live_channel_routing(ctx, provider, settings, channel_id)
@@ -371,7 +416,8 @@ pub async fn resolve_queued_channel_binding_status(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    resolve_channel_binding_status(http, provider, channel_id, false, None).await
+    let resolve = resolve_channel_binding_status(http, provider, channel_id, false, None);
+    scope_intake_reads(false, resolve).await
 }
 
 async fn resolve_channel_binding_status(
@@ -415,11 +461,10 @@ async fn resolve_channel_binding_status(
         return Owned;
     }
     if let Some(is_dm) = observed_is_dm {
-        return if is_dm { Owned } else { direct };
+        return if is_dm { Unowned } else { direct };
     }
 
     match timed_channel_read(http, channel_id, "policy_http_binding_fallback").await {
-        Ok(serenity::Channel::Private(_)) => Owned,
         Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
             channel.parent_id.map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);
@@ -494,28 +539,6 @@ pub async fn resolve_thread_parent_and_record(
     let read = timed_channel_read(http, channel_id, "policy_http_thread_guard_target").await;
     record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
     thread_parent_from_read(http, channel_id, read.ok()?).await
-}
-
-/// An expired channel read leaves its relationship unresolved. The optional parent name shares
-/// the deadline but has no bearing on a relationship Discord already confirmed.
-pub(in crate::services::discord) async fn resolve_rebind_thread_parent(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-    timeout: std::time::Duration,
-) -> Result<Option<(serenity::ChannelId, Option<String>)>, tokio::time::error::Elapsed> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let read = match tokio::time::timeout_at(deadline, channel_id.to_channel(http)).await {
-        Ok(read) => read,
-        Err(error) => {
-            record_thread_parent_read(channel_id, Err(error.to_string()));
-            return Err(error);
-        }
-    };
-    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
-    tokio::time::timeout_at(deadline, async {
-        thread_parent_from_read(http, channel_id, read.ok()?).await
-    })
-    .await
 }
 
 fn record_thread_parent_read(

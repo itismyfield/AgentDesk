@@ -1,6 +1,6 @@
 //! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
@@ -13,12 +13,13 @@ use super::{
     MailboxEnqueueOutcome, MailboxTakeNextSoftOutcome, MessageId,
     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, ProviderKind, SharedData, UserId,
     VALVE_CLEARED_DISPATCH_MARKER_GRACE, apply_queue_exit_feedback, automatic_queue_progression,
-    inflight, load_channel_pending_dispatch_marker, mailbox_finish,
-    mailbox_has_blocking_active_turn, queue_io, queue_persistence_context,
-    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
-    task_supervisor, tui_direct_pending_start, turn_stop,
+    load_channel_pending_dispatch_marker, mailbox_finish, mailbox_has_blocking_active_turn,
+    queue_io, queue_persistence_context, schedule_deferred_idle_queue_kickoff,
+    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
 };
-use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+use crate::services::turn_orchestrator::{MailboxUnreachable, pending_queue_item_to_intervention};
+
+pub const MAILBOX_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 pub async fn mailbox_snapshot(
     shared: &SharedData,
@@ -30,13 +31,17 @@ pub async fn mailbox_snapshot(
     }
 }
 
-pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
-    [ProviderKind::Claude, ProviderKind::Codex]
-        .into_iter()
-        .find_map(|provider| {
-            inflight::load_inflight_state(&provider, channel_id.get())
-                .and_then(|state| state.tmux_session_name)
-        })
+pub async fn mailbox_active_user_msg_within_deadline(
+    shared: &SharedData,
+    channel_id: ChannelId,
+) -> Result<Option<u64>, MailboxUnreachable> {
+    let Some(handle) = shared.mailbox_peek(channel_id) else {
+        return Ok(None);
+    };
+    let snapshot = tokio::time::timeout(MAILBOX_READ_DEADLINE, handle.try_snapshot())
+        .await
+        .unwrap_or(Err(MailboxUnreachable))?;
+    Ok(snapshot.active_user_message_id.map(MessageId::get))
 }
 
 #[cfg(unix)]
@@ -54,27 +59,6 @@ pub async fn record_turn_stop_tombstone(
     _tmux_session_name: Option<&str>,
     _reason: &str,
 ) {
-}
-
-pub fn cleanup_retry_inflight_blocks_idle_kickoff(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let Some(state) = inflight::load_inflight_state(provider, channel_id.get()) else {
-        return false;
-    };
-    if state.requires_pinned_terminal_recovery() && !state.terminal_delivery_committed {
-        return true;
-    }
-    let Some(current_msg_id) = inflight::opt_message_id(state.current_msg_id) else {
-        return false;
-    };
-
-    shared
-        .ui
-        .placeholder_cleanup
-        .terminal_cleanup_retry_pending(provider, channel_id, current_msg_id)
 }
 
 pub fn idle_queue_snapshot_has_pending_or_marker_backlog(
@@ -132,7 +116,6 @@ pub fn idle_queue_snapshot_has_kickable_backlog(
     !blocked_by_real_turn
         && snapshot.recovery_started_at.is_none()
         && idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel_id, snapshot)
-        && !cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
         // #3154: while a deferred synthetic turn-start is pending for this
         // channel, the per-channel worker is waiting for the prior turn to
         // finalize before claiming. Do NOT kick normal queued work in the
@@ -198,45 +181,14 @@ pub async fn mailbox_try_start_turn_kinded(
     .await
 }
 
-pub fn ensure_cancel_token_bound_from_inflight_state(
-    provider: &ProviderKind,
-    state: &inflight::InflightTurnState,
-    cancel_token: &Arc<CancelToken>,
-    reason: &str,
-) -> bool {
-    let Some(tmux_session_name) = state.tmux_session_name.as_deref() else {
-        tracing::error!(target: "agentdesk::services::discord",
-            "cancel token rebind failed: provider={} channel_id={} reason={} error=inflight_missing_tmux_session",
-            provider.as_str(),
-            state.channel_id,
-            reason
-        );
-        return false;
-    };
-
-    turn_stop::bind_cancel_token_tmux_runtime(provider, cancel_token, tmux_session_name, reason);
-    true
-}
-
 pub async fn mailbox_enqueue_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     intervention: Intervention,
 ) -> MailboxEnqueueOutcome {
-    let message_id = intervention.message_id.get();
-    let outcome = queue_io::mailbox_enqueue_observed_intervention(
-        shared,
-        provider,
-        channel_id,
-        intervention,
-        None,
-    )
-    .await;
-    if outcome.enqueued && outcome.persistence_error.is_none() {
-        crate::logging::intake_stage::mark(message_id, "queued", None);
-    }
-    outcome
+    queue_io::mailbox_enqueue_live_intervention(shared, provider, channel_id, intervention, None)
+        .await
 }
 
 pub async fn mailbox_has_pending_soft_queue(
@@ -321,9 +273,7 @@ pub async fn idle_queue_take_next_soft_if_ready(
     // cleanup-retry guard remains a correctness guard; the hosted-TUI busy-pane
     // re-scrape gate was removed in #4048 S3 because finalize completion is now
     // the drain authority.
-    if mailbox_has_blocking_active_turn(shared, channel_id).await
-        || cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
-    {
+    if mailbox_has_blocking_active_turn(shared, channel_id).await {
         return MailboxTakeNextSoftOutcome::default();
     }
 
@@ -459,12 +409,9 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
-        handle
-            .hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-    })
-    .await
+    shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
 }
 
 pub async fn mailbox_restart_drain_all(

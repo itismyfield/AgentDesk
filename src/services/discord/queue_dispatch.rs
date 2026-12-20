@@ -25,77 +25,12 @@ const _: fn() = || {
 
 type DispatchLeaseHandle = Arc<crate::services::turn_orchestrator::DispatchLease>;
 
-/// A confirmed active queued execution releases queue custody UI without restarting its turn view.
-pub(super) async fn settle_executed_queued_intake(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    intervention: &Intervention,
-    source: &'static str,
-) {
-    for owner in intervention.source_message_queued_generations() {
-        for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
-            queue_marker::note_removed_queued_generation(
-                shared,
-                http,
-                channel_id,
-                owner.message_id,
-                emoji,
-                owner.queued_generation,
-                source,
-            )
-            .await;
-        }
-    }
-    if let Some(card) = shared
-        .remove_queued_placeholder(channel_id, intervention.message_id)
-        .await
-        && let QueuedCardDisposition::Released(teardown) = queued_card_gate::release_or_rekey(
-            shared,
-            channel_id,
-            card,
-            &intervention.source_message_ids,
-        )
-        .await
-    {
-        let _ = queued_card_gate::teardown_delete(http, shared, teardown).await;
-    }
-    let drained = gateway::drain_merged_queued_placeholders(
-        shared,
-        channel_id,
-        intervention.message_id,
-        &intervention.source_message_ids,
-    )
-    .await;
-    for teardown in drained {
-        let card = teardown.card();
-        let result = queued_card_gate::teardown_delete(http, shared, teardown).await;
-        crate::services::observability::emit_relay_delete_result(
-            provider.as_str(),
-            channel_id.get(),
-            card.get(),
-            source,
-            "delete_nonterminal",
-            &result,
-        );
-    }
-}
-
 pub fn persistence_context(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
-    crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        provider,
-        &shared.token_hash,
-        shared
-            .dispatch
-            .role_overrides
-            .get(&channel_id)
-            .map(|override_id| override_id.value().get()),
-    )
+    shared.queue_persistence_context(provider, channel_id)
 }
 
 pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: ChannelId) {
@@ -270,24 +205,23 @@ pub async fn mailbox_take_next_automatic_intervention(
 ) -> MailboxTakeNextSoftOutcome {
     let target = target.into();
     let channel_id = target.channel;
-    // Recover a known replaced root before dequeue; prior-process inflight stays with its owner.
     #[cfg(unix)]
     {
-        use super::herdr_terminate::root_replaced::preclaim;
-        use super::recovery_engine::herdr_row_end::owner;
-        let exact_live = match preclaim::before_idle(shared, provider, channel_id).await {
-            Ok(exact_live) => exact_live,
-            Err(_) => return MailboxTakeNextSoftOutcome::default(),
+        let Ok(held) = super::herdr_terminate::root_replaced::preclaim::hold_queued_input(
+            shared, provider, channel_id,
+        )
+        .await
+        else {
+            return MailboxTakeNextSoftOutcome::default();
         };
-        if (!exact_live
-            || owner::restarted_herdr_hold(
+        if held {
+            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                shared,
                 provider,
-                channel_id.get(),
-                shared.restart.current_generation,
+                channel_id,
+                "herdr server replaced",
             )
-            .is_some())
-            && owner::hold_queue(shared, provider, channel_id).await
-        {
+            .await;
             return MailboxTakeNextSoftOutcome::default();
         }
     }

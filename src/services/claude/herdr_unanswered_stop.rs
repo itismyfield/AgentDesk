@@ -1,6 +1,7 @@
 //! A Herdr Claude turn a delivered stop met before any reply: Claude Code puts the input back in
 //! the composer and records no interrupt marker, so the turn's own records never end it.
 
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use crate::services::session_host::agentdesk_temp_dir;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
@@ -64,23 +65,15 @@ pub fn read(
 
 /// `Some(true)` for a record that leaves the turn unanswered; a first prompt is kept in `prompt`.
 fn quiet_record(record: &serde_json::Value, prompt: &mut Option<String>) -> Option<bool> {
-    let kind = record.get("type").and_then(serde_json::Value::as_str);
-    match kind {
-        Some("assistant" | "result") => Some(false),
-        Some("system") => {
-            Some(record.get("subtype").and_then(serde_json::Value::as_str) != Some("turn_duration"))
-        }
-        Some("user") => {
-            let meta = record.get("isMeta").and_then(serde_json::Value::as_bool) == Some(true);
-            if meta || crate::services::tui_prompt_dedupe::is_claude_compact_summary(record) {
+    let row = ClaudeRecord::new(record);
+    match row.kind {
+        Kind::Assistant | Kind::Result | Kind::TurnDuration => Some(false),
+        Kind::User => {
+            if row.meta || row.compact_summary {
                 return Some(true);
             }
-            let text = prompt_text(record)?;
-            let marker = crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-                &crate::services::provider::ProviderKind::Claude,
-                record,
-            );
-            if marker || prompt.is_some() {
+            let text = prompt_text(row.content)?;
+            if row.turn_end() || prompt.is_some() {
                 return Some(false);
             }
             *prompt = Some(text);
@@ -91,8 +84,8 @@ fn quiet_record(record: &serde_json::Value, prompt: &mut Option<String>) -> Opti
 }
 
 /// A user record's typed text; a tool result is no prompt and reads as `None`.
-fn prompt_text(record: &serde_json::Value) -> Option<String> {
-    match record.pointer("/message/content")? {
+fn prompt_text(content: &serde_json::Value) -> Option<String> {
+    match content {
         serde_json::Value::String(text) => Some(text.clone()),
         serde_json::Value::Array(blocks) => {
             let text = |block: &serde_json::Value| block.get("type") == Some(&"text".into());
@@ -557,8 +550,6 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
-    /// After a settled stop a screen with no composer box (absent, garbled, leftover confirm text)
-    /// holds no input, live or on recheck; a read draft under a stash marker stays held, keyless.
     #[test]
     fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
         use crate::services::claude_tui::busy_inject::Screen;
@@ -571,31 +562,18 @@ mod tests {
             "\n\n{border}\n❯ 사람 초안 B\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  › stashed (ctrl+s to restore)"
         );
         let cases = [
-            ("none", serde_json::json!({"type":"ok"}), true),
-            (
-                "garbled",
-                read("unparseable pane without prompt or border"),
-                true,
-            ),
-            (
-                "confirm",
-                read("earlier output\n  Press Enter to confirm"),
-                true,
-            ),
-            ("stashed", read(&stashed), false),
+            ("none", serde_json::json!({"type":"ok"})),
+            ("garbled", read("unparseable pane without prompt or border")),
+            ("confirm", read("earlier output\n  Press Enter to confirm")),
+            ("stashed", read(&stashed)),
         ];
-        for (case, pane, passes) in cases {
+        for (case, pane) in cases {
             let (screen, run, keys) = after_settled_stop(case, pane);
-            if passes {
-                assert_eq!(
-                    (screen, run, keys),
-                    (Screen::Ready, InputRun::Applied, 2),
-                    "{case}"
-                );
-            } else {
-                assert_eq!((screen, keys), (Screen::Unknown, 0), "{case}");
-                assert_ne!(run, InputRun::Applied, "{case}");
-            }
+            assert_eq!(
+                (screen, run, keys),
+                (Screen::Ready, InputRun::Applied, 2),
+                "{case}"
+            );
         }
     }
 
@@ -674,7 +652,7 @@ mod tests {
         let sends = rig.sends().len();
         rig.answer("pane.read", pane);
         let recheck = crate::services::claude::herdr_turn::first_input::held_input_screen(
-            logical, &target, false, NONCE, &path, &path,
+            logical, &target, false, false, NONCE, &path,
         );
         let run = run_ready(logical, &path, &target, &plan, None);
         wait.with(|budget| budget.set(None));

@@ -49,7 +49,7 @@ async fn queued_recovery_legacy_preserves_fifo_and_never_reads_consent() {
     )
     .unwrap();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
-    let result = restore_queued_and_inflight_work(&http, &shared, &provider).await;
+    let result = restore_queued_work(&http, &shared, &provider).await;
     assert!(
         result.is_empty(),
         "legacy_startup_junction_keeps_stale_card_result_contract"

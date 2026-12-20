@@ -1,4 +1,5 @@
 # Atomic write: prepare, observe, publish
+<!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/stall_liveness/redrive_grace.rs -->
 
 코드 기준 SHA: `762ee31d48d15cab091fa8fff5c7fa4e8c5c5409` (이동 전).
 
@@ -41,7 +42,7 @@
 | `src/services/discord/terminal_delivery_custody.rs:348` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/turn_view_reconciler/store.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord_config_audit/bot_settings.rs:249` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/legacy_body_census/history.rs:217` | legacy 제외; consumer 전환 없음 |
+| [`legacy_body_census::history` L217](https://github.com/itismyfield/AgentDesk/blob/762ee31d48d15cab091fa8fff5c7fa4e8c5c5409/src/services/legacy_body_census/history.rs#L217) | legacy 제외; consumer 전환 없음 |
 | `src/services/mcp_config.rs:166` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:215` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/mcp_config.rs:222` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |

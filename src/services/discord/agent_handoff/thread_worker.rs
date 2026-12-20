@@ -7,6 +7,8 @@ use crate::services::agents::delegation::thread_worker::{
 
 pub(crate) struct Request<'a> {
     pub agent: &'a str,
+    pub bindings: &'a AgentChannelBindings,
+    pub parent_turn_id: Option<&'a str>,
     pub parent: ChannelId,
     pub origin_id: &'a str,
     pub prompt: &'a str,
@@ -42,6 +44,8 @@ pub(crate) async fn run(
 ) -> Result<Value, AgentHandoffError> {
     let Request {
         agent,
+        bindings,
+        parent_turn_id,
         parent,
         origin_id,
         prompt,
@@ -58,10 +62,6 @@ pub(crate) async fn run(
         parent_provider(&config, parent, agent).ok_or_else(forbidden)?,
         channel_kind,
     )?;
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent)
-        .await
-        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
-        .ok_or_else(forbidden)?;
     let registered = bindings.provider_for_channel(|channel| {
         crate::config::resolve_channel_alias(channel).or_else(|| channel.trim().parse().ok())
             == Some(parent.get())
@@ -102,29 +102,44 @@ pub(crate) async fn run(
             ));
         }
     };
-    let runtime = ready_parent
+    let mut runtime = ready_parent
         .open()
         .await
         .map_err(AgentHandoffError::turn_unavailable)?;
     let child = runtime.child_id();
     admission
-        .bind_child(pool, child)
+        .bind_child(pool, child, parent_turn_id)
         .await
         .map_err(AgentHandoffError::turn_unavailable)?;
-    let evaluation = runtime
-        .start_new_worker(
+    if runtime.archived_or_locked
+        || !runtime
+            .start_allowed()
+            .await
+            .map_err(|_| AgentHandoffError::turn_unavailable("thread_worker_parent_unverified"))?
+    {
+        return Err(forbidden());
+    }
+    let mut metadata = admission.metadata.clone();
+    metadata["discord_thread_id"] = child.to_string().into();
+    metadata["provider"] = provider.as_str().into();
+    let start = health::HttpStart::prepare(
+        registry,
+        child,
+        &provider,
+        Some(runtime),
+        None,
+        Some(crate::services::agents::delegation::thread_worker::SOURCE.into()),
+        Some(metadata),
+    )
+    .await
+    .map_err(worker_start_error)?;
+    let evaluation = start.start(
             format!(
                 "{prompt}\n\nReturn the result in this worker thread. Delegation cards report back; do not create another handoff. Keep the original request's approvals and scope."
             ),
-            admission.metadata.clone(),
         )
         .await
-        .map_err(|error| match error {
-            HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error) => {
-                AgentHandoffError::conflict(error)
-            }
-            HeadlessTurnStartError::Internal(error) => AgentHandoffError::turn_unavailable(error),
-        })?;
+        .map_err(worker_start_error)?;
     let started = WorkerStarted {
         channel: child.get(),
         turn_id: evaluation.turn_id,
@@ -158,4 +173,13 @@ fn response(
         "channel_kind": kind.as_str(), "turn_id": started.turn_id, "status": started.status,
         "origin_id": origin,
     })
+}
+
+fn worker_start_error(error: HeadlessTurnStartError) -> AgentHandoffError {
+    match error {
+        HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error) => {
+            AgentHandoffError::conflict(error)
+        }
+        HeadlessTurnStartError::Internal(error) => AgentHandoffError::turn_unavailable(error),
+    }
 }

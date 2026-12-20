@@ -1,6 +1,5 @@
 //! Prompt submission guards; the caller holds its composer lock across every callback.
 
-use super::actor::gate::own_draft;
 use super::actor::pane::MAX_PROMPT_BYTES;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, StopCause};
 use crate::services::provider::{CancelToken, cancel_requested};
@@ -12,7 +11,6 @@ pub enum Refusal {
     UnpredictableRender,
     NotReady,
     CaptureUnavailable,
-    OwnDraft,
     GeometryChanged,
     WriterContended,
     SubmissionFence,
@@ -26,7 +24,6 @@ pub(crate) struct Submission<'a> {
     pub mutations: usize,
 }
 
-/// An empty composer precedes the payload; only a fresh capture of our draft admits Enter.
 pub(crate) fn run_prompt_submission_using(
     submission: Submission<'_>,
     cancel_token: Option<&CancelToken>,
@@ -76,12 +73,13 @@ pub(crate) fn run_prompt_submission_using(
     let Some(after) = observed else {
         return late_refusal(Refusal::CaptureUnavailable);
     };
-    // Compare pane line endings while the byte limit above keeps the transmitted frame.
-    let canonical = submission.frame.replace("\r\n", "\n").replace('\r', "\n");
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&after);
+    let plain = super::ansi::strip_ansi_escape_sequences(&after);
     let busy = super::actor::gate::submission_busy(submission.provider, &plain);
-    if busy || !own_draft(submission.provider, &after, &canonical, true) {
-        return late_refusal(Refusal::OwnDraft);
+    if busy
+        || super::actor::gate::judge_pane(submission.provider, &after)
+            == super::actor::gate::PaneVerdict::Modal
+    {
+        return late_refusal(Refusal::NotReady);
     }
     if cancel_requested(cancel_token) {
         return cancelled_after_payload();
@@ -142,20 +140,52 @@ mod tests {
 
     #[test]
     fn idle_submission_refuses_busy_before_payload() {
-        let before = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
-        assert_eq!(
-            run_prompt_submission_using(
+        let busy = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
+        let invalid = [
+            "".to_owned(),
+            " \n\t".into(),
+            "a".repeat(65537),
+            format!("{}aa", "가".repeat(21845)),
+            "hello\u{1b}[2J".into(),
+            "hello\u{7}".into(),
+            "hello\u{7f}".into(),
+            "hello\u{9b}2J".into(),
+        ];
+        let refusal_cases = invalid
+            .iter()
+            .map(|frame| (submission(frame), Refusal::InvalidPrompt))
+            .chain([(
                 Submission {
-                    before: Some(before),
+                    before: Some(busy),
                     ..submission("own")
                 },
-                None,
-                || panic!("busy payload"),
-                || panic!("capture"),
-                || panic!("enter"),
-            ),
-            InputRun::Refused(InputRefusal::Composer(Refusal::NotReady))
-        );
+                Refusal::NotReady,
+            )]);
+        for (submission, reason) in refusal_cases {
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission,
+                    None,
+                    || panic!("refused payload"),
+                    || panic!("capture"),
+                    || panic!("enter"),
+                ),
+                InputRun::Refused(InputRefusal::Composer(reason))
+            );
+        }
+        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
+            assert_eq!(frame.len(), 65536);
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission(&frame),
+                    None,
+                    || InputRun::Refused(InputRefusal::Unknown),
+                    || panic!("stopped payload captured"),
+                    || panic!("stopped payload entered"),
+                ),
+                InputRun::Refused(InputRefusal::Unknown)
+            );
+        }
     }
 
     #[test]
@@ -163,17 +193,14 @@ mod tests {
         let codex_idle = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
         let claude_after = "✳ Architecting…\n────────────────────\n❯ own\n────────────────────\n";
         let codex_after = "• Working (1s • esc to interrupt)\n› own\n\n  gpt-5.5 xhigh · Fast off · /fixture/workspace · Context 100% left";
+        let working = "› earlier request\n\n• Working (1s • esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
+        let approval = "› earlier request\n\nApproval required\n1. Yes\n2. No\nEnter to confirm · Esc to cancel\n\n  gpt-5.4 · Fast off · Context 100% left";
         for (provider, before, after) in [
             (ShadowProvider::Claude, IDLE, claude_after),
             (ShadowProvider::Codex, codex_idle, codex_after),
+            (ShadowProvider::Codex, codex_idle, working),
+            (ShadowProvider::Codex, codex_idle, approval),
         ] {
-            assert_eq!(judge_pane(provider, before), PaneVerdict::Ready);
-            assert!(
-                own_draft(provider, after, "own", true),
-                "the draft must admit Enter without the Busy veto"
-            );
-            assert!(super::super::actor::gate::submission_busy(provider, after));
-            let enters = RefCell::new(0);
             let run = run_prompt_submission_using(
                 Submission {
                     provider,
@@ -184,19 +211,16 @@ mod tests {
                 None,
                 || InputRun::Applied,
                 || Some(after.into()),
-                || {
-                    *enters.borrow_mut() += 1;
-                    InputRun::Applied
-                },
+                || panic!("Enter reached a blocked pane: {after}"),
             );
             assert_eq!(
                 run,
                 InputRun::Indeterminate {
                     confirmed: 1,
-                    cause: StopCause::Refused(InputRefusal::Composer(Refusal::OwnDraft)),
-                }
+                    cause: StopCause::Refused(InputRefusal::Composer(Refusal::NotReady)),
+                },
+                "{after}"
             );
-            assert_eq!(*enters.borrow(), 0);
         }
     }
 
@@ -222,72 +246,6 @@ mod tests {
         );
         assert_eq!(run, InputRun::Applied);
         assert_eq!(*events.borrow(), ["payload", "capture", "enter"]);
-    }
-
-    #[test]
-    fn an_unterminated_osc_never_hides_foreign_codex_text_from_enter() {
-        let before = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-        let status = "\n\n  gpt-5.4 · Fast off · Context 100% left";
-        for (after, entered) in [
-            (format!("› own{status}"), 1),
-            (format!("› own\x1b]8;;u foreign{status}"), 0),
-        ] {
-            let enters = RefCell::new(0);
-            run_prompt_submission_using(
-                Submission {
-                    provider: ShadowProvider::Codex,
-                    frame: "own",
-                    before: Some(before),
-                    mutations: 1,
-                },
-                None,
-                || InputRun::Applied,
-                || Some(after.clone()),
-                || {
-                    *enters.borrow_mut() += 1;
-                    InputRun::Applied
-                },
-            );
-            assert_eq!(*enters.borrow(), entered, "{after:?}");
-        }
-    }
-
-    #[test]
-    fn byte_bound_and_terminal_controls_are_checked_before_payload() {
-        for frame in [
-            "".into(),
-            " \n\t".into(),
-            "a".repeat(65537),
-            format!("{}aa", "가".repeat(21845)),
-            "hello\u{1b}[2J".into(),
-            "hello\u{7}".into(),
-            "hello\u{7f}".into(),
-            "hello\u{9b}2J".into(),
-        ] {
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || panic!("invalid payload"),
-                    || panic!("capture"),
-                    || panic!("enter"),
-                ),
-                InputRun::Refused(InputRefusal::Composer(Refusal::InvalidPrompt))
-            );
-        }
-        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
-            assert_eq!(frame.len(), 65536);
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || InputRun::Refused(InputRefusal::Unknown),
-                    || panic!("stopped payload captured"),
-                    || panic!("stopped payload entered"),
-                ),
-                InputRun::Refused(InputRefusal::Unknown)
-            );
-        }
     }
 
     #[test]

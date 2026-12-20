@@ -166,14 +166,16 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 try:
-    from ci.rust_test_sources import production_tokens
+    from ci import tmux_boundary
 except ModuleNotFoundError:
-    from scripts.ci.rust_test_sources import production_tokens
+    from scripts.ci import tmux_boundary
 
 
+TMUX_BOUNDARY_PATTERNS = tmux_boundary.TMUX_BOUNDARY_PATTERNS
+TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = Path("scripts/destructive_call_site_baseline.json")
 CATEGORIES = (
@@ -197,49 +199,13 @@ CATEGORIES = (
     "tmux_bounded_runner_outside_adapter",
 )
 WARNING = "These counts are a growth-blocking baseline, not proof of safety."
-MANAGED_TMUX_KILL_CATEGORY = "managed_tmux_kill_outside_adapter"
+MANAGED_TMUX_KILL_CATEGORY = tmux_boundary.MANAGED_TMUX_KILL_CATEGORY
 MANAGED_TMUX_KILL_ALLOWED = {
     "src/cli/dcserver.rs": 1,
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
-MANAGED_TMUX_KILL_PATTERN = re.compile(
-    r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-    r"kill_session(?:_output_timeout|_output|_checked)?\s*\("
-)
-TMUX_BOUNDARY_PATTERNS = {
-    "tmux_bounded_runner_outside_adapter": re.compile(
-        r"(?<!fn )\b(?:run_bounded_tmux|run_with_budget)\s*\("
-    ),
-    "tmux_create_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:create_session(?:_with_identity)?|respawn_dead_pane)\s*\("
-    ),
-    "tmux_input_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:send_keys(?:_timeout)?|send_literal|load_buffer|paste_buffer|set_option)\s*\("
-    ),
-    "tmux_observe_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?:has_session|session_presence|has_live_pane|pane_liveness(?:_within)?"
-        r"|pane_pid|pane_current_path|capture_pane(?:_timeout|_with_escapes)?"
-        r"|list_session_names|list_sessions_with_pane_command|list_sessions_with_server_pid"
-        r"|is_available|version)\s*\("
-    ),
-}
-TMUX_COMMAND_VERBS = frozenset({
-    "new-session", "new-window", "respawn-pane", "split-window", "send-keys",
-    "load-buffer", "paste-buffer", "set-buffer", "set-option", "set-hook",
-    "has-session", "list-panes", "capture-pane", "list-sessions", "list-windows",
-    "list-clients", "display-message", "attach-session", "detach-client",
-    "select-pane", "resize-pane", "rename-session", "set-environment",
-    "show-environment", "kill-session", "kill-pane", "kill-server",
-})
-TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
-TMUX_SHELL_COMMAND_PATTERN = re.compile(
-    r"\btmux\b[^\n;]*?\b(?:" + "|".join(sorted(TMUX_COMMAND_VERBS)) + r")\b"
-)
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 2/3/2/2 (total 9). "
+    "Measured production external removals are 1/3/0/2 (total 6). "
     "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
     "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
     "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
@@ -682,42 +648,42 @@ def _is_whole_test_file(path: Path, rel: str) -> bool:
     )
 
 
-def tmux_adapter_file(rel: str) -> bool:
-    return (
-        rel == "src/services/session_host/tmux_host.rs"
-        or rel.startswith("src/services/session_host/tmux_host/")
-        or rel == "src/services/platform/tmux.rs"
-        or rel.startswith("src/services/platform/tmux/")
-    )
-
-
-def tmux_command_args_count(path: Path, text: str) -> int:
-    """Count command-argument literal spellings, including shell snippets; not data flow."""
-    if not any(verb in text for verb in TMUX_COMMAND_VERBS):
-        return 0
-    tokens = production_tokens(path) or []
-    return sum(
-        token.value in TMUX_COMMAND_VERBS
-        or len(TMUX_SHELL_COMMAND_PATTERN.findall(token.value))
-        for token in tokens if token.kind == "string"
-    )
-
-
-def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
-    root = Path(repo_root).resolve()
+def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
     source_root = root / "src"
     if not source_root.is_dir():
         raise RatchetError("scan root src/ is missing")
-    counts: dict[str, dict[str, int]] = {category: {} for category in CATEGORIES}
-    counts[MANAGED_TMUX_KILL_CATEGORY] = {}
-    registry_subcounts = {name: 0 for name in REGISTRY_PATTERNS}
     paths = sorted(source_root.rglob("*.rs"))
     if not paths:
         raise RatchetError("scan root src/ contains no Rust files")
     for path in paths:
         if path.is_symlink():
             raise RatchetError(f"source symlink is outside the lexical model: {path}")
-        rel = path.relative_to(root).as_posix()
+        yield path, path.relative_to(root).as_posix()
+
+
+def tmux_census(root: Path) -> Iterator[dict[str, str | int]]:
+    for path, rel in rust_sources(root):
+        if _is_whole_test_file(path, rel) or tmux_boundary.is_adapter(rel):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if not any(word in source for word in ("tmux", "run_with_budget", *tmux_boundary.TMUX_COMMAND_VERBS)):
+            continue
+        production = RUST_LEXER._production_text(path)
+        sites = tmux_boundary.sites(path, source, production)
+        for category, start, target in sorted(sites, key=lambda site: site[1]):
+            yield {
+                "path": rel, "line": 1 + source.count("\n", 0, start),
+                "column": start - source.rfind("\n", 0, start),
+                "category": category, "target": target,
+            }
+
+
+def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+    root = Path(repo_root).resolve()
+    counts: dict[str, dict[str, int]] = {category: {} for category in CATEGORIES}
+    counts[MANAGED_TMUX_KILL_CATEGORY] = {}
+    registry_subcounts = {name: 0 for name in REGISTRY_PATTERNS}
+    for path, rel in rust_sources(root):
         source = path.read_text(encoding="utf-8")
         stripped = _stripped_text(source)
         close_found = host_terminate_count(source)
@@ -731,17 +697,9 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         if _is_whole_test_file(path, rel):
             continue
         production = RUST_LEXER._production_text(path)
-        if not tmux_adapter_file(rel):
-            kill_found = len(MANAGED_TMUX_KILL_PATTERN.findall(production))
-            if kill_found:
-                counts[MANAGED_TMUX_KILL_CATEGORY][rel] = kill_found
-            for category, pattern in TMUX_BOUNDARY_PATTERNS.items():
-                found = len(pattern.findall(production))
-                if found:
-                    counts[category][rel] = found
-            args_found = tmux_command_args_count(path, source)
-            if args_found:
-                counts["tmux_command_args_outside_adapter"][rel] = args_found
+        if not tmux_boundary.is_adapter(rel):
+            for category, _, _ in tmux_boundary.sites(path, source, production):
+                counts[category][rel] = counts[category].get(rel, 0) + 1
         unlink_found = len(FS_UNLINK_PATTERN.findall(production))
         if unlink_found:
             counts["fs_unlink"][rel] = unlink_found
@@ -1096,9 +1054,16 @@ def main(argv: Sequence[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     modes.add_argument("--check", action="store_true")
     modes.add_argument("--write-baseline", action="store_true")
     modes.add_argument("--write-tmux-boundary-baseline", action="store_true")
+    modes.add_argument(
+        "--tmux-census", action="store_true",
+        help="list tmux boundary spellings and source coordinates as JSON",
+    )
     args = parser.parse_args(argv)
     root = Path(repo_root).resolve()
     try:
+        if args.tmux_census:
+            print(json.dumps(list(tmux_census(root)), indent=2))
+            return 0
         counts, registry_subcounts = scan(root)
         if args.write_baseline or args.write_tmux_boundary_baseline:
             sha = subprocess.run(

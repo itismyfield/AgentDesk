@@ -35,10 +35,12 @@ pub struct HerdrInterruptState {
     pub(crate) turn_nonce: Option<String>,
     #[cfg(unix)]
     pub recovery_notices: Mutex<std::collections::HashSet<String>>,
+    #[cfg(unix)]
+    pub exit_logged: AtomicBool,
 }
 
 /// Writes a recorded turn start to that turn's durable row; the Discord layer installs it.
-pub type TurnStartSink =
+type TurnStartSink =
     fn(&crate::db::dispatched_sessions::hosted_execution::HostedOwner, &str, &HerdrTurnStart);
 static TURN_START_SINK: std::sync::OnceLock<TurnStartSink> = std::sync::OnceLock::new();
 
@@ -512,6 +514,8 @@ impl CancelToken {
             turn_nonce: self.turn_nonce().map(str::to_owned),
             #[cfg(unix)]
             recovery_notices: Mutex::default(),
+            #[cfg(unix)]
+            exit_logged: AtomicBool::new(false),
         });
         self.bind_interrupt_session(provider, &owner.logical_key);
         if let Some(nonce) = self.turn_nonce() {
@@ -665,42 +669,9 @@ impl ClaudeInterruptDeliveryGuard<'_> {
             self.token
                 .claude_interrupt_claim
                 .store(2, Ordering::Release);
-            self.token.clear_claude_interrupt_submit_pending();
         }
         outcome
     }
-}
-
-pub(crate) fn submit_claude_wrapper_followup<Write>(
-    token: Option<&CancelToken>,
-    tmux_session_name: &str,
-    write: Write,
-) -> Result<(), String>
-where
-    Write: FnOnce() -> Result<(), String>,
-{
-    if let Some(token) = token {
-        token.bind_claude_tmux_session(tmux_session_name);
-    }
-    write()?;
-    if let Some(token) = token {
-        token.mark_claude_interrupt_submit_pending();
-    }
-    Ok(())
-}
-
-pub(crate) fn observe_claude_wrapper_followup<R, Read>(
-    token: Option<&CancelToken>,
-    read: Read,
-) -> Result<R, String>
-where
-    Read: FnOnce() -> Result<R, String>,
-{
-    let result = read();
-    if let Some(token) = token {
-        token.clear_claude_interrupt_submit_pending();
-    }
-    result
 }
 
 impl CancelToken {
@@ -794,22 +765,6 @@ impl CancelToken {
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
             .map(|binding| binding.name().to_string())
-    }
-
-    /// Record that a wrapper accepted this turn before JSONL confirms it.
-    pub fn mark_claude_interrupt_submit_pending(&self) {
-        self.claude_interrupt_submit_pending
-            .store(true, Ordering::Release);
-    }
-
-    pub fn claude_interrupt_submit_pending(&self) -> bool {
-        self.claude_interrupt_submit_pending.load(Ordering::Acquire)
-    }
-
-    /// Clear the handoff window once delivery commits or turn observation ends.
-    pub(crate) fn clear_claude_interrupt_submit_pending(&self) {
-        self.claude_interrupt_submit_pending
-            .store(false, Ordering::Release);
     }
 
     /// Reserve the Claude interrupt-delivery right for this turn.

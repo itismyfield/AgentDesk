@@ -8,14 +8,30 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::{GrantedServer, herdr_endpoints};
 use std::sync::Arc;
 
-pub const HELD: &str = "NotSent(\"herdr_root_recovery_held\")";
+pub struct Held;
+
+pub(in crate::services::discord) async fn hold_queued_input(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<bool, Held> {
+    if before_idle(shared, provider, channel).await?
+        || replaced::holds_input(shared, provider, channel)
+            .await
+            .is_none()
+    {
+        return Ok(false);
+    }
+    replaced::request(shared, provider, channel);
+    Ok(true)
+}
 
 /// Returns true only for a fresh exact match; legacy dequeue may omit its broad server hold.
 pub async fn before_idle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-) -> Result<bool, String> {
+) -> Result<bool, Held> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return Ok(false);
     }
@@ -77,7 +93,7 @@ pub async fn before_idle(
                 };
                 host.prepare_existing_policy(&launch, &record.execution_nonce)
                     .await
-                    .map_err(|_| HELD.to_string())?;
+                    .map_err(|_| Held)?;
             }
             return Ok(true);
         }
@@ -88,6 +104,6 @@ pub async fn before_idle(
     remember_candidate(&candidate);
     match super::recover(shared, pool, &candidate, None).await {
         Recovery::Retired => Ok(false),
-        Recovery::Held(_) | Recovery::RetiredCleanupPending(_) => Err(HELD.to_string()),
+        Recovery::Held(_) | Recovery::RetiredCleanupPending(_) => Err(Held),
     }
 }

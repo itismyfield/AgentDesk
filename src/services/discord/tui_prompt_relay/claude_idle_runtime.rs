@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use super::super::recovery_engine::recover_idle_partial_response;
 use super::*;
 
 use super::source_tick::CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES;
@@ -10,8 +8,6 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
         return;
     }
     super::super::subagent_card::start_observing();
-    #[cfg(test)]
-    RELAY_SPAWNS.fetch_add(1, Ordering::AcqRel);
     super::super::task_supervisor::spawn_observed(
         "claude_idle_transcript_relay",
         async move {
@@ -19,8 +15,6 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
             loop {
                 super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
                     .await;
-                #[cfg(test)]
-                RELAY_TICKS.fetch_add(1, Ordering::AcqRel);
                 let mut candidates = Vec::new();
                 for phase in CLAUDE_IDLE_TICK_PHASES {
                     match phase {
@@ -30,9 +24,8 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
                         ClaudeIdleTickPhase::Source => {
                             candidates = super::source_tick::claude_source_phase(&shared).await;
                         }
-                        ClaudeIdleTickPhase::LegacyBody => {
-                            relay_legacy_claude_bodies(&shared, std::mem::take(&mut candidates))
-                                .await;
+                        ClaudeIdleTickPhase::Input => {
+                            relay_claude_inputs(&shared, std::mem::take(&mut candidates)).await;
                         }
                     }
                 }
@@ -47,71 +40,40 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
         )),
     );
 }
-/// Settle rotations before discovery and inflight recovery so a stranded row cannot block source work.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClaudeIdleTickPhase {
     /// Drain/settle whatever a Claude session rotation left behind.
     SettleSessionRotations,
     Source,
-    LegacyBody,
+    Input,
 }
 
 #[cfg(unix)]
 pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
     ClaudeIdleTickPhase::SettleSessionRotations,
     ClaudeIdleTickPhase::Source,
-    ClaudeIdleTickPhase::LegacyBody,
+    ClaudeIdleTickPhase::Input,
 ];
 
 #[cfg(test)]
 pub(super) async fn relay_idle_claude_bindings(shared: &Arc<SharedData>) {
     let candidates = super::source_tick::claude_source_phase(shared).await;
-    relay_legacy_claude_bodies(shared, candidates).await;
+    relay_claude_inputs(shared, candidates).await;
 }
 
 #[cfg(unix)]
-async fn relay_legacy_claude_bodies(
+async fn relay_claude_inputs(
     shared: &Arc<SharedData>,
-    candidates: Vec<super::source_tick::ClaudeLegacyBodyCandidate>,
+    candidates: Vec<super::source_tick::ClaudeIdleSource>,
 ) {
-    for super::source_tick::ClaudeLegacyBodyCandidate {
+    for super::source_tick::ClaudeIdleSource {
         tmux_session_name,
         channel_id,
         binding,
         transcript_path,
     } in candidates
     {
-        #[cfg(test)]
-        if super::source_tick::skip_body_for_test(&tmux_session_name) {
-            continue;
-        }
-        if let Some(row) =
-            super::super::inflight::load_inflight_state(&ProviderKind::Claude, channel_id.get())
-        {
-            // Recovery offsets belong to the retained row's source, even after rebinding.
-            let Some(source) = row.output_path.as_deref().map(Path::new) else {
-                continue;
-            };
-            if let Some(lease) =
-                super::synthetic_start::bridge_handoff::resume_unpublished(&shared, &row, source)
-                    .await
-            {
-                spawn_claude_idle_response_tail_once(
-                    shared.clone(),
-                    tmux_session_name.clone(),
-                    channel_id,
-                    source.to_path_buf(),
-                    row.turn_start_offset.unwrap_or(row.last_offset),
-                    row.user_text.clone(),
-                    lease,
-                );
-            } else if let Some(http) = shared.serenity_http_or_token_fallback() {
-                recover_idle_partial_response(&http, &shared, &row, source).await;
-            }
-            continue;
-        }
-
         let Some(transcript_path) = transcript_path else {
             continue;
         };
@@ -297,7 +259,7 @@ async fn relay_legacy_claude_bodies(
                         &prompt,
                         (entry_id.as_deref(), prompt_id.as_deref()),
                         observed_at,
-                        pin.clone(),
+                        pin,
                     );
                 tracing::info!(
                     tmux_session_name = %tmux_session_name,
@@ -307,76 +269,6 @@ async fn relay_legacy_claude_bodies(
                     prompt_id = prompt_id.as_deref().unwrap_or(""),
                     "Claude idle transcript relay observed prompt"
                 );
-                if !claude_idle_prompt_observation_should_tail_response(observation) {
-                    continue;
-                }
-                // #3305/#4033/#4082: use the same injected-prompt decision
-                // that renders the observer note before selecting an
-                // external owner. Local-only slash echoes and neutral compact
-                // continuation records never start a model turn, so they must
-                // not wait for / create a TUI-direct synthetic inflight.
-                let relay_prompt_decision = relay_observed_prompt_injected_prompt_decision(&prompt);
-                if !relay_prompt_decision.starts_external_turn_lifecycle() {
-                    tracing::info!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        injected_class = ?relay_prompt_decision.injected_class,
-                        slash_command_kind = relay_prompt_decision.slash_command_kind.as_deref().unwrap_or(""),
-                        local_only_slash = relay_prompt_decision.local_only_slash,
-                        "Claude idle transcript relay skipped injected prompt with no external-turn lifecycle (no external turn owner / synthetic claim / response tail)"
-                    );
-                    continue;
-                }
-                let lease = super::relay_ownership::record_source_external_turn_lease_for_output(
-                    &shared,
-                    &ProviderKind::Claude,
-                    channel_id,
-                    &tmux_session_name,
-                    binding.runtime_kind,
-                    (&transcript_path, observed_at, pin),
-                );
-                tracing::info!(
-                    tmux_session_name = %tmux_session_name,
-                    channel_id = channel_id.get(),
-                    turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                    session_key = lease.session_key.as_deref().unwrap_or(""),
-                    relay_owner = lease.relay_owner.as_str(),
-                    runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                    "Claude idle transcript relay selected external turn owner"
-                );
-                if wait_for_tui_direct_synthetic_non_bridge_claim(
-                    &shared.tmux_watchers,
-                    &ProviderKind::Claude,
-                    channel_id,
-                    &tmux_session_name,
-                )
-                .await
-                {
-                    tracing::info!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        "Claude idle transcript relay yielded to resolved TUI-direct synthetic non-bridge owner"
-                    );
-                    continue;
-                }
-                if bridge_adapter_owns_external_turn(lease.relay_owner) {
-                    clear_external_input_bridge_lease_if_current(
-                        &ProviderKind::Claude,
-                        &tmux_session_name,
-                        channel_id,
-                        &lease,
-                    );
-                } else {
-                    tracing::debug!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        observation = ?observation,
-                        relay_owner = lease.relay_owner.as_str(),
-                        "Claude idle transcript relay yielded response tail"
-                    );
-                }
             }
         }
     }
@@ -402,7 +294,6 @@ pub(super) const DEAD_ORPHANED_PANE_PROBE_DELAY: Duration = Duration::from_milli
 mod tests {
     use super::*;
 
-    // Rotation settle must run before source and Legacy inflight work.
     #[test]
     fn the_idle_tick_settles_session_rotations_before_relaying_bindings() {
         assert_eq!(
@@ -410,11 +301,34 @@ mod tests {
             [
                 ClaudeIdleTickPhase::SettleSessionRotations,
                 ClaudeIdleTickPhase::Source,
-                ClaudeIdleTickPhase::LegacyBody,
+                ClaudeIdleTickPhase::Input,
             ],
-            "the rotation settle phase must run FIRST; the binding relay phase \
-             skips panes with a live inflight row, which is exactly the state a \
-             session rotation strands"
+        );
+    }
+
+    #[test]
+    fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {
+        assert_eq!(
+            ["adk-cc", "adk-cc-2"].map(|name| {
+                rehydrated_channel_id_for_segment(&ProviderKind::Claude, name, "adk-cc", 42)
+            }),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn rehydration_compares_the_parent_segment_of_prefixed_sessions() {
+        let provider = ProviderKind::Claude;
+        let parent = "adk-cc";
+        let source = provider.build_tmux_session_name("adk-cc-t1504559172420000000");
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            Some(1504559172420000000)
+        );
+        let source = provider.build_tmux_session_name("adk-cc-1504559172420000000");
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            None
         );
     }
 }
@@ -442,10 +356,9 @@ pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
                 .map(|channel| channel.get())
         })
         .or_else(|| {
-            let (provider, _) =
-                crate::services::provider::parse_provider_and_channel_from_tmux_name(
-                    tmux_session_name,
-                )?;
+            let provider = crate::services::provider::session_source::tmux_session_provider(
+                tmux_session_name,
+            )?;
             resolve_rehydrated_tmux_channel_id(&provider, tmux_session_name)
         })
         .or_else(|| {
@@ -506,25 +419,15 @@ pub(super) fn rehydrated_channel_id_for_segment(
     segment: &str,
     parent_channel_id: u64,
 ) -> Option<u64> {
-    let base_session_name = provider.build_tmux_session_name(segment);
-    if base_session_name == tmux_session_name {
+    let base = provider.build_tmux_session_name(segment);
+    if base == tmux_session_name {
         return Some(parent_channel_id);
     }
-
-    let (session_provider, session_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if &session_provider != provider {
+    let (parent, id) = crate::domain::provider::naming::legacy_thread_parts(tmux_session_name)?;
+    if parent != base {
         return None;
     }
-    let (_base_provider, base_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(&base_session_name)?;
-    let thread_suffix = session_segment
-        .strip_prefix(&base_segment)?
-        .strip_prefix("-t")?;
-    if thread_suffix.is_empty() || !thread_suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    thread_suffix.parse::<u64>().ok()
+    id.parse().ok()
 }
 
 #[cfg(unix)]
@@ -550,10 +453,3 @@ pub(super) fn advance_claude_tmux_runtime_binding_offset(
 #[cfg(all(test, unix))]
 #[path = "claude_source_idle_tests.rs"]
 mod source_idle_tests;
-
-#[cfg(test)]
-pub(super) static RELAY_TICKS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-pub(super) static RELAY_SPAWNS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);

@@ -16,18 +16,14 @@ mod user_receipt;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
 pub use preparation_hold::PreparationHold;
-pub(crate) use preparation_hold::readiness_failure;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
 pub use user_receipt::{PaneIdentity, UserReceipt};
 
+#[path = "input/startup_dialog.rs"]
 mod draft_hold;
-use draft_hold::admit_automatic_write;
-pub(crate) use draft_hold::{composer_refusal, stranded_draft_is_ours};
 pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
-#[cfg(test)]
-mod timeout_draft_tests;
 
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_input::literal_chunks::split_literal_chunks;
@@ -38,7 +34,6 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize =
     crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
-const PROMPT_DRAFT_CLEANUP_CANCEL_TOKEN: Option<&CancelToken> = None;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
 pub const PROMPT_READY_CANCELLED_ERROR: &str = "claude tui prompt readiness wait cancelled";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +83,10 @@ fn fresh_prompt_ready_timeout() -> Duration {
 }
 
 impl PromptReadinessKind {
+    fn is_followup(self) -> bool {
+        matches!(self, Self::ProvenWarmFollowup | Self::Followup)
+    }
+
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
@@ -103,16 +102,11 @@ impl PromptReadinessKind {
             Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
         }
     }
-
-    fn is_followup(self) -> bool {
-        matches!(self, Self::Followup | Self::ProvenWarmFollowup)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptReadinessSnapshot {
     pub prompt_marker_detected: bool,
-    pub prompt_draft_detected: bool,
     pub tmux_pane_alive: bool,
     pub capture_available: bool,
     pub pane_tail: String,
@@ -131,27 +125,9 @@ pub enum TuiInputAction {
 }
 
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    let normalized_prompt;
-    let prompt = if prompt.contains('\r') {
-        normalized_prompt = prompt.replace("\r\n", "\n").replace('\r', "\n");
-        normalized_prompt.as_str()
-    } else {
-        prompt
-    };
-    plan_submit_bytes(prompt)
-}
-
-/// The plan for an approved Decision opinion: its frame's bytes go out with no line-ending rewrite.
-pub fn plan_preserved_submit(
-    frame: &crate::services::tui_input::human_frame::PreservedFrame,
-) -> Result<Vec<TuiInputAction>, String> {
-    plan_submit_bytes(frame.as_str())
-}
-
-fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains('\n') {
+    let mut actions = if prompt.contains(['\n', '\r']) {
         vec![TuiInputAction::PasteBuffer(prompt.to_string())]
     } else {
         split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
@@ -185,14 +161,11 @@ pub fn prompt_readiness_snapshot_from_capture(
     );
     let pane = normalized_pane.as_deref();
     let prompt_marker_detected = pane.is_some_and(pane_looks_ready_for_prompt);
-    let prompt_draft_detected = pane
-        .is_some_and(crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_draft);
     let pane_tail = pane
         .map(prompt_ready_debug_tail)
         .unwrap_or_else(|| "<capture unavailable>".to_string());
     PromptReadinessSnapshot {
         prompt_marker_detected,
-        prompt_draft_detected,
         tmux_pane_alive,
         capture_available: pane.is_some(),
         pane_tail,
@@ -256,37 +229,6 @@ fn run_actions(
     host_input::run_legacy(session_name, actions, cancel_token).into_legacy()
 }
 
-/// F1 single authority: run an out-of-turn composer cleanup through the SAME
-/// `with_composer_mutation_lock` that `/compact` steering and every normal
-/// prompt submit hold, so a stranded-draft clear and an auto `/compact` can never
-/// interleave their key sends.
-///
-/// Both out-of-turn stranded-draft clearers acquire this fence before checking ownership.
-/// Callers must not hold the composer lock. In-send errors retain their uncertain payload.
-/// A pane held for draft recovery takes no cleanup key; `None` reports the skipped cleanup.
-pub fn with_composer_cleanup_lock<R>(session_name: &str, cleanup: impl FnOnce() -> R) -> Option<R> {
-    crate::services::claude_tui::composer_lock::with_composer_mutation_lock(session_name, || {
-        let admitted = admit_automatic_write(session_name, PromptReadinessKind::Followup);
-        admitted.ok().map(|()| cleanup())
-    })
-}
-
-fn prompt_draft_cleanup_actions(snapshot: &PromptReadinessSnapshot) -> Vec<TuiInputAction> {
-    let mut actions = vec![
-        TuiInputAction::CtrlU,
-        TuiInputAction::Escape,
-        TuiInputAction::CtrlU,
-    ];
-    if let Some(count) = claude_prompt_draft_backspace_budget_from_tail(&snapshot.pane_tail) {
-        actions.push(TuiInputAction::Backspace(count));
-    }
-    actions
-}
-
-pub(crate) fn claude_prompt_draft_backspace_budget_from_tail(pane_tail: &str) -> Option<usize> {
-    crate::services::tmux_common::tmux_capture_claude_tui_prompt_draft_backspace_budget(pane_tail)
-}
-
 fn check_prompt_cancel(cancel_token: Option<&CancelToken>) -> Result<(), String> {
     if cancel_requested(cancel_token) {
         Err(PROMPT_READY_CANCELLED_ERROR.to_string())
@@ -321,16 +263,43 @@ pub fn wait_for_prompt_ready(
     readiness: PromptReadinessKind,
     cancel_token: Option<&CancelToken>,
 ) -> Result<(), String> {
-    wait_for_prompt_ready_inner(session_name, readiness, cancel_token, None)
-}
-
-pub fn wait_for_prompt_ready_or_idle_transcript(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-    transcript_path: &std::path::Path,
-) -> Result<(), String> {
-    wait_for_prompt_ready_inner(session_name, readiness, cancel_token, Some(transcript_path))
+    check_prompt_cancel(cancel_token)?;
+    if readiness.is_followup() {
+        if let Some(refused) = super::submission_fence::refusal() {
+            return Err(refused.to_string());
+        }
+        return Ok(());
+    }
+    if !host_input::legacy_pane_alive(session_name) {
+        return Err("claude tui session died before prompt input was ready".into());
+    }
+    match super::readiness::prepare(
+        session_name,
+        None,
+        cancel_token,
+        readiness.timeout(),
+        readiness,
+    ) {
+        Ok(_) => Ok(()),
+        Err(stop)
+            if !is_prompt_ready_timeout_error(&stop.error)
+                || readiness == PromptReadinessKind::LocalControl =>
+        {
+            Err(stop.error)
+        }
+        Err(stop) => {
+            if !host_input::legacy_pane_alive(session_name) {
+                return Err("claude tui session died before prompt input was ready".into());
+            }
+            super::readiness::watch_current(session_name, false);
+            Err(SubmissionError::Held(PreparationHold::evidence_pending(
+                session_name,
+                format!("{}; readiness={}", stop.error, readiness.label()),
+                stop.unproven,
+            ))
+            .into_legacy())
+        }
+    }
 }
 
 pub fn send_warm_followup_owned(
@@ -346,91 +315,7 @@ pub fn send_warm_followup_owned(
     )
 }
 
-fn wait_for_prompt_ready_inner(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-    transcript_path: Option<&std::path::Path>,
-) -> Result<(), String> {
-    check_prompt_cancel(cancel_token)?;
-    // A warm owner already checked liveness; the writer still validates its pane before keys.
-    if readiness != PromptReadinessKind::ProvenWarmFollowup
-        && !host_input::legacy_pane_alive(session_name)
-    {
-        return Err("claude tui session died before prompt input was ready".into());
-    }
-    let prepared = super::readiness::prepare(
-        session_name,
-        transcript_path,
-        cancel_token,
-        readiness.timeout(),
-        readiness,
-    );
-    match prepared {
-        Ok(_) => Ok(()),
-        Err(stop) if !is_prompt_ready_timeout_error(&stop.error) => Err(stop.error),
-        Err(stop) if readiness == PromptReadinessKind::LocalControl => Err(stop.error),
-        Err(stop) => {
-            let error = format!("{}; readiness={}", stop.error, readiness.label());
-            if readiness == PromptReadinessKind::ProvenWarmFollowup {
-                return preparation_hold::warm_timeout(session_name, transcript_path, error, stop);
-            }
-            if !host_input::legacy_pane_alive(session_name) {
-                return Err("claude tui session died before prompt input was ready".into());
-            }
-            let snapshot = prompt_readiness_snapshot(session_name);
-            if prompt_ready_timeout_should_clear_followup_draft(
-                readiness,
-                &snapshot,
-                crate::services::claude::claude_tui_followup_requeue_enabled(),
-            ) {
-                with_composer_cleanup_lock(session_name, || {
-                    if super::readiness::observe(session_name, transcript_path).is_some()
-                        && stranded_draft_is_ours(session_name, readiness) == Ok(true)
-                    {
-                        draft_hold::clear_prompt_draft(session_name);
-                    }
-                });
-            }
-            let capture = host_input::observe_draft(session_name);
-            crate::services::claude::debug_log_to(
-                "claude_tui.log",
-                &format!("idle evidence held session={session_name}"),
-            );
-            if let Some(reason) = composer_refusal(session_name, capture.as_deref()) {
-                super::readiness::watch_draft(session_name, transcript_path);
-                return Err(SubmissionError::Held(PreparationHold::before(
-                    session_name,
-                    reason,
-                    format!("{error}; reason={reason}"),
-                ))
-                .into_legacy());
-            }
-            super::readiness::watch_current(session_name, transcript_path);
-            Err(SubmissionError::Held(PreparationHold::evidence_pending(
-                session_name,
-                error,
-                stop.unproven,
-            ))
-            .into_legacy())
-        }
-    }
-}
-
-/// Sync wrapper that awaits the global prompt-ready notify with a bounded
-/// budget. Returns `Ready` if the hook fired in time, `Pending` otherwise.
-///
-/// Uses `Notified::enable()` to register the waker BEFORE the future is
-/// polled, so a `notify_waiters` call that fires between this function being
-/// invoked and the select being polled is still observed. Combined with the
-/// subscribe-before-snapshot ordering in `run_prompt_ready_fast_path`, this
-/// closes the residual race flagged in #2445.
-// #3034: test-only — the #2445 race-closing wrapper is exercised directly by
-// the regression suite; production drives readiness through the fast-path
-// caller. Retained as the canonical pinned implementation of the wake ordering.
 fn pane_looks_ready_for_prompt(pane: &str) -> bool {
-    // Adjacent UI and lifecycle callers still share this marker snapshot.
-    // Ordinary input uses current-source readiness evidence.
     crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(pane)
 }
 
@@ -439,7 +324,6 @@ pub(super) fn prompt_marker_confirms_prompt_ready(
     snapshot: &PromptReadinessSnapshot,
 ) -> bool {
     snapshot.prompt_marker_detected
-        && !snapshot.prompt_draft_detected
         && (!snapshot.capture_available
             || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
                 &snapshot.pane_tail,
@@ -451,25 +335,6 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
-}
-
-/// Whether a readiness timeout considers clearing a stranded follow-up composer draft
-/// before returning the error, so the requeued retry can re-inject cleanly. Only
-/// fires for follow-ups when requeue is enabled and the pane visibly holds a
-/// real, editable unsent draft (an idle-suggestion tail reports no backspace
-/// budget via `tmux_common`, so it is excluded). Pure for unit-testing; the clear
-/// itself still needs the attributed read to show a prompt AgentDesk typed.
-fn prompt_ready_timeout_should_clear_followup_draft(
-    readiness: PromptReadinessKind,
-    snapshot: &PromptReadinessSnapshot,
-    requeue_enabled: bool,
-) -> bool {
-    readiness.is_followup()
-        && requeue_enabled
-        && snapshot.tmux_pane_alive
-        && snapshot.capture_available
-        && snapshot.prompt_draft_detected
-        && claude_prompt_draft_backspace_budget_from_tail(&snapshot.pane_tail).is_some()
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
@@ -530,16 +395,15 @@ mod tests {
     }
 
     #[test]
-    fn prompt_marker_does_not_confirm_readiness_when_draft_is_present() {
+    fn prompt_marker_confirms_readiness_with_text() {
         let snapshot = PromptReadinessSnapshot {
             prompt_marker_detected: true,
-            prompt_draft_detected: true,
             tmux_pane_alive: true,
             capture_available: true,
             pane_tail: "\u{276f} stale draft".to_string(),
         };
 
-        assert!(!prompt_marker_confirms_prompt_ready(
+        assert!(prompt_marker_confirms_prompt_ready(
             PromptReadinessKind::Followup,
             &snapshot,
         ));
@@ -616,35 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_draft_cleanup_actions_are_cancel_agnostic() {
-        let snapshot = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "❯\u{00a0}commit this".to_string(),
-        };
-
-        assert!(PROMPT_DRAFT_CLEANUP_CANCEL_TOKEN.is_none());
-        assert_eq!(
-            prompt_draft_cleanup_actions(&snapshot),
-            vec![
-                TuiInputAction::CtrlU,
-                TuiInputAction::Escape,
-                TuiInputAction::CtrlU,
-                TuiInputAction::Backspace("commit this".chars().count() + 4),
-            ]
-        );
-    }
-
-    #[test]
-    fn pane_ready_detection_ignores_prompt_marker_with_command_text() {
-        let pane = "Claude Code v2.1.141\nexample:\n\u{276f} npm run build\nstatus";
-
-        assert!(!pane_looks_ready_for_prompt(pane));
-    }
-
-    #[test]
     fn suffix_free_spinner_at_depth_31_vetoes_prompt_readiness_4888() {
         let mut lines = vec![
             "✳ Compacting conversation…".to_string(),
@@ -678,26 +513,6 @@ mod tests {
             PromptReadinessKind::Followup,
             &snapshot,
         ));
-    }
-
-    #[test]
-    fn prompt_ready_timeouts_are_split_for_fresh_and_followup_turns() {
-        assert_eq!(PromptReadinessKind::FreshTurn.timeout().as_secs(), 120);
-        assert_eq!(PromptReadinessKind::Followup.timeout().as_secs(), 45);
-        assert_eq!(
-            PromptReadinessKind::ProvenWarmFollowup.timeout().as_secs(),
-            45
-        );
-    }
-
-    // #2416: when the busy-followup wait path bails because the tmux session
-    // never came alive, the dead-session error must NOT be classified as a
-    // timeout. The caller relies on this split to decide between "wait again"
-    // and "emit the busy notice".
-    #[test]
-    fn busy_followup_wait_session_died_error_is_not_a_timeout() {
-        let err = "claude tui session died before prompt input was ready".to_string();
-        assert!(!is_prompt_ready_timeout_error(&err));
     }
 
     #[test]

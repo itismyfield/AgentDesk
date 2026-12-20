@@ -250,21 +250,6 @@ pub(super) fn watcher_should_reclaim_orphan_turn_placeholder(
         )
 }
 
-const REDRIVE_PLACEHOLDER_SHIELD_MILLIS: i64 = 900_000;
-const REDRIVE_PLACEHOLDER_CLOCK_SKEW_MILLIS: i64 = 5_000;
-
-pub(super) fn redrive_shielded_placeholder(
-    nudged_at_millis: i64,
-    message_created_at_millis: i64,
-    frontier_not_advanced: bool,
-    now_millis: i64,
-) -> bool {
-    message_created_at_millis.saturating_add(REDRIVE_PLACEHOLDER_CLOCK_SKEW_MILLIS)
-        >= nudged_at_millis
-        && frontier_not_advanced
-        && now_millis.saturating_sub(nudged_at_millis).max(0) < REDRIVE_PLACEHOLDER_SHIELD_MILLIS
-}
-
 /// A test's parked abandonment check: the call site its backtrace must name, then the
 /// channels that report the park and release it.
 #[cfg(any(test, feature = "test-support"))]
@@ -333,34 +318,4 @@ pub(super) fn watcher_external_input_completion_footer_suppressed(
         && (turn_is_external_input_for_session
             || completion_background
             || turn_is_non_managed_tui_mirror)
-}
-
-#[cfg(test)]
-#[path = "panel_decisions_tests.rs"]
-mod completion_footer_suppression_tests;
-
-#[cfg(test)]
-mod redrive_placeholder_shield_tests {
-    use super::redrive_shielded_placeholder;
-
-    #[test]
-    fn redrive_placeholder_shield_truth_table_4299() {
-        let nudged_at = 1_800_000_000_000;
-        assert!(
-            redrive_shielded_placeholder(nudged_at, nudged_at + 1, true, nudged_at + 899_999),
-            "post-nudge placeholder at a frozen frontier must be preserved inside 900s"
-        );
-        assert!(
-            !redrive_shielded_placeholder(nudged_at, nudged_at - 5_001, true, nudged_at + 1),
-            "a pre-nudge orphan must retain the existing reclaim semantics"
-        );
-        assert!(
-            !redrive_shielded_placeholder(nudged_at, nudged_at + 1, true, nudged_at + 900_000),
-            "the shield must expire at its hard 900s bound"
-        );
-        assert!(
-            !redrive_shielded_placeholder(nudged_at, nudged_at + 1, false, nudged_at + 1),
-            "frontier progress must restore the existing reclaim semantics"
-        );
-    }
 }

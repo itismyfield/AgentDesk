@@ -187,61 +187,6 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
     .await;
 }
 
-/// #5068 r3 (R2) — the state health used to be unable to name.
-///
-/// A residue with no terminal episode nonce is held by the reconciler FOREVER:
-/// no I/O gate clears, and nothing but a user cancel or a newer episode changes
-/// the answer. Before r3 `residual_occupancy` collapsed to a single bool, so
-/// this channel reported `active` — byte-identical to a turn that is simply
-/// running, which is precisely the case an operator most needs to spot. Health
-/// still refuses to claim `residual` (the reconciler will not act), but it now
-/// says the mailbox is held rather than pretending it is busy.
-#[tokio::test(flavor = "current_thread")]
-async fn health_names_the_permanently_held_residue_instead_of_calling_it_active() {
-    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
-        || async move {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let channel_id = ChannelId::new(5_068_500);
-            let terminal_user_msg_id = 5_068_501;
-            seed_owner(
-                &shared,
-                channel_id,
-                5_068_502,
-                5_068_503,
-                Arc::new(CancelToken::from_persisted_turn_nonce(None)),
-            )
-            .await;
-            let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
-            nonceless_terminal.turn_nonce = None;
-
-            do_finalize(
-                TurnKey::new(channel_id, terminal_user_msg_id, 0),
-                ProviderKind::Claude,
-                &TerminalEvent::Complete,
-                FinalizeContext::bridge(),
-                Some(&nonceless_terminal),
-                &shared,
-            )
-            .await;
-            reconcile_once(&shared).await;
-
-            assert!(
-                crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                "fixture premise: the reconciler holds this residue and never resolves it"
-            );
-            assert_eq!(
-                health_status(&shared, channel_id).await,
-                "residual_held",
-                "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
-            );
-        },
-    )
-    .await;
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
@@ -298,39 +243,29 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
             );
             if foreign_row {
                 assert_eq!(remaining.unwrap().turn_nonce, Some("successor-b".into()));
-                reconcile_once(&shared).await;
-                let live = shared
-                    .mailbox(channel)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .unwrap();
-                assert!(Arc::ptr_eq(&live, &token));
-                assert!(!token.cancelled.load(Ordering::Acquire));
-                assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
             } else {
                 assert!(
                     remaining.is_none(),
                     "backstop must clear its valid owned row after an ID-only mailbox miss"
                 );
-                reconcile_once(&shared).await;
-                assert!(
-                    shared
-                        .mailbox(channel)
-                        .snapshot()
-                        .await
-                        .cancel_token
-                        .is_none()
-                );
-                assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-                assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
-                assert!(
-                    !shared
-                        .turn_finalizer
-                        .guarded_finish_residues()
-                        .contains_key(&channel)
-                );
             }
+            reconcile_once(&shared).await;
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+            assert!(
+                !shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel)
+            );
             let snapshot = shared.mailbox(channel).snapshot().await;
             assert_eq!(snapshot.intervention_queue.len(), 1);
             assert_eq!(
@@ -356,8 +291,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         let queued_id = 5_754_304;
         let token = seed_active_with_queue(&shared, channel, 5_754_303, queued_id).await;
         let captured = terminal_snapshot(terminal_id, token.turn_nonce().unwrap());
-        let blocking_row = seed_inflight_row(channel);
-        shared
+        let outcome = shared
             .turn_finalizer
             .submit_terminal_with_claim_snapshot(
                 TurnKey::new(channel, terminal_id, shared.restart.current_generation),
@@ -368,16 +302,15 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
                 shared.clone(),
             )
             .await;
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel),
-            "producer-bound same-episode ID mismatch must leave a recovery owner"
-        );
-        assert!(!token.cancelled.load(Ordering::Acquire));
-        std::fs::remove_file(blocking_row).expect("release fixture inflight gate");
+        assert!(matches!(
+            outcome,
+            FinalizeOutcome::Finalized {
+                removed_token: None,
+                ..
+            }
+        ));
         reconcile_once(&shared).await;
+        assert!(token.cancelled.load(Ordering::Acquire));
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
         assert_eq!(snapshot.intervention_queue.len(), 1);
@@ -454,27 +387,6 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             assert_eq!(residue.reason(), "active_owner_identity_mismatch");
             drop(residue);
 
-            // #5068 r2 (R4): the inflight conjunct was vacuously true in every r1
-            // fixture. A live turn-bridge owner holds the release even here, where
-            // the terminal episode is proven, and the residue survives for retry.
-            let inflight_row = seed_inflight_row(channel_id);
-            reconcile_once(&shared).await;
-            assert!(
-                crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                "an inflight owner must hold the release despite a proven terminal episode"
-            );
-            assert!(
-                shared
-                    .turn_finalizer
-                    .guarded_finish_residues()
-                    .contains_key(&channel_id),
-                "a held residue stays armed for the next reconcile tick"
-            );
-            std::fs::remove_file(&inflight_row).expect("clear inflight row");
-
             let tmux_name = token.tmux_session_name().unwrap();
             *token.tmux_binding.lock().unwrap() = None;
             reconcile_once(&shared).await;
@@ -527,21 +439,6 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
     .await;
 }
 
-/// #5068 r3 (R5) — the REPORTED incident, and this fix's honest scope boundary.
-///
-/// In the report (2026-07-31) the guarded miss at `13:19:48` is followed by
-/// `13:22:12`–`13:22:36` `tui_direct_pending_start` finding a FOREIGN prior
-/// inflight *still live on the same channel*, aborting "without overwriting".
-/// Nothing in that window clears the row, so the fixture seeds it BEFORE the
-/// finalize and never removes it. Even in the shape most favourable to recovery
-/// (the terminal carries the owner's own episode nonce, so `release_authorized`
-/// holds and only the inflight conjunct is left), every tick holds: a live
-/// turn-bridge owner is precisely the evidence #5176 forbids releasing under,
-/// and overriding it is the #5191 double-execution hazard. So this commit gives
-/// the residue a recovery OWNER and reclaims the mailbox as soon as the row goes
-/// away (pinned by the release test above) — but while the row survives, so does
-/// the user-visible symptom. Draining a stranded FOREIGN row is a different
-/// owner's job (`STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS` demotion), not this fix.
 #[tokio::test(flavor = "current_thread")]
 async fn issue_shape_surviving_inflight_row_holds_recovery_on_every_tick() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
@@ -572,20 +469,19 @@ async fn issue_shape_surviving_inflight_row_holds_recovery_on_every_tick() {
                 reconcile_once(&shared).await;
             }
 
-            assert!(
-                crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                "MEASURED: while the FOREIGN row survives the reconciler holds every tick, so the \
-             reported symptom is NOT recovered by this commit alone"
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            assert!(snapshot.cancel_token.is_none());
+            assert_eq!(snapshot.intervention_queue.len(), 1);
+            assert_eq!(
+                snapshot.intervention_queue[0].message_id,
+                MessageId::new(5_068_403)
             );
+            assert!(inflight_row.exists());
             assert!(
-                shared
+                !shared
                     .turn_finalizer
                     .guarded_finish_residues()
-                    .contains_key(&channel_id),
-                "the residue stays armed, so recovery is owned rather than abandoned"
+                    .contains_key(&channel_id)
             );
         },
     )
@@ -707,6 +603,11 @@ async fn guarded_miss_residue_without_terminal_nonce_is_held() {
                 "the residual owner is still the exact token the reconciler refused to release"
             );
             assert!(!token.cancelled.load(Ordering::Relaxed));
+            assert_eq!(
+                health_status(&shared, channel_id).await,
+                "residual_held",
+                "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
+            );
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
             assert!(
                 shared

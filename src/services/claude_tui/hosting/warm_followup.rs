@@ -4,23 +4,55 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::{
     ClaudeFollowupResult, classify_followup_result, claude_tui_turn_start_offset_after_timestamp,
     debug_log, emit_claude_tui_watcher_handoff, emit_followup_restart_suppressed_notice,
-    fresh_claude_tui_session_resolution, log_producer_exit, read_claude_tui_transcript_until_done,
-    read_output_result_kind, tui_delivered_zero_harvest,
+    log_producer_exit, read_claude_tui_transcript_until_done, read_output_result_kind,
+    tui_delivered_zero_harvest,
 };
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::claude_tui::host_input::{HostInputOutcome, InputRun};
 use crate::services::provider::{CancelToken, ReadOutputResult};
 
 use super::followup_support::{
-    ClaudeTuiStrandedPromptDraftState, ClaudeTuiWarmFollowupSubmitPlan,
-    claude_tui_followup_busy_before_submit, claude_tui_followup_stranded_prompt_draft_state,
-    claude_tui_prompt_remained_in_input_buffer, claude_tui_warm_followup_submit_plan,
-    claude_tui_zero_advance_input_buffer_error, emit_claude_tui_busy_followup_notice,
+    claude_tui_prompt_remained_in_input_buffer, claude_tui_zero_advance_input_buffer_error,
     emit_claude_tui_zero_harvest,
 };
-use super::host_draft::{
-    DraftClear, FollowupHost, clear_draft, draft_outcome, recreate_reason, stopped_error,
+use crate::services::claude_tui::host_input::{
+    self, InputRefusal, InputTarget, LegacyTmuxGate, MutationGate,
 };
+pub struct FollowupHost<'a> {
+    pub(crate) target: InputTarget,
+    pub(crate) gate: &'a dyn MutationGate,
+}
+
+impl FollowupHost<'static> {
+    pub(crate) fn legacy_tmux(session_name: &str) -> Self {
+        Self {
+            target: InputTarget::legacy_tmux(session_name),
+            gate: &LegacyTmuxGate,
+        }
+    }
+}
+
+impl FollowupHost<'_> {
+    pub(crate) fn session(&self) -> Result<&str, InputRefusal> {
+        self.target.tmux_session()
+    }
+
+    pub(crate) fn retire(&self, reason_code: &str, reason: &str) -> HostInputOutcome {
+        let admitted = self
+            .session()
+            .and_then(|session| self.gate.admit(session).map(|()| session));
+        let session = match admitted {
+            Ok(session) => session,
+            Err(refusal) => return HostInputOutcome::Refused(refusal),
+        };
+        host_input::legacy_retire(session, reason_code, reason);
+        HostInputOutcome::LegacyRecreateEligible
+    }
+}
+
+pub(crate) fn stopped_error(outcome: &HostInputOutcome) -> String {
+    format!("claude tui follow-up stopped by the host input executor: {outcome:?}")
+}
 
 /// Updated session resolution carried back to the orchestrator when a warm
 /// follow-up could not be delivered and the hosted session must be recreated.
@@ -30,21 +62,6 @@ pub struct ClaudeTuiRecreateState {
     pub(crate) transcript_path: std::path::PathBuf,
     pub(crate) transcript_path_string: String,
     pub(crate) resume: bool,
-}
-
-/// Outcome of stranded prompt-draft recovery; `Terminal` forwards cancel, executor-stop and fresh-resolution exits before submit side effects, and `Proceed` carries the fall-through quartet/flags.
-#[cfg(unix)]
-#[must_use]
-pub(crate) enum ClaudeTuiDraftRecoveryOutcome {
-    /// Continue to submit-plan computation with the possibly recreated quartet plus busy/recreate/draft-cleared flags.
-    Proceed {
-        state: ClaudeTuiRecreateState,
-        busy_waited: bool,
-        recreate_before_submit: bool,
-        prompt_draft_cleared_before_submit: bool,
-    },
-    /// Recovery hit an original early return; forward the `Result` verbatim.
-    Terminal(Result<(), String>),
 }
 
 /// Outcome of an attempted warm follow-up against a live Claude TUI session.
@@ -57,7 +74,6 @@ pub enum ClaudeTuiWarmFollowupOutcome {
 }
 
 /// Verbatim extraction of the warm-followup submit-and-stream block; `Terminal` carries the original early-return `Result` unchanged.
-/// `FallThroughRecreate` preserves `submit_existing_session == false` and the `RecreateSession` fall-through after the executor retired the session.
 #[cfg(unix)]
 #[must_use]
 enum ClaudeTuiWarmFollowupSubmitOutcome {
@@ -66,165 +82,10 @@ enum ClaudeTuiWarmFollowupSubmitOutcome {
     FallThroughRecreate,
 }
 
-/// Recover from a stranded prompt draft left in the composer before submit.
-/// The executor clears the draft and decides the outcome; this only consumes it:
-/// submit, defer to the busy wait, stop, or recreate a retired tmux session.
-#[cfg(unix)]
-fn recover_claude_tui_stranded_prompt_draft(
-    state: ClaudeTuiRecreateState,
-    host: &FollowupHost,
-    working_dir_path: &std::path::Path,
-    cancel_token: &Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    report_channel_id: Option<u64>,
-) -> ClaudeTuiDraftRecoveryOutcome {
-    let ClaudeTuiRecreateState {
-        mut resolved_session_id,
-        mut transcript_path,
-        mut transcript_path_string,
-        mut resume,
-    } = state;
-    // #2416: a single busy_waited flag tells the offset-capture site below
-    // that we need to re-read transcript length after the wait succeeded,
-    // because the previous TUI turn may have appended bytes while we were
-    // waiting (otherwise the follow-up reader would treat previous-turn
-    // bytes as new-turn output).
-    let mut busy_waited = false;
-    let mut recreate_before_submit = false;
-    let mut prompt_draft_cleared_before_submit = false;
-    if let Some(snapshot) =
-        claude_tui_followup_busy_before_submit(tmux_session_name, Some(&transcript_path))
-        && crate::services::claude_tui::busy_inject::composer_owner_in_session(
-            tmux_session_name,
-            &snapshot.pane_tail,
-        ) != crate::services::claude_tui::busy_inject::ComposerOwner::Person
-        && let Some(draft_state) =
-            claude_tui_followup_stranded_prompt_draft_state(&snapshot, &transcript_path)
-    {
-        tracing::warn!(
-            tmux_session_name,
-            transcript_path = %transcript_path_string,
-            transcript_turn_state = draft_state.as_str(),
-            prompt_marker_detected = snapshot.prompt_marker_detected,
-            capture_available = snapshot.capture_available,
-            pane_tail = %snapshot.pane_tail,
-            "claude_tui follow-up found non-busy transcript with stranded composer draft; attempting draft clear"
-        );
-        let clear = match draft_state {
-            ClaudeTuiStrandedPromptDraftState::IdleTranscript => DraftClear::Strong,
-            ClaudeTuiStrandedPromptDraftState::UnknownTranscript => DraftClear::Gentle,
-        };
-        // The composer lock `/compact` steering holds, taken once here; inside it only a prompt
-        // AgentDesk typed is cleared, and any other text refuses before the first key.
-        let cleared = crate::services::claude_tui::input::with_composer_cleanup_lock(
-            tmux_session_name,
-            || -> Result<Option<_>, String> {
-                let ours = crate::services::claude_tui::input::stranded_draft_is_ours(
-                    tmux_session_name,
-                    crate::services::claude_tui::input::PromptReadinessKind::ProvenWarmFollowup,
-                )?;
-                Ok(ours
-                    .then(|| clear_draft(host, tmux_session_name, clear, cancel_token.as_deref())))
-            },
-        );
-        let cleared = match cleared {
-            Some(Err(held)) => return ClaudeTuiDraftRecoveryOutcome::Terminal(Err(held)),
-            Some(Ok(cleared)) => cleared,
-            None => None,
-        };
-        // A held pane or an empty composer keeps its text; the submit below holds or requeues.
-        let Some(cleared) = cleared else {
-            return ClaudeTuiDraftRecoveryOutcome::Proceed {
-                state: ClaudeTuiRecreateState {
-                    resolved_session_id,
-                    transcript_path,
-                    transcript_path_string,
-                    resume,
-                },
-                busy_waited,
-                recreate_before_submit,
-                prompt_draft_cleared_before_submit,
-            };
-        };
-        let outcome = draft_outcome(draft_state, &snapshot, &cleared);
-        tracing::warn!(
-            tmux_session_name,
-            transcript_turn_state = draft_state.as_str(),
-            outcome = ?outcome,
-            run = ?cleared.run,
-            tmux_pane_alive = cleared.snapshot.tmux_pane_alive,
-            prompt_draft_detected = cleared.snapshot.prompt_draft_detected,
-            pane_tail = %cleared.snapshot.pane_tail,
-            "claude_tui stranded prompt draft clear outcome"
-        );
-        debug_log(&format!(
-            "Claude TUI follow-up: stranded draft clear outcome {outcome:?} (session={tmux_session_name})"
-        ));
-        match outcome {
-            HostInputOutcome::Cleared => {
-                busy_waited = true;
-                prompt_draft_cleared_before_submit = true;
-            }
-            HostInputOutcome::LegacyRecreateEligible => {
-                let (reason_code, reason) = recreate_reason(&cleared);
-                let retired = host.retire(reason_code, &reason);
-                if !retired.allows_recreate() {
-                    return ClaudeTuiDraftRecoveryOutcome::Terminal(Err(stopped_error(&retired)));
-                }
-                let fresh_resolution =
-                    match fresh_claude_tui_session_resolution(working_dir_path, None) {
-                        Ok(resolution) => resolution,
-                        Err(error) => return ClaudeTuiDraftRecoveryOutcome::Terminal(Err(error)),
-                    };
-                resolved_session_id = fresh_resolution.session_id;
-                transcript_path = fresh_resolution.transcript_path;
-                transcript_path_string = transcript_path.display().to_string();
-                resume = fresh_resolution.resume;
-                recreate_before_submit = true;
-            }
-            HostInputOutcome::Cancelled => {
-                log_producer_exit(
-                    "tui_warm_followup_cancelled_during_draft_clear",
-                    Some(&resolved_session_id),
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                        "transcript_path": transcript_path_string,
-                    }),
-                );
-                return ClaudeTuiDraftRecoveryOutcome::Terminal(Ok(()));
-            }
-            // The draft stays; the busy wait before submit decides.
-            HostInputOutcome::Busy
-            | HostInputOutcome::PersistentDraft
-            | HostInputOutcome::UnknownTranscript => {}
-            HostInputOutcome::Indeterminate { .. } if host.target.keys_may_follow(&cleared.run) => {
-            }
-            stopped => {
-                return ClaudeTuiDraftRecoveryOutcome::Terminal(Err(stopped_error(&stopped)));
-            }
-        }
-    }
-    ClaudeTuiDraftRecoveryOutcome::Proceed {
-        state: ClaudeTuiRecreateState {
-            resolved_session_id,
-            transcript_path,
-            transcript_path_string,
-            resume,
-        },
-        busy_waited,
-        recreate_before_submit,
-        prompt_draft_cleared_before_submit,
-    }
-}
-
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn run_claude_tui_warm_followup_submit_and_stream(
     host: &FollowupHost,
-    submit_plan: ClaudeTuiWarmFollowupSubmitPlan,
-    mut busy_waited: bool,
     tmux_session_name: &str,
     resolved_session_id: &str,
     transcript_path: &std::path::Path,
@@ -235,134 +96,13 @@ fn run_claude_tui_warm_followup_submit_and_stream(
     report_channel_id: Option<u64>,
     hook_rx: tokio::sync::broadcast::Receiver<crate::services::claude_tui::hook_server::HookEvent>,
 ) -> ClaudeTuiWarmFollowupSubmitOutcome {
-    if submit_plan.recheck_busy_before_submit
-        && crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript_path)
-            != crate::services::tui_turn_state::TuiTurnState::Idle
-        && let Some(snapshot) =
-            claude_tui_followup_busy_before_submit(tmux_session_name, Some(&transcript_path))
-    {
-        // #2416: instead of dropping the user's message when the TUI is busy,
-        // wait for the next prompt-ready window. The transcript-idle
-        // fallback covers Claude TUI redraws where the JSONL terminal
-        // envelope is authoritative but the prompt glyph is not visible.
-        match crate::services::claude_tui::input::wait_for_prompt_ready_or_idle_transcript(
-            tmux_session_name,
-            crate::services::claude_tui::input::PromptReadinessKind::ProvenWarmFollowup,
-            cancel_token.as_deref(),
-            &transcript_path,
-        ) {
-            Ok(()) => {
-                busy_waited = true;
-                debug_log(&format!(
-                    "Claude TUI follow-up: busy at first check, became ready after wait (session={})",
-                    tmux_session_name
-                ));
-            }
-            Err(err) => {
-                let err = match crate::services::claude_tui::input::readiness_failure(
-                    tmux_session_name,
-                    err,
-                ) {
-                    hold @ SubmissionError::Held(_) => {
-                        return ClaudeTuiWarmFollowupSubmitOutcome::Terminal(Err(
-                            hold.into_legacy()
-                        ));
-                    }
-                    SubmissionError::Guarded(run) => {
-                        return ClaudeTuiWarmFollowupSubmitOutcome::Stopped(run);
-                    }
-                    SubmissionError::Legacy(error) => error,
-                };
-                if crate::services::claude_tui::input::is_prompt_ready_cancelled_error(&err) {
-                    debug_log(&format!(
-                        "Claude TUI follow-up: cancellation observed during busy wait, aborting injection (session={})",
-                        tmux_session_name
-                    ));
-                    let (kind, result) = pre_submit_cancel_exit(
-                        cancel_token.as_deref(),
-                        "tui_warm_followup_cancelled_during_busy_wait",
-                    );
-                    log_producer_exit(
-                        kind,
-                        Some(&resolved_session_id),
-                        report_channel_id,
-                        0,
-                        serde_json::json!({
-                            "tmux_session_name": tmux_session_name,
-                            "transcript_path": transcript_path_string,
-                        }),
-                    );
-                    return ClaudeTuiWarmFollowupSubmitOutcome::Terminal(result);
-                }
-                let timed_out =
-                    crate::services::claude_tui::input::is_prompt_ready_timeout_error(&err);
-                debug_log(&format!(
-                    "Claude TUI follow-up wait failed after busy snapshot (session={}, timed_out={}): {}",
-                    tmux_session_name, timed_out, err
-                ));
-                let post_wait_snapshot =
-                    crate::services::claude_tui::input::prompt_readiness_snapshot(
-                        tmux_session_name,
-                    );
-                let requeue_for_retry = claude_tui_followup_wait_error_requeue_for_retry(&err);
-                emit_claude_tui_busy_followup_notice(
-                    &sender,
-                    tmux_session_name,
-                    &post_wait_snapshot,
-                    requeue_for_retry,
-                );
-                log_producer_exit(
-                    "tui_warm_followup_busy_pre_submit",
-                    Some(&resolved_session_id),
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                        "transcript_path": transcript_path_string,
-                        "prompt_marker_detected": post_wait_snapshot.prompt_marker_detected,
-                        "prompt_draft_detected": post_wait_snapshot.prompt_draft_detected,
-                        "prompt_draft_blocks_submission": post_wait_snapshot.tmux_pane_alive && post_wait_snapshot.prompt_draft_detected,
-                        "tmux_pane_alive": post_wait_snapshot.tmux_pane_alive,
-                        "capture_available": post_wait_snapshot.capture_available,
-                        "initial_busy_snapshot_prompt_marker_detected": snapshot.prompt_marker_detected,
-                        "initial_busy_snapshot_prompt_draft_detected": snapshot.prompt_draft_detected,
-                        "wait_outcome": if timed_out { "timeout" } else { "error" },
-                        "wait_error": err.clone(),
-                        "requeue_for_retry": requeue_for_retry,
-                    }),
-                );
-                // The busy-timeout is PRE-submit: the prompt was never sent to
-                // the pane, so the message can be retried with no double-send.
-                // When requeue is enabled, surface it as a retryable error so the
-                // turn bridge re-queues the inflight message (it holds owner/
-                // msg_id/text); otherwise keep the legacy drop-with-busy-notice.
-                if requeue_for_retry {
-                    return ClaudeTuiWarmFollowupSubmitOutcome::Terminal(Err(err));
-                }
-                return ClaudeTuiWarmFollowupSubmitOutcome::Terminal(Ok(()));
-            }
-        }
-    }
-    // #2416: capture the transcript offset AFTER the optional busy wait so
-    // that any bytes the previous TUI turn appended while we were waiting
-    // are not replayed as part of this follow-up's output window. This
-    // closes a Codex-flagged HIGH (stale offset → duplicate / early-done
-    // delivery accounting).
     let fallback_start_offset = std::fs::metadata(&transcript_path)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    // #2416: also honour cancellation that may have flipped during the
-    // up-to-45s busy wait. Without this, a user stop reaction / watchdog
-    // cancellation arriving mid-wait would still inject the prompt as
-    // soon as the TUI returns to ready. Closes a Codex-flagged HIGH.
-    if busy_waited && crate::services::provider::cancel_requested(cancel_token.as_deref()) {
-        debug_log(&format!(
-            "Claude TUI follow-up: cancellation observed after busy wait, aborting injection (session={})",
-            tmux_session_name
-        ));
+    if crate::services::provider::cancel_requested(cancel_token.as_deref()) {
         let (kind, result) = pre_submit_cancel_exit(
             cancel_token.as_deref(),
-            "tui_warm_followup_cancelled_after_busy_wait",
+            "tui_warm_followup_cancelled_before_submit",
         );
         log_producer_exit(
             kind,
@@ -884,7 +624,7 @@ mod pre_submit_cancel_tests {
 
     #[test]
     fn only_a_sourceless_cleanup_teardown_fails_and_stops_stay_silent() {
-        let kind = "tui_warm_followup_cancelled_during_busy_wait";
+        let kind = "tui_warm_followup_cancelled_before_submit";
         // `unwind_unstarted_turn`: cleanup marker, then the flip, with no stop source.
         let teardown = CancelToken::new();
         teardown.mark_completion_cleanup();
@@ -919,70 +659,13 @@ mod pre_submit_cancel_tests {
     }
 }
 
-fn claude_tui_followup_wait_error_requeue_for_retry(error: &str) -> bool {
-    crate::services::claude_tui::input::is_prompt_ready_timeout_error(error)
-        && crate::services::claude::claude_tui_followup_requeue_enabled()
-}
-
-#[cfg(test)]
-mod followup_wait_error_requeue_tests {
-    use super::*;
-
-    const FOLLOWUP_REQUEUE_ENV: &str = "AGENTDESK_CLAUDE_TUI_FOLLOWUP_REQUEUE";
-
-    struct EnvRestore {
-        previous: Option<String>,
-    }
-
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match self.previous.as_deref() {
-                Some(value) => unsafe { std::env::set_var(FOLLOWUP_REQUEUE_ENV, value) },
-                None => unsafe { std::env::remove_var(FOLLOWUP_REQUEUE_ENV) },
-            }
-        }
-    }
-
-    fn with_followup_requeue_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let _restore = EnvRestore {
-            previous: std::env::var(FOLLOWUP_REQUEUE_ENV).ok(),
-        };
-        match value {
-            Some(value) => unsafe { std::env::set_var(FOLLOWUP_REQUEUE_ENV, value) },
-            None => unsafe { std::env::remove_var(FOLLOWUP_REQUEUE_ENV) },
-        }
-        f()
-    }
-
-    #[test]
-    fn followup_wait_requeue_requires_timeout_error() {
-        with_followup_requeue_env(None, || {
-            assert!(claude_tui_followup_wait_error_requeue_for_retry(
-                "timeout waiting for claude tui follow-up prompt input readiness after 45s"
-            ));
-            assert!(!claude_tui_followup_wait_error_requeue_for_retry(
-                "unexpected prompt wait error"
-            ));
-            assert!(!claude_tui_followup_wait_error_requeue_for_retry(
-                crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR
-            ));
-        });
-    }
-}
-
-/// Attempt a warm follow-up against an existing live Claude TUI tmux session.
-/// Mirrors the pre-refactor live-session branch: recovery, busy wait, submit/read/classify; `Terminal` returns before fresh-launch side effects, `Recreate` carries fall-through resolution.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub fn try_claude_tui_warm_followup(
-    mut resolved_session_id: String,
-    mut transcript_path: std::path::PathBuf,
-    mut transcript_path_string: String,
-    mut resume: bool,
-    working_dir_path: &std::path::Path,
+    resolved_session_id: String,
+    transcript_path: std::path::PathBuf,
+    transcript_path_string: String,
+    resume: bool,
     prompt: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
@@ -1002,69 +685,27 @@ pub fn try_claude_tui_warm_followup(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     let hook_rx = crate::services::claude_tui::hook_server::subscribe_hook_events();
-    let (busy_waited, recreate_before_submit, prompt_draft_cleared_before_submit) =
-        match recover_claude_tui_stranded_prompt_draft(
-            ClaudeTuiRecreateState {
-                resolved_session_id,
-                transcript_path,
-                transcript_path_string,
-                resume,
-            },
-            host,
-            working_dir_path,
-            &cancel_token,
-            tmux_session_name,
-            report_channel_id,
-        ) {
-            ClaudeTuiDraftRecoveryOutcome::Proceed {
-                state,
-                busy_waited,
-                recreate_before_submit,
-                prompt_draft_cleared_before_submit,
-            } => {
-                resolved_session_id = state.resolved_session_id;
-                transcript_path = state.transcript_path;
-                transcript_path_string = state.transcript_path_string;
-                resume = state.resume;
-                (
-                    busy_waited,
-                    recreate_before_submit,
-                    prompt_draft_cleared_before_submit,
-                )
-            }
-            ClaudeTuiDraftRecoveryOutcome::Terminal(r) => {
-                return ClaudeTuiWarmFollowupOutcome::Terminal(r);
-            }
-        };
-    let submit_plan = claude_tui_warm_followup_submit_plan(
-        recreate_before_submit,
-        prompt_draft_cleared_before_submit,
-    );
-    if submit_plan.submit_existing_session {
-        match run_claude_tui_warm_followup_submit_and_stream(
-            host,
-            submit_plan,
-            busy_waited,
-            tmux_session_name,
-            &resolved_session_id,
-            &transcript_path,
-            &transcript_path_string,
-            prompt,
-            sender,
-            cancel_token,
-            report_channel_id,
-            hook_rx,
-        ) {
-            ClaudeTuiWarmFollowupSubmitOutcome::Stopped(run) => {
-                return ClaudeTuiWarmFollowupOutcome::Terminal(Err(
-                    SubmissionError::Guarded(run).into_legacy()
-                ));
-            }
-            ClaudeTuiWarmFollowupSubmitOutcome::Terminal(r) => {
-                return ClaudeTuiWarmFollowupOutcome::Terminal(r);
-            }
-            ClaudeTuiWarmFollowupSubmitOutcome::FallThroughRecreate => {}
+    match run_claude_tui_warm_followup_submit_and_stream(
+        host,
+        tmux_session_name,
+        &resolved_session_id,
+        &transcript_path,
+        &transcript_path_string,
+        prompt,
+        sender,
+        cancel_token,
+        report_channel_id,
+        hook_rx,
+    ) {
+        ClaudeTuiWarmFollowupSubmitOutcome::Stopped(run) => {
+            return ClaudeTuiWarmFollowupOutcome::Terminal(Err(
+                SubmissionError::Guarded(run).into_legacy()
+            ));
         }
+        ClaudeTuiWarmFollowupSubmitOutcome::Terminal(r) => {
+            return ClaudeTuiWarmFollowupOutcome::Terminal(r);
+        }
+        ClaudeTuiWarmFollowupSubmitOutcome::FallThroughRecreate => {}
     }
 
     ClaudeTuiWarmFollowupOutcome::Recreate(ClaudeTuiRecreateState {

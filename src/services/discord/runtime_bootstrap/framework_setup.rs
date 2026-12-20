@@ -46,6 +46,7 @@ pub(super) async fn run_bot_framework_setup(
         .http
         .cached_bot_token
         .set(token_for_ready.clone());
+    super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::spawn_turn_completion_idle_queue_listener(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
@@ -95,58 +96,6 @@ pub(super) async fn run_bot_framework_setup(
     // Background: periodic cleanup for stale Discord upload files
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
-    // #1115 placeholder stall sweeper: safety net for placeholders
-    // whose owning turn task is stuck or dead. Edits Discord
-    // messages into stalled / abandoned states based on the
-    // inflight state file mtime.
-    //
-    // #2438 (#2427 final): thresholds relaxed to safety-net
-    // tone (stall 300s, abandon 1800s, initial 180s) after
-    // the four explicit-signal wires landed.
-    super::placeholder_sweeper::spawn_placeholder_sweeper(
-        ctx.http.clone(),
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #3412/#4342 startup reclaim: independent bounded passes finalize prior-
-    // generation frozen panels after the boot settle window and later delete
-    // current-bot `...` placeholders left unlinked by a POST-before-persist
-    // crash. Both passes reload durable protections and fail closed on identity.
-    super::startup_reclaim::spawn_startup_reclaim_sweep(
-        ctx.http.clone(),
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-        health_registry_for_setup.started_at_unix(),
-    );
-
-    // #2436 (#2427 B wire): heartbeat-gap → explicit
-    // inflight cleanup. Faster cadence than the placeholder
-    // sweeper so a silently hung watcher loop is evicted
-    // before the time-based safety net has to act.
-    super::inflight_heartbeat_sweeper::spawn_heartbeat_sweeper(
-        shared_clone.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #1446 stall-deadlock recovery: complementary to the
-    // placeholder sweeper — scans attached watchers for the
-    // `attached=true && desynced=true && inflight stale` triad
-    // and force-cleans the channel so THREAD-GUARD does not
-    // queue the parent forever. Strictly more conservative
-    // thresholds than the THREAD-GUARD's intake-time check.
-    super::health::spawn_stall_watchdog(
-        health_registry_for_setup.clone(),
-        provider_for_setup.clone(),
-    );
-
-    // #1031 server-level idle detection (Option A — turn idle
-    // heuristic). Periodically scans each provider's active
-    // mailboxes and registers `system-detected:idle` monitoring
-    // entries when watcher heartbeat (#982) has not advanced
-    // within the configured threshold.
-    super::idle_detector::spawn_idle_detector(shared_clone.clone(), provider_for_setup.clone());
-
     // Background: periodic GC for stale thread sessions in DB.
     // Normal idle/disconnected thread rows expire after 1 hour,
     // but rows still carrying an active_dispatch_id stay until the
@@ -169,7 +118,6 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_resume(),
         commands::cmd_pwd(),
         commands::cmd_status(),
-        commands::cmd_inflight(),
         commands::cmd_clear(),
         commands::cmd_stop(),
         commands::cmd_cancel_queued(),
@@ -179,7 +127,13 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_sidecar(),
         commands::cmd_fast(),
         commands::cmd_tool_call(),
-        commands::cmd_goals(),
+        poise::Command {
+            description: Some(
+                "/thinking on|off|status — 이 ACP 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다"
+                    .into(),
+            ),
+            ..commands::cmd_thinking()
+        },
         commands::cmd_effort(),
         commands::cmd_compact(),
         commands::cmd_adk(),

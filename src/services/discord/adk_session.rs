@@ -33,12 +33,7 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
 }
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<u64>().ok()
+    super::session_canonical_identity::thread_channel_id(channel_name)
 }
 
 pub async fn build_adk_session_key(
@@ -117,20 +112,7 @@ pub fn registered_channel_fallback_name(
         .and_then(|binding| binding.fallback_name)
 }
 
-pub fn build_namespaced_session_key(
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_name: &str,
-) -> String {
-    let hostname = crate::services::platform::session_host_label();
-    format!(
-        "{}/{}/{}:{}",
-        provider.as_str(),
-        token_hash,
-        hostname,
-        tmux_name
-    )
-}
+pub use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
 
 pub fn build_legacy_session_key(tmux_name: &str) -> String {
     let hostname = crate::services::platform::session_host_label();
@@ -264,9 +246,8 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{
-    clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
-};
+pub(super) use selector::save_headless_selector;
+pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     if context_window == 0 {
@@ -300,7 +281,7 @@ pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let Some(inflight) = super::inflight::load_inflight_state(provider, channel_id.get()) else {
+    let Some(inflight) = super::inflight::legacy_channel_state(provider, channel_id.get()) else {
         return false;
     };
     if inflight.rebind_origin || inflight.user_msg_id == 0 {
@@ -357,23 +338,18 @@ pub async fn fetch_provider_session_id(
         return Some(found);
     }
 
-    let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) else {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=false",
-            session_key,
-            provider.as_str()
-        );
-        return None;
+    let legacy_key = legacy_session_key_from_namespaced(session_key);
+    let restored = match legacy_key.as_deref() {
+        Some(key) => fetch_provider_session_id_once(key, provider, api_port).await,
+        None => None,
     };
-
-    let restored = fetch_provider_session_id_once(&legacy_key, provider, api_port).await;
     if restored.is_none() {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=true",
+            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present={}",
             session_key,
-            provider.as_str()
+            provider.as_str(),
+            legacy_key.is_some()
         );
     }
     restored
@@ -409,13 +385,12 @@ async fn fetch_provider_session_id_once(
     // checking `claude_session_id` against `raw_provider_session_id`. Trust that
     // selected field first so a frozen transient Claude transcript cannot shadow
     // the still-growing raw provider session.
-    let selector = json
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .or_else(|| json.get("claude_session_id").and_then(|v| v.as_str()))
-        .or_else(|| json.get("raw_provider_session_id").and_then(|v| v.as_str()))
+    let field = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
+    let selector = field("session_id")
+        .or_else(|| field("claude_session_id"))
+        .or_else(|| field("raw_provider_session_id"))
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+        .map(str::to_owned);
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(ref selector) = selector {
         tracing::info!(
@@ -425,28 +400,14 @@ async fn fetch_provider_session_id_once(
             provider_session_fingerprint(selector)
         );
     } else {
-        let has_claude_selector = json
-            .get("claude_session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
-        let has_raw_session_id = json
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
-        let has_raw_provider_session_id = json
-            .get("raw_provider_session_id")
-            .and_then(|v| v.as_str())
-            .map(|value| !value.is_empty())
-            .unwrap_or(false);
+        let present = |key: &str| field(key).is_some_and(|value| !value.is_empty());
         tracing::info!(
             "  [{ts}] [session-restore] provider session lookup returned no usable selector: key={} provider={} has_claude_selector={} has_session_id={} has_raw_provider_session_id={}",
             session_key,
             provider.as_str(),
-            has_claude_selector,
-            has_raw_session_id,
-            has_raw_provider_session_id
+            present("claude_session_id"),
+            present("session_id"),
+            present("raw_provider_session_id")
         );
     }
     selector

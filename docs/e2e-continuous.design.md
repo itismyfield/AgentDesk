@@ -25,7 +25,7 @@ S0는 두 맥의 보존 deploy 로그를 읽기 전용 복사본으로 집계하
 | --- | --- |
 | 테스트 앱 | `Test-ClaudeCode`, `Test-Codex`, `Test-Announce`, `Test-Notify` 네 개. 별도 다섯 번째 Driver 앱 없음 |
 | 용도 | 앞의 둘은 제품 수신/출력, Announce는 시험 입력 REST, Notify는 관측 Gateway·제어 표식·실패 알림. Announce/Notify 역할별 실제 앱 ID를 receipt로 검증 |
-| Discord 영역 | Test category `1570615295284879391`; cc parent `1570615300712566895`, cdx parent `1570615306382999763` |
+| Discord 영역 | Test category `1678870266667000000`; cc parent `1681888800000000000`, cdx parent `1684907333334000000` |
 | 경계 | 시험 인스턴스의 채널 allowlist와 생성한 thread의 parent 확인. 운영 봇 권한은 변경하지 않음. category 권한 변경을 자동 격리 수단으로 삼지 않음 |
 | provider | 일반 작업과 같은 Claude·Codex 계정. HOME/세션/출력 격리와 계정 사용량 격리는 별개이며, 사용량은 공유됨 |
 | 사전 실행 | 권고 증거 수집. 새 머지/배포 게이트 아님 |
@@ -45,13 +45,13 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | --- | --- | --- |
 | inventory | `tests/e2e/tui_relay/scenarios/README.md:11`: **active 43 = live 38 + fixture 2 + unsupported 3**, retired 3 별도 | 브리프의 48은 과거 수치. live YAML은 CI 실행 증거가 아님(:3) |
 | E-50/E-51 | `E-50-claude-clear-and-turns.yaml:23`, `E-51-codex-clear-and-turns.yaml:24`: T1 응답 뒤 T2, clear ACK 뒤 AFTER_CLEAR; 각각 본문 존재·중복 금지(:39/:40) | 바쁜 턴 중 입력·반응 이력·새 thread·실제 host 검사 없음 |
-| deploy 호출 | `scripts/deploy-release.sh:4597`, :4633, :4680, :4707: 두 시나리오를 별도 driver 실행·judge. :3959의 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비(:3952), E-35(:3958)는 별도 |
+| deploy 호출 | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_turn_scenarios`가 두 시나리오를 개별 실행·판정. 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비와 E-35 제한은 별도 |
 | turn judge | `scripts/e2e/post_deploy_turn_smoke.py:135`: marker별 미실행/null·0·중복, :159 Herdr detail/CLI, :182 로그 누락, :196 scenario/rc/refusal; :218 run·cell·channel 및 잔여 상태 결합 | reaction·busy 주입 시각·fresh thread 검사는 없음. 기존 검사를 재구현하지 않음 |
 | host 판별의 한계 | 같은 파일 :240은 **config**로 host 이름을 결정; :159는 `*-herdr` cell일 때만 실제 Herdr 관측 경로. CLI :674/:680은 classify 뒤 config host를 출력 | `path=herdr` 문자열만으로 Herdr가 검증됐다고 하지 않음. `claude-tui`가 config상 Herdr면 여전히 tmux 로그 judge를 탈 수 있음 |
 | continuity 도구 | `scripts/e2e/post_deploy_relay_continuity.py:618`: tmux 전후 identity·watcher reattach·재시작 후 Discord 표식·mailbox; :683 실제 실행/필수 E-9·E-19/timeout/idle/session 보존 | 네 신규 단언 없음. 조건부 deploy E-50/51 호출과 별개 도구 |
 | E-63 | `E-63-input-order-across-restart.yaml:17`, :101: A/B의 최종 순서·각 1회·idle | 입력이 pane에 이미 들어갔는지 관측하지 않는다고 명시. 90초 hold(:39)·300초 wait는 주입 SLA가 아님 |
 | E-14 | `E-14-claude-tui-thread-stale-reattach.yaml:9`: 기존 thread ID 필요 | fresh 첫 메시지/기본 node의 cold start가 아님 |
-| driver | `scripts/e2e/run_tui_relay.py:1073`의 단언 registry에는 네 신규 operation 없음. :5486은 fail 0이면 exit 0 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
+| driver | 조사 당시 단언 목록에 네 신규 operation이 없었다. 현재 목록은 `scripts/e2e/tui_relay/assertion_registry.py`의 `ASSERTION_OPTIONS`에 있다. `scripts/e2e/run_tui_relay.py`의 `main`은 요약의 실패 건수가 0이면 종료 코드 0을 반환한다 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
 | host API | `src/db/session_evidence.rs:8`에는 host 없음; :64는 thread 제외. `herdr.py:187`은 channel/provider/bound/pane/nonce 확인 | thread host는 새 exact identity join 필요. 세션 이름/기존 session-evidence API만으로 해결 불가 |
 
 위 YAML들의 경로는 `tests/e2e/tui_relay/scenarios/`, Python child는 `scripts/e2e/tui_relay/`다.
@@ -235,7 +235,7 @@ reaction-user 조회로 대조한다. 시작 후 새 message라 초기 provider 
 
 정상 managed busy 주입 대상 B의 결과는 ➕ add 1, 📬 add/remove 0이다. handback은 📬 1,
 unconfirmed는 ❓ 1의 별도 기대값이며, 채널 전체 다른 actor/메시지 반응과 섞지 않는다.
-수정 전 `intake_gate.rs:1004`의 BusyActiveTurn default와
+수정 전 `intake_gate.rs`의 BusyActiveTurn default와
 `intake_queue_transaction.rs:99`, :375의 QueueState는 📬를 먼저 만들므로
 마지막 ➕만 보는 시험은 GREEN이어도 이력 단언은 RED가 된다. 원인 뮤턴트는 새 보류 조건 제거,
 반대 대조군은 gate off/Herdr/Codex/allowed bot의 기존 📬 기대값이다.
@@ -430,7 +430,7 @@ launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻
 
 ### 5.1 처분·재시도
 
-기존 배포의 healthy 후 fail-open 불변식은 `scripts/deploy-release.sh:4696–4700`에 있다.
+기존 배포의 healthy 후 fail-open 불변식은 `scripts/e2e/post_deploy_smoke.sh`의 `_run_post_deploy_smoke_stage`에 있다.
 이번 작업으로 rollback/peer 전파 차단/다음 배포 차단을 붙이지 않는다. PASS→FAIL 비교는
 같은 assertion version·qualifier·provider model/profile의 마지막 complete PASS를 기준으로 한다.
 첫 실패는 NEW_FAIL, 비교 가능한 과거 PASS가 없는데 regression이라고 단정하지 않는다.
@@ -488,7 +488,7 @@ actual runtime host 증거는 아니므로 실제 host는 unknown으로 남긴�
 
 시각·호스트·head·결과·첫 실패 단계·분류·원문 파일/행/SHA·marker·report·duration·ACK post는
 [기계 판독 replay](e2e-continuous/s0-replay.json)와 [전체 표](e2e-continuous/s0-replay.md)에 있다.
-`python3 scripts/e2e/smoke_replay.py`는 보존 snapshot만 읽어 재생성하며 run/host/scenario 중복이나
+`python3 scripts/e2e/smoke_replay.py`는 명시한 snapshot과 manifest만 읽어 재생성한다. Manifest는 UTC cutoff, 호스트별 인벤토리, 선택적 보고서 인벤토리를 지정하며 모든 스냅샷 파일은 snapshot 루트 내부여야 한다. run/host/scenario 중복이나
 report identity 불일치는 오류로 중단한다. native turn·usage·scenario 중 host 부하와 actual runtime host는
 자료가 없어 null이다. 이번 역사적 운영 스모크 표본을 신규 P/R/F 시험 인스턴스 비용 n으로 합산하지 않는다.
 새 묶음 비용은 여전히 n=0이므로 주기·예산 활성화와 자동 차단율은 결정하지 않는다.
@@ -497,8 +497,8 @@ report identity 불일치는 오류로 중단한다. native turn·usage·scenari
 
 현재 `scripts/e2e/tui_relay/lease.py:15`는 실제 채널이 아닌 cell 문자열로 키를 만들고,
 :34의 read 후 :41의 O_TRUNC open 사이 경합이 있다. TTL 1시간 뒤 살아 있는 run을 탈취할 수 있고,
-:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `run_tui_relay.py:5416`과
-`post_deploy_turn_smoke.py:428`이 이를 사용한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
+:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `scripts/e2e/run_tui_relay.py`의 `main`과
+`scripts/e2e/post_deploy_turn_smoke.py`의 `cell_reset`이 모두 `lease.acquire`를 호출한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
 이 일반/운영 경로의 기존 결함은 main 좌표로 고정한 후속이다. #8120이 TTL 강제 회수·패턴 kill·
 운영 root 삭제를 추가하며 범위를 넓히지 않는다.
 

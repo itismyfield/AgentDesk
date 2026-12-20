@@ -1,18 +1,7 @@
-//! Pastes one external human input into a hosted Claude TUI composer; nothing here enqueues.
-//! One pre-paste capture chooses an optional stash; a short settle precedes one Enter, and
-//! `confirm` settles the result from the transcript.
-
 #[cfg(unix)]
 mod epoch;
-mod ownership;
-pub use ownership::{
-    ComposerOwner, composer_owner, composer_owner_in_session, composer_unreadable, draft_sighting,
-    draft_sighting_in_session,
-};
 mod receipt;
 mod submit;
-#[cfg(test)]
-pub(crate) use submit::inject;
 #[cfg(unix)]
 pub use submit::inject_owned;
 pub use submit::{inject_report, inject_report_any_turn};
@@ -52,25 +41,19 @@ pub use receipt::exact as exact_receipt;
 pub(crate) use receipt::pasted_inner;
 #[cfg(test)]
 mod receipt_interleave_tests;
-pub(in crate::services::claude_tui) mod screen;
-#[cfg(test)]
-mod screen_identity_tests;
+pub(crate) mod screen;
 #[cfg(test)]
 mod screen_tests;
-pub mod stash;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-mod stash_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use stash_tests::{FAKE_TUI as FAKE_STASH_TUI, StashChannelGuard};
+pub(super) mod stash;
 
-use crate::services::session_host;
+pub use crate::services::session_host::BusyTarget;
+use crate::services::session_host::TmuxHost;
+use crate::services::tui_input::human_frame::history;
 use std::io::{BufRead, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::services::platform::tmux::pane_dead_is_live;
-use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
 
 /// Larger inputs are refused before any tmux call.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -93,7 +76,6 @@ pub enum Veto {
 /// An actual tmux write failed; no observation failure can produce this result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteFailure {
-    Stash,
     Paste,
     Enter,
 }
@@ -111,8 +93,6 @@ pub struct Report {
     pub outcome: Outcome,
     /// What `confirm` checks once the paste and Enter were sent.
     sent: Option<Sent>,
-    /// The owned entry pasted over a composer whose text it could not prove parked.
-    pub draft_unproven: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,25 +106,23 @@ impl Report {
         Self {
             outcome: Outcome::NotSent(veto),
             sent: None,
-            draft_unproven: false,
         }
     }
-}
-
-/// How the transcript answered a sent paste.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Receipt {
-    Observed,
-    /// The frame was submitted together with other composer text.
-    Contaminated,
-    /// Nothing within the receipt window.
-    Missing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiptError {
     ContaminatedSubmit,
     NotObserved,
+}
+
+impl ReceiptError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::ContaminatedSubmit => "contaminated_submit",
+            Self::NotObserved => "not_observed",
+        }
+    }
 }
 
 pub struct Timing {
@@ -184,29 +162,18 @@ pub fn fresh_nonce() -> String {
 /// The header line keeps the first character off `/`, `!` and `#` and names the person.
 pub use crate::services::tui_input::human_frame::plain_inject as frame;
 
-fn marker(nonce: &str) -> String {
-    format!(" · {nonce}]")
-}
-
 pub(super) fn transcript_submission(
     path: &Path,
     offset: u64,
     nonce: &str,
-    expected: Option<&str>,
+    expected: &str,
 ) -> Option<bool> {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return None;
-    };
-    if file.metadata().map(|meta| meta.len()).unwrap_or(0) < offset
-        || file.seek(SeekFrom::Start(offset)).is_err()
-    {
+    let handle = same_file::Handle::from_path(path).ok()?;
+    let mut file = handle.as_file();
+    if file.metadata().ok()?.len() < offset || !history::registered(nonce, path, expected) {
         return None;
     }
-    let marker = marker(nonce);
-    let legacy = expected.is_none_or(|frame| !frame.starts_with("[User: "));
-    let registered = expected.is_some_and(|frame| {
-        crate::services::tui_input::human_frame::history::registered(nonce, path, frame)
-    });
+    file.seek(SeekFrom::Start(offset)).ok()?;
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     let mut position = offset;
@@ -218,40 +185,30 @@ pub(super) fn transcript_submission(
         position += line.len() as u64;
         if line.ends_with(b"\n")
             && let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line)
-            && let Some((text, has_nontext)) = human_input_text(&record, expected.is_some())
+            && let Some((text, has_nontext)) = human_input_text(&record)
+            && text.contains(expected)
         {
-            if legacy && text.contains(&marker) {
-                return Some(
-                    expected.is_none_or(|expected| !has_nontext && receipt::exact(&text, expected)),
-                );
+            if !same_file::Handle::from_path(path).is_ok_and(|current| current == handle) {
+                return None;
             }
-            if registered && let Some(expected) = expected {
-                if !has_nontext && receipt::exact(&text, expected) {
-                    let kind = match record.get("type").and_then(|v| v.as_str()) {
-                        Some("queue-operation") => "enqueue",
-                        Some("attachment") => "command",
-                        _ => "user",
-                    };
-                    let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
-                        record
-                            .pointer("/attachment/source_uuid")
-                            .and_then(|v| v.as_str())
-                    });
-                    if let Some(confirmed) =
-                        crate::services::tui_input::human_frame::history::receipt(
-                            nonce, path, start, kind, row, expected,
-                        )
-                    {
-                        return Some(confirmed);
-                    }
-                } else if text.contains(expected)
-                    // Another attempt's whole frame, or a mixed row it already took, stays its own.
-                    && (receipt::exact(text.trim(), expected.trim())
-                        || !crate::services::tui_input::human_frame::history::known(&text))
-                    && receipt::take_mixed(path, nonce, &text)
-                {
-                    return Some(false);
+            if !has_nontext && receipt::exact(&text, expected) {
+                let kind = match record.get("type").and_then(|v| v.as_str()) {
+                    Some("queue-operation") => "enqueue",
+                    Some("attachment") => "command",
+                    _ => "user",
+                };
+                let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
+                    record
+                        .pointer("/attachment/source_uuid")
+                        .and_then(|v| v.as_str())
+                });
+                if let Some(confirmed) = history::receipt(nonce, path, start, kind, row, expected) {
+                    return Some(confirmed);
                 }
+            } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))
+                && receipt::take_mixed(path, nonce, &text)
+            {
+                return Some(false);
             }
         }
         line.clear();
@@ -261,7 +218,10 @@ pub(super) fn transcript_submission(
 
 /// Text and non-text presence in an enqueue, queued command or non-meta user prompt.
 /// Extra non-text blocks prevent an exact frame receipt even when its text matches.
-fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(String, bool)> {
+fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
+    if record.get("isSidechain").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
     let text_of = |value: &serde_json::Value| -> Option<(String, bool)> {
         match value {
             serde_json::Value::String(text) => Some((text.clone(), false)),
@@ -288,11 +248,10 @@ fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(St
             if attachment.get("type")?.as_str()? != "queued_command" {
                 return None;
             }
-            if prompt_only
-                && attachment
-                    .get("commandMode")
-                    .and_then(|mode| mode.as_str())
-                    .is_some_and(|mode| mode != "prompt")
+            if attachment
+                .get("commandMode")
+                .and_then(|mode| mode.as_str())
+                .is_some_and(|mode| mode != "prompt")
             {
                 return None;
             }
@@ -305,209 +264,63 @@ fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(St
     }
 }
 
-/// Bounded tmux calls against one session; the program is injectable for tests.
-#[derive(Clone)]
-pub struct Pane {
-    program: PathBuf,
-    target: String,
-}
-
-impl Pane {
-    pub fn with_program(session: &str, program: PathBuf) -> Result<Self, String> {
-        crate::services::platform::tmux::session_identity::require_managed_with_program(
-            session,
-            &program,
-            Duration::from_secs(3),
-        )?;
-        Ok(Self {
-            program,
-            target: format!("={session}:"),
-        })
-    }
-
-    /// The `={session}:` target every command names.
-    pub(crate) fn target(&self) -> &str {
-        &self.target
-    }
-
-    fn run(&self, args: &[&str]) -> Result<Output, BoundedTmuxError> {
-        session_host::TmuxHost.run_busy(&self.program, &self.target, args)
-    }
-
-    pub(crate) fn input(
-        &self,
-        payload: session_host::SubmitPayload<'_>,
-    ) -> session_host::SubmitOutcome {
-        session_host::TmuxHost.busy_input(&self.program, &self.target, payload)
-    }
-
-    pub fn input_ok(&self, payload: session_host::SubmitPayload<'_>) -> Option<String> {
-        Self::successful_text(self.input(payload).into_output().ok()?)
-    }
-
-    fn successful_text(output: Output) -> Option<String> {
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    pub(crate) fn first_key(&self) -> bool {
-        session_host::TmuxHost.first_key()
-    }
-
-    pub fn ok(&self, args: &[&str]) -> Option<String> {
-        Self::successful_text(self.run(args).ok()?)
-    }
-
-    /// `Gone` only on tmux's own word that the pane died or its session is missing.
-    #[cfg(unix)]
-    pub fn lost(&self) -> Screen {
-        use crate::services::platform::tmux::classify_has_session_output;
-        use crate::services::session_host::SessionPresence;
-        let dead = self.ok(&["display-message", "-p", "-t", &self.target, "#{pane_dead}"]);
-        if dead.as_deref().map(str::trim) == Some("1") {
-            return Screen::Gone;
-        }
-        match self.run(&["has-session", "-t", &self.target]) {
-            Ok(out) if classify_has_session_output(&out) == SessionPresence::Missing => {
-                Screen::Gone
-            }
-            _ => Screen::Unknown,
-        }
-    }
-
-    pub(crate) fn capture(&self) -> Option<String> {
-        self.ok(&[
-            "capture-pane",
-            "-p",
-            "-e",
-            "-t",
-            self.target(),
-            "-S",
-            CAPTURE_SCROLLBACK,
-        ])
+#[cfg(unix)]
+pub fn lost(pane: &BusyTarget) -> Screen {
+    if TmuxHost.busy_gone(pane) {
+        Screen::Gone
+    } else {
+        Screen::Unknown
     }
 }
 
-pub fn modal(capture: &str) -> bool {
-    screen::modal(capture)
-}
-
-/// An empty composer with no stash, read without the footer.
-pub fn empty_without_stash(capture: &str) -> bool {
-    screen::empty_without_stash(capture)
-}
+pub use screen::modal;
 
 /// The composer's whole text when it reads without loss, for matching a recorded frame.
-pub fn typed_body(capture: &str) -> Option<String> {
+pub(crate) fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
 }
 
-pub(crate) use screen::interrupt_footer;
+pub(crate) use screen::{ModalScan, interrupt_footer};
 
-/// One read of a held pane by the owned entry's own screen check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    /// Enter would submit now.
-    Ready,
-    /// The screen still refuses keys.
-    Blocked,
-    /// The pane's active turn was verified and a start must wait for its end.
-    ActiveTurn,
-    /// tmux reports the pane dead or its session missing.
-    Gone,
-    /// A read failed; it proves neither a submit nor the pane's end.
-    Unknown,
-}
+pub use screen::Screen;
 
 /// Whether Enter would submit on the pane now, by the owned entry's own screen read.
 #[cfg(unix)]
-pub fn screen_submits(pane: &Pane) -> Screen {
-    match before_paste_by(pane, None, true) {
+pub fn screen_submits(pane: &BusyTarget) -> Screen {
+    match before_paste_by(pane, true) {
         Ok(_) => Screen::Ready,
-        Err(Veto::PaneUnavailable) => pane.lost(),
+        Err(Veto::PaneUnavailable) => lost(pane),
         Err(_) => Screen::Blocked,
     }
 }
 
-/// Which draft one capture lets C-s park; `None` parks nothing.
-type Park = Option<fn(&str) -> bool>;
-
-/// The one rule for a visible draft: a listed channel parks it with C-s, any other channel
-/// pastes behind it.
-fn listed(stash_allowed: bool) -> Park {
-    stash_allowed.then_some(screen::parkable)
-}
-
-/// What the screen allows before a paste: whether C-s parks a draft, and whether the owned entry
-/// saw composer text it can neither park nor prove empty.
-struct Seen {
-    park: bool,
-    unproven: bool,
-}
-
-fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen, Veto> {
-    #[cfg(unix)]
-    if epoch::observe(pane.target().trim_start_matches('=').trim_end_matches(':')).is_err() {
-        return Err(Veto::PaneUnavailable);
-    }
-    if pane
-        .ok(&["display-message", "-p", "-t", pane.target(), "#{pane_dead}"])
+pub(super) fn capture_live(pane: &BusyTarget) -> Result<Option<String>, Veto> {
+    if TmuxHost
+        .busy_property(pane, "#{pane_dead}")
         .is_none_or(|output| !pane_dead_is_live(&output))
     {
         return Err(Veto::PaneUnavailable);
     }
-    let capture = pane.capture();
+    Ok(TmuxHost.busy_capture(pane, Some(CAPTURE_SCROLLBACK)))
+}
+
+fn before_paste_by(pane: &BusyTarget, screen_proven: bool) -> Result<(), Veto> {
+    #[cfg(unix)]
+    if epoch::observe(pane.session()).is_err() {
+        return Err(Veto::PaneUnavailable);
+    }
+    let capture = capture_live(pane)?;
     if capture.as_deref().is_some_and(modal) {
         return Err(Veto::Modal);
     }
-    if screen_proven {
-        let at = [
-            "display-message",
-            "-p",
-            "-t",
-            pane.target(),
-            "#{pane_in_mode}",
-        ];
-        if pane.ok(&at).is_some_and(|mode| mode.trim() == "1") {
-            return Err(Veto::CopyMode);
-        }
+    if screen_proven
+        && TmuxHost
+            .busy_property(pane, "#{pane_in_mode}")
+            .is_some_and(|mode| mode.trim() == "1")
+    {
+        return Err(Veto::CopyMode);
     }
-    let park = park
-        .zip(capture.as_deref())
-        .is_some_and(|(park, capture)| park(capture));
-    let unproven =
-        screen_proven && !park && capture.as_deref().is_none_or(ownership::draft_unproven);
-    Ok(Seen { park, unproven })
-}
-
-/// Channel ids whose panes may take the stash path, comma-separated and read once; unset is none.
-pub(crate) const STASH_CHANNELS_ENV: &str = "ADK_BUSY_INJECT_STASH_CHANNELS";
-
-fn stash_channels_configured() -> &'static [u64] {
-    static CHANNELS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
-    let raw = || std::env::var(STASH_CHANNELS_ENV).ok();
-    CHANNELS.get_or_init(|| stash_channels(raw().as_deref()))
-}
-
-#[cfg(unix)]
-pub fn stash_enabled(channel: Option<u64>) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if !stash_tests::USE_PRODUCTION_CHANNELS.get() {
-        return stash_channel_listed(channel, &stash_tests::configured_channels());
-    }
-    stash_channel_listed(channel, stash_channels_configured())
-}
-
-fn stash_channels(raw: Option<&str>) -> Vec<u64> {
-    let ids = raw.unwrap_or_default().split(',');
-    ids.filter_map(|id| id.trim().parse().ok()).collect()
-}
-
-/// Only the channel the caller resolved for this input counts; without one nothing is stashed.
-fn stash_channel_listed(channel: Option<u64>, listed: &[u64]) -> bool {
-    channel.is_some_and(|channel| listed.contains(&channel))
+    Ok(())
 }
 
 /// Runs `attempt` at each offset from the first try until one returns a value.
@@ -527,11 +340,10 @@ pub(crate) fn at_offsets<T>(
 }
 
 fn inject_locked(
-    pane: &Pane,
+    pane: &BusyTarget,
     request: &Request<'_>,
     text: &str,
     timing: &Timing,
-    park: Park,
     policy: Policy,
 ) -> Report {
     use super::host_input::{InputRefusal, InputRun, StopCause};
@@ -539,10 +351,9 @@ fn inject_locked(
 
     super::guarded_outcome::receipt(request.session, text);
     let report = (|| {
-        let Seen { park, unproven } = match before_paste_by(pane, park, policy.screen_proven) {
-            Ok(seen) => seen,
-            Err(veto) => return Report::not_sent(veto),
-        };
+        if let Err(veto) = before_paste_by(pane, policy.screen_proven) {
+            return Report::not_sent(veto);
+        }
         if matches!(policy.gate, TurnGate::BusyOnly)
             && !crate::services::tui_turn_state::observe_claude_jsonl_turn_state(request.transcript)
                 .is_busy()
@@ -552,7 +363,7 @@ fn inject_locked(
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
             return Report::not_sent(Veto::TranscriptUnavailable);
         };
-        if let Err(error) = crate::services::tui_input::human_frame::history::register(
+        if let Err(error) = history::register(
             ("claude", request.session, request.nonce, request.author),
             request.transcript,
             offset,
@@ -566,7 +377,6 @@ fn inject_locked(
             request.nonce,
             text,
             timing,
-            park,
             super::guarded_outcome::begin,
         );
         let report = Report {
@@ -575,13 +385,9 @@ fn inject_locked(
                 offset,
                 text: text.to_string(),
             }),
-            draft_unproven: unproven && !matches!(outcome, Outcome::NotSent(_)),
         };
         if matches!(report.outcome, Outcome::NotSent(_)) {
-            crate::services::tui_input::human_frame::history::withdraw(
-                request.nonce,
-                request.transcript,
-            );
+            history::withdraw(request.nonce, request.transcript);
         }
         report
     })();
@@ -599,57 +405,25 @@ fn inject_locked(
     report
 }
 
-/// Records a sent paste's receipt in the frame ledger off the caller's thread; the result stays
-/// Enter-terminal, so nothing is retried and a missing receipt confirms nothing.
-pub fn collect_receipt(request: &Request<'_>, report: &Report, timing: &Timing) {
-    let Some(sent) = report.sent.clone() else {
-        return;
-    };
-    let (path, nonce) = (request.transcript.to_path_buf(), request.nonce.to_string());
-    let (window, poll) = (timing.confirm_window, timing.confirm_poll);
-    // The thread records into the same attempt's history, never another's.
-    let scope = crate::services::tui_input::human_frame::history::ReceiptScope::capture();
-    let _ = std::thread::Builder::new()
-        .name("claude-receipt".into())
-        .spawn(move || {
-            let receipt = (
-                path.as_path(),
-                sent.offset,
-                nonce.as_str(),
-                sent.text.as_str(),
-            );
-            let result = scope.enter(|| await_receipt(receipt, Instant::now() + window, poll));
-            tracing::debug!(%nonce, ?result, "Claude injection receipt diagnostic");
-        });
+pub fn confirm(
+    request: &Request<'_>,
+    report: &Report,
+    timing: &Timing,
+) -> Result<(), ReceiptError> {
+    let sent = report.sent.as_ref().ok_or(ReceiptError::NotObserved)?;
+    confirm_sent(request, sent.offset, &sent.text, timing)
 }
 
-/// Checks the transcript once for a sent paste, within the receipt window.
-pub fn confirm(request: &Request<'_>, report: &Report, timing: &Timing) -> Option<Receipt> {
-    let sent = report.sent.as_ref()?;
-    let evidence = (
-        request.transcript,
-        sent.offset,
-        request.nonce,
-        sent.text.as_str(),
-    );
-    Some(
-        match await_receipt(
-            evidence,
-            Instant::now() + timing.confirm_window,
-            timing.confirm_poll,
-        ) {
-            Ok(()) => Receipt::Observed,
-            Err(ReceiptError::ContaminatedSubmit) => Receipt::Contaminated,
-            Err(ReceiptError::NotObserved) => {
-                tracing::warn!(
-                    nonce = %request.nonce,
-                    tmux_session = %request.session,
-                    window_ms = timing.confirm_window.as_millis() as u64,
-                    "Claude injection not received in the transcript"
-                );
-                Receipt::Missing
-            }
-        },
+pub(crate) fn confirm_sent(
+    request: &Request<'_>,
+    offset: u64,
+    frame: &str,
+    timing: &Timing,
+) -> Result<(), ReceiptError> {
+    await_receipt(
+        (request.transcript, offset, request.nonce, frame),
+        Instant::now() + timing.confirm_window,
+        timing.confirm_poll,
     )
 }
 
@@ -665,7 +439,7 @@ pub fn await_receipt(
         if Instant::now() >= deadline {
             return Err(ReceiptError::NotObserved);
         }
-        if let Some(exact) = transcript_submission(transcript, offset, nonce, Some(text))
+        if let Some(exact) = transcript_submission(transcript, offset, nonce, text)
             && Instant::now() < deadline
         {
             return if exact {
@@ -678,3 +452,106 @@ pub fn await_receipt(
         std::thread::sleep(poll.min(left));
     }
 }
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub const FAKE_TUI: &str = r#"#!/bin/sh
+d='@D@'
+echo "$*" >> "$d/log"
+cursor() {
+  if [ -f "$d/chip" ]; then
+    wc -m < "$d/chip" | tr -d ' ' > "$d/cursor_x"; echo 0 > "$d/cursor_y"
+  else
+    tail -n 1 "$d/composer" | wc -m | tr -d ' ' > "$d/cursor_x"
+    wc -l < "$d/composer" | tr -d ' ' > "$d/cursor_y"
+  fi
+}
+enter() {
+  if [ ! -s "$d/composer" ]; then
+    if [ -s "$d/placeholder" ] && ! grep -q 'esc to interrupt' "$d/head"; then
+      { cat "$d/placeholder"; echo; } >> "$d/suggested"
+    fi
+    return 0
+  fi
+  rec='@T@'; [ ! -f "$d/late" ] || rec="$d/late.rec"; [ ! -f "$d/mute" ] || rec=/dev/null
+  awk 'BEGIN { printf "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"" }
+    { gsub(/"/, "\""); gsub(/\t/, "\\t"); printf "%s%s", (NR > 1 ? "\\n" : ""), $0 } END { print "\"}" }' "$d/composer" >> "$rec"
+  : > "$d/composer"
+  rm -f "$d/chip"
+}
+paste() {
+  cat "$d/buffer" >> "$d/composer"
+  if [ -f "$d/fold" ]; then
+    lines=$(wc -l < "$d/buffer" | tr -d ' ')
+    if [ "$lines" = 0 ]; then printf '[Pasted text #1]' > "$d/chip"
+    else printf '[Pasted text #1 +%s lines]' "$lines" > "$d/chip"; fi
+  fi
+}
+apply() {
+  [ "$1" != Enter ] || [ ! -f "$d/human.before-Enter" ] || . "$d/human.before-Enter"
+  echo "$1" >> "$d/applied"
+  drop=$(cat "$d/drop.$1" 2>/dev/null || echo 0)
+  if [ "$drop" -gt 0 ]; then echo $((drop - 1)) > "$d/drop.$1"
+  else case "$1" in Enter) enter ;; paste) paste ;; esac; fi
+  cursor
+  [ "$1" != paste ] || [ ! -f "$d/human.after-paste" ] || . "$d/human.after-paste"
+  [ ! -f "$d/lost.$1" ] || exit 1
+}
+attach() { echo 1 > "$d/attached"; echo "$1" > "$d/last"; }
+detach() { echo 0 > "$d/attached"; }
+type_text() { printf '%s' "$1" >> "$d/composer"; [ ! -f "$d/chip" ] || printf '%s' "$1" >> "$d/chip"; cursor; }
+render() {
+  cat "$d/head"
+  if [ -f "$d/status" ]; then cat "$d/status"
+  elif [ -f "$d/effortrow" ]; then cat "$d/effortrow"; else echo; fi
+  cat "$d/border"
+  if [ -s "$d/composer" ]; then
+    if [ -f "$d/chip" ]; then printf '%s%s\n' "$(cat "$d/prompt")" "$(cat "$d/chip")"
+    else awk -v p="$(cat "$d/prompt")" 'NR==1{print p $0; next} {print ($0 == "" ? "" : "  " $0)}' "$d/composer"; fi
+  elif [ -s "$d/placeholder" ] && ! grep -q 'esc to interrupt' "$d/head"; then
+    printf '%s\033[2m%s\033[0m\n' "$(cat "$d/prompt")" "$(cat "$d/placeholder")"
+  else cat "$d/prompt"; echo; fi
+  cat "$d/border" "$d/footer"
+}
+case "$2" in
+display-message) for last do :; done; case "$last" in '#{pane_dead}') printf ' 0 \n' ;; '#{pane_in_mode}') [ ! -f "$d/fail.mode" ] || exit 1; cat "$d/in_mode" 2>/dev/null || echo 0 ;; *) echo "$(cat "$d/attached"),$(cat "$d/last"),$(cat "$d/width"),$(cat "$d/height")" ;; esac ;;
+capture-pane)
+  n=$(($(cat "$d/cap.n" 2>/dev/null || echo 0) + 1)); echo $n > "$d/cap.n"
+  [ ! -f "$d/late.rec" ] || { cat "$d/late.rec" >> '@T@'; rm "$d/late.rec"; }
+  [ -f "$d/fail.cap.$n" ] && exit 1
+  if [ -f "$d/barrier" ] && grep -qx Enter "$d/applied" 2>/dev/null; then
+    rm "$d/barrier"; : > "$d/reached"; i=0
+    while [ ! -f "$d/go" ] && [ $i -lt 300 ]; do sleep 0.01; i=$((i+1)); done
+  fi
+  case " $* " in *" -e "*) render ;; *) render | sed "s/$(printf '\033')\[[0-9;]*m//g" ;; esac
+  case " $* " in *agentdesk-busy-inject-cursor*)
+    echo "agentdesk-busy-inject-cursor $(cat "$d/cursor_x" 2>/dev/null || echo 0),$(cat "$d/cursor_y" 2>/dev/null || echo 0)" ;;
+  esac
+  [ -f "$d/human.$n" ] && . "$d/human.$n"
+  ;;
+load-buffer) for last do :; done; cp "$last" "$d/buffer"; printf '%s\n' "${4#agentdesk-busy-inject-}" > "$d/nonce" ;;
+if-shell)
+  a=$(cat "$d/attached"); l=$(cat "$d/last"); ok=1
+  expected=$(printf '%s' "$6" | sed -n 's/.*session_attached},\([0-9]*\)}.*/\1/p')
+  [ -z "$expected" ] || [ "$a" = "$expected" ] || ok=0
+  case "$6" in *session_last_attached*)
+    g0=$(printf '%s' "$6" | sed 's/.*session_last_attached},\([0-9]*\)}.*/\1/')
+    [ "$l" = "$g0" ] || ok=0 ;;
+  esac
+  case "$6" in *pane_width*)
+    w=$(printf '%s' "$6" | sed -n 's/.*pane_width},\([0-9]*\)}.*/\1/p')
+    h=$(printf '%s' "$6" | sed -n 's/.*pane_height},\([0-9]*\)}.*/\1/p')
+    [ "$(cat "$d/width")" = "$w" ] && [ "$(cat "$d/height")" = "$h" ] || ok=0 ;;
+  esac
+  case "$6" in *cursor_x*)
+    x=$(printf '%s' "$6" | sed -n 's/.*cursor_x},\([0-9]*\)}.*/\1/p')
+    y=$(printf '%s' "$6" | sed -n 's/.*cursor_y},\([0-9]*\)}.*/\1/p')
+    [ "$(cat "$d/cursor_x" 2>/dev/null || echo 0)" = "$x" ] && [ "$(cat "$d/cursor_y" 2>/dev/null || echo 0)" = "$y" ] || ok=0 ;;
+  esac
+  [ "$ok" = 1 ] || { echo "agentdesk-busy-inject-vetoed $a $l"; exit 0; }
+  set -- $7; eval "key=\${$#}"; [ "$1" = paste-buffer ] && key=paste
+  apply "$key" ;;
+paste-buffer) apply paste ;;
+send-keys) for last do :; done; apply "$last" ;;
+esac
+exit 0
+"#;

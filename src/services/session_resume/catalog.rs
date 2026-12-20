@@ -1,32 +1,21 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
+
+mod preview;
+
+use preview::preview;
+#[cfg(any(test, feature = "test-support"))]
+pub use preview::{PreviewDelay, delay_previews_for_tests};
 
 use super::{PreviousSessionCandidate, ResumeRebindError};
 use crate::services::claude_tui::transcript_tail::{
     claude_project_dir_candidates_for_cwd, claude_transcript_path, default_claude_home,
 };
-
-const WINDOW: usize = 64 * 1024;
-const CACHE_TTL: Duration = Duration::from_secs(10);
-
-#[derive(Clone, Default)]
-struct Preview {
-    title: String,
-    tui: bool,
-}
-
-struct CachedPreview {
-    modified: SystemTime,
-    len: u64,
-    cached_at: Instant,
-    preview: Preview,
-}
-
-static PREVIEWS: OnceLock<Mutex<HashMap<PathBuf, CachedPreview>>> = OnceLock::new();
+use crate::services::session_selector_validity::Probe;
+use crate::services::tui_input::human_frame::history::v2::transcript_evidence::{self, MAX_IDLE};
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! { pub(super) static TEST_HOME: PathBuf; }
@@ -37,34 +26,6 @@ pub async fn scope_claude_home_for_tests<F: std::future::Future>(
     future: F,
 ) -> F::Output {
     TEST_HOME.scope(home, future).await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static PREVIEW_DELAYS: OnceLock<Mutex<HashMap<PathBuf, Duration>>> = OnceLock::new();
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct PreviewDelay(PathBuf);
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for PreviewDelay {
-    fn drop(&mut self) {
-        PREVIEW_DELAYS
-            .get()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .remove(&self.0);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn delay_previews_for_tests(root: PathBuf, delay: Duration) -> PreviewDelay {
-    PREVIEW_DELAYS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap()
-        .insert(root.clone(), delay);
-    PreviewDelay(root)
 }
 
 pub fn claude_home() -> Option<PathBuf> {
@@ -133,12 +94,8 @@ fn scan_home(
                 continue;
             }
         };
-        match fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => matches.push((
-                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                cwd.clone(),
-                path,
-            )),
+        match fs::metadata(&path).and_then(|meta| meta.modified().map(|time| (meta, time))) {
+            Ok((meta, modified)) if meta.is_file() => matches.push((modified, cwd.clone(), path)),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -151,6 +108,11 @@ fn scan_home(
     }
     matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     (matches, lookup_error)
+}
+
+fn expired_transcript(id: &str) -> String {
+    let short: String = id.chars().take(8).collect();
+    format!("세션 {short}은 트랜스크립트가 7일 넘게 변경되지 않아 만료됐어요.")
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -170,6 +132,7 @@ fn adopt_from_other_home(
     home: Option<&Path>,
     others: &[PathBuf],
     launch_home: Result<Option<&Path>, &str>,
+    now: SystemTime,
 ) -> Result<bool, String> {
     let active = home.map(Path::to_path_buf).or_else(default_claude_home);
     // The resume refuses a cwd that is gone, so nothing is copied for one.
@@ -203,7 +166,7 @@ fn adopt_from_other_home(
         Some(cwd) => found.iter().find(|(_, hit)| hit.1 == Path::new(cwd)),
         None => found.first(),
     };
-    let Some((source_home, (_, cwd, source))) = pick else {
+    let Some((source_home, (modified, cwd, source))) = pick else {
         return Ok(false);
     };
     // An unreadable candidate may hold another copy, so ambiguity cannot be ruled out.
@@ -212,6 +175,9 @@ fn adopt_from_other_home(
             "세션 {id8} 후보 Claude home {}을 확인하지 못해 복사하지 않음: {error}",
             other.display()
         ));
+    }
+    if transcript_evidence::expired_at(*modified, now) {
+        return Err(expired_transcript(id));
     }
     let active = active.ok_or("Claude home directory is unavailable")?;
     if let Some(reason) = launch_refusal(launch_home, &active) {
@@ -376,10 +342,11 @@ pub(super) fn resolve_cwd(
         cwds.insert(0, PathBuf::from(cwd));
     }
     let searched = cwds.len();
+    let now = SystemTime::now();
     let (mut matches, mut lookup_error) = scan_home(&cwds, id, home);
     // Other homes are consulted only when the active home provably holds no copy anywhere in scope.
     if matches.is_empty() && lookup_error.is_none() {
-        match adopt_from_other_home(&cwds, requested, id, home, others, launch_home) {
+        match adopt_from_other_home(&cwds, requested, id, home, others, launch_home, now) {
             Ok(true) => (matches, lookup_error) = scan_home(&cwds, id, home),
             Ok(false) => {}
             Err(refusal) => lookup_error = Some(refusal),
@@ -390,6 +357,7 @@ pub(super) fn resolve_cwd(
         None => matches.first(),
     };
     let reason = match (chosen, matches.first(), lookup_error) {
+        (Some(hit), _, _) if transcript_evidence::expired_at(hit.0, now) => expired_transcript(id),
         (Some(hit), _, _) => match stale_copy(hit, id, home, others) {
             Some(refusal) => refusal,
             None => return Ok(hit.1.to_string_lossy().into_owned()),
@@ -398,7 +366,7 @@ pub(super) fn resolve_cwd(
         (None, None, None) => {
             let short: String = id.chars().take(8).collect();
             format!(
-                "세션 {short} 트랜스크립트를 찾지 못함(검색 범위 {searched}개). session_id와 Claude config home을 확인하세요."
+                "세션 {short}은 검색한 작업 나무 {searched}곳에 트랜스크립트가 없어 만료됐어요. session_id와 Claude config home을 확인하세요."
             )
         }
         (None, found, error) => {
@@ -443,6 +411,98 @@ pub fn predicted_launch(
             channel_id,
             tmux_name,
         ),
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum CodexTargetError {
+    TranscriptMissing(String),
+    Filesystem(String),
+}
+
+#[derive(Debug)]
+enum CodexTargetFailure {
+    Expired,
+    Other(CodexTargetError),
+}
+
+pub(super) async fn validate_codex_target_off_runtime(
+    id: String,
+    cwd: String,
+    channel_id: Option<u64>,
+    logical: String,
+) -> Result<(), CodexTargetError> {
+    tokio::task::spawn_blocking(move || {
+        let homes = crate::services::discord::org_schema::launch_homes(
+            crate::services::provider::ProviderKind::Codex,
+            channel_id,
+            &logical,
+        )
+        .map_err(CodexTargetError::TranscriptMissing)?;
+        let now = SystemTime::now();
+        let mut failure = None;
+        for home in homes {
+            let sessions = home.map(|home| home.join("sessions"));
+            match validate_codex_target(&id, &cwd, sessions.as_deref(), now) {
+                Ok(()) => return Ok(()),
+                Err(CodexTargetFailure::Expired) => {
+                    failure = Some(CodexTargetError::TranscriptMissing(expired_transcript(&id)));
+                }
+                Err(CodexTargetFailure::Other(error)) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| {
+            CodexTargetError::TranscriptMissing(
+                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
+            )
+        }))
+    })
+    .await
+    .map_err(|error| CodexTargetError::Filesystem(format!("transcript lookup failed: {error}")))?
+}
+
+fn validate_codex_target(
+    id: &str,
+    cwd: &str,
+    sessions: Option<&Path>,
+    now: SystemTime,
+) -> Result<(), CodexTargetFailure> {
+    use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
+    let path =
+        prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions).map_err(|reason| {
+            let proof = (reason["missing"] == "rollout_for_session_id")
+                .then(|| {
+                    Probe::in_home(
+                        "codex",
+                        PathBuf::from(cwd),
+                        id.to_owned(),
+                        sessions.and_then(Path::parent).map(Path::to_path_buf),
+                        prove_codex_rollout_by_session_id,
+                    )?
+                    .expired(now)
+                })
+                .flatten();
+            if proof.is_some() {
+                CodexTargetFailure::Expired
+            } else {
+                CodexTargetFailure::Other(CodexTargetError::TranscriptMissing(
+                    "요청한 Codex 트랜스크립트를 하나로 확인하지 못해 이어받지 않았어요.".into(),
+                ))
+            }
+        })?;
+    match transcript_evidence::inspect(&path, now) {
+        Ok(Some((_, _, false))) => Ok(()),
+        Ok(Some(_)) => Err(CodexTargetFailure::Expired),
+        Ok(None) => Err(CodexTargetFailure::Other(
+            CodexTargetError::TranscriptMissing(
+                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
+            ),
+        )),
+        Err(error) => Err(CodexTargetFailure::Other(CodexTargetError::Filesystem(
+            error.to_string(),
+        ))),
     }
 }
 
@@ -491,6 +551,97 @@ pub struct ResumeChoice {
     pub session_id: String,
 }
 
+pub async fn provider_choices(
+    kind: crate::services::agent_protocol::RuntimeHandoffKind,
+    channel: u64,
+    cwd: String,
+    current: Option<String>,
+    live: HashSet<String>,
+    partial: String,
+    deadline: Instant,
+) -> Vec<ResumeChoice> {
+    use crate::services::{
+        agent_protocol::RuntimeHandoffKind,
+        codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
+    };
+    match kind {
+        RuntimeHandoffKind::ClaudeTui => {
+            let home = claude_home();
+            let others = transcript_homes();
+            tokio::task::spawn_blocking(move || {
+                let launch = predicted_launch(&others, Some(channel), "");
+                let others = offered_homes(
+                    others,
+                    home.as_deref(),
+                    launch
+                        .as_ref()
+                        .map(Option::as_deref)
+                        .map_err(String::as_str),
+                );
+                choices(
+                    &cwd,
+                    current.as_deref(),
+                    &live,
+                    home.as_deref(),
+                    &others,
+                    &partial,
+                    deadline,
+                )
+            })
+        }
+        RuntimeHandoffKind::CodexTui => tokio::task::spawn_blocking(move || {
+            let homes = crate::services::discord::org_schema::launch_homes(
+                crate::services::provider::ProviderKind::Codex,
+                Some(channel),
+                "",
+            )
+            .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut items = Vec::new();
+            let now = SystemTime::now();
+            for home in homes
+                .into_iter()
+                .filter_map(|h| h.or_else(default_codex_home))
+            {
+                let root = home.join("sessions");
+                for entry in
+                    before_deadline(cached_indexed_rollouts(&root).into_iter(), Some(deadline))
+                {
+                    let Some(meta) = entry
+                        .meta
+                        .filter(|m| m.is_tui_compatible() && same_dir(&m.cwd, Path::new(&cwd)))
+                    else {
+                        continue;
+                    };
+                    let Some(id) = meta.id else { continue };
+                    if Some(id.as_str()) == current.as_deref()
+                        || live.contains(&id)
+                        || !id.contains(&partial)
+                        || seen.contains(&id)
+                        || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
+                    {
+                        continue;
+                    }
+                    seen.insert(id.clone());
+                    items.push((entry.modified, id));
+                }
+            }
+            items.sort_unstable_by(|a, b| b.cmp(a));
+            items
+                .into_iter()
+                .take(25)
+                .map(|(_, id)| ResumeChoice {
+                    label: id.clone(),
+                    session_id: id,
+                })
+                .collect()
+        }),
+        _ => return Vec::new(),
+    }
+    .await
+    .unwrap_or_default()
+}
+
 pub fn choices(
     cwd: &str,
     current_id: Option<&str>,
@@ -503,7 +654,9 @@ pub fn choices(
     // Reserve preview time even when directory discovery consumes its share of the budget.
     let discovery_deadline =
         Instant::now() + deadline.saturating_duration_since(Instant::now()) / 3;
+    let now = SystemTime::now();
     let mut files = Vec::new();
+    let mut active_ids = HashSet::new();
     // Entries from a non-active home carry its directory name so the label shows where they live.
     let others = others
         .iter()
@@ -542,17 +695,20 @@ pub fn choices(
                 {
                     continue;
                 }
-                // DirEntry metadata lags an appended file on Windows; stat it without following links.
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                let evidence = transcript_evidence::inspect(&path, now);
+                if home_name.is_none() && !matches!(&evidence, Ok(None)) {
+                    active_ids.insert(id.to_string());
+                }
+                let Ok(Some((metadata, modified, expired))) = evidence else {
                     continue;
                 };
-                if !meta.is_file() {
+                if expired {
                     continue;
                 }
                 files.push((
-                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    modified,
                     path.clone(),
-                    meta.len(),
+                    metadata.len(),
                     home_name.clone(),
                     PreviousSessionCandidate {
                         cwd: worktree.to_string_lossy().into_owned(),
@@ -564,11 +720,6 @@ pub fn choices(
     }
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     // The resume reads the active home whenever it holds the id, so a declared home's copy is not offered.
-    let active_ids: HashSet<String> = files
-        .iter()
-        .filter(|file| file.3.is_none())
-        .map(|file| file.4.session_id.clone())
-        .collect();
     files.retain(|file| file.3.is_none() || !active_ids.contains(&file.4.session_id));
     let mut seen = HashSet::new();
     let partial = partial.to_lowercase();
@@ -627,109 +778,8 @@ pub fn choices(
     result
 }
 
-fn preview(path: &Path, modified: SystemTime, len: u64) -> Preview {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(delays) = PREVIEW_DELAYS.get() {
-        let delay = delays
-            .lock()
-            .unwrap()
-            .iter()
-            .find_map(|(root, delay)| path.starts_with(root).then_some(*delay));
-        if let Some(delay) = delay {
-            std::thread::sleep(delay);
-        }
-    }
-    let cache = PREVIEWS.get_or_init(Mutex::default);
-    if let Ok(guard) = cache.lock()
-        && let Some(cached) = guard.get(path)
-        && cached.modified == modified
-        && cached.len == len
-        && cached.cached_at.elapsed() < CACHE_TTL
-    {
-        return cached.preview.clone();
-    }
-    let result = File::open(path).and_then(read_preview).unwrap_or_default();
-    if let Ok(mut guard) = cache.lock() {
-        guard.retain(|_, entry| entry.cached_at.elapsed() < CACHE_TTL);
-        if guard.len() >= 128 {
-            guard.clear();
-        }
-        guard.insert(
-            path.to_path_buf(),
-            CachedPreview {
-                modified,
-                len,
-                cached_at: Instant::now(),
-                preview: result.clone(),
-            },
-        );
-    }
-    result
-}
-
-// Read at most two windows; incomplete edge records never trigger a longer read.
-fn read_preview(mut reader: impl Read + Seek) -> std::io::Result<Preview> {
-    let len = reader.seek(SeekFrom::End(0))?;
-    reader.seek(SeekFrom::Start(0))?;
-    let mut head = Vec::new();
-    reader.by_ref().take(WINDOW as u64).read_to_end(&mut head)?;
-    let mut tail = Vec::new();
-    if len > WINDOW as u64 {
-        reader.seek(SeekFrom::Start(
-            len.saturating_sub(WINDOW as u64).max(WINDOW as u64),
-        ))?;
-        reader.take(WINDOW as u64).read_to_end(&mut tail)?;
-    }
-    let mut title = None;
-    let mut prompt = None;
-    let mut entrypoint = None;
-    for (bytes, skip_first) in [(&head, false), (&tail, len > (2 * WINDOW) as u64)] {
-        for line in bytes.split(|b| *b == b'\n').skip(usize::from(skip_first)) {
-            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
-                continue;
-            };
-            if entrypoint.is_none() {
-                entrypoint = record["entrypoint"].as_str().map(str::to_owned);
-            }
-            if record["type"] == "ai-title" {
-                title = record["aiTitle"]
-                    .as_str()
-                    .or(record["title"].as_str())
-                    .map(short_title);
-            }
-            if prompt.is_none() && record["type"] == "user" {
-                let content = &record["message"]["content"];
-                prompt = content
-                    .as_str()
-                    .or_else(|| {
-                        content.as_array()?.iter().find_map(|block| {
-                            if block["type"] == "text" {
-                                block["text"].as_str()
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .map(short_title);
-            }
-        }
-    }
-    Ok(Preview {
-        title: title.or(prompt).unwrap_or_default(),
-        tui: entrypoint.map_or(len <= WINDOW as u64, |value| !value.starts_with("sdk-")),
-    })
-}
-
-fn short_title(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(40)
-        .collect()
-}
-
 /// Strip a managed worktree timestamp so sibling discovery stays within the same channel lineage.
-pub fn worktree_lineage_stem(dir_name: &str) -> &str {
+fn worktree_lineage_stem(dir_name: &str) -> &str {
     let bytes = dir_name.as_bytes();
     // Only a shaped ASCII suffix can be removed from a UTF-8 directory name.
     if bytes.len() > 16 {
@@ -746,7 +796,7 @@ pub fn worktree_lineage_stem(dir_name: &str) -> &str {
 }
 
 /// Discover on a blocking worker while preserving the channel lineage and live-binding exclusions.
-pub async fn discover_previous_claude_session_off_runtime(
+pub(super) async fn discover_previous_claude_session_off_runtime(
     current_cwd: Option<String>,
     current_session_id: Option<String>,
     live_bound: std::collections::HashSet<String>,
@@ -766,14 +816,15 @@ pub async fn discover_previous_claude_session_off_runtime(
     })
 }
 
-pub fn discover_previous_claude_session_scoped(
+pub(super) fn discover_previous_claude_session_scoped(
     current_cwd: Option<&str>,
     current_session_id: Option<&str>,
     live_bound: &std::collections::HashSet<String>,
     claude_home: Option<&std::path::Path>,
 ) -> Option<PreviousSessionCandidate> {
     let worktrees = scoped_worktrees(current_cwd?);
-
+    let now = SystemTime::now();
+    let cutoff = now.checked_sub(MAX_IDLE).unwrap_or(SystemTime::UNIX_EPOCH);
     let empty_exclude = std::collections::HashSet::new();
     let mut best: Option<(std::time::SystemTime, PreviousSessionCandidate)> = None;
 
@@ -781,7 +832,7 @@ pub fn discover_previous_claude_session_scoped(
         let transcripts =
             crate::services::claude_tui::transcript_tail::claude_transcripts_for_cwd_since(
                 &worktree,
-                std::time::UNIX_EPOCH,
+                cutoff,
                 claude_home,
                 &empty_exclude,
             );
@@ -797,10 +848,13 @@ pub fn discover_previous_claude_session_scoped(
             if Some(session_id.as_str()) == current_session_id || live_bound.contains(&session_id) {
                 continue;
             }
-            let Ok(modified) = std::fs::metadata(&transcript).and_then(|meta| meta.modified())
+            let Ok(Some((_, modified, expired))) = transcript_evidence::inspect(&transcript, now)
             else {
                 continue;
             };
+            if expired {
+                continue;
+            }
             let candidate = PreviousSessionCandidate {
                 cwd: worktree.to_string_lossy().to_string(),
                 session_id,
@@ -820,11 +874,53 @@ pub mod test_support {
     use super::*;
     use filetime::{FileTime, set_file_mtime};
 
+    pub fn start_critical_section_watchdog(
+        channel_id: poise::serenity_prelude::ChannelId,
+        provider: &crate::services::provider::ProviderKind,
+    ) -> (Duration, impl Drop) {
+        let warn_after = super::super::RESUME_CRITICAL_SECTION_WARN_AFTER;
+        let watchdog =
+            super::super::start_resume_critical_section_watchdog(channel_id, provider, warn_after);
+        (warn_after, watchdog)
+    }
+
+    pub async fn discover_previous_claude_session_off_runtime(
+        current_cwd: Option<String>,
+        current_session_id: Option<String>,
+        live_bound: HashSet<String>,
+        claude_home: Option<PathBuf>,
+    ) -> Result<Option<(String, String)>, ResumeRebindError> {
+        let candidate = super::discover_previous_claude_session_off_runtime(
+            current_cwd,
+            current_session_id,
+            live_bound,
+            claude_home,
+        )
+        .await?;
+        Ok(candidate.map(|selected| (selected.session_id, selected.cwd)))
+    }
+
+    pub fn discover_previous_claude_session_scoped(
+        current_cwd: Option<&str>,
+        current_session_id: Option<&str>,
+        live_bound: &HashSet<String>,
+        claude_home: Option<&Path>,
+    ) -> Option<(String, String)> {
+        super::discover_previous_claude_session_scoped(
+            current_cwd,
+            current_session_id,
+            live_bound,
+            claude_home,
+        )
+        .map(|selected| (selected.session_id, selected.cwd))
+    }
+
     pub struct Fixture {
         pub root: tempfile::TempDir,
         pub home: PathBuf,
         pub current: PathBuf,
         pub sibling: PathBuf,
+        mtime_base: SystemTime,
     }
     impl Default for Fixture {
         fn default() -> Self {
@@ -844,6 +940,7 @@ pub mod test_support {
                 home,
                 current,
                 sibling,
+                mtime_base: SystemTime::now() - Duration::from_secs(3 * 86_400),
             }
         }
         pub fn transcript(&self, cwd: &Path, id: &str, contents: &str, mtime: i64) -> PathBuf {
@@ -863,7 +960,8 @@ pub mod test_support {
             fs::create_dir_all(&dir).unwrap();
             let path = dir.join(format!("{id}.jsonl"));
             fs::write(&path, contents).unwrap();
-            set_file_mtime(&path, FileTime::from_unix_time(mtime, 0)).unwrap();
+            let modified = self.mtime_base + Duration::from_secs(u64::try_from(mtime).unwrap());
+            set_file_mtime(&path, FileTime::from_system_time(modified)).unwrap();
             path
         }
         pub fn choices(

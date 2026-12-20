@@ -41,16 +41,22 @@ impl VerifiedNativeUserPin {
             && self.started_at == row.started_at
             && !row.has_native_herdr_input()
     }
-    fn matches_source(&self, row: &InflightTurnState) -> bool {
+    fn matches_runtime(&self, row: &InflightTurnState) -> bool {
         self.matches_owner(row)
             && row.runtime_kind
                 == Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-            && row.output_path.as_deref() == Some(self.input.output_path.as_str())
+            && row
+                .output_path
+                .as_ref()
+                .is_none_or(|path| path == &self.input.output_path)
             && row.tmux_session_name.as_deref() == Some(self.input.tmux_session.as_str())
             && row
                 .session_id
                 .as_deref()
                 .is_none_or(|sid| sid == self.input.session_id)
+    }
+    fn matches_source(&self, row: &InflightTurnState) -> bool {
+        self.matches_runtime(row) && row.output_path.is_some()
     }
 }
 
@@ -89,6 +95,21 @@ impl NativeBusyChildren {
 }
 
 impl InflightTurnState {
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn native_projection(mut self) -> Self {
+        if self.host_locator.is_none()
+            && self.hosted_execution_nonce.is_none()
+            && self.tmux_execution_nonce.is_none()
+            && let Some(pin) = &self.native_stop_user_pin
+            && pin.matches_runtime(&self)
+            && let Some(nonce) = &pin.input.spawn_nonce
+        {
+            self.output_path = Some(pin.input.output_path.clone());
+            self.tmux_execution_nonce = Some(nonce.clone());
+        }
+        self
+    }
+
     /// Whether this row's own verified input record lies inside `range` of the transcript file
     /// `source` (dev, ino) on `tmux_session`: a frame holding it ends this row's turn, not an older one.
     pub fn native_input_within(
@@ -114,21 +135,8 @@ impl InflightTurnState {
         input: &NativeUserPin,
     ) -> Result<(bool, Option<Vec<String>>), &'static str> {
         let root = match &self.native_stop_user_pin {
-            Some(pin) if pin.matches_source(self) && pin.input == *input => true,
-            // A live receipt may precede RuntimeReady; that root still needs live source proof.
-            Some(pin)
-                if pin.matches_owner(self)
-                    && pin.input == *input
-                    && self.runtime_kind
-                        == Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-                    && self.output_path.is_none()
-                    && self.tmux_session_name.as_deref() == Some(input.tmux_session.as_str())
-                    && self
-                        .session_id
-                        .as_deref()
-                        .is_none_or(|sid| sid == input.session_id) =>
-            {
-                false
+            Some(pin) if pin.matches_runtime(self) && pin.input == *input => {
+                self.output_path.is_some()
             }
             Some(_) => return Err("native root birth or source changed"),
             None => false,
@@ -361,8 +369,8 @@ pub fn restore_native_stop_pin(row: &InflightTurnState, token: &Arc<CancelToken>
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-static NATIVE_PIN_OBSERVATIONS: (std::sync::Mutex<Vec<(u64, usize)>>, std::sync::Condvar) =
-    (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+static NATIVE_PIN_OBSERVATIONS: std::sync::Mutex<Vec<(u64, usize)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 struct NativePinObservation(u64);
@@ -370,49 +378,25 @@ struct NativePinObservation(u64);
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Drop for NativePinObservation {
     fn drop(&mut self) {
-        let (counts, changed) = &NATIVE_PIN_OBSERVATIONS;
-        let mut counts = counts.lock().unwrap_or_else(|error| error.into_inner());
+        let mut counts = NATIVE_PIN_OBSERVATIONS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if let Some((_, count)) = counts.iter_mut().find(|(channel, _)| *channel == self.0) {
             *count += 1;
         } else {
             counts.push((self.0, 1));
         }
-        changed.notify_all();
     }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn native_pin_observation_count(channel: u64) -> usize {
     NATIVE_PIN_OBSERVATIONS
-        .0
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
         .find(|(id, _)| *id == channel)
         .map_or(0, |(_, count)| *count)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn wait_native_pin_observations(
-    channel: u64,
-    expected: usize,
-    timeout: std::time::Duration,
-) -> bool {
-    let (counts, changed) = &NATIVE_PIN_OBSERVATIONS;
-    let counts = counts.lock().unwrap_or_else(|error| error.into_inner());
-    let (counts, _) = changed
-        .wait_timeout_while(counts, timeout, |counts| {
-            counts
-                .iter()
-                .find(|(id, _)| *id == channel)
-                .map_or(0, |(_, count)| *count)
-                < expected
-        })
-        .unwrap_or_else(|error| error.into_inner());
-    counts
-        .iter()
-        .find(|(id, _)| *id == channel)
-        .is_some_and(|(_, count)| *count >= expected)
 }
 
 /// A busy writer's original source and pane, retained until its own native user row appears.

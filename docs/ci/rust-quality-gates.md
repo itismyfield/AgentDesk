@@ -28,6 +28,18 @@ in `scripts/ci/checks.d/`. Do not maintain a separate gate checklist. Record
 only checks measured above 15 minutes on the gate host in `GATE_EXCLUSIONS`
 in `scripts/ci/script_check_inputs.py`, with the measured duration.
 
+## Targeted Feedback vs. PR Evidence
+
+- For lib feedback, find the package by `(binary-id, full test name)` in the same-revision inventory.
+  Group one owner's IDs in `cargo test --locked -p <owner> --lib -- --exact <id> ...`.
+  Check planned IDs with `scripts/run_test_lane.py`; zero, missing, or duplicate executions fail.
+- For isolated fake Discord E2E feedback, build with
+  `cargo test --locked -p agentdesk --test e2e --no-run`. Run the harness with `--exact <id>`
+  and its server via `FAKE_E2E_AGENTDESK` in the isolated fixture. A test-feature server is not
+  evidence for the separately built normal server.
+- PR CI keeps the workspace check, full lib/non-lib inventory, doctests, and fake Discord E2E
+  with the normal and pinned previous upgrade servers. Never record an unrun workspace check as passed.
+
 ## Current Staging
 
 The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.
@@ -64,25 +76,14 @@ the gate, never producing a valid zero. Main uploads the observation. The count
 is compiler-emitted diagnostics, not source occurrences or a deduplicated
 cross-target debt estimate.
 
-The warning-total gate uses `scripts/clippy_warning_baseline.json`: **290**
-diagnostics, measured locally on WSL at
-`6330b17f93a7852c42580e65df8f0c90752a1765` after reducing the previous 342-warning
-ceiling. The observation records its local WSL source, commit SHA and diagnostics
-digest. It used Rust 1.94.1 on x86_64 Linux and enabled all workspace features.
-The staged command now selects the same feature set explicitly. Main and PR CI
-measure again in that Linux environment and reject warning growth or
-invalid/mismatched observations. PR CI observes the merge ref with main, so the
-combined change needs a fresh observation when it lands. The existing required
-`Lint` mirror owns PR enforcement; no required context is added.
-
-Lower the baseline with a valid observation when warning debt decreases.
-Admission compares the committed PR base (main uses its first parent) and
-rejects baseline increases. The checker accepts the explicit feature selection
-rollout when `command_rollout_from` matches the base command and the other
-environment fields match. Further environment changes require a separately
-reviewed rollout. Existing suppression-occurrence
-ratchets remain separate from warning totals. B3 (`lint-strict` required CI) remains
-deferred until warning debt is zero under the authoritative environment.
+PR and main require `--diff-base`: the exact PR base SHA for the checked-out
+merge candidate, or the first parent on main. Only Clippy warnings whose primary
+span touches new or edited production Rust lines fail the warning gate. Unchanged
+lines, pure renames and verified test-only scopes do not count. The report records
+`diff_gate` and `diff_warnings`; the total `warnings` is informational. A missing
+or invalid base cannot admit a candidate. The required PR `Lint` context, pinned
+Rust 1.94.1 toolchain and separate suppression ratchets are unchanged. B3
+(`lint-strict` required CI) remains deferred.
 
 The dead-code suppression ratchet freezes the observed per-file counts in
 `src/**/*.rs`, including tests: 389 suppression bodies across 179 files.
@@ -170,35 +171,28 @@ is advisory (`continue-on-error`) and not a required context;
 rust-cache inputs equal to the PR Windows jobs so both hash to the same keys,
 and rejects a second warm job in `ci-main.yml`.
 
-### Local Windows GNU compile check from macOS
+### Shared Windows GNU compile check
 
-Use the repository's pinned Rust toolchain and install the cross compiler:
+PR and main Script checks run the Windows GNU workspace compile from the
+existing Cargo shard. The merged-candidate `--gate` runner and crate-split
+equivalence check use the same `scripts/ci/windows_cross_check.py` entry point.
+It owns the GNU target and runs `cargo check --workspace --all-targets` for it.
+Checking only libraries and integration tests would omit other Windows targets.
 
-```bash
-rustup target add x86_64-pc-windows-gnu
-brew install mingw-w64
-cargo check --target x86_64-pc-windows-gnu --all-targets
-```
-
-`--all-targets` is load-bearing, not optional: the required lane
-(`Fast check + non-PG tests (windows-latest)`) runs
-`cargo check --workspace --all-targets`, and most of this repo's code lives in
-`#[cfg(test)]` targets that `--lib` never compiles -- including
-`src/services/discord/tmux_watcher_registry_restore_tests.rs`, which is
-declared `#[cfg(test)] mod` with no unix gate and so is a Windows target only
-under `--all-targets`. Pre-checking with `--lib` can pass while the required
-lane fails. `--workspace` is a no-op here (`Cargo.toml` declares no
-`[workspace]` section), so it is omitted above.
-
-If bindgen cannot locate the target headers, set the target-specific include
-path before retrying (adjust it to the installed MinGW sysroot):
+Linux GitHub Actions runners install the Rust target if missing. GitHub-hosted runners
+also install MinGW-w64, libclang and NASM. Self-hosted runners need these native tools preinstalled. With
+MinGW-w64, libclang and NASM installed on a non-CI host, use the repository toolchain:
 
 ```bash
-export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="-I$(brew --prefix mingw-w64)/toolchain-x86_64/x86_64-w64-mingw32/include"
+rustup target add "$(python3 scripts/ci/windows_cross_check.py --print-target)"
+python3 scripts/ci/windows_cross_check.py
 ```
 
-This checks `cfg(windows)` / `not(unix)` compilation, not native Windows
-execution. GNU is not MSVC; the PR's native Windows lane is still required.
+The script discovers the MinGW headers from the GCC installation and respects
+a supplied target-specific `BINDGEN_EXTRA_CLANG_ARGS` override. A missing
+toolchain or a compiler failure fails the check. This covers `cfg(windows)` and
+`not(unix)` compilation, not native MSVC execution. The existing native Windows
+CI and exact-target checks remain separate.
 
 ## Strict Clippy Debt
 

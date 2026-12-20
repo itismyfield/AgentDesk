@@ -330,7 +330,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         }
 
         assert!(record_thread_child(&thread, false));
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(
             thread_host::current_execution_cached(CHANNEL),
             Execution::Unknown
@@ -346,7 +350,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
 }
@@ -439,12 +447,12 @@ fn transient_provider_and_marker_reads_hold_input_until_restart_retry_pg() {
 fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
-    use crate::services::discord::tui_prompt_relay::herdr_source::{
-        admitted_herdr_source_is_live, attach_restarted_herdr_source,
-    };
+    use crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source;
     use crate::services::session_host::thread_host::{self, Execution};
     use crate::services::tui_o::cutover::{record_thread_child, test_override::force_channels};
-    use crate::services::tui_prompt_dedupe::{herdr_listing, runtime_binding_for_tmux_session};
+    use crate::services::tui_prompt_dedupe::{
+        admitted_herdr_source_at, herdr_listing, runtime_binding_for_tmux_session,
+    };
 
     let fx = Fixture::new("stale-restart-admission", None);
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
@@ -486,18 +494,22 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     let _boot = force_channels(&[(parent, ClaudeTui)]);
     assert!(record_thread_child(&thread, false));
-    thread_host::record_judged(CHANNEL, None);
+    thread_host::record_judged(
+        CHANNEL,
+        &crate::services::provider::ProviderKind::Claude,
+        None,
+    );
     let _registry = fx.rig.registry_on_this_thread();
     let _runtime = fx.rt.enter();
     reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
     assert_eq!(reconnect_counts().withheld, 1);
+    assert!(!admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce));
     assert_eq!(herdr_listing(fx.logical()), Some((nonce, false)));
     assert_eq!(
         thread_host::current_execution_cached(CHANNEL),
         Execution::Unknown
     );
     assert!(runtime_binding_for_tmux_session(fx.logical()).is_none());
-    assert!(!admitted_herdr_source_is_live(CHANNEL, fx.logical()));
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
@@ -632,6 +644,69 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
             "nothing relaunched"
         );
     }
+}
+
+#[test]
+fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
+    use crate::services::discord::recovery_engine::herdr_reader::{
+        ReconnectFixture, local_reconnect_health,
+    };
+    use crate::services::tui_prompt_dedupe::release_herdr_execution;
+
+    let fx = Fixture::new("reconnect-shared", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = launch(&fx, &launcher);
+    let first = ReconnectFixture::default();
+    let other = ReconnectFixture::default();
+    let published = ReconnectCounts {
+        channels: 1,
+        published: 1,
+        ..ReconnectCounts::default()
+    };
+    let restart = || {
+        forget_launched_process(&fx, &nonce);
+        let _runtime = fx.rt.enter();
+        let _registry = fx.rig.registry_on_this_thread();
+        let _hosts =
+            crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx, CHANNEL));
+        fx.rig.show_panes(&[PANE]);
+        reconnect_restarted_herdr_with_shared(&restarted_runtime(&fx), &ProviderKind::Claude);
+        reconnect_counts()
+    };
+    assert_eq!(first.scope(restart), published);
+    let install_registry = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let read = std::thread::spawn(move || {
+        assert_eq!(first.scope(reconnect_counts), published);
+        assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
+        assert_eq!(first.scope(local_reconnect_health), None);
+        install_registry();
+        let (counts, holds) = first.scope(local_reconnect_health).unwrap();
+        assert_eq!(counts, published);
+        assert!(holds.is_some());
+        assert_eq!(
+            other.scope(local_reconnect_health),
+            Some((ReconnectCounts::default(), None))
+        );
+        (first, other)
+    });
+    let (first, other) = crate::test_support::wait::join_within(read, LIMIT);
+
+    fx.rig.restart_shell(&context_of(&nonce));
+    let withheld = ReconnectCounts {
+        channels: 1,
+        withheld: 1,
+        ..ReconnectCounts::default()
+    };
+    assert_eq!(other.scope(restart), withheld);
+    assert_eq!(first.scope(reconnect_counts), published);
+    assert!(
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
+            .is_none()
+    );
+    assert!(second_turn(&fx, &launcher, &started).is_err());
+    assert_eq!(fx.rig.sends().len(), 2);
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    release_herdr_execution(fx.logical(), &nonce);
 }
 
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
@@ -784,7 +859,6 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
 
 #[test]
 fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
-    use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
     use crate::services::discord::{ChannelId, adk_session, host_defer_gate};
     use crate::services::session_host::herdr_socket_rig_tests::SHELL;
@@ -844,14 +918,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
             }
             assert!(!waiting().await, "{case}");
             let context = json!({"origin":"headless","source":"api"});
-            let screen =
-                super::super::OwnerTurn::start_wait_screen_for_test(&shared, channel, &context)
-                    .await;
-            assert_eq!(
-                screen,
-                (case != "wrong-endpoint").then_some(Screen::Ready),
-                "{case}"
-            );
+            super::super::OwnerTurn::recover_dead_for_test(&shared, channel, &context).await;
         });
         let state = if case == "wrong-endpoint" {
             HostedState::Bound

@@ -38,12 +38,6 @@ pub struct MemoryBackendConfig {
     pub file: FileMemoryBackendConfig,
     #[serde(default)]
     pub mcp: McpMemoryBackendConfig,
-    #[serde(default, rename = "sak_path", skip_serializing)]
-    legacy_sak_path: Option<String>,
-    #[serde(default, rename = "sam_path", skip_serializing)]
-    legacy_sam_path: Option<String>,
-    #[serde(default, rename = "ltm_root", skip_serializing)]
-    legacy_ltm_root: Option<String>,
 }
 
 impl Default for MemoryBackendConfig {
@@ -53,24 +47,11 @@ impl Default for MemoryBackendConfig {
             backend: default_memory_backend(),
             file: FileMemoryBackendConfig::default(),
             mcp: McpMemoryBackendConfig::default(),
-            legacy_sak_path: None,
-            legacy_sam_path: None,
-            legacy_ltm_root: None,
         }
     }
 }
 
 impl MemoryBackendConfig {
-    fn normalized(mut self) -> Self {
-        self.backend = normalize_memory_backend_name(Some(&self.backend));
-        self.file = self.file.normalized(
-            self.legacy_sak_path.take(),
-            self.legacy_sam_path.take(),
-            self.legacy_ltm_root.take(),
-        );
-        self
-    }
-
     fn with_defaults(mut self) -> Self {
         self.backend = normalize_memory_backend_name(Some(&self.backend));
         self.file = self.file.with_defaults();
@@ -87,8 +68,6 @@ pub struct FileMemoryBackendConfig {
     pub sam_path: String,
     #[serde(default = "default_ltm_root")]
     pub ltm_root: String,
-    #[serde(default = "default_auto_memory_root")]
-    pub auto_memory_root: String,
 }
 
 impl Default for FileMemoryBackendConfig {
@@ -97,30 +76,11 @@ impl Default for FileMemoryBackendConfig {
             sak_path: default_sak_path(),
             sam_path: default_sam_path(),
             ltm_root: default_ltm_root(),
-            auto_memory_root: default_auto_memory_root(),
         }
     }
 }
 
 impl FileMemoryBackendConfig {
-    fn normalized(
-        mut self,
-        legacy_sak_path: Option<String>,
-        legacy_sam_path: Option<String>,
-        legacy_ltm_root: Option<String>,
-    ) -> Self {
-        self.sak_path =
-            normalize_file_memory_path(self.sak_path, legacy_sak_path, default_sak_path);
-        self.sam_path =
-            normalize_file_memory_path(self.sam_path, legacy_sam_path, default_sam_path);
-        self.ltm_root =
-            normalize_file_memory_path(self.ltm_root, legacy_ltm_root, default_ltm_root);
-        if self.auto_memory_root.trim().is_empty() {
-            self.auto_memory_root = default_auto_memory_root();
-        }
-        self
-    }
-
     fn with_defaults(mut self) -> Self {
         if self.sak_path.trim().is_empty() {
             self.sak_path = default_sak_path();
@@ -131,38 +91,8 @@ impl FileMemoryBackendConfig {
         if self.ltm_root.trim().is_empty() {
             self.ltm_root = default_ltm_root();
         }
-        if self.auto_memory_root.trim().is_empty() {
-            self.auto_memory_root = default_auto_memory_root();
-        }
         self
     }
-}
-
-fn normalize_file_memory_path(
-    current: String,
-    legacy: Option<String>,
-    default_value: fn() -> String,
-) -> String {
-    let current_trimmed = current.trim();
-    let default_path = default_value();
-    let legacy = legacy.filter(|value| !value.trim().is_empty());
-
-    if current_trimmed.is_empty() {
-        if let Some(legacy) = legacy.as_ref() {
-            tracing::warn!(
-                path = %legacy,
-                "memory path empty in config, falling back to legacy path"
-            );
-            return legacy.clone();
-        }
-        return default_path;
-    }
-
-    if current == default_path {
-        return legacy.unwrap_or(default_path);
-    }
-
-    current
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,10 +129,6 @@ fn default_ltm_root() -> String {
     "memories/long-term".to_string()
 }
 
-fn default_auto_memory_root() -> String {
-    "~/.claude/projects/*{workspace}*/memory/".to_string()
-}
-
 fn default_skill_manifest_version() -> u32 {
     1
 }
@@ -224,22 +150,16 @@ pub fn load_memory_backend(root: &Path) -> MemoryBackendConfig {
         return config.with_defaults();
     }
 
-    let candidates = [memory_backend_path(root), root.join("memory-backend.json")];
-    for path in candidates {
-        if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(config) = serde_json::from_str::<MemoryBackendConfig>(&content) {
-                // #3280: this loader sits on hot paths (turn finalize, periodic
-                // ticks), and the json fallback is a supported config state — warn
-                // once per process instead of flooding the logs on every lookup.
-                static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
-                if once_should_fire(&YAML_FALLBACK_WARN) {
-                    tracing::warn!(
-                        "memory backend config not found in YAML, falling back to memory-backend.json"
-                    );
-                }
-                return config.normalized();
-            }
+    if let Ok(content) = fs::read_to_string(memory_backend_path(root))
+        && let Ok(config) = serde_json::from_str::<MemoryBackendConfig>(&content)
+    {
+        static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
+        if once_should_fire(&YAML_FALLBACK_WARN) {
+            tracing::warn!(
+                "memory backend config not found in YAML, falling back to memory-backend.json"
+            );
         }
+        return config.with_defaults();
     }
     MemoryBackendConfig::default()
 }
@@ -268,13 +188,27 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     migrate_legacy_skill_links(root)
 }
 
-pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
-    skill_sync::sync_managed_skills(root)
+pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
+    for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
+        let rename = discord.bots.contains_key(legacy);
+        if (rename && discord.bots.contains_key(name))
+            || config_merge::promote_provider_bot(root, path, name, legacy, rename).is_err()
+        {
+            tracing::warn!(
+                name,
+                legacy,
+                "provider bot migration deferred; keeping existing slots"
+            );
+            continue;
+        }
+        if let Some(bot) = discord.bots.remove(legacy) {
+            discord.bots.insert(name.to_owned(), bot);
+        }
+    }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn legacy_config_file_path(root: &Path) -> PathBuf {
-    crate::config::config_path::selection::legacy_config_file_path(root)
+pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
+    skill_sync::sync_managed_skills(root)
 }
 
 /// Copies a skill tree as the refresh path does, for the shipped-tree test in the root test host.
@@ -318,6 +252,9 @@ pub fn ensure_credential_layout(root: &Path) -> Result<(), String> {
     fs::create_dir_all(&canonical)
         .map_err(|e| format!("Failed to create '{}': {e}", canonical.display()))?;
 
+    if !crate::config::allows_host_defaults() {
+        return Ok(());
+    }
     if path_exists(&legacy) {
         if same_canonical_path(&legacy, &canonical) {
             return Ok(());
@@ -372,15 +309,11 @@ fn memory_backend_from_config(config: crate::config::MemoryConfig) -> MemoryBack
             sak_path: config.file.sak_path,
             sam_path: config.file.sam_path,
             ltm_root: config.file.ltm_root,
-            auto_memory_root: config.file.auto_memory_root,
         },
         mcp: McpMemoryBackendConfig {
             endpoint: config.mcp.endpoint,
             access_key_env: config.mcp.access_key_env,
         },
-        legacy_sak_path: None,
-        legacy_sam_path: None,
-        legacy_ltm_root: None,
     }
 }
 

@@ -68,7 +68,10 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
     for path in sorted(checks_dir.glob("*.sh")):
         text = path.read_text(encoding="utf-8")
         if inputs := DECLARATION.search(text):
-            declared[REGISTRATION.search(text).group(1)] = tuple(
+            match = REGISTRATION.search(text)
+            if match is None:
+                raise ValueError(f"{path}: self-test declaration without a registration")
+            declared[match.group(1)] = tuple(
                 item for token in inputs.group(1).split() for item in INPUT_GROUPS.get(token, (token,)))
     return declared
 
@@ -76,6 +79,21 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
+    "Python source quality": (
+        "scripts/ci/python_source_quality.py",
+        "scripts/*.py",
+        "tests/*.py",
+        "scripts/ci/ruff.toml",
+        "scripts/ci/mypy.ini",
+        "scripts/ci/python-quality-requirements.txt",
+        "scripts/ci/ruff-baseline.json",
+        "dashboard/eslint-baseline.json",
+        "dashboard/eslint.config.mjs",
+        "dashboard/scripts/check-hooks.mjs",
+        "dashboard/package.json",
+        "dashboard/package-lock.json",
+        "dashboard/pnpm-lock.yaml",
+    ),
     "hrot transition sender surface": (
         "scripts/check_hrot_sender_surface.py",
         "scripts/check_o_shadow_write_zero.py",
@@ -84,6 +102,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "Destructive call-site per-file ratchet (#5071 T3-A4)": (
         "scripts/check_destructive_call_site_ratchet.py",
+        "scripts/ci/tmux_boundary.py",
         "scripts/destructive_call_site_baseline.json",
         "tests/test_destructive_call_site_ratchet.py",
         *RUST_SCAN_INPUTS,
@@ -101,6 +120,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "Dependency crate test-only cfg ratchet": (
         "scripts/check_crate_cfg_test.py",
         "scripts/crate_cfg_test_baseline.txt",
+        "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",
@@ -108,15 +128,19 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
-    "TUI O writer census: Legacy send sites and cutover gates": (
-        "scripts/check_tui_o_writer_census.py",
-        "scripts/tui_o_body_probes.json",
-        "tests/fixtures/legacy_body_census_evidence.json",
-        "tests/test_check_tui_o_writer_census.py",
-        "tests/test_tui_o_body_probes_7651.py",
+    "Production-only Rust cfg ratchet (#9106)": (
+        "scripts/check_cfg_not_test_ratchet.py",
+        "scripts/cfg_not_test_baseline.json",
+        "scripts/ci/rust_include_reads.py",
+        "tests/test_cfg_not_test_ratchet.py",
+        "tests/test_ci_script_checks_registry.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "TUI O activation and retired panel boot wiring": (
+        "scripts/check_tui_o_admission.py",
+        "tests/test_check_tui_o_admission.py",
         "scripts/check_p5925_activation.py",
         "tests/test_check_p5925_activation.py",
-        "tests/test_terminal_notice_census.py",
         "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,
     ),

@@ -10,18 +10,25 @@ pub(in crate::services::discord) struct StopReply {
     cancelled_herdr: Option<Arc<CancelToken>>,
 }
 
+pub(super) fn command_text(stop: &CommandStop) -> &'static str {
+    match stop {
+        CommandStop::Native(stop) => stop.text(),
+        CommandStop::Observed(sent) => turn_stop::NativeStop::observed_text(*sent),
+        CommandStop::Session(_) | CommandStop::Stop(_) => super::STOPPING_RESPONSE,
+        #[cfg(unix)]
+        CommandStop::Herdr(stop) => stop.reply(),
+        CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
+        CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
+        CommandStop::ActiveTurnRefused => {
+            "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요."
+        }
+        CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
+    }
+}
+
 impl StopReply {
     pub(in crate::services::discord) fn text(&self) -> &'static str {
-        match &self.stop {
-            CommandStop::Native(stop) => stop.text(),
-            CommandStop::Observed(sent) => turn_stop::NativeStop::observed_text(*sent),
-            CommandStop::Session(_) | CommandStop::Stop(_) => super::STOPPING_RESPONSE,
-            #[cfg(unix)]
-            CommandStop::Herdr(stop) => stop.reply(),
-            CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
-            CommandStop::HostRefused => super::HOST_REFUSED_STOP_RESPONSE,
-            CommandStop::NoActiveTurn => super::NO_ACTIVE_TURN_RESPONSE,
-        }
+        command_text(&self.stop)
     }
 
     /// The typed result a holder answers a forwarded stop with.
@@ -44,7 +51,7 @@ impl StopReply {
                     "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
             }
             CommandStop::AlreadyStopping => outcome("already_stopping"),
-            CommandStop::HostRefused => outcome("host_refused"),
+            CommandStop::HostRefused | CommandStop::ActiveTurnRefused => outcome("host_refused"),
             CommandStop::NoActiveTurn => outcome("no_active_turn"),
         }
     }
@@ -92,6 +99,7 @@ impl StopReply {
                 }
                 CommandStop::AlreadyStopping
                 | CommandStop::HostRefused
+                | CommandStop::ActiveTurnRefused
                 | CommandStop::NoActiveTurn => {}
             }
         }
@@ -227,7 +235,7 @@ pub(in crate::services::discord) async fn after_native_publish(
     if matches!(
         release.verdict,
         Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
+            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldLiveBridge
                 | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
         )
     ) {

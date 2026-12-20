@@ -98,7 +98,6 @@ exit 0
 pub(crate) struct InjectPane {
     dir: tempfile::TempDir,
     channel: u64,
-    stash_allowlist: Option<crate::services::claude_tui::busy_inject::StashChannelGuard>,
 }
 
 impl InjectPane {
@@ -112,7 +111,6 @@ impl InjectPane {
         let pane = Self {
             dir: tempfile::tempdir_in(root).unwrap(),
             channel,
-            stash_allowlist: None,
         };
         pane.set(Self::TRANSCRIPT, BUSY_TURN);
         pane.set("attach", "0");
@@ -161,11 +159,9 @@ impl InjectPane {
         pane
     }
 
-    /// Uses the shared stash simulator with four attached clients and an exact multiline draft.
-    pub(crate) fn stash(&mut self, draft: &str, allowlisted: bool) {
-        use crate::services::claude_tui::busy_inject::{FAKE_STASH_TUI, StashChannelGuard};
-        self.stash_allowlist = allowlisted.then(|| StashChannelGuard::new(self.channel));
-        let script = FAKE_STASH_TUI
+    pub(crate) fn seed_composer(&mut self, draft: &str) {
+        use crate::services::claude_tui::busy_inject::FAKE_TUI;
+        let script = FAKE_TUI
             .replace("@D@", &self.dir.path().display().to_string())
             .replace("@T@", &self.path(Self::TRANSCRIPT).display().to_string());
         self.set("tmux", &script);
@@ -180,7 +176,6 @@ impl InjectPane {
             ("border", format!("{BORDER}\n")),
             ("prompt", "❯\u{00a0}".to_string()),
             ("footer", format!("{FOOTER}\n")),
-            ("stashrow", format!("{:>58}\n", "› stashed")),
             ("placeholder", "Try \"edit <filepath> to...\"".to_string()),
             ("composer", draft.to_string()),
         ] {
@@ -501,9 +496,8 @@ fn queued(message: u64) -> Intervention {
     }
 }
 
-/// Both source variants enter one stash effect; a Discord message retains its replay protection.
 #[tokio::test(flavor = "current_thread")]
-async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
+async fn discord_origin_appends_to_attached_composer_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -512,7 +506,7 @@ async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
     let shared = register_inject_runtime(&registry, &[ch], Some(pool)).await;
     let mut pane = InjectPane::new(ch, "external");
     let draft = "Discord와 아이메시지가 공유하는 사람 초안\n다음 줄";
-    pane.stash(draft, true);
+    pane.seed_composer(draft);
     let message = MessageId::new(ch + 100);
     let provider = ProviderKind::Claude;
     let claim_source = crate::services::discord::inject_disposition::claim_source;
@@ -536,17 +530,20 @@ async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
         name: "Ann [ops]".into(),
     };
     let result = inject::attempt(&shared, &request, origin).await;
-    assert_eq!(result, inject::InjectAttempt::Injected { turn_id: None });
-    assert_eq!(pane.applied(), ["C-s", "paste", "Enter"]);
-    assert_eq!(pane.read("composer").as_deref(), Some(draft));
-    assert!(pane.read("stash").is_none());
+    assert_eq!(
+        result,
+        inject::InjectAttempt::Unconfirmed {
+            turn_id: None,
+            detail: "contaminated_submit"
+        }
+    );
+    assert_eq!(pane.applied(), ["paste", "Enter"]);
     let records = pane.records();
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0], pane.read("buffer").unwrap());
     let nonce = pane.nonce().unwrap();
     assert_eq!(
         records[0],
-        format!("[User: Ann (ops) (ID: 200) · {nonce}] discord status?")
+        format!("{draft}[User: Ann (ops) (ID: 200) · {nonce}] discord status?")
     );
     assert!(queue_texts(&shared, ch).await.is_empty());
     assert!(claim_source(&provider, message, std::time::Instant::now()).is_none());
@@ -562,20 +559,16 @@ async fn mixed_human_input_is_submitted_without_an_alert_or_later_hold_pg() {
     let registry = HealthRegistry::new();
     let shared = register_inject_runtime(&registry, &[channel], Some(pool)).await;
     let mut pane = InjectPane::new(channel, "external");
-    pane.stash("", true);
+    pane.seed_composer("");
     pane.set("human.after-paste", "type_text X");
     for payload in ["first status?", "later status?"] {
         assert_eq!(
             deliver_text(&registry, channel, payload).await,
-            "Ok(Injected { turn_id: None })"
+            r#"Ok(Unconfirmed { turn_id: None, detail: "contaminated_submit" })"#
         );
-        assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-            &pane.session()
-        ));
     }
     assert_eq!(pane.applied(), ["paste", "Enter", "paste", "Enter"]);
-    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
-    assert_eq!(pane.alarm_count("busy_inject_draft_unrecovered"), 0);
+    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 2);
     assert!(queue_texts(&shared, channel).await.is_empty());
     let notices: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM message_outbox WHERE reason_code='claude.input.preparation_hold'",
@@ -639,6 +632,7 @@ async fn ignored_enter_case(
     let disposition = crate::services::discord::inject_disposition::terminal;
     pane.set("drop.Enter", ignored);
     let before = submissions(pane).len();
+    let alarms_before = pane.alarm_count("busy_inject_unconfirmed");
     let result = discord_attempt(shared, pane.channel, message, text, timing).await;
     let buffer = pane.read("buffer").unwrap();
     // Only rows written during this attempt count, so an earlier equal body cannot pass for it.
@@ -648,7 +642,7 @@ async fn ignored_enter_case(
         pane.applied().join("+"),
         received,
         disposition(Some(&provider), message, std::time::Instant::now()),
-        pane.alarm_count("busy_inject_unconfirmed"),
+        pane.alarm_count("busy_inject_unconfirmed") - alarms_before,
         queue_texts(shared, pane.channel).await.len(),
     )
 }
@@ -677,7 +671,7 @@ async fn an_ignored_enter_leaves_an_unreceived_paste_unconfirmed_pg() {
     let mut observed = Vec::new();
     for (ch, ignored) in [(received, "0"), (ignored, "1")] {
         let mut pane = InjectPane::new(ch, "external");
-        pane.stash("", false);
+        pane.seed_composer("");
         pane.set("fold", "");
         let message = MessageId::new(ch + 100);
         let text = "첫 줄\n둘째 줄\n셋째 줄";
@@ -753,15 +747,19 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
         for ignored in ["0", "1"] {
             let ch = *channel.next().unwrap();
             let mut pane = InjectPane::new(ch, "external");
-            pane.stash(draft, false);
+            pane.seed_composer(draft);
             pane.set("fold", "");
             let first =
                 discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier, &TIMING).await;
-            assert_eq!(
-                first,
-                inject::InjectAttempt::Injected { turn_id: None },
-                "{case}"
-            );
+            let expected_first = if draft.is_empty() {
+                inject::InjectAttempt::Injected { turn_id: None }
+            } else {
+                inject::InjectAttempt::Unconfirmed {
+                    turn_id: None,
+                    detail: "contaminated_submit",
+                }
+            };
+            assert_eq!(first, expected_first, "{case}");
             if drains {
                 // A's drain carries what A's Enter actually submitted, draft included.
                 let submitted = submissions(&pane).pop().unwrap();

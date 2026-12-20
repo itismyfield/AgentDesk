@@ -303,19 +303,7 @@ pub async fn resolve_reusable_worktree(
     restored_worktree_info(parent_path, &restored)
 }
 
-/// Reconstruct and attach [`WorktreeInfo`] to a restored session when its
-/// `path` is an AgentDesk-managed linked git worktree and the session does not
-/// already carry worktree metadata. No-op otherwise (already populated, a
-/// user-configured workspace outside the managed worktrees root, or the main
-/// checkout). Used by the auto-restore paths so a thread session that resumes
-/// after a dcserver restart regains its worktree metadata, inflight worktree
-/// context, and a stable cleanup root instead of silently dropping them (#3011).
-pub fn reconstruct_managed_worktree_metadata(
-    session: &mut DiscordSession,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    path: &str,
-) {
+pub fn reconstruct_managed_worktree_metadata(session: &mut DiscordSession, path: &str) {
     if session.worktree.is_some() || !is_managed_worktree_path(path) || !is_linked_worktree(path) {
         return;
     }
@@ -324,14 +312,6 @@ pub fn reconstruct_managed_worktree_metadata(
     let Some(wt_info) = restored_worktree_info(path, path) else {
         return;
     };
-    let base_commit = crate::services::platform::git_head_commit(&wt_info.original_path);
-    sync_inflight_worktree_context(
-        provider,
-        channel_id.get(),
-        Some(wt_info.worktree_path.clone()),
-        Some(wt_info.branch_name.clone()),
-        base_commit,
-    );
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] ↻ Restored worktree metadata: {} (branch: {})",
@@ -348,20 +328,4 @@ fn main_checkout_for_worktree(worktree_path: &str) -> Option<String> {
     let common_dir = git_common_dir(worktree_path)?;
     let main_checkout = common_dir.parent()?;
     Some(main_checkout.to_string_lossy().to_string())
-}
-
-pub(super) fn sync_inflight_worktree_context(
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: u64,
-    worktree_path: Option<String>,
-    worktree_branch: Option<String>,
-    base_commit: Option<String>,
-) {
-    if let Some(mut inflight) = super::super::inflight::load_inflight_state(provider, channel_id) {
-        inflight.set_worktree_context(worktree_path, worktree_branch, base_commit);
-        let _ = super::super::inflight::save_inflight_state_if_identity_unchanged(
-            &inflight,
-            "sync_inflight_worktree_context",
-        );
-    }
 }

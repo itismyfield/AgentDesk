@@ -108,15 +108,10 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         let mut full_content_for_write = layer.full_content.clone();
         let mut redacted_preview_for_write = layer.redacted_preview.clone();
         let mut is_truncated_for_write = layer.is_truncated;
-        let mut original_bytes_for_write = layer.original_bytes;
         if let Some(cap) = cap {
             match layer.content_visibility {
                 PromptContentVisibility::AdkProvided => {
                     if let Some(body) = full_content_for_write.take() {
-                        let original_len = body.len();
-                        if original_bytes_for_write.is_none() {
-                            original_bytes_for_write = Some(usize_to_i64(original_len));
-                        }
                         let (capped, truncated) = apply_byte_cap(body, Some(cap));
                         if truncated {
                             is_truncated_for_write = true;
@@ -126,9 +121,6 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
                 }
                 PromptContentVisibility::UserDerived => {
                     if let Some(preview) = redacted_preview_for_write.take() {
-                        if original_bytes_for_write.is_none() {
-                            original_bytes_for_write = Some(usize_to_i64(preview.len()));
-                        }
                         let (capped, truncated) = apply_byte_cap(preview, Some(cap));
                         if truncated {
                             is_truncated_for_write = true;
@@ -168,7 +160,7 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         .bind(full_content_for_write.as_deref())
         .bind(redacted_preview_for_write.as_deref())
         .bind(is_truncated_for_write)
-        .bind(original_bytes_for_write)
+        .bind(layer.original_bytes)
         .execute(&mut *tx)
         .await?;
     }
@@ -267,8 +259,8 @@ async fn fetch_prompt_manifest_layers_pg(
                 content_visibility: PromptContentVisibility::try_from(visibility_raw.as_str())?,
                 full_content: row.try_get("full_content")?,
                 redacted_preview: row.try_get("redacted_preview")?,
-                is_truncated: row.try_get("is_truncated").unwrap_or(false),
-                original_bytes: row.try_get("original_bytes").ok().flatten(),
+                is_truncated: row.try_get("is_truncated")?,
+                original_bytes: row.try_get("original_bytes")?,
             })
         })
         .collect()

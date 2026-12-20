@@ -37,7 +37,6 @@ pub(crate) mod terminal_prepare_test {
 
 #[cfg(unix)]
 pub(in super::super) struct PinnedTerminalTransport<'a> {
-    pub(in super::super) census: crate::services::discord::outbound::body_census::BodySource,
     pub(in super::super) source: (&'a SharedData, &'a dyn TurnGateway, &'a ProviderKind),
     pub(in super::super) admitted: Option<&'a CodexRange>,
     pub(in super::super) target: (ChannelId, ChannelId, MessageId),
@@ -55,7 +54,6 @@ impl PinnedTerminalTransport<'_> {
         long: bool,
     ) -> (bool, bool, Option<MessageId>) {
         use crate::services::discord::formatting::ReplaceLongMessageOutcome as Replace;
-        use crate::services::discord::outbound::body_census::BodyOffer;
         use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
         use LeaseOutcome::{NotDelivered, Unknown};
         use terminal_delivery::PinnedBridgeCommit::*;
@@ -83,36 +81,24 @@ impl PinnedTerminalTransport<'_> {
                     self.trace.2,
                 )
             };
-            match self
-                .census
-                .clone()
-                .observe(
-                    BodySite::BridgePinnedTerminal,
-                    BodyOffer::Body,
-                    claim_then_send_at(BodySite::BridgePinnedTerminal, self.claim, send),
-                )
-                .await
+            match Box::pin(claim_then_send_at(
+                BodySite::BridgePinnedTerminal,
+                self.claim,
+                send,
+            ))
+            .await
             {
                 Ok(BodySend::Sent(Ok((_, tail)))) => (tail, false, false),
                 Ok(_) | Err(_) => (None, true, false),
             }
         } else {
-            let send = || {
-                crate::services::discord::outbound::body_census::BodySource::inherited().observe(
-                    BodySite::BridgePinnedTerminal,
-                    BodyOffer::Body,
-                    gateway.replace_message_with_outcome(channel, msg, body),
-                )
-            };
-            match self
-                .census
-                .clone()
-                .observe(
-                    BodySite::BridgePinnedTerminal,
-                    BodyOffer::Body,
-                    claim_then_send_at(BodySite::BridgePinnedTerminal, self.claim, send),
-                )
-                .await
+            let send = || Box::pin(gateway.replace_message_with_outcome(channel, msg, body));
+            match Box::pin(claim_then_send_at(
+                BodySite::BridgePinnedTerminal,
+                self.claim,
+                send,
+            ))
+            .await
             {
                 Ok(BodySend::Sent(Ok(Replace::EditedOriginal))) => (Some(msg), false, false),
                 Ok(BodySend::Sent(Ok(Replace::SentFallbackAfterEditFailure {
@@ -157,77 +143,6 @@ impl PinnedTerminalTransport<'_> {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn publish_retained_terminal_recovery(
-    shared: &SharedData,
-    gateway: &dyn TurnGateway,
-    row: &InflightTurnState,
-    text: &str,
-    claim: Option<crate::services::tui_o::cutover::BodyClaim<'_>>,
-) -> bool {
-    use crate::services::discord::{inflight, outbound::delivery_record as dr};
-    let Some(admitted) = inflight::CodexRange::from_retained_tui_terminal(row) else {
-        return false;
-    };
-    let Some(provider) = row.provider_kind() else {
-        return false;
-    };
-    let owner = ChannelId::new(admitted.source.offset_authority_channel_id);
-    let channel = ChannelId::new(admitted.source.delivery_channel_id);
-    let Some(message) = inflight::opt_message_id(row.current_msg_id) else {
-        return false;
-    };
-    let acquired = terminal_delivery::bridge_delivery_lease_for_inflight(
-        shared,
-        owner,
-        shared.restart.current_generation,
-        row,
-        Some(admitted.complete_record_end()),
-    );
-    let PreparedBridgeLease::Pinned(pinned) =
-        prepare_bridge_lease(acquired, Some(&admitted), row, shared, &provider, channel)
-    else {
-        return false;
-    };
-    // The source proof covers the full admitted body; recovery has already
-    // formatted only the suffix not represented by frozen Discord prefixes.
-    let long = terminal_delivery::terminal_delivery_should_send_new_chunks(true, text);
-    use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-    let (committed, _, receipt) = BodySource::from_state(row)
-        .observe(
-            crate::services::tui_o::cutover::BodySite::RecoveryNotice,
-            BodyOffer::recovered(crate::services::discord::recovery_engine::carries_body(
-                row, text,
-            )),
-            PinnedTerminalTransport {
-                census: crate::services::discord::outbound::body_census::BodySource::from_state(
-                    row,
-                ),
-                source: (shared, gateway, &provider),
-                admitted: Some(&admitted),
-                target: (owner, channel, message),
-                payload: (
-                    row.tmux_session_name.as_deref(),
-                    text,
-                    admitted.source.range,
-                ),
-                trace: (row.dispatch_id.as_deref(), row.session_key.as_deref(), None),
-                claim,
-            }
-            .deliver(pinned, long),
-        )
-        .await;
-    committed
-        && receipt.is_some_and(|anchor| {
-            dr::confirmed_delivery_receipt_exists(
-                &provider,
-                channel,
-                anchor.get(),
-                &admitted.source,
-            )
-        })
-}
-
-#[cfg(unix)]
 #[rustfmt::skip]
 pub(in super::super) fn persist_pinned_terminal_anchor(
     state: &mut InflightTurnState,
@@ -250,7 +165,7 @@ pub(in crate::services::discord::turn_bridge) enum PreparedBridgeLease {
     Legacy(BridgeLeaseAcquire),
     Unresolved,
     #[cfg(unix)]
-    Pinned(super::super::terminal_delivery::PinnedBridgeDeliveryLease),
+    Pinned(Box<super::super::terminal_delivery::PinnedBridgeDeliveryLease>),
 }
 
 pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
@@ -286,8 +201,8 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
     match admitted.revalidated_source(inflight) {
         // #5264: Codex I/O failure keeps the real acquire result; inventing a
         // Skip here would claim another holder owns a lease we just released.
-        Err(()) if !requires_source => PreparedBridgeLease::Legacy(acquire),
-        Err(()) | Ok(None) => unavailable(),
+        Err(_) if !requires_source => PreparedBridgeLease::Legacy(acquire),
+        Err(_) | Ok(None) => unavailable(),
         Ok(Some(source)) => match acquire {
             // Pin consumes the lease, including on failure. Only uncaptured Codex retains
             // legacy retry permission after that release.
@@ -300,7 +215,9 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
                 }
                 lease
                     .pin_exact_source(shared, provider, delivery_channel, source)
-                    .map_or_else(unavailable, PreparedBridgeLease::Pinned)
+                    .map_or_else(unavailable, |pinned| {
+                        PreparedBridgeLease::Pinned(Box::new(pinned))
+                    })
             }
             NoRange => unavailable(),
             Skip => unreachable!(),
@@ -342,7 +259,6 @@ macro_rules! dispatch_pinned_terminal {
                 }
                 $crate::services::discord::turn_bridge::stream_loop::types::PreparedBridgeLease::Pinned(pinned) => {
                     let transport = PinnedTerminalTransport {
-                        census: $crate::services::discord::outbound::body_census::BodySource::from_state(&$inflight),
                         source: ($shared.as_ref(), $gateway.as_ref(), &$provider),
                         admitted: $admitted,
                         target: ($owner, $channel, $message),
@@ -358,7 +274,7 @@ macro_rules! dispatch_pinned_terminal {
                         ),
                         claim: $claim,
                     };
-                    let (mut did_commit, fallback, anchor) = transport.deliver(pinned, $long).await;
+                    let (mut did_commit, fallback, anchor) = transport.deliver(*pinned, $long).await;
                     if $long && did_commit {
                         did_commit = $crate::services::discord::turn_bridge::stream_loop::types::persist_pinned_terminal_anchor(&mut $inflight, anchor);
                     }
@@ -427,6 +343,7 @@ macro_rules! dispatch_pinned_terminal {
 pub(in crate::services::discord::turn_bridge) use dispatch_pinned_terminal;
 
 pub(in crate::services::discord::turn_bridge) struct StreamLoopContext {
+    pub(in crate::services::discord::turn_bridge) had_prior_session_id_at_turn_start: bool,
     pub(in crate::services::discord::turn_bridge) shared_owned: Arc<SharedData>,
     pub(in crate::services::discord::turn_bridge) gateway: Arc<dyn TurnGateway>,
     pub(in crate::services::discord::turn_bridge) channel_id: ChannelId,

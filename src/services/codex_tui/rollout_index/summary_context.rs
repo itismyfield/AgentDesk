@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::strict_parent_session_file;
-use crate::services::agent_protocol::codex_payload_turn_id;
+use crate::domain::provider_error::task_complete_error;
+use crate::services::agent_protocol::{CodexTurnError, codex_payload_turn_id, same_codex_turn};
 
 const MAX_CONTEXT_SCAN_BYTES: u64 = 1024 * 1024;
 
@@ -27,6 +28,18 @@ pub(crate) fn context(value: &Value) -> Option<(&str, Option<&str>, Option<&str>
     let model = text(payload.get("model")).or_else(|| text(settings?.get("model")));
     let effort = text(payload.get("effort")).or_else(|| text(settings?.get("reasoning_effort")));
     Some((turn, model, effort))
+}
+
+pub(crate) fn terminal_error(
+    value: &Value,
+    started: Option<&str>,
+    ended: Option<&str>,
+) -> Option<(CodexTurnError, bool)> {
+    let (message, code) = task_complete_error(&value["payload"])?;
+    Some((
+        CodexTurnError { message, code },
+        same_codex_turn(started, ended),
+    ))
 }
 
 fn text(value: Option<&Value>) -> Option<&str> {

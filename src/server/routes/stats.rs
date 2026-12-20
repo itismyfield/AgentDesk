@@ -1,5 +1,8 @@
-use axum::extract::{Query, State};
-use serde::Deserialize;
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -61,7 +64,7 @@ async fn load_working_session_rows_pg(
                TO_CHAR(last_heartbeat AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
           FROM sessions
          WHERE agent_id IS NOT NULL
-           AND status != 'disconnected'";
+           AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('aborted', 'disconnected')";
 
     let rows = sqlx::query(sql)
         .fetch_all(pool)
@@ -88,7 +91,25 @@ async fn load_working_session_rows_pg(
         .collect())
 }
 
-async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DashboardStats {
+    agents: AgentStatusCounts,
+    dispatched_count: i64,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct AgentStatusCounts {
+    total: i64,
+    working: i64,
+    idle: i64,
+    #[serde(rename = "break")]
+    on_break: i64,
+    offline: i64,
+}
+
+async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
     let (agent_rows, session_rows) = tokio::try_join!(
         load_agent_stats_pg(pool),
         load_working_session_rows_pg(pool),
@@ -129,25 +150,25 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
         }
     }
 
-    Ok(json!({
-        "agents": {
-            "total": total,
-            "working": working,
-            "idle": idle,
-            "break": on_break,
-            "offline": offline,
+    Ok(DashboardStats {
+        agents: AgentStatusCounts {
+            total,
+            working,
+            idle,
+            on_break,
+            offline,
         },
-        "dispatched_count": dispatched_count,
-    }))
+        dispatched_count,
+    })
 }
 
 /// GET /api/stats
-pub async fn get_stats(State(state): State<AppState>) -> AppResult<Reply> {
+pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<DashboardStats>> {
     let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     let body = get_stats_pg(pool)
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-    Ok(ok(body))
+    Ok(Json(body))
 }
 
 /// GET /api/stats/memento
@@ -198,7 +219,9 @@ async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
 
 #[cfg(test)]
 pub(super) mod memento_feedback_stats_pg_tests {
-    use super::{AppState, load_memento_feedback_counts};
+    use super::{
+        AppState, get_stats_pg, load_memento_feedback_counts, load_working_session_rows_pg,
+    };
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
@@ -242,6 +265,57 @@ pub(super) mod memento_feedback_stats_pg_tests {
             .with_subscriber(tracing_subscriber::registry().with(sql_events))
             .await;
         (result, count.0.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn get_stats_filters_terminal_sessions_and_preserves_db_only_contract_pg() {
+        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, "stats working sessions").await;
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO agents (id, name, status) VALUES
+                 ('a', 'Fresh', 'idle'), ('b', 'Stale', 'idle');
+             INSERT INTO sessions (session_key, agent_id, status, active_dispatch_id, last_heartbeat)
+             VALUES
+                 ('fresh', 'a', 'turn_active', NULL, NOW()),
+                 ('stale', 'b', 'turn_active', NULL, NOW() - INTERVAL '1 hour'),
+                 ('nullable', 'a', NULL, 'dispatch-1', NOW()),
+                 ('unassigned', NULL, 'turn_active', NULL, NOW()),
+                 ('aborted', 'b', 'aborted', NULL, NOW()),
+                 ('disconnected', 'b', 'disconnected', NULL, NOW());
+             ALTER TABLE sessions DROP CONSTRAINT sessions_status_known_check;
+             INSERT INTO sessions (session_key, agent_id, status, last_heartbeat) VALUES
+                 ('legacy-aborted', 'b', ' ABORTED ', NOW()),
+                 ('legacy-disconnected', 'b', ' DISCONNECTED ', NOW())",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed working and legacy terminal sessions in isolated database");
+
+        let rows = load_working_session_rows_pg(&pool)
+            .await
+            .expect("load working session candidates");
+        let mut keys: Vec<_> = rows.iter().map(|row| row.0.as_deref()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [Some("fresh"), Some("nullable"), Some("stale")]);
+
+        let (stats, statements) = count_statements(get_stats_pg(&pool)).await;
+        assert_eq!(statements, 2);
+        assert_eq!(
+            serde_json::to_value(stats.expect("get stats")).unwrap(),
+            serde_json::json!({
+                "agents": {
+                    "total": 2,
+                    "working": 1,
+                    "idle": 1,
+                    "break": 0,
+                    "offline": 0
+                },
+                "dispatched_count": 2
+            })
+        );
+
+        pool.close().await;
+        pg_db.drop().await;
     }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {

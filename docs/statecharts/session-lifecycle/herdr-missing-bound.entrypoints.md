@@ -1,4 +1,5 @@
 # Missing Bound execution entrypoints
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
 Frozen source: `1161162a18c87a0514f53dd7ae5dac3c830149cb`. Coordinates below are for that source, before any production edits. Row 43 is refreshed for the current Busy effect. The implementation deltas below supersede frozen coordinates for the paths they cover.
 
@@ -33,7 +34,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 23 | `src/services/discord/recovery_engine/herdr_row_end.rs:492` row end | `Boundary` / `Retire` projection | Existing terminal source proof |
 | 24 | `src/services/discord/recovery_engine/herdr_row_end_live.rs:67` live row end | `Boundary` / `Retire` projection | Existing managed-turn settlement |
 | 25 | `src/services/claude/herdr_return.rs:84` return retirement | `Retire` projection | Existing explicit return path, unchanged |
-| 26 | `src/db/dispatched_sessions/hosted_execution/legacy_return.rs` remove retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
+| 26 | [`return_legacy_pg` at the frozen revision](https://github.com/itismyfield/AgentDesk/blob/1161162a18c87a0514f53dd7ae5dac3c830149cb/src/db/dispatched_sessions/hosted_execution/legacy_return.rs) removes the retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
 | 27 | `src/services/discord/runtime_bootstrap.rs:860` reconciliation latch | `Reconnect`, `Reboot` | Boot ordering, durable row survives process restart |
 | 28 | `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:19` preclaim | `Input` / `Read` projection | Existing remembered/replaced-server candidates only; ordinary Missing is not recovered here |
 | 29 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:903` idle start | `Input` | Restored front and new front share this path |
@@ -68,7 +69,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 58 | `src/services/discord/commands/control.rs:508`, `control/clear_teardown.rs:137` clear | `ControlAction(clear)` plus existing terminate projection | Explicit queue/session clear; separate existing terminate proof |
 | 59 | `src/services/discord/commands/control.rs:619`, `src/services/discord/commands/stop.rs:84` stop | `ControlAction(stop)` / `Boundary` projection | Existing native stop gate, not automatic Missing cleanup authority |
 | 60 | `src/services/discord/queue_io/input_owner/origin.rs:26` / `:30` origin | Human-input scope of `Input` | Discord/iMessage are person origins; HTTP/routine/effort continuation are internal origins |
-| 61 | `src/services/turn_orchestrator/queued_head/v2.rs:61` person context | Human-input scope of `Input` | Missing context is Discord; command-bot author flag is not separately checked by `OwnerTurn::early` |
+| 61 | `src/services/turn_orchestrator/queued_head/v2.rs:61` person context | Human-input scope of `Input` | Missing context is Discord; provider bot author flag is not separately checked by `OwnerTurn::early` |
 
 The adjacent-control cfgs project an already acknowledged explicit control to `ControlAction`; they do not verify the entire implementations of cancel/clear/stop/terminate. Launch Pending placement, return to tmux and legacy composer details likewise remain outside this small model. The entrypoint table explicitly distinguishes those projections from actions checked here.
 

@@ -5,12 +5,7 @@ use super::SharedData;
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
 
-const MIN_REAL_DISCORD_MESSAGE_ID: u64 = 100_000_000_000_000;
-
-/// Synthetic ids, including external input keys, have no Discord message to react on.
-pub fn is_real_discord_message_id_value(id: u64) -> bool {
-    id >= MIN_REAL_DISCORD_MESSAGE_ID && crate::services::tui_input::input_key::is_discord_key(id)
-}
+pub use crate::services::tui_input::input_key::is_real_discord_message_id_value;
 
 pub fn is_real_discord_message_id(message_id: serenity::MessageId) -> bool {
     is_real_discord_message_id_value(message_id.get())
@@ -109,7 +104,6 @@ impl ReactionLifecycleError {
         }
     }
 
-    #[cfg(not(any(test, feature = "test-support")))]
     fn with_dispatch_parent_retry_error(self, target_channel_id: ChannelId, second: Self) -> Self {
         let status = parent_retry_failure_status(self.status, second.status);
         Self {
@@ -221,7 +215,7 @@ async fn thread_parent_channel_from_http(
     is_thread.then_some(channel.parent_id).flatten()
 }
 
-async fn try_reaction_raw_once_on_channel_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, serenity::MessageId),
     request: ReactionRequest,
@@ -295,7 +289,6 @@ async fn try_reaction_raw_on_channel_detailed(
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) async fn try_reaction_raw_with_shared_detailed(
     http: &serenity::Http,
     shared: &SharedData,
@@ -345,17 +338,6 @@ pub(in crate::services::discord) async fn try_reaction_raw_with_shared_detailed(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn try_test_reaction_on_channel_detailed(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    message_id: serenity::MessageId,
-    request: ReactionRequest,
-) -> Result<(), ReactionLifecycleError> {
-    try_reaction_raw_once_on_channel_detailed(http, (channel_id, channel_id, message_id), request)
-        .await
-}
-
 pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -397,6 +379,63 @@ mod tests {
             parent,
             "non-thread parent channels must stay unchanged"
         );
+    }
+
+    #[tokio::test]
+    async fn intake_start_retries_the_dispatch_parent_without_channel_lookup() {
+        use crate::services::discord::{
+            make_shared_data_for_tests,
+            test_fixtures::discord_http::MockDiscord,
+            turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
+        };
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use std::sync::{Arc, Mutex};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = make_shared_data_for_tests();
+        let parent = ChannelId::new(940_000_000_009_106);
+        let thread = ChannelId::new(parent.get() + 1);
+        let message = MessageId::new(parent.get() + 2);
+        shared.dispatch.thread_parents.insert(parent, thread);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let discord = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| {
+                seen.lock().unwrap().push(format!("{method} {path}"));
+                Some(if path.contains(&format!("/channels/{thread}/")) {
+                    (
+                        403,
+                        serde_json::json!({"code": 50013, "message": "Missing Permissions"}),
+                    )
+                } else {
+                    (204, serde_json::Value::Null)
+                })
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let reconciler = &shared.turn_view_reconciler;
+        reconciler.use_test_reaction_http(discord.http.clone());
+        let delivered = await_within(
+            reconciler.note_turn_started(
+                &shared,
+                TurnViewTarget::intake_user_message(thread, message),
+                TurnViewOwner::for_message(thread, message, 1),
+                TurnViewIdentity::IntakeShared,
+                "test_dispatch_retry",
+            ),
+            WAIT_CAP,
+        )
+        .await;
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [thread, parent].map(|channel| {
+                format!(
+                    "PUT /api/v10/channels/{channel}/messages/{message}/reactions/%E2%8F%B3/@me"
+                )
+            })
+        );
+        assert!(delivered);
     }
 
     #[test]

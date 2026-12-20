@@ -99,7 +99,7 @@ async fn n3bc_restore_off_registry_keeps_legacy_adoption_and_old_row_semantics_p
     let pool = db.connect_and_migrate().await;
     crate::services::discord::runtime_store::set_process_generation_for_tests(Some(20));
     let (legacy, sibling, _discord) = pair(&pool, 632_532_200).await;
-    let row = seed_row(&legacy);
+    seed_row(&legacy);
     let generation = PathBuf::from(session_host::session_temp_path(
         &legacy.session,
         "generation",
@@ -110,7 +110,6 @@ async fn n3bc_restore_off_registry_keeps_legacy_adoption_and_old_row_semantics_p
         "stale live-pane tombstone",
     )
     .unwrap();
-    let row_before = test_support::fingerprint(&row).unwrap();
     let submitted = Scope::new(&legacy.shared);
     restore_tmux_watchers(&legacy.http, &legacy.shared).await;
     assert_eq!(std::fs::read_to_string(&generation).unwrap(), "20");
@@ -123,20 +122,12 @@ async fn n3bc_restore_off_registry_keeps_legacy_adoption_and_old_row_semantics_p
         !Path::new(&tc::session_dead_marker_path(&legacy.session)).exists(),
         "live pane clears the old marker off"
     );
-    assert_ne!(
-        test_support::fingerprint(&row).unwrap(),
-        row_before,
-        "old row is compatibility-backfilled and readopted off"
-    );
-    let mailbox = legacy
-        .shared
-        .mailbox_peek(legacy.channel)
-        .unwrap()
-        .snapshot()
-        .await;
     assert!(
-        mailbox.cancel_token.is_some() && mailbox.active_user_message_id.is_some(),
-        "Legacy row registers its mailbox off"
+        !crate::services::discord::mailbox_has_blocking_active_turn_or_unreachable(
+            &legacy.shared,
+            legacy.channel,
+        )
+        .await
     );
     for fixture in [&legacy, &sibling] {
         assert!(

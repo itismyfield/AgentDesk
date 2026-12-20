@@ -8,7 +8,6 @@ mod enter_readmit_tests;
 mod notice_fence_tests;
 
 use std::path::PathBuf;
-use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -26,8 +25,8 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::InputTransport, host_input::LegacyTmuxGate,
-    host_input::StopCause, host_input::classify, host_input::run_plan,
+    host_input::InputTarget, host_input::LegacyTmuxGate, host_input::StopCause,
+    host_input::classify, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
@@ -41,6 +40,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
+use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
 };
@@ -53,7 +53,6 @@ use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
-use crate::services::session_host::{HostKey, HostMutation};
 use crate::services::session_host::{
     HostKind, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
 };
@@ -315,36 +314,6 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     assert_eq!(rig.server.sends().len(), 1, "no second cancel");
 }
 
-/// A transport no refused target may touch.
-struct Untouched;
-
-impl InputTransport for Untouched {
-    fn send_literal(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target sent a literal")
-    }
-    fn load_buffer(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target loaded a buffer")
-    }
-    fn paste_buffer(&mut self, _: &str, _: &str, _: bool) -> Result<Output, String> {
-        panic!("refused target pasted")
-    }
-    fn send_keys(&mut self, _: &str, _: &[HostKey]) -> Result<Output, String> {
-        panic!("refused target sent keys")
-    }
-    fn capture(&mut self, _: &str, _: i32) -> Option<String> {
-        panic!("refused target captured")
-    }
-    fn pane_alive(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn present(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn retire(&mut self, _: &str, _: &str, _: &str) {
-        panic!("refused target retired")
-    }
-}
-
 // Only a registered endpoint of this node holding the row's execution makes a target; any
 // other pane is refused and no connection is made.
 #[test]
@@ -374,7 +343,9 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
         let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
         assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let ran = run_plan(&target, &LegacyTmuxGate, &mut Untouched, &plan, None);
+        let guard = host_input::SpyGuard::install(Default::default());
+        let ran = run_plan(&target, &LegacyTmuxGate, &plan, None);
+        assert!(guard.calls().is_empty());
         assert_eq!(ran, InputRun::Refused(refusal));
     }
     // A Herdr pane that reads missing is never handed to recreation.
@@ -1141,30 +1112,139 @@ fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
     });
 }
 
+#[derive(Clone)]
+struct IdleCleanupOs {
+    env: Vec<String>,
+    tree: Option<std::collections::BTreeMap<u32, u32>>,
+    commands: std::collections::HashMap<u32, (String, Vec<String>)>,
+    new_child: Option<u32>,
+}
+
+impl IdleCleanupOs {
+    fn new(context: &std::path::Path, shell: u32, provider: u32) -> Self {
+        Self {
+            env: env_naming(context),
+            tree: Some([(provider, shell)].into()),
+            commands: std::collections::HashMap::new(),
+            new_child: None,
+        }
+    }
+
+    fn child(mut self, pid: u32, parent: u32, exec: impl Into<String>, args: &[&str]) -> Self {
+        self.tree.as_mut().unwrap().insert(pid, parent);
+        self.commands.insert(
+            pid,
+            (
+                exec.into(),
+                args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ),
+        );
+        self
+    }
+}
+
+impl ProcessOs for IdleCleanupOs {
+    fn descendants(
+        &self,
+        _: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.tree
+            .clone()
+            .ok_or(RestoreUnverified::ProcessUnreadable)
+    }
+
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.commands
+            .get(&pid)
+            .map(|(_, args)| args.clone())
+            .ok_or(RestoreUnverified::ProcessUnreadable)
+    }
+
+    fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        Ok(self.start(pid).is_ok())
+    }
+
+    fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
+        self.tree
+            .as_ref()
+            .and_then(|tree| tree.get(&pid).copied())
+            .ok_or(RestoreUnverified::ProcessUnreadable)
+    }
+
+    fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
+        use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+        if pid != SHELL && pid != PROVIDER && !self.commands.contains_key(&pid) {
+            return Err(RestoreUnverified::ProcessUnreadable);
+        }
+        let seconds = match pid {
+            SHELL => 1_001,
+            PROVIDER => 1_002,
+            _ => 1_003 + u64::from(pid),
+        };
+        let mut started = start(seconds);
+        if self.new_child == Some(pid) {
+            started.wall_clock = std::time::SystemTime::now();
+        }
+        Ok(started)
+    }
+
+    fn environ(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
+        Ok(self.env.clone())
+    }
+
+    fn exec_path(&self, pid: u32) -> Option<String> {
+        self.commands.get(&pid).map(|(exec, _)| exec.clone())
+    }
+}
+
+fn resident_stdio_executable(home: &std::path::Path, name: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = home.join(name);
+    std::fs::write(&path, "").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path.canonicalize().unwrap().display().to_string()
+}
+
+fn write_owner_only_profile(path: &std::path::Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = path.parent().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
-fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
+fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_servers() {
+    use std::{io::Write, os::unix::fs::MetadataExt};
+
     use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
-    };
-    use crate::services::tui_prompt_dedupe::{
-        TuiRuntimeBinding,
-        binding_context::{BindingContext, PreparedIncarnation},
-        register_tmux_runtime_binding,
+    use crate::services::{
+        agent_protocol::RuntimeHandoffKind,
+        claude_tui::activity,
+        session_host::herdr_socket_rig_tests::{
+            HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
+        },
+        tui_prompt_dedupe::{
+            TuiRuntimeBinding,
+            binding_context::{BindingContext, PreparedIncarnation},
+            binding_events::{self, BindingCause, CauseSource, HookSignal, Proposal, SourceId},
+            register_tmux_runtime_binding,
+        },
     };
 
-    const CHANNEL: u64 = 812807;
-    const LOGICAL: &str = "AgentDesk-codex-idle8128";
-    const EXECUTION: &str = "81280700000000000000000000000001";
-    const SID: &str = "81280700-0000-0000-0000-000000000001";
-    const IDLE: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    const CHANNEL: u64 = 812811;
+    const LOGICAL: &str = "AgentDesk-claude-idle8128";
+    const EXECUTION: &str = "81281100000000000000000000000001";
+    const SID: &str = "81281100-0000-0000-0000-000000000001";
+    const MCP: u32 = 30;
+    const LSP: u32 = 31;
+    const TOOL: u32 = 32;
+    const CONFIGURED: u32 = 33;
     let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-
+    let registry = rig.registry_on_this_thread();
     let mut owner = owner(&CHANNEL.to_string());
-    owner.provider = "codex".into();
+    owner.provider = "claude".into();
     owner.logical_key = LOGICAL.into();
     owner.owner_node = NODE.into();
     owner.runtime_root = root.path().display().to_string();
@@ -1175,49 +1255,43 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     place.socket_addr = rig.socket().display().to_string();
     place.named_session = SESSION.into();
     row.location = Some(place);
-    let mut expected = rig.expected(EXECUTION);
-    expected.binding_provider = owner.provider.clone();
-    row.expected = Some(expected);
+    row.expected = Some(rig.expected(EXECUTION));
 
     let at = chrono::Utc::now() - chrono::Duration::hours(7);
+    let projects = root.path().join("projects");
+    let path = projects.join("fixture").join(format!("{SID}.jsonl"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let prepared = PreparedIncarnation::create(BindingContext {
         schema: 1,
-        provider: owner.provider.clone(),
+        provider: owner.provider,
         created_at: at - chrono::Duration::hours(1),
         execution_nonce: EXECUTION.into(),
         tmux_session: LOGICAL.into(),
         channel_id: Some(CHANNEL),
         owner_runtime_root: owner.runtime_root,
         host: None,
-        expected_native_session_id: None,
+        expected_native_session_id: Some(SID.into()),
         launch_mode: "fresh".into(),
-        provider_root: Some(root.path().to_owned()),
+        provider_root: Some(projects),
         first_prompt_digest: None,
         source_policy: None,
         resume_start: None,
     })
     .unwrap();
-    let path = root.path().join(format!("rollout-{SID}.jsonl"));
-    let event = |kind, timestamp| {
-        json!({"timestamp":timestamp,"type":"event_msg",
-        "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
-    };
-    std::fs::write(
-        &path,
-        format!(
-            "{}\n{}\n",
-            event("task_started", at - chrono::Duration::seconds(1)),
-            event("task_complete", at),
-        ),
-    )
-    .unwrap();
+    let user = json!({"type":"user","uuid":"turn","timestamp":at - chrono::Duration::seconds(1),
+        "sessionId":SID,"message":{"content":"hello"}});
+    let result = json!({"type":"result","timestamp":at,"sessionId":SID});
+    let background = json!({"type":"assistant","timestamp":at,"sessionId":SID,
+        "message":{"content":[{"type":"tool_use","id":"task","name":"Bash","input":{"run_in_background":true}}]}});
+    std::fs::write(&path, format!("{user}\n{result}\n")).unwrap();
+
     let session_temp_path = crate::services::session_host::session_temp_path;
     std::fs::write(session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
     std::fs::write(session_temp_path(LOGICAL, "spawn_nonce"), EXECUTION).unwrap();
     register_tmux_runtime_binding(
         LOGICAL,
         TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
             output_path: path.display().to_string(),
             relay_output_path: None,
             input_fifo_path: None,
@@ -1226,28 +1300,237 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
             relay_last_offset: None,
         },
     );
-    rig.show_panes(&[PANE]);
-    rig.provider_seen(&prepared.path, true);
-    rig.foreground(&[PROVIDER]);
-    let target = herdr_registry::registry().target(&row).unwrap();
-    let admitted = |text: &str| {
-        rig.answer(
-            "pane.read",
-            json!({"type":"pane_read","read":{
-                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
-            }}),
-        );
-        target.idle_cleanup_proven(&row, 360)
+    let published = at - chrono::Duration::minutes(1);
+    let hook = HookSignal {
+        event: "session_start".into(),
+        source: Some("startup".into()),
+        transcript_path: Some(path.display().to_string()),
+        received_at: published,
+        published_at: Some(published),
     };
-    assert!(admitted(IDLE));
-    assert!(!admitted(&format!(
-        "• Working (1s • esc to interrupt)\n{IDLE}"
+    let metadata = std::fs::metadata(&path).unwrap();
+    binding_events::set_test_root(Some(root.path()));
+    binding_events::record_verified(
+        &Proposal {
+            channel_id: CHANNEL,
+            provider: "claude",
+            tmux_session: LOGICAL,
+            session_id: Some(SID),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: CauseSource::Hook(BindingCause::Startup),
+            hook: Some(&hook),
+        },
+        &SourceId {
+            session_id: SID.into(),
+            path: path.clone(),
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        },
+    )
+    .unwrap();
+
+    let configured = resident_stdio_executable(root.path(), "claude-profile-stdio");
+    let catalog =
+        json!({"mcpServers":{"local":{"type":"stdio","command":configured, "args":["--stdio"]}}});
+    write_owner_only_profile(&root.path().join(".claude.json"), &catalog.to_string());
+    rig.show_panes(&[PANE]);
+    rig.foreground(&[PROVIDER, MCP, LSP, CONFIGURED]);
+    let rule = "─".repeat(44);
+    let idle = format!("Claude Code\n\n{rule}\n❯ \n{rule}\n  MCP: 2");
+    rig.answer(
+        "pane.read",
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"visible","text":idle,"revision":7,"truncated":false
+        }}),
+    );
+    let os = IdleCleanupOs::new(&prepared.path, SHELL, PROVIDER)
+        .child(
+            MCP,
+            PROVIDER,
+            "/opt/bin/python3.13",
+            &["python3.13", "/opt/mcp/bin/mcp-server-memento"],
+        )
+        .child(
+            LSP,
+            PROVIDER,
+            "/opt/bin/clangd",
+            &["clangd", "--background-index"],
+        )
+        .child(
+            CONFIGURED,
+            PROVIDER,
+            configured.clone(),
+            &[&configured, "--stdio"],
+        );
+    rig.use_process_os_for_tests(Arc::new(os.clone()));
+    let target = herdr_registry::registry().target(&row).unwrap();
+    target.idle_cleanup_proven(&row, 360).unwrap();
+    assert_eq!(target.hold_bound_foreground_idle(), Some(false));
+
+    const TOOLS: [(&str, &[&str]); 6] = [
+        ("/bin/bash", &["mcp-server-fetch"]),
+        ("/bin/sleep", &["sleep", "90"]),
+        ("/opt/claude", &["claude", "--agent"]),
+        ("/usr/bin/rg", &["rg", "--files"]),
+        ("/usr/bin/cargo", &["cargo", "test"]),
+        ("/usr/bin/python3", &["python3", "/fixture/one-off.py"]),
+    ];
+    for (exec, args) in TOOLS {
+        rig.use_process_os_for_tests(Arc::new(os.clone().child(TOOL, PROVIDER, exec, args)));
+        assert!(target.idle_cleanup_proven(&row, 360).is_err(), "{exec}");
+    }
+    rig.use_process_os_for_tests(Arc::new(os.clone().child(
+        CONFIGURED,
+        PROVIDER,
+        configured.clone(),
+        &[&configured, "--different"],
     )));
-    assert!(!admitted(&format!("{IDLE} · ← for agents")));
-    assert!(!admitted("unknown pane layout"));
-    assert!(admitted(&format!(
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    rig.use_process_os_for_tests(Arc::new(os.clone().child(
+        TOOL,
+        MCP,
+        "/bin/sleep",
+        &["sleep"],
+    )));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    let mut foreign = os.clone();
+    foreign.env = vec!["AGENTDESK_BINDING_CONTEXT=/fixture/foreign.json".into()];
+    rig.use_process_os_for_tests(Arc::new(foreign));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    let mut recent = os.clone();
+    recent.new_child = Some(MCP);
+    rig.use_process_os_for_tests(Arc::new(recent));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    let mut unreadable = os.clone();
+    unreadable.tree = None;
+    rig.use_process_os_for_tests(Arc::new(unreadable));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+
+    rig.use_process_os_for_tests(Arc::new(os));
+    let mut next = user;
+    next["uuid"] = json!("next-turn");
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{next}\n{background}\n{result}").unwrap();
+    let snapshot = activity::observe(LOGICAL);
+    assert_eq!(snapshot.foreground, activity::Foreground::Idle);
+    assert_eq!(snapshot.background, activity::Background::ChildPending);
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    binding_events::set_test_root(None);
+    drop(registry);
+}
+
+#[test]
+fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, IDLE_CODEX as IDLE, PROVIDER, SHELL,
+    };
+
+    const MCP: u32 = 31;
+    const CONFIGURED: u32 = 32;
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let idle = rig.idle_codex();
+    let home = idle.root.path();
+    let configured = resident_stdio_executable(home, "codex-profile-stdio");
+    let config = "[mcp_servers.custom]\ncommand = \"codex-profile-stdio\"\nargs = [\"--stdio\"]\n";
+    write_owner_only_profile(&home.join("config.toml"), config);
+    let ended = std::fs::read_to_string(&idle.rollout).unwrap();
+    let mut os = IdleCleanupOs::new(&idle.context, SHELL, PROVIDER)
+        .child(
+            MCP,
+            PROVIDER,
+            "/opt/bin/node",
+            &[
+                "node",
+                "/opt/mcp/node_modules/@brave/brave-search-mcp-server/dist/index.js",
+            ],
+        )
+        .child(
+            CONFIGURED,
+            PROVIDER,
+            configured,
+            &["codex-profile-stdio", "--stdio"],
+        );
+    os.env.push(format!("PATH={}", home.display()));
+    rig.use_process_os_for_tests(Arc::new(os.clone()));
+    rig.foreground(&[PROVIDER, MCP, CONFIGURED]);
+    let target = herdr_registry::registry().target(&idle.row).unwrap();
+    let admitted = |text: &str| {
+        rig.show_text(text);
+        target.idle_cleanup_proven(&idle.row, 360)
+    };
+    let proven = |text: &str| admitted(text).is_ok();
+    let refused = |text: &str| admitted(text).is_err();
+    let reason = |text: &str| admitted(text).unwrap_err().as_str();
+    admitted(IDLE).unwrap();
+    let mut recent = os.clone();
+    recent.new_child = Some(MCP);
+    rig.use_process_os_for_tests(Arc::new(recent));
+    assert!(refused(IDLE));
+    rig.use_process_os_for_tests(Arc::new(os.clone()));
+    std::fs::write(
+        home.join("config.toml"),
+        format!("{config}enabled = false\n"),
+    )
+    .unwrap();
+    assert!(refused(IDLE));
+    write_owner_only_profile(&home.join("config.toml"), config);
+    let working = format!("• Working (1s • esc to interrupt)\n{IDLE}");
+    assert_eq!(reason(&working), "codex_active_turn");
+    let shortcut = format!("{IDLE} · ← for agents");
+    assert!(proven(&shortcut));
+    assert!(proven(&format!("1. Previous answer\n{shortcut}")));
+    assert!(proven(&format!("{IDLE}\n  ← for agents · ? for shortcuts")));
+    assert!(proven(&shortcut.replace('›', "› unfinished draft")));
+    assert!(proven(&format!("  [Image #1]\n{shortcut}")));
+    assert!(refused(&format!("Approval required\n{shortcut}")));
+    for suffix in [
+        " · ← for agents",
+        "\n  ← for agents · ? for shortcuts  ⚠ 2 warnings",
+    ] {
+        assert!(refused(&format!(
+            "Select an option\n1. Continue\nenter to confirm\n{IDLE}{suffix}"
+        )));
+        assert!(refused(&format!(
+            "Press enter to confirm or esc to cancel\n{IDLE}{suffix}"
+        )));
+        assert!(refused(&format!(
+            "Select an option\n› 1. Continue\n  2. Cancel\nEnter to confirm · Esc to cancel\n{IDLE}{suffix}"
+        )));
+        assert!(refused(&format!(
+            "Run command?\n› 1. Yes\n  2. No\n{IDLE}{suffix}"
+        )));
+    }
+    assert!(refused(&format!("• Queued follow-up inputs\n{shortcut}")));
+    assert_eq!(reason("unknown pane layout"), "codex_composer_unread");
+
+    rig.use_process_os_for_tests(Arc::new(os.clone().child(
+        30,
+        PROVIDER,
+        "/bin/sleep",
+        &["sleep"],
+    )));
+    assert!(refused(&shortcut));
+    rig.use_process_os_for_tests(Arc::new(os));
+    let agent = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
+        "type":"sub_agent_activity","agent_thread_id":"a","kind":"started"
+    }});
+    std::fs::write(&idle.rollout, format!("{ended}{agent}\n")).unwrap();
+    assert_eq!(reason(&shortcut), "codex_agent_indicator");
+    let complete = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
+        "type":"item_completed","item":{"type":"SubAgentActivity","agent_thread_id":"a","kind":"completed"}
+    }});
+    std::fs::write(&idle.rollout, format!("{ended}{agent}\n{complete}\n")).unwrap();
+    assert!(proven(&shortcut));
+    assert!(proven(&format!(
         "Earlier discussion of ← for agents\n{IDLE}"
     )));
+    let open = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
+        "type":"task_started","turn_id":"new","root_turn_id":"new"
+    }});
+    std::fs::write(&idle.rollout, format!("{ended}{open}\n")).unwrap();
+    assert!(refused(&shortcut));
 }
 
 #[path = "herdr_gate/root_replaced_tests.rs"]

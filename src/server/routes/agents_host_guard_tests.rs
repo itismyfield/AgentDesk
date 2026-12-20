@@ -119,7 +119,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             format!("p6asb-agent-{n}"),
             provider.build_tmux_session_name(&format!("p6asb-stop-{n}")),
         );
-        let channel = 1_479_671_302_387_066_000 + n as u64;
+        let channel = 1_479_671_302_923_000_000 + n as u64;
         let legacy = Case::Stored(Stored::Legacy);
         let id = seed_turn(&pool, legacy, (&agent, &name), remote, channel).await;
         sqlx::query("UPDATE sessions SET provider = 'claude' WHERE id = $1")
@@ -227,12 +227,12 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     }
 
     let listed =
-        crate::services::agents::query::load_agent_dispatched_sessions_pg_json(&pool, agent, None)
+        crate::services::agents::query::load_agent_dispatched_sessions_pg(&pool, agent, None)
             .await
             .unwrap_or_else(|_| panic!("list dispatched sessions for {agent}"));
     let keys: Vec<&str> = listed
         .iter()
-        .filter_map(|session| session["session_key"].as_str())
+        .filter_map(|session| session.session_key.as_deref())
         .collect();
     for thread_key in &thread_keys {
         assert!(
@@ -307,7 +307,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "turn-agent";
-    let channel = 1_479_671_302_387_068_400;
+    let channel = 1_479_671_303_006_000_000;
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         agent,
@@ -451,7 +451,7 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
         legacy,
         (agent, &name),
         "i8709-host",
-        1_479_671_302_387_087_090,
+        1_479_671_303_930_000_000,
     )
     .await;
     tmux.take_calls();

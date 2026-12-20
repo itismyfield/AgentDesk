@@ -1,16 +1,10 @@
-# Routine runtime reliability: boot grace, start deferral, failure alerts
-
-A dcserver restart registers the provider runtimes (Claude, Codex, ...) a little after the
-routine runtime starts ticking. Without the guards below, routines due right after a restart
-failed with `provider runtime not registered` or `agent mailbox is busy`, and with the
-operator defaults (`failure_pause_auto_resume_secs: 0`, `stale_paused_alert_secs: 0`) nobody
-was told.
+# Routine runtime reliability: boot grace, input enqueue, failure alerts
 
 ## Keys (`routines:` in `agentdesk.yaml`)
 
 | Key | Default | Meaning |
 |---|---|---|
-| `startup_grace_secs` | `120` | For this many seconds after the routine runtime boots, due routines are not claimed. Agent-turn polling and run recovery keep going. A slot missed during the grace stays due (`next_due_at` in the past) and is claimed **once** when the grace ends; missed slots never queue up because a routine holds at most one in-flight run. `0` disables the grace. |
+| `startup_grace_secs` | `120` | For this many seconds after the routine runtime boots, due routines are not claimed. Expired-lease run recovery keeps going. A slot missed during the grace stays due (`next_due_at` in the past) and is claimed **once** when the grace ends; missed slots never queue up because a routine holds at most one in-flight run. `0` disables the grace. |
 | `max_consecutive_failures` | `3` | When a routine's consecutive `failed` runs reach exactly this count, one actionable alert (`routine-runtime` / `routine_consecutive_failures`) goes to the routine's log thread, or the agent's primary channel when it has no thread. The alert carries the routine id, the last error and the next slot. Further failures in the same streak stay quiet; any non-failed terminal run (`succeeded`, `skipped`, `paused`) resets the streak. `interrupted` runs (restart recovery) neither extend nor reset it. `0` disables the alert. |
 
 Both keys are hot-reloadable. The alert is independent of the pause knobs:
@@ -18,44 +12,33 @@ Both keys are hot-reloadable. The alert is independent of the pause knobs:
 `stale_paused_alert_secs: 0` only disables the long-paused reminder. Neither silences the
 consecutive-failure alert.
 
-## Fresh agent execution mode
+## Agent input
 
-`routines.headless_fresh_agents` defaults to `false`, preserving fresh routine runs in
-temporary tmux sessions. Set it to `true` to run fresh agent-backed routines through
-headless Claude or Codex processes instead, avoiding temporary tmux sessions. Other providers
-return an unsupported-provider error when this mode is enabled. This setting is bound when
-the executor starts and requires a dcserver restart; both scheduled runs and manual run-now
-use it. Persistent and other non-fresh execution strategies keep their behavior.
+An agent action enqueues one Announce input to the agent's primary channel (`channel`)
+or to a new public thread for that run (`thread` or an omitted mode). The target uses
+ordinary Discord intake and its channel settings. Each thread-mode run creates a new
+thread, including a routine whose omitted mode previously reused a persistent
+conversation. The new thread's normal intake can create a separate Git worktree.
+Do not assume that an agent sees uncommitted files from the previous routine's
+working directory. Use the check script for local filesystem work; it still runs
+from its configured routine root.
 
-The run result and each started attempt record `execution_mode` (`process` or `tmux`).
-Retries, fallback agents, and deferred starts keep that choice after configuration changes;
-older runs without the field retain tmux behavior. Process runs keep their own session key,
-never claim tmux ownership, and cancel only the process belonging to their recorded turn.
-Existing channel host and guarded-input admission still apply.
+The input must fit in one Discord message: at most 2,000 UTF-16 code units including
+any required bot mention. Longer prompts fail rather than becoming attachments.
+Use `skip` in the routine script when there is nothing to send; `NO_REPLY` is not
+a routine-specific quiet control on the ordinary Discord path.
 
-After confirmed terminal delivery and process exit, a fresh process attempt retires its
-idle mailbox actor. Cleanup checks the captured actor and claim, durable inflight absence,
-and the absence of queued work, recovery, dispatch, or terminal watcher ownership. Newer
-turns and unresolved delivery obligations retain their mailbox for normal handling.
-Cancellation or timeout without confirmed delivery also retains this observability.
+The routine records success as **input queued**, not as a provider response or completed
+delivery. The input, run outcome, checkpoint and any once-per-window suppression are
+committed together. If the checkpoint uses `checkpointAfterDelivery`, that existing
+key now advances when the input is queued, not when a response is delivered.
+Direct command runners are no longer supported. QuickJS routines can still use
+`script` mode without enqueuing agent input.
 
-Before enabling it, check that routine prompts do not require an interactive provider TUI
-or a persistent tmux pane. Shell/JS routines do not use the agent executor.
+## Isolated verification
 
-For persistent routines, model changes take effect when the next new conversation starts.
-
-## Agent start deferral
-
-Before an agent-backed routine run touches its thread, reservation or run row, the executor
-checks that the agent's provider runtime is registered. Two start failures are treated as
-transient and do not count as a failure or spend a `max_retries` attempt:
-
-- `provider_not_ready`: the provider runtime is not registered or not ready yet.
-- `mailbox_busy`: the headless turn start returned a conflict (HTTP 409 `agent mailbox is busy`,
-  or a session transition that stayed busy).
-
-The run stays `running` with `result_json.status = "deferred"`, `deferred_reason` set to one of
-the codes above, and `next_retry_at` 60 seconds out; the attempt log records a `deferred`
-event. Re-attempts reuse the original attempt kind and DM target. Once 10 minutes have passed
-since the first deferral, the next transient failure goes through the regular policy
-(retry, fallback agent, or `failed`).
+Set `features.routines` to `true` in the test instance's explicit profile. Preparation
+places `routine-input-probe.js` in that instance's private routine directory without
+scheduling it. Attach the script to the desired test agent with `execution_mode` set
+to `thread` or `channel`, then use run-now. Verify the queued result separately from
+the actual Discord input and reply. The switch defaults to off.

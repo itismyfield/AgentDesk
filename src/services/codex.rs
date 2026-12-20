@@ -922,7 +922,6 @@ fn cleanup_existing_codex_tui_session(
     warm_fallback_reason: Option<
         crate::services::codex_tui::warm_followup::CodexWarmFallbackReason,
     >,
-    pane_already_stopped: bool,
 ) {
     let legacy_reason;
     let (reason_code, reason_text) = if let Some(reason) = warm_fallback_reason {
@@ -942,9 +941,7 @@ fn cleanup_existing_codex_tui_session(
         None,
     );
     record_tmux_exit_reason(tmux_session_name, reason_text);
-    if !pane_already_stopped {
-        session_host::TmuxHost.kill(tmux_session_name, reason_text);
-    }
+    session_host::TmuxHost.kill(tmux_session_name, reason_text);
 }
 
 /// Wire the cancel token to the freshly created tmux session: record the
@@ -1001,6 +998,7 @@ fn execute_streaming_local_tui_tmux(
             compact_token_limit,
             force_fresh_provider_session,
         },
+        None,
         None,
     )
 }

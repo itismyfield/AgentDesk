@@ -1,4 +1,5 @@
 # Claude TUI 입력 귀속과 native 종결 확정 — #8148 d1
+<!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 기준 코드 `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba` (origin/main·브리프의 운영 배포본).
 설계만 작성했다. 생산 코드·운영 상태 변경 0. 이 문서의 proposed 계약은 구현 완료를 뜻하지 않는다.
@@ -9,7 +10,7 @@
 
 이슈 #7651 본문은 단계 2를 bridge **본문** 삭제, 단계 3을 watcher/session/recovery **본문** 삭제로 정하고 stop·receipt·headless·후처리를 유지한다. 턴 수명 이전은 단계 **4a episode/release → 4b receipt/origin → 4c headless/stop/queue/boot**이며 inflight 전면 삭제는 단계 8이다. 다음 출력 묶음이 lease까지 이전한다는 근거는 없다. `docs/session-host-parity.design.md:144`, `:164`도 #8118 O-b 뒤 P2/P3를 열도록 할 뿐 턴 소유를 바꾸지 않는다. 따라서 단순 SCOPE_DEFER는 두 차례 입력 정체를 그대로 남긴다.
 
-현재 진입은 `router/message_handler/intake_turn.rs`에서 O 채널도 `spawn_turn_bridge`로 보낸다. 다른 세 진입은 `headless_turn.rs:1130`, `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `tui_prompt_relay/claude_idle_bridge.rs:407`이다(경로 접두사 `src/services/discord/`). `turn_finalizer/finalize.rs:177`이 mailbox를 풀며 `:326`이 QueueEligible 후처리를 맡는다. O `writer/input_facts.rs:355`, `:552`는 순서 있는 native 경계를 알지만 입력별 finalizer 호출은 없다. `health/recovery/carried_turn_close.rs:163`은 현 세대 행을 제외한다. #8148은 현재 세대 입력이므로 이 복구의 세대 조건을 풀어서 고치지 않는다.
+현재 진입은 `router/message_handler/intake_turn.rs`에서 O 채널도 `spawn_turn_bridge`로 보낸다. 다른 세 진입은 `headless_turn.rs`, `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `tui_prompt_relay/claude_idle_bridge.rs:407` (removed)이다(경로 접두사 `src/services/discord/`). `turn_finalizer/finalize.rs:177`이 mailbox를 풀며 `:326`이 QueueEligible 후처리를 맡는다. O `writer/input_facts.rs:355`, `:552`는 순서 있는 native 경계를 알지만 입력별 finalizer 호출은 없다. `health/recovery/carried_turn_close.rs:163`은 현 세대 행을 제외한다. #8148은 현재 세대 입력이므로 이 복구의 세대 조건을 풀어서 고치지 않는다.
 
 대안 비교:
 

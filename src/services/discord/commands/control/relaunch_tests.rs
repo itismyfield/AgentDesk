@@ -17,14 +17,14 @@ use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
 use crate::services::discord::host_defer_gate::tests::{Case, map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared_for};
 use crate::services::tmux_common as tc;
 
 const SESSION: &str = "64860000-0000-4000-8000-000000000001";
 
 #[tokio::test]
 async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
-    use super::super::config::{update_channel_codex_goals, update_channel_fast_mode};
+    use super::super::config::update_channel_fast_mode;
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let discord = Recorder::start().await;
@@ -39,15 +39,34 @@ async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
     update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
         .await
         .unwrap();
-    update_channel_codex_goals(&shared, token, channel, true)
-        .await
-        .unwrap();
+    {
+        let mut settings = shared.settings.write().await;
+        settings
+            .channel_codex_goals
+            .insert(channel.to_string(), true);
+        settings
+            .channel_codex_goals_reset_pending
+            .insert(channel.to_string());
+        settings.try_save_bot_settings(token).unwrap();
+    }
+    shared
+        .overrides
+        .codex_goals_session_reset_pending
+        .insert(channel);
+    sync_session_reset_pending(&shared, channel);
     // The older model writer could leave this marker on the same session.
     shared.overrides.model_session_reset_pending.insert(channel);
 
     for _ in 0..3 {
-        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-            .await;
+        reset_provider_session_if_pending(
+            &discord.http,
+            &shared,
+            &provider,
+            channel,
+            channel,
+            None,
+        )
+        .await;
     }
 
     let notices = discord.take();
@@ -171,7 +190,8 @@ impl Fixture {
     async fn consume_on(&self, channel: ChannelId) -> Option<ManagedReset> {
         let http = &self.discord.http;
         let provider = &ProviderKind::Claude;
-        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel).await
+        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel, None)
+            .await
     }
 
     /// The provider context a turn on `channel` runs its launch under.
@@ -251,7 +271,7 @@ impl Fixture {
         let cancel = Arc::new(CancelToken::new());
         let (cwd, context) = (self.cwd.path().to_str().unwrap(), self.context(channel));
         std::thread::scope(|scope| {
-            let (token, clearance) = (cancel.clone(), cleared(name));
+            let (token, clearance) = (cancel.clone(), cleared_for(name, Some(channel.get())));
             let turn = scope.spawn(move || {
                 crate::services::platform::with_provider_execution_context(context, || {
                     let (tx, _rx) = std::sync::mpsc::channel();
@@ -319,7 +339,7 @@ impl Fixture {
         let (cwd, name, channel) = (self.cwd.path().to_str().unwrap(), &self.name, self.channel);
         let context = self.context(channel);
         std::thread::scope(|scope| {
-            let (token, clearance) = (cancel.clone(), cleared(name));
+            let (token, clearance) = (cancel.clone(), cleared_for(name, Some(channel.get())));
             let turn = scope.spawn(move || {
                 crate::services::platform::with_provider_execution_context(context, || {
                     let turn = crate::services::claude::tmux_tui_turn_for_tests;
@@ -472,7 +492,7 @@ fn launched_with(name: &str, session: &str, fast: Option<bool>) {
     let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
         tmux_session_name: name.to_string(),
         working_dir: std::env::temp_dir(),
-        claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv("claude"),
+        claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path("claude"),
         agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
         hook_endpoint: "http://127.0.0.1:9".to_string(),
         session_id: session.to_string(),

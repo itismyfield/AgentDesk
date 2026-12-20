@@ -90,7 +90,7 @@ proof에는 내부 `ProofOrigin`(Current/Resume/RestoredHard/RestoredReply)을 �
 
 `claude_meta.rs`는 `src/services/tui_turn_state/claude_meta.rs`다. 새 reply 복원은 `created_at < STARTED`를 필수로 삼지 않는다. SessionStart가 빠졌어도 **현재 launch 이후의** 정확한 응답이 있으면 충분하다. 기존 hard-terminal 복원(`readiness/mod.rs:316`–`:335`)의 launched-before 규칙은 그대로다. 새 incarnation에 옛 응답만 남았으면 timestamp/identity 조건에서 막힌다. 새 nonce의 실행이 실제로 완료한 새 응답은 별개의 유효 증거다.
 
-RestoredReply proof는 기존 RestoredHard의 `Proof.restart()`와 동등한 screen 의무를 가진다. recovery floor를 전역 삭제하거나 ready=true를 영속화하지 않는다. `reserve(proof)`가 동일한 proof origin의 restore 분기를 다시 평가하고, 전달자는 `Reservation::current()`와 기존 first-key gate를 거친다. BusyObservation은 `idle_verified` 위임만 하며 `admits()`는 이 결과를 Busy write 권한으로 쓰지 않는다. source authority/ledger 잠금 중 pane IPC나 전체 transcript 읽기를 추가하지 않는다: 읽기 snapshot → 짧은 잠금 비교 → 재확인 순서를 유지한다.
+RestoredReply proof는 기존 RestoredHard 증명과 동등한 screen 의무를 가진다. recovery floor를 전역 삭제하거나 ready=true를 영속화하지 않는다. `reserve(proof)`가 동일한 proof origin의 restore 분기를 다시 평가하고, 전달자는 `Reservation::current()`와 기존 first-key gate를 거친다. BusyObservation은 `idle_verified` 위임만 하며 `admits()`는 이 결과를 Busy write 권한으로 쓰지 않는다. source authority/ledger 잠금 중 pane IPC나 전체 transcript 읽기를 추가하지 않는다: 읽기 snapshot → 짧은 잠금 비교 → 재확인 순서를 유지한다.
 
 ## 5. 유한 정산 계약
 

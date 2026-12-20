@@ -65,6 +65,7 @@ async fn request(
         .with_mode(EndpointMode::UserDefault);
     let endpoint = launch_endpoint(server);
     UserDefaultCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         permit: CreatePermit::new(endpoint.clone(), proof).unwrap(),
         endpoint,
         label: "AgentDesk-user-policy".into(),

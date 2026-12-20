@@ -56,17 +56,6 @@ pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
     with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
 }
 
-/// Degrades `/api/health` and its detail while an O channel's delivery verdict alerts.
-pub(crate) fn attach_o_stall_reasons(
-    status: &mut super::HealthStatus,
-    reasons: &mut Vec<serde_json::Value>,
-) {
-    for reason in health_reasons() {
-        *status = status.worsen(super::HealthStatus::Degraded);
-        reasons.push(serde_json::Value::String(reason));
-    }
-}
-
 /// The O side of an O-owned channel's verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) struct OTurn {
@@ -88,7 +77,7 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
     pub bound_transcript_idle_secs: Option<u64>,
     /// An inflight turn is waiting on that transcript. A turn in flight is a
     /// promise that bytes are owed.
-    pub inflight_present: bool,
+    pub turn_open: bool,
     /// A Claude session rotation for this pane is on record and not yet fully
     /// propagated (`tui_prompt_dedupe::claude_session_rotation_for_tmux`).
     ///
@@ -202,7 +191,7 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
     if view.rotation_pending || view.binding_session_is_superseded {
         return TranscriptBindingStall::FrozenAfterSessionRotation;
     }
-    if view.inflight_present {
+    if view.turn_open {
         return TranscriptBindingStall::FrozenWithLiveTurn;
     }
     // Alive pane, quiet transcript, nothing owed: an idle channel. This is the
@@ -257,18 +246,8 @@ pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static 
 /// compare the server's asserted selector (B) against its own growth-aware
 /// transcript pick (F).
 ///
-/// Precedence is per field: a live inflight row's persisted `output_path` /
-/// `session_id` win because they are the authoritative binding; when the inflight
-/// row is absent — or leaves a field blank — we fall back to the in-memory tmux
-/// runtime binding's `relay_output_path` / `session_id`. Both inputs come from
-/// sync single-shot lookups that never straddle an await (so no
-/// `await_holding_lock` allow is introduced), and the side-effecting
-/// claude-session-id GET path is intentionally NOT consulted. A field is `None`
-/// when neither source knows it, so serialization omits it and the watchdog fails
-/// closed instead of alarming on an unknown bind.
 pub(in crate::services::discord) fn resolve_bound_selector(
-    inflight_output_path: Option<&str>,
-    inflight_session_id: Option<&str>,
+    watcher_output_path: Option<&str>,
     binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
 ) -> (Option<String>, Option<String>) {
     fn non_blank(value: Option<&str>) -> Option<String> {
@@ -278,10 +257,9 @@ pub(in crate::services::discord) fn resolve_bound_selector(
             .map(str::to_string)
     }
 
-    let bound_output_path = non_blank(inflight_output_path)
+    let bound_output_path = non_blank(watcher_output_path)
         .or_else(|| non_blank(binding.map(|binding| binding.relay_output_path())));
-    let bound_session_id = non_blank(inflight_session_id)
-        .or_else(|| non_blank(binding.and_then(|binding| binding.session_id.as_deref())));
+    let bound_session_id = non_blank(binding.and_then(|binding| binding.session_id.as_deref()));
     (bound_output_path, bound_session_id)
 }
 
@@ -289,11 +267,10 @@ pub(in crate::services::discord) fn resolve_bound_selector(
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::services::discord) struct TurnFacts {
     pub channel_id: u64,
+    pub relay_attached: bool,
     /// The mailbox holds an active turn.
     pub turn_open: bool,
     pub turn_age_secs: Option<u64>,
-    /// A Legacy inflight row exists for the channel.
-    pub inflight_present: bool,
 }
 
 impl TurnFacts {
@@ -304,23 +281,17 @@ impl TurnFacts {
     ) -> Self {
         Self {
             channel_id,
+            relay_attached: session.attached,
             turn_open: mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some(),
-            turn_age_secs: turn_age_secs(mailbox, session.inflight_started_at().as_deref()),
-            inflight_present: session.inflight_state_present,
+            turn_age_secs: turn_age_secs(mailbox),
         }
     }
 }
 
-/// Seconds since the younger of the mailbox turn's start and the inflight row's; either may be
-/// stale, and a turn cannot have waited longer than the newer of the two.
 pub(in crate::services::discord) fn turn_age_secs(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
-    inflight_started_at: Option<&str>,
 ) -> Option<u64> {
-    let inflight =
-        inflight_started_at.and_then(crate::services::discord::inflight::parse_started_at_unix);
-    let mailbox_started = mailbox.turn_started_at.map(|at| at.timestamp());
-    let started = [mailbox_started, inflight].into_iter().flatten().max()?;
+    let started = mailbox.turn_started_at?.timestamp();
     Some(
         chrono::Utc::now()
             .timestamp()
@@ -329,9 +300,6 @@ pub(in crate::services::discord) fn turn_age_secs(
     )
 }
 
-/// #5188 (R5/R6): gather the evidence for [`classify_transcript_binding_stall`]
-/// and log the verdict once per change of state for `(session, bound path)`.
-///
 /// Lives here rather than inline in the snapshot builder because it is the same
 /// concern as [`resolve_bound_selector`] above — what transcript is delivery
 /// bound to, and is that transcript still alive — and because `snapshot.rs` sits
@@ -344,7 +312,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     tmux_session: Option<&str>,
     bound_output_path: Option<&str>,
     bound_session_id: Option<&str>,
-    relay_attached: bool,
+    is_e2e_cell: fn(u64) -> bool,
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
@@ -372,12 +340,12 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         turn_open: turn.turn_open,
     });
     let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
-        relay_attached,
+        relay_attached: turn.relay_attached,
         // Unknown liveness must not alert: an unprobed pane is not evidence that
         // a live TUI is being starved.
         tmux_alive: tmux_session_alive == Some(true),
         bound_transcript_idle_secs,
-        inflight_present: turn.inflight_present,
+        turn_open: turn.turn_open,
         rotation_pending: tmux_session.is_some_and(|tmux| {
             crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux).is_some()
         }),
@@ -386,7 +354,8 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         o,
     });
     let key = format!(
-        "{provider_name}\u{1f}{}\u{1f}{}",
+        "{provider_name}\u{1f}{}\u{1f}{}\u{1f}{}",
+        turn.channel_id,
         tmux_session.unwrap_or(""),
         bound_output_path.unwrap_or("")
     );
@@ -406,6 +375,17 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
             Transition::Changed(previous) => previous,
             _ => "none",
         };
+        if is_e2e_cell(turn.channel_id) {
+            tracing::debug!(
+                provider = provider_name,
+                channel_id = turn.channel_id,
+                previous,
+                transcript_binding_stall = stall.as_str(),
+                "{}",
+                stall.describe()
+            );
+            return stall;
+        }
         tracing::warn!(
             provider = provider_name,
             channel_id = turn.channel_id,
@@ -437,9 +417,6 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
 #[cfg(test)]
 mod o_verdict_tests;
 
-#[cfg(all(test, unix))]
-mod o_relay_stall_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,7 +426,7 @@ mod tests {
             relay_attached: true,
             tmux_alive: true,
             bound_transcript_idle_secs: Some(BOUND_TRANSCRIPT_FROZEN_ALERT_SECS),
-            inflight_present: false,
+            turn_open: false,
             rotation_pending: false,
             binding_session_is_superseded: false,
             turn_age_secs: None,
@@ -472,7 +449,7 @@ mod tests {
     fn a_binding_left_on_a_superseded_session_alerts_after_the_rotation_record_is_gone() {
         let residual = TranscriptBindingStallView {
             rotation_pending: false,
-            inflight_present: false,
+            turn_open: false,
             binding_session_is_superseded: true,
             ..frozen()
         };

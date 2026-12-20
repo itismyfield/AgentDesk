@@ -71,8 +71,6 @@ pub(in crate::services::discord) enum NotAliveObligationState {
     WithinGrace,
 }
 
-/// Why the obligation set could not be produced (4987 §4.1). Equality includes
-/// `RowlessActiveTurn`'s counts; dedupe on the discriminant, not the reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum ReachabilityUnknownReason {
     /// The registry transcript coordinate did not resolve to an existing file.
@@ -87,21 +85,6 @@ pub(in crate::services::discord) enum ReachabilityUnknownReason {
     /// Two independently resolved coordinates name different files, or the
     /// file under an established cursor changed identity.
     TranscriptCoordinateDivergence,
-    /// An active mailbox turn with no inflight row. The counts are INCARNATION-scoped telemetry:
-    /// `uncovered_ranges: 0` does not mean this turn's answer landed.
-    RowlessActiveTurn {
-        /// Obligations the ledger holds for this INCARNATION. The ledger's own
-        /// words are "observed and not yet subtracted", not "undelivered":
-        /// covered ones stay in the set.
-        incarnation_live_obligations: u32,
-        /// Of those, the ones no receipt and no frontier covers.
-        uncovered_ranges: u32,
-        /// Of those, the ones covered under a generation key with no additional
-        /// witness. An incarnation-wide switch, not a per-range property:
-        /// `sweep_coverage` is handed `ledger.incarnation.spawn_nonce.is_some()`,
-        /// so a nonce-less incarnation sends EVERY covered obligation here.
-        unproven_ranges: u32,
-    },
     /// The bounded per-tick read hit its cap; see
     /// [`super::tail::TAIL_READ_CAP_BYTES`].
     ReadTruncated,

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 #[path = "tmux_watcher/cancel_handoff.rs"]
 pub mod cancel_handoff;
@@ -57,9 +56,6 @@ pub mod commit_decisions;
 
 use self::commit_decisions::*;
 
-#[path = "tmux_watcher/controller_heartbeat.rs"]
-mod controller_heartbeat;
-
 #[path = "tmux_watcher/placeholder_reclaim.rs"]
 pub mod placeholder_reclaim;
 
@@ -68,10 +64,6 @@ mod single_message_footer;
 
 #[path = "tmux_watcher/completion_producer.rs"]
 pub mod completion_producer;
-
-#[cfg(test)]
-#[path = "tmux_watcher/single_message_footer_tests.rs"]
-mod single_message_footer_tests;
 
 #[path = "tmux_watcher/terminal_send.rs"]
 pub mod terminal_send;
@@ -227,11 +219,7 @@ pub async fn tmux_output_watcher_with_restore(
 ) {
     let (watcher_instance_id, producer_registry, mut cached_relay_producer) =
         entry::start_watcher(channel_id, &tmux_session_name, initial_offset);
-    let (watcher_provider, watcher_channel_name) =
-        parse_provider_and_channel_from_tmux_name(&tmux_session_name).unwrap_or((
-            crate::services::provider::ProviderKind::Claude,
-            String::new(),
-        ));
+    let watcher_provider = host_gate::watcher_provider(&shared, &tmux_session_name).await;
     #[cfg(any(test, feature = "test-support"))]
     record_watcher_initialized(&watcher_provider, channel_id);
     let Some(mut cancellation_custody) = cancel_handoff::Custody::acquire(
@@ -248,8 +236,9 @@ pub async fn tmux_output_watcher_with_restore(
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
     let watcher_thread_channel_id =
-        crate::services::discord::adk_session::parse_thread_channel_id_from_name(
-            &watcher_channel_name,
+        crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(
+            &watcher_provider,
+            &tmux_session_name,
         );
     let mut current_offset = initial_offset;
     let input_fifo_path =
@@ -304,7 +293,13 @@ pub async fn tmux_output_watcher_with_restore(
         mut watcher_turn_nonce,
         mut last_relayed_offset,
         mut last_observed_generation_mtime_ns,
-    ) = entry::restore_delivery_position(&shared, channel_id, &tmux_session_name, &output_path);
+    ) = entry::restore_delivery_position(
+        &shared,
+        &watcher_provider,
+        channel_id,
+        &tmux_session_name,
+        &output_path,
+    );
     let mut pending_terminal_rewind_seed: Option<RestoredWatcherTurn> = None;
     let mut terminal_rewind_attempt_key: Option<WatcherRewindAttemptKey> = None;
     let mut terminal_rewind_attempts: u8 = 0;
@@ -971,49 +966,22 @@ pub async fn tmux_output_watcher_with_restore(
             );
         // Pure no-double-acquire gate: `None` when cut over (the controller owns the
         // lease), so the watcher's own acquire below is skipped.
-        let watcher_terminal_lease_range = terminal_send::watcher_terminal_lease_range(
+        let watcher_lease_range = terminal_send::watcher_terminal_lease_range(
             (watcher_will_direct_send && watcher_lease_end > watcher_lease_start)
                 .then_some((watcher_lease_start, watcher_lease_end)),
             cutover_short_replace,
         );
-        let watcher_lease_acquired = watcher_terminal_lease_range.is_some()
-            // #3041 B3: reclaim elapsed leases on the shared monotonic clock; a live
-            // heartbeat remains protected and other watchers B2-skip.
-            && try_acquire_watcher_delivery_lease(
+        let watcher_lease = watcher_lease_range.and_then(|range| {
+            try_acquire_watcher_delivery_lease(
                 &watcher_lease_cell,
-                watcher_lease_holder,
                 &watcher_lease_key,
-                watcher_lease_start,
-                watcher_lease_end,
-            );
+                watcher_lease_holder,
+                range,
+            )
+        });
         // B2: another holder means no duplicate send. Controller cutover handles its
         // own acquire failure; same-holder retries remain bounded by monotonic advance.
-        let watcher_lease_b2_skip = watcher_will_direct_send
-            && watcher_lease_end > watcher_lease_start
-            && !watcher_lease_acquired
-            && !cutover_short_replace;
-
-        // #3041 P1-1 (codex R2 Issue-2, BLOCKER B5 — DEFERRED, NOT a regression): the
-        // lease range is the FULL `[data_start_offset, consumed_end)`. A crash AFTER
-        // chunk 1 but BEFORE commit lets a replacement reclaim the EXPIRED lease and
-        // re-send the WHOLE range → partial DUPLICATE. Exact-once on a partial
-        // multi-chunk crash needs per-message-id partial-commit state, EXPLICITLY
-        // deferred to B5. NOT a regression: the heartbeat below means a LIVE holder is
-        // never reclaimed mid-send, so this matches pre-P1-1 crash behaviour (no lease
-        // then either); P1-1 only adds a bounded (≤ deadline) re-delivery delay.
-        //
-        // #3041 P1-1 (§3, codex R2 Issue-1): keep the lease alive WHILE the send is in
-        // flight. The deadline is short (15s) for fast dead-holder recovery; a long
-        // legitimate send (60+ rate-limited chunks past any FIXED deadline) is covered by
-        // this background heartbeat `renew()`ing every 5s. `stop()`ped BEFORE the inline
-        // commit (and aborts on drop), so it never races the commit. Spawned ONLY when we
-        // acquired; the B2-skip / no-send / #3089-A4-cutover arms have no lease to renew.
-        let watcher_lease_heartbeat = watcher_delivery_lease_heartbeat(
-            watcher_lease_acquired,
-            watcher_lease_cell.clone(),
-            watcher_lease_holder,
-            &watcher_lease_key,
-        );
+        let watcher_lease_b2_skip = watcher_lease_range.is_some() && watcher_lease.is_none();
 
         let mut retry_terminal_delivery_from_offset = false;
         // #4194: bound every await in the slot-held terminal relay expression.
@@ -1349,22 +1317,8 @@ pub async fn tmux_output_watcher_with_restore(
                     &watcher_streaming_rollover_frozen_msg_ids,
                     inflight_before_relay.as_ref(),
                 );
-                // #3041 P1-1 / #4169: a non-committing terminal delivery path
-                // (partial send failure or WaitInFlight defer) must retry the SAME range
-                // next loop. Leaving the lease `Leased` would make the retry's
-                // `try_acquire` lose to our own held lease (B2-skip suppresses the
-                // retry until the deadline reclaim), so abandon-release here
-                // (Leased→Unleased). The sole non-committing abandon,
-                // released on the cell directly (same-holder, no actor serialization);
-                // identity-matched no-op when not acquired (#3089 A4 cutover: the
-                // controller already released its own lease on the Unknown path).
-                if watcher_lease_acquired {
-                    watcher_lease_cell.release(
-                        watcher_lease_holder,
-                        watcher_lease_key.clone(),
-                        watcher_lease_start,
-                        watcher_lease_end,
-                    );
+                if let Some((epoch, _)) = &watcher_lease {
+                    watcher_lease_cell.release(*epoch);
                 }
                 current_offset = turn_data_start_offset;
                 all_data.clear();
@@ -1754,7 +1708,7 @@ pub async fn tmux_output_watcher_with_restore(
                         &mut last_status_panel_text,
                         task_notification_kind,
                         Some(tmux_session_name.clone()),
-                        |name| host_gate::background_agent_pending(&host, name),
+                        |name| host_gate::background_agent_pending(&watcher_provider, &host, name),
                         status_panel_completion_user_msg_id,
                         turn_is_external_input_for_session,
                         turn_is_non_managed_tui_mirror,
@@ -1838,29 +1792,9 @@ pub async fn tmux_output_watcher_with_restore(
         // `Leased` lease (no-op extension), which the commit flips to `Committed`; after
         // `stop()` no renews occur. `None` on the non-acquired arms (incl. #3089 A4
         // cutover — the controller ran its own heartbeat), so this is a no-op there.
-        if let Some(hb) = watcher_lease_heartbeat {
-            hb.stop();
-        }
         let mut watcher_response_frontier_committed = false;
-        if watcher_lease_acquired {
-            // #3041 P1-1 (§5.2): commit the 3-way outcome and, on `Delivered`, advance
-            // `confirmed_end_offset` — both INLINE at the pre-P1-1 timing. (#3089 A4: the
-            // cut-over short-replace path is `watcher_lease_acquired == false` here — the
-            // controller already committed+advanced+released its own lease.)
-            //
-            // WHY INLINE (not the awaited `CommitDelivery`/`ReleaseDelivery` actor): the
-            // actor-commit could queue behind an awaited `Terminal` handler, keeping
-            // `confirmed_end_offset` OLD across that await while `session_relay_sink`
-            // (dedups on `committed_relay_offset` until P1-2) re-relays the SAME range →
-            // the #3143 duplicate. Inline commit+advance keeps that consult current. The
-            // cell's `commit` is an atomic CAS, so §5.2 holds without the actor;
-            // ledger-coupling (§5.3) deferred (advance is a standalone monotonic CAS).
-            //
-            // 3-way: `Delivered` (advance to leased `end`), `NotDelivered` (clean send
-            // failure), `Unknown` (TUI gate left us lifecycle-paused → ambiguous, do NOT
-            // claim delivered). Advance ONLY on `Delivered`, mirroring the old
-            // `!lifecycle_stage_paused` gate (leased `end` == `terminal_committed_offset`
-            // on the committed path). Then release inline (same-holder) for the next turn.
+        if let Some((epoch, heartbeat)) = watcher_lease {
+            heartbeat.stop();
             let commit_outcome = if lifecycle_stage_paused {
                 crate::services::discord::LeaseOutcome::Unknown
             } else if relay_ok {
@@ -1868,17 +1802,7 @@ pub async fn tmux_output_watcher_with_restore(
             } else {
                 crate::services::discord::LeaseOutcome::NotDelivered
             };
-            let committed = watcher_lease_cell.commit(
-                watcher_lease_holder,
-                watcher_lease_key.clone(),
-                watcher_lease_start,
-                watcher_lease_end,
-                commit_outcome,
-            );
-            debug_assert!(
-                committed,
-                "watcher must be able to commit its own freshly-acquired lease"
-            );
+            let committed = watcher_lease_cell.commit(epoch, commit_outcome);
             if committed && commit_outcome == crate::services::discord::LeaseOutcome::Delivered {
                 let guarded_result = terminal_long_chunks::commit_legacy_watcher_delivery(
                     crate::services::discord::tmux::WatcherDeliveryTarget {
@@ -1894,15 +1818,7 @@ pub async fn tmux_output_watcher_with_restore(
                 watcher_response_frontier_committed =
                     terminal_long_chunks::legacy_watcher_delivery_committed(guarded_result);
             }
-            // Release (Unleased for the next turn). Inline same-holder compare-and-
-            // release; idempotent no-op if the identity no longer matches (e.g. a dead
-            // holder's lease was reclaimed after the deadline elapsed).
-            let _ = watcher_lease_cell.release(
-                watcher_lease_holder,
-                watcher_lease_key.clone(),
-                watcher_lease_start,
-                watcher_lease_end,
-            );
+            watcher_lease_cell.release(epoch);
         // #4911 R10: `landed_unproven` keeps a proof-less cut-over landing out of
         // this unguarded advance (see `terminal_delivery_landed_unproven`).
         } else if terminal_output_committed
@@ -1957,20 +1873,14 @@ pub async fn tmux_output_watcher_with_restore(
                 &watcher_provider,
             )
         {
-            match watcher_completion_chrome_with_timeout(
-                watcher_body_source(inflight_before_relay.as_ref(), source_authority)
-                    .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-                    .observe(
-                        BodySite::WatcherTerminal,
-                        BodyOffer::body(!finalized.trim().is_empty()),
-                        crate::services::discord::http::edit_channel_message(
-                            &http,
-                            channel_id,
-                            placeholder,
-                            &finalized,
-                        ),
-                    ),
-            )
+            match watcher_completion_chrome_with_timeout(Box::pin(
+                crate::services::discord::http::edit_channel_message(
+                    &http,
+                    channel_id,
+                    placeholder,
+                    &finalized,
+                ),
+            ))
             .await
             {
                 Ok(Ok(_)) => {
@@ -2429,35 +2339,16 @@ pub async fn tmux_output_watcher_with_restore(
 #[path = "tmux_watcher/fixture_test_support.rs"]
 pub mod fixture_test_support;
 #[cfg(test)]
-#[path = "tmux_watcher/tests.rs"]
-pub(in crate::services::discord) mod tests;
+#[path = "tmux_watcher"]
+mod tests {
+    #[path = "streaming_harness_tests.rs"]
+    mod streaming_harness_tests;
+}
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]
 pub(in crate::services::discord) mod o_evidence_tests;
-
-// Attribute only the saved owner of this frame; read identity is copied from its existing proof.
-fn watcher_body_source(
-    state: Option<&InflightTurnState>,
-    authority: WatcherSourceAuthority,
-) -> BodySource {
-    let file = match authority.source_file {
-        #[cfg(unix)]
-        crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } => {
-            Some((dev, ino))
-        }
-        _ => None,
-    };
-    state
-        .map(BodySource::from_state)
-        .unwrap_or_else(BodySource::inherited)
-        .read_source(
-            file,
-            authority.generation_mtime_ns,
-            authority.reset_incarnation,
-        )
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub use terminal_relay_plan::first_terminal_plan;

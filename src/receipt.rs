@@ -1,9 +1,10 @@
 //! Token usage receipt: JSONL log parsing, cost calculation, and HTML rendering.
 
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -176,6 +177,104 @@ struct CodexTokenUsage {
     output_tokens: u64,
 }
 
+#[derive(Deserialize)]
+struct ClaudeUsage {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeMessage<'a> {
+    #[serde(default, borrow)]
+    model: Option<Cow<'a, str>>,
+    #[serde(default)]
+    usage: Option<ClaudeUsage>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeUsageLine<'a> {
+    #[serde(rename = "type", default, borrow)]
+    record_type: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    cwd: Option<Cow<'a, str>>,
+    #[serde(rename = "sessionId", default, borrow)]
+    session_id: Option<Cow<'a, str>>,
+    #[serde(rename = "requestId", default, borrow)]
+    request_id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    message: Option<ClaudeMessage<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeMetaLine<'a> {
+    #[serde(default, borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    cwd: Option<Cow<'a, str>>,
+    #[serde(rename = "sessionId", default, borrow)]
+    session_id: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct CodexTokenUsageRaw {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+}
+
+impl CodexTokenUsageRaw {
+    fn into_usage(self) -> Option<CodexTokenUsage> {
+        Some(CodexTokenUsage {
+            input_tokens: self.input_tokens?,
+            cached_input_tokens: self.cached_input_tokens.unwrap_or(0),
+            output_tokens: self.output_tokens?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct CodexInfo {
+    #[serde(default)]
+    total_token_usage: Option<CodexTokenUsageRaw>,
+}
+
+#[derive(Deserialize)]
+struct CodexPayload<'a> {
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    cwd: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    model: Option<Cow<'a, str>>,
+    #[serde(rename = "type", default, borrow)]
+    payload_type: Option<Cow<'a, str>>,
+    #[serde(default)]
+    info: Option<CodexInfo>,
+}
+
+#[derive(Deserialize)]
+struct CodexLine<'a> {
+    #[serde(rename = "type", default, borrow)]
+    record_type: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    payload: Option<CodexPayload<'a>>,
+}
+
 // ── Pricing table ──────────────────────────────────────────────
 
 fn pricing_for(model: &str) -> Pricing {
@@ -286,21 +385,6 @@ fn record_no_cache_cost(record: &UsageRecord) -> f64 {
         provider: record.provider.clone(),
     };
     no_cache_cost(&acc, &pricing)
-}
-
-fn parse_codex_usage(v: &Value) -> Option<CodexTokenUsage> {
-    Some(CodexTokenUsage {
-        input_tokens: v.get("input_tokens")?.as_u64()?,
-        cached_input_tokens: v
-            .get("cached_input_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0),
-        output_tokens: v.get("output_tokens")?.as_u64()?,
-    })
-}
-
-fn parse_codex_total_usage(info: &Value) -> Option<CodexTokenUsage> {
-    info.get("total_token_usage").and_then(parse_codex_usage)
 }
 
 fn codex_usage_delta(
@@ -455,10 +539,59 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
 ///    directory names are ephemeral and don't correspond to agent names)
 /// 4. cwd path: find git repo root and use its directory name as project label
 /// 5. Fallback to provider name
+fn resolve_agent_from_cwd(cwd: &str, ws_map: &HashMap<PathBuf, String>) -> Option<String> {
+    let cwd_path = Path::new(cwd);
+
+    for (ws_path, agent_name) in ws_map {
+        if cwd_path.starts_with(ws_path) {
+            return Some(agent_name.clone());
+        }
+    }
+
+    let mut found_marker = false;
+    for component in cwd_path.components() {
+        if found_marker {
+            let name = component.as_os_str().to_string_lossy();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+        let s = component.as_os_str().to_string_lossy();
+        if s == "workspaces" {
+            found_marker = true;
+        }
+    }
+
+    for ancestor in cwd_path.ancestors() {
+        if ancestor.join(".git").exists() {
+            if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
+                return Some(name.to_string());
+            }
+            break;
+        }
+    }
+
+    None
+}
+
+fn resolve_agent_from_cwd_cached(
+    cwd: &str,
+    ws_map: &HashMap<PathBuf, String>,
+    cwd_cache: &mut HashMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(cached) = cwd_cache.get(cwd) {
+        return cached.clone();
+    }
+    let resolved = resolve_agent_from_cwd(cwd, ws_map);
+    cwd_cache.insert(cwd.to_string(), resolved.clone());
+    resolved
+}
+
 fn resolve_agent(
     file_path: &Path,
     cwd: Option<&str>,
     ws_map: &HashMap<PathBuf, String>,
+    cwd_cache: &mut HashMap<String, Option<String>>,
     default: &str,
 ) -> String {
     // 1. Claude JSONL file path: encoded workspace dir always contains `workspaces-{name}`
@@ -477,44 +610,10 @@ fn resolve_agent(
         }
     }
 
-    // 2-4. cwd-based resolution
-    if let Some(cwd) = cwd {
-        let cwd_path = Path::new(cwd);
-
-        // 2. Match cwd against known workspace/worktree paths (most accurate —
-        //    worktrees are resolved to their parent workspace by build_workspace_map)
-        for (ws_path, agent_name) in ws_map {
-            if cwd_path.starts_with(ws_path) {
-                return agent_name.clone();
-            }
-        }
-
-        // 3. Path marker heuristic — only `workspaces/` (NOT `worktrees/`)
-        let mut found_marker = false;
-        for component in cwd_path.components() {
-            if found_marker {
-                let name = component.as_os_str().to_string_lossy();
-                if !name.is_empty() {
-                    return name.to_string();
-                }
-            }
-            let s = component.as_os_str().to_string_lossy();
-            if s == "workspaces" {
-                found_marker = true;
-            }
-        }
-
-        // 4. Git repo root — walk cwd ancestors looking for .git dir/file.
-        //    Uses the repo directory name as the project label so non-ADK
-        //    sessions get a meaningful name instead of the provider fallback.
-        for ancestor in cwd_path.ancestors() {
-            if ancestor.join(".git").exists() {
-                if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
-                    return name.to_string();
-                }
-                break;
-            }
-        }
+    if let Some(cwd) = cwd
+        && let Some(agent) = resolve_agent_from_cwd_cached(cwd, ws_map, cwd_cache)
+    {
+        return agent;
     }
 
     default.into()
@@ -563,10 +662,11 @@ fn parse_claude(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     ws_map: &HashMap<PathBuf, String>,
+    cwd_cache: &mut HashMap<String, Option<String>>,
 ) -> (Vec<UsageRecord>, u64, Option<String>) {
     // Resolve agent from file path first (Claude paths always encode workspace)
     let mut agent_name = {
-        let resolved = resolve_agent(path, None, ws_map, "claude");
+        let resolved = resolve_agent(path, None, ws_map, cwd_cache, "claude");
         if resolved != "claude" {
             Some(resolved)
         } else {
@@ -580,25 +680,83 @@ fn parse_claude(
     let Ok(file) = fs::File::open(path) else {
         return (Vec::new(), 0, None);
     };
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.is_empty() {
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
 
-        // Fallback: try cwd from records if file path didn't resolve
-        if agent_name.is_none() {
-            if let Some(cwd) = v.get("cwd").and_then(|c| c.as_str()) {
-                let name = resolve_agent(path, Some(cwd), ws_map, "claude");
+        let has_usage = trimmed.contains("\"usage\"");
+        if !has_usage {
+            let need_cwd = agent_name.is_none() && trimmed.contains("\"cwd\"");
+            let need_sid = sid.is_none() && trimmed.contains("\"sessionId\"");
+            if !need_cwd && !need_sid {
+                continue;
+            }
+            let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(trimmed) else {
+                continue;
+            };
+            if agent_name.is_none()
+                && let Some(cwd) = meta.cwd.as_deref()
+            {
+                let name = resolve_agent(path, Some(cwd), ws_map, cwd_cache, "claude");
                 if name != "claude" {
                     agent_name = Some(name);
                 }
             }
+            if sid.is_none()
+                && let Some(ts) = meta.timestamp.as_deref().and_then(parse_ts)
+                && ts >= start
+                && ts <= end
+            {
+                sid = meta.session_id.map(Cow::into_owned);
+            }
+            continue;
         }
 
-        let Some(ts_str) = v.get("timestamp").and_then(|t| t.as_str()) else {
+        let parsed = match serde_json::from_str::<ClaudeUsageLine<'_>>(trimmed) {
+            Ok(v) => v,
+            Err(_) => {
+                if (agent_name.is_none() || sid.is_none())
+                    && let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(trimmed)
+                {
+                    if agent_name.is_none()
+                        && let Some(cwd) = meta.cwd.as_deref()
+                    {
+                        let name = resolve_agent(path, Some(cwd), ws_map, cwd_cache, "claude");
+                        if name != "claude" {
+                            agent_name = Some(name);
+                        }
+                    }
+                    if sid.is_none()
+                        && let Some(ts) = meta.timestamp.as_deref().and_then(parse_ts)
+                        && ts >= start
+                        && ts <= end
+                    {
+                        sid = meta.session_id.map(Cow::into_owned);
+                    }
+                }
+                continue;
+            }
+        };
+
+        if agent_name.is_none()
+            && let Some(cwd) = parsed.cwd.as_deref()
+        {
+            let name = resolve_agent(path, Some(cwd), ws_map, cwd_cache, "claude");
+            if name != "claude" {
+                agent_name = Some(name);
+            }
+        }
+
+        let Some(ts_str) = parsed.timestamp.as_deref() else {
             continue;
         };
         let Some(ts) = parse_ts(ts_str) else { continue };
@@ -607,25 +765,19 @@ fn parse_claude(
         }
 
         if sid.is_none() {
-            sid = v
-                .get("sessionId")
-                .and_then(|s| s.as_str())
-                .map(String::from);
+            sid = parsed.session_id.map(Cow::into_owned);
         }
 
-        if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+        if parsed.record_type.as_deref() != Some("assistant") {
             continue;
         }
-        let Some(message) = v.get("message") else {
+        let Some(message) = parsed.message else {
             continue;
         };
-        let Some(usage) = message.get("usage") else {
+        let Some(usage) = message.usage else {
             continue;
         };
-        let model = message
-            .get("model")
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown");
+        let model = message.model.as_deref().unwrap_or("unknown");
         if model == "<synthetic>" {
             continue;
         }
@@ -633,30 +785,18 @@ fn parse_claude(
         let rec = UsageRecord {
             timestamp: ts,
             model: model.into(),
-            input_tokens: usage
-                .get("input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
-            output_tokens: usage
-                .get("output_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
-            cache_read_tokens: usage
-                .get("cache_read_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
-            cache_creation_tokens: usage
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
+            input_tokens: usage.input_tokens.unwrap_or(0),
+            output_tokens: usage.output_tokens.unwrap_or(0),
+            cache_read_tokens: usage.cache_read_input_tokens.unwrap_or(0),
+            cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
             provider: "Claude".into(),
             agent: agent_name.clone().unwrap_or_else(|| "claude".into()),
             session_id: sid.clone(),
         };
 
         // Use requestId to deduplicate — last entry wins (cumulative usage)
-        if let Some(req_id) = v.get("requestId").and_then(|r| r.as_str()) {
-            by_request.insert(req_id.to_string(), rec);
+        if let Some(req_id) = parsed.request_id {
+            by_request.insert(req_id.into_owned(), rec);
         } else {
             no_reqid_records.push(rec);
         }
@@ -675,6 +815,7 @@ fn parse_codex(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     ws_map: &HashMap<PathBuf, String>,
+    cwd_cache: &mut HashMap<String, Option<String>>,
 ) -> (Vec<UsageRecord>, u64, Option<String>) {
     let mut agent_name: Option<String> = None;
     let mut records = Vec::new();
@@ -690,33 +831,43 @@ fn parse_codex(
     let Ok(file) = fs::File::open(path) else {
         return (records, 0, None);
     };
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.is_empty() {
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+        if !trimmed.contains("\"session_meta\"")
+            && !trimmed.contains("\"turn_context\"")
+            && !trimmed.contains("\"token_count\"")
+        {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<CodexLine<'_>>(trimmed) else {
             continue;
         };
-        let rtype = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let rtype = parsed.record_type.as_deref().unwrap_or("");
 
         if rtype == "session_meta" {
-            sid = v
-                .get("payload")
-                .and_then(|p| p.get("id"))
-                .and_then(|s| s.as_str())
-                .or_else(|| v.get("id").and_then(|s| s.as_str()))
+            sid = parsed
+                .payload
+                .as_ref()
+                .and_then(|p| p.id.as_deref())
+                .or(parsed.id.as_deref())
                 .map(String::from);
             // Extract agent from session_meta.payload.cwd
-            if agent_name.is_none() {
-                if let Some(cwd) = v
-                    .get("payload")
-                    .and_then(|p| p.get("cwd"))
-                    .and_then(|c| c.as_str())
-                {
-                    let name = resolve_agent(path, Some(cwd), ws_map, "codex");
-                    if name != "codex" {
-                        agent_name = Some(name);
-                    }
+            if agent_name.is_none()
+                && let Some(cwd) = parsed.payload.as_ref().and_then(|p| p.cwd.as_deref())
+            {
+                let name = resolve_agent(path, Some(cwd), ws_map, cwd_cache, "codex");
+                if name != "codex" {
+                    agent_name = Some(name);
                 }
             }
             continue;
@@ -739,12 +890,8 @@ fn parse_codex(
                 }
             }
             pending_timestamp = None;
-            if let Some(m) = v
-                .get("payload")
-                .and_then(|p| p.get("model"))
-                .and_then(|m| m.as_str())
-            {
-                current_model = m.into();
+            if let Some(m) = parsed.payload.and_then(|p| p.model) {
+                current_model = m.into_owned();
             }
             continue;
         }
@@ -752,25 +899,25 @@ fn parse_codex(
             continue;
         }
 
-        let Some(payload) = v.get("payload") else {
+        let Some(payload) = parsed.payload else {
             continue;
         };
-        if payload.get("type").and_then(|t| t.as_str()) != Some("token_count") {
+        if payload.payload_type.as_deref() != Some("token_count") {
             continue;
         }
 
-        let Some(ts_str) = v.get("timestamp").and_then(|t| t.as_str()) else {
+        let Some(ts_str) = parsed.timestamp.as_deref() else {
             continue;
         };
         let Some(ts) = parse_ts(ts_str) else { continue };
 
-        let Some(info) = payload.get("info") else {
+        let Some(info) = payload.info else {
             continue;
         };
-        if info.is_null() {
-            continue;
-        }
-        let Some(total_usage) = parse_codex_total_usage(info) else {
+        let Some(total_usage) = info
+            .total_token_usage
+            .and_then(CodexTokenUsageRaw::into_usage)
+        else {
             continue;
         };
         if ts < start || ts > end {
@@ -841,15 +988,16 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
     let claude_files = written_since(find_jsonl(&home.join(".claude").join("projects")), start);
     let codex_files = written_since(find_jsonl(&home.join(".codex").join("sessions")), start);
     let ws_map = build_workspace_map(home);
+    let mut cwd_cache: HashMap<String, Option<String>> = HashMap::new();
 
     let mut all: Vec<UsageRecord> = Vec::new();
 
     for f in &claude_files {
-        let (recs, _, _) = parse_claude(f, start, end, &ws_map);
+        let (recs, _, _) = parse_claude(f, start, end, &ws_map, &mut cwd_cache);
         all.extend(recs);
     }
     for f in &codex_files {
-        let (recs, _, _) = parse_codex(f, start, end, &ws_map);
+        let (recs, _, _) = parse_codex(f, start, end, &ws_map, &mut cwd_cache);
         all.extend(recs);
     }
     all.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
@@ -1145,6 +1293,22 @@ pub fn collect_token_analytics(
     period_label: &str,
     period: &str,
 ) -> TokenAnalyticsData {
+    collect_token_analytics_from_home(
+        &dirs::home_dir().unwrap_or_default(),
+        start,
+        end,
+        period_label,
+        period,
+    )
+}
+
+fn collect_token_analytics_from_home(
+    home: &Path,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    period_label: &str,
+    period: &str,
+) -> TokenAnalyticsData {
     let end_date = end.with_timezone(&Local).date_naive();
     let heatmap_week_start =
         end_date - Duration::days(end_date.weekday().num_days_from_monday() as i64);
@@ -1155,7 +1319,7 @@ pub fn collect_token_analytics(
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| start - Duration::days(84));
 
-    let records = scan_usage_records(&dirs::home_dir().unwrap_or_default(), heatmap_start, end);
+    let records = scan_usage_records(home, heatmap_start, end);
     let filtered: Vec<UsageRecord> = records
         .iter()
         .filter(|record| record.timestamp >= start)
@@ -1326,8 +1490,462 @@ mod tests {
         let kept = written_since(vec![old, mixed.clone()], start);
         assert_eq!(kept, vec![mixed.clone()]);
 
-        let (records, _, _) = parse_claude(&mixed, start, end, &HashMap::new());
+        let (records, _, _) =
+            parse_claude(&mixed, start, end, &HashMap::new(), &mut HashMap::new());
         let stamps: Vec<String> = records.iter().map(|r| r.timestamp.to_rfc3339()).collect();
         assert_eq!(stamps, vec!["2026-10-02T00:00:00+00:00"]);
+    }
+
+    #[test]
+    fn benchmark_scan_large_claude_and_codex_fixture() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let claude_dir = home.path().join(".claude/projects/misc-session");
+        let codex_dir = home.path().join(".codex/sessions/2026/10");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::create_dir_all(&codex_dir).unwrap();
+
+        let big_payload = "x".repeat(4096);
+        let unresolved_cwd = "/tmp/adk-nonexistent-bench/level1/level2/level3/level4/proj";
+
+        for file_idx in 0..4usize {
+            let mut content = String::with_capacity(2_500_000);
+            for i in 0..500usize {
+                let kind = match i % 3 {
+                    0 => "user",
+                    1 => "tool_result",
+                    _ => "progress",
+                };
+                content.push_str(&format!(
+                    r#"{{"type":"{kind}","timestamp":"2026-10-10T00:00:00Z","cwd":"{unresolved_cwd}","sessionId":"claude-bench-{file_idx}","message":{{"role":"user","content":"{big_payload}"}}}}"#
+                ));
+                content.push('\n');
+            }
+            for i in 0..25usize {
+                let req_id = format!("req-{file_idx}-{i}");
+                content.push_str(&format!(
+                    r#"{{"type":"assistant","timestamp":"2026-10-10T01:00:00Z","cwd":"{unresolved_cwd}","sessionId":"claude-bench-{file_idx}","requestId":"{req_id}","message":{{"model":"claude-sonnet-4-5","content":"{big_payload}","usage":{{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":20,"cache_creation_input_tokens":10}}}}}}"#
+                ));
+                content.push('\n');
+            }
+            fs::write(
+                claude_dir.join(format!("session-{file_idx}.jsonl")),
+                content,
+            )
+            .unwrap();
+        }
+
+        for file_idx in 0..4usize {
+            let mut content = String::with_capacity(2_500_000);
+            content.push_str(&format!(
+                r#"{{"type":"session_meta","payload":{{"id":"codex-bench-{file_idx}","cwd":"{unresolved_cwd}"}}}}"#
+            ));
+            content.push('\n');
+            for i in 0..500usize {
+                content.push_str(&format!(
+                    r#"{{"type":"response_item","timestamp":"2026-10-10T00:00:00Z","payload":{{"type":"function_call_output","call_id":"call-{i}","output":"{big_payload}"}}}}"#
+                ));
+                content.push('\n');
+            }
+            let mut cum_in = 0u64;
+            let mut cum_cached = 0u64;
+            let mut cum_out = 0u64;
+            for _ in 0..25usize {
+                content.push_str(r#"{"type":"turn_context","payload":{"model":"gpt-5.4"}}"#);
+                content.push('\n');
+                cum_in += 120;
+                cum_cached += 40;
+                cum_out += 30;
+                content.push_str(&format!(
+                    r#"{{"type":"event_msg","timestamp":"2026-10-10T02:00:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{cum_in},"cached_input_tokens":{cum_cached},"output_tokens":{cum_out}}}}}}}}}"#
+                ));
+                content.push('\n');
+            }
+            fs::write(codex_dir.join(format!("rollout-{file_idx}.jsonl")), content).unwrap();
+        }
+
+        let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
+
+        let t0 = std::time::Instant::now();
+        let records = scan_usage_records(home.path(), start, end);
+        let elapsed = t0.elapsed();
+        eprintln!(
+            "[receipt-bench] scanned {} records in {:.2} ms",
+            records.len(),
+            elapsed.as_secs_f64() * 1000.0
+        );
+
+        assert_eq!(records.len(), 200);
+        let total_tokens: u64 = records.iter().map(record_total_tokens).sum();
+        assert_eq!(total_tokens, 32_000);
+    }
+
+    #[test]
+    fn functional_equivalence_claude_and_codex_receipt_and_analytics() {
+        let home = tempfile::tempdir().expect("tempdir");
+
+        let repo_dir = home.path().join("my-project");
+        fs::create_dir_all(repo_dir.join(".git")).unwrap();
+        let repo_sub = repo_dir.join("src");
+        fs::create_dir_all(&repo_sub).unwrap();
+        let repo_sub_str = repo_sub.to_string_lossy().to_string();
+
+        let claude_dir = home.path().join(".claude/projects/misc-claude");
+        let codex_dir = home.path().join(".codex/sessions/2026/10");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::create_dir_all(&codex_dir).unwrap();
+
+        let huge_blob = "a".repeat(8192);
+
+        let claude_lines = [
+            serde_json::json!({
+                "type": "progress",
+                "timestamp": "2026-09-15T00:00:00Z",
+                "cwd": repo_sub_str,
+                "data": huge_blob,
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "user",
+                "timestamp": "2026-10-10T08:00:00Z",
+                "sessionId": "claude-sess-1",
+                "message": {"role": "user", "content": huge_blob},
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "tool_result",
+                "timestamp": "2026-10-10T08:01:00Z",
+                "content": huge_blob,
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-10-10T08:02:00Z",
+                "requestId": "req-dup",
+                "message": {
+                    "model": "claude-sonnet-4-5",
+                    "content": huge_blob,
+                    "usage": {
+                        "input_tokens": 50,
+                        "output_tokens": 10,
+                        "cache_read_input_tokens": 5,
+                        "cache_creation_input_tokens": 2
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-10-10T08:03:00Z",
+                "requestId": "req-dup",
+                "message": {
+                    "model": "claude-sonnet-4-5",
+                    "content": huge_blob,
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 40,
+                        "cache_read_input_tokens": 20,
+                        "cache_creation_input_tokens": 10
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-10-10T08:04:00Z",
+                "requestId": "req-synth",
+                "message": {
+                    "model": "<synthetic>",
+                    "usage": {"input_tokens": 999, "output_tokens": 999}
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-10-11T09:00:00Z",
+                "message": {
+                    "usage": {"input_tokens": 30, "output_tokens": 15}
+                }
+            })
+            .to_string(),
+        ];
+        fs::write(
+            claude_dir.join("transcript.jsonl"),
+            claude_lines.join("\n") + "\n",
+        )
+        .unwrap();
+
+        let codex_lines = [
+            serde_json::json!({
+                "type": "session_meta",
+                "payload": {"id": "codex-sess-1", "cwd": "/tmp/adk-nonexistent-codex-cwd"}
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "response_item",
+                "timestamp": "2026-10-10T00:00:00Z",
+                "payload": {"type": "function_call_output", "output": huge_blob}
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "turn_context",
+                "payload": {"model": "gpt-5.4"}
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "2026-06-01T12:00:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {
+                            "input_tokens": 100,
+                            "cached_input_tokens": 30,
+                            "output_tokens": 20
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "2026-10-10T10:00:00Z",
+                "payload": {"type": "token_count", "info": null}
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "2026-10-10T10:01:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {
+                            "input_tokens": 140,
+                            "cached_input_tokens": 40,
+                            "output_tokens": 35
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "2026-10-10T10:02:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {
+                            "input_tokens": 200,
+                            "cached_input_tokens": 60,
+                            "output_tokens": 50
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "turn_context",
+                "payload": {"model": "gpt-5.3-codex"}
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "2026-10-12T11:00:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {
+                            "input_tokens": 250,
+                            "cached_input_tokens": 70,
+                            "output_tokens": 75
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ];
+        fs::write(
+            codex_dir.join("rollout.jsonl"),
+            codex_lines.join("\n") + "\n",
+        )
+        .unwrap();
+
+        let start: DateTime<Utc> = "2026-10-08T00:00:00Z".parse().unwrap();
+        let end: DateTime<Utc> = "2026-10-14T23:59:59Z".parse().unwrap();
+
+        let analytics = collect_token_analytics_from_home(home.path(), start, end, "7d", "7d");
+        let receipt = &analytics.receipt;
+
+        assert_eq!(receipt.stats.total_messages, 4);
+        assert_eq!(receipt.stats.total_sessions, 2);
+        assert_eq!(analytics.summary.total_messages, 4);
+        assert_eq!(analytics.summary.total_sessions, 2);
+
+        assert_eq!(analytics.summary.total_tokens, 420);
+
+        assert_eq!(receipt.agents.len(), 2);
+        let my_proj = receipt
+            .agents
+            .iter()
+            .find(|a| a.agent == "my-project")
+            .unwrap();
+        let codex_agent = receipt.agents.iter().find(|a| a.agent == "codex").unwrap();
+        assert_eq!(my_proj.tokens, 215);
+        assert_eq!(codex_agent.tokens, 205);
+
+        let expected_total_cost = 0.0009435 + 0.000315 + 0.000410 + 0.000290;
+        assert!(
+            (receipt.total - expected_total_cost).abs() < 1e-12,
+            "got {}, expected {}",
+            receipt.total,
+            expected_total_cost
+        );
+        assert!((analytics.summary.total_cost - expected_total_cost).abs() < 1e-12);
+
+        let daily_tokens: u64 = analytics.daily.iter().map(|d| d.total_tokens).sum();
+        let daily_cost: f64 = analytics.daily.iter().map(|d| d.cost).sum();
+        assert_eq!(daily_tokens, 420);
+        assert!((daily_cost - expected_total_cost).abs() < 1e-12);
+        assert!(analytics.summary.active_days >= 2);
+        assert!(analytics.summary.peak_day.is_some());
+
+        assert_eq!(analytics.heatmap.len(), 91);
+        let heatmap_tokens: u64 = analytics.heatmap.iter().map(|c| c.total_tokens).sum();
+        assert!(heatmap_tokens >= 420);
+    }
+
+    #[test]
+    fn resolve_agent_memoizes_unresolved_cwd_misses_without_rewalking_fs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_root = dir.path().join("late-git-repo");
+        let sub_dir = repo_root.join(r"nested\deep");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let sub_str = sub_dir.to_string_lossy().to_string();
+
+        let dummy_file = dir.path().join(".claude/projects/misc/session.jsonl");
+        let ws_map: HashMap<PathBuf, String> = HashMap::new();
+        let mut cwd_cache: HashMap<String, Option<String>> = HashMap::new();
+
+        let first = resolve_agent(
+            &dummy_file,
+            Some(&sub_str),
+            &ws_map,
+            &mut cwd_cache,
+            "claude",
+        );
+        assert_eq!(first, "claude");
+        assert_eq!(cwd_cache.get(&sub_str), Some(&None));
+
+        fs::create_dir_all(repo_root.join(".git")).unwrap();
+
+        let second = resolve_agent(
+            &dummy_file,
+            Some(&sub_str),
+            &ws_map,
+            &mut cwd_cache,
+            "claude",
+        );
+        assert_eq!(
+            second, "claude",
+            "cached negative miss must not re-walk filesystem"
+        );
+
+        let mut fresh_cache: HashMap<String, Option<String>> = HashMap::new();
+        let uncached = resolve_agent(
+            &dummy_file,
+            Some(&sub_str),
+            &ws_map,
+            &mut fresh_cache,
+            "claude",
+        );
+        assert_eq!(uncached, "late-git-repo");
+        assert_eq!(
+            fresh_cache.get(&sub_str),
+            Some(&Some("late-git-repo".to_string()))
+        );
+
+        let unresolved_file = dir.path().join("repeated_cwd.jsonl");
+        let user = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-10-10T00:00:00Z",
+            "cwd": sub_str,
+        });
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-10T00:01:00Z",
+            "cwd": sub_str,
+            "sessionId": "s-memo",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 10, "output_tokens": 5}
+            }
+        });
+        let users = format!("{user}\n").repeat(50);
+        fs::write(&unresolved_file, format!("{users}{assistant}\n")).unwrap();
+
+        let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
+        let (recs, _, _) = parse_claude(&unresolved_file, start, end, &ws_map, &mut cwd_cache);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].agent, "claude");
+        assert_eq!(cwd_cache.len(), 1);
+    }
+
+    #[test]
+    fn skips_large_and_malformed_non_matching_lines_without_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
+        let big = "z".repeat(16_384);
+
+        let claude_dir = dir.path().join(".claude/projects/-tmp-workspaces-alpha");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let claude_file = claude_dir.join("session.jsonl");
+        let claude_content = [
+            format!("{{malformed-claude-line-{big}"),
+            r#"{"type":"user","timestamp":"2026-10-10T00:00:00Z","sessionId":"s-guard"}"#
+                .to_string(),
+            format!(
+                r#"{{"type":"progress","timestamp":"2026-10-10T00:00:01Z","payload":"{big}"}}"#
+            ),
+            r#"{"type":"assistant","usage":BROKEN}"#.to_string(),
+            r#"{"type":"assistant","timestamp":"2026-10-10T00:01:00Z","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":12,"output_tokens":8}}}"#.to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&claude_file, claude_content).unwrap();
+
+        let mut cwd_cache = HashMap::new();
+        let (claude_recs, claude_msgs, claude_sid) =
+            parse_claude(&claude_file, start, end, &HashMap::new(), &mut cwd_cache);
+        assert_eq!(claude_msgs, 1);
+        assert_eq!(claude_sid.as_deref(), Some("s-guard"));
+        assert_eq!(claude_recs.len(), 1);
+        assert_eq!(claude_recs[0].agent, "alpha");
+        assert_eq!(claude_recs[0].input_tokens, 12);
+        assert_eq!(claude_recs[0].output_tokens, 8);
+        assert!(cwd_cache.is_empty());
+
+        let codex_file = dir.path().join("rollout.jsonl");
+        let codex_content = [
+            format!("{{malformed-codex-line-{big}"),
+            r#"{"type":"session_meta","id":"codex-top-id"}"#.to_string(),
+            format!(r#"{{"type":"response_item","payload":{{"output":"{big}"}}}}"#),
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":BROKEN}}"#.to_string(),
+            r#"{"type":"turn_context","payload":{"model":"gpt-5.4"}}"#.to_string(),
+            r#"{"type":"event_msg","timestamp":"2026-10-10T01:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":25,"output_tokens":10}}}}"#.to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&codex_file, codex_content).unwrap();
+
+        let (codex_recs, codex_msgs, codex_sid) =
+            parse_codex(&codex_file, start, end, &HashMap::new(), &mut cwd_cache);
+        assert_eq!(codex_msgs, 1);
+        assert_eq!(codex_sid.as_deref(), Some("codex-top-id"));
+        assert_eq!(codex_recs.len(), 1);
+        assert_eq!(codex_recs[0].input_tokens, 25);
+        assert_eq!(codex_recs[0].cache_read_tokens, 0);
+        assert_eq!(codex_recs[0].output_tokens, 10);
     }
 }

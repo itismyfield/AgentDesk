@@ -11,14 +11,12 @@ use crate::services::provider::ProviderKind;
 pub(crate) type SweepWarrantPort<'a> = &'a dyn StaleSweepPort<AxisBSite>;
 
 pub mod host_repair;
-mod inflight_episode;
 #[cfg(test)]
 pub(crate) mod owner_boundary_tests;
 pub(crate) mod policy_io;
 mod policy_maintenance;
 #[cfg(any(test, feature = "test-support"))]
 mod test_barriers;
-pub use inflight_episode::{InflightEpisodeIdentity, InflightEpisodeLookup, InflightEpisodeProbe};
 pub use policy_io::maintain_policy_sessions_pg;
 pub(crate) use policy_maintenance::{PolicyMaintenanceIo, maintain_policy_sessions};
 #[cfg(any(test, feature = "test-support"))]
@@ -34,12 +32,7 @@ enum_labels!(
     pub enum StaleTurnQualification {
         /// The historical guard: no active dispatch AND an expired heartbeat.
         StaleHeartbeat => "stale_heartbeat",
-        /// #5176: no active dispatch AND no persistent inflight-turn record for the
-        /// session's channel, with the heartbeat still fresh. A session whose turn
-        /// record is gone has no turn — the heartbeat is being kept alive by
-        /// something that is not the turn, which is exactly why the heartbeat-only
-        /// guard reported the incident channel as "live" and left it locked.
-        IdleWithoutInflight => "idle_without_inflight",
+        TerminalTmux => "terminal_tmux",
     }
     pub const fn as_str(self) -> &'static str
 );
@@ -88,13 +81,11 @@ pub async fn reconcile_stale_turns_pg(
     pool: &PgPool,
     registry: Option<SweepWarrantPort<'_>>,
     site: AxisBSite,
-    inflight_lookup: InflightEpisodeProbe,
 ) -> Result<usize> {
     Ok(reconcile_stale_turns_matching_with_warrant_pg(
         pool,
         None,
         independent_tmux_liveness,
-        channel_inflight_probe(inflight_lookup),
         Some((registry, site)),
     )
     .await?
@@ -106,34 +97,22 @@ pub async fn reconcile_stale_turns_pg(
 pub async fn reconcile_stale_turn_by_key_pg(
     pool: &PgPool,
     session_key: &str,
-    inflight_lookup: InflightEpisodeProbe,
 ) -> Result<SessionReconcileOutcome> {
-    reconcile_stale_turn_by_key_with_probes_pg(
-        pool,
-        session_key,
-        independent_tmux_liveness,
-        channel_inflight_probe(inflight_lookup),
-    )
-    .await
+    reconcile_stale_turn_by_key_with_probe_pg(pool, session_key, independent_tmux_liveness).await
 }
 
-/// #5176 — the operator endpoint, with both liveness probes injectable so the
-/// widened guard can be pinned in BOTH directions without a tmux pane.
-pub async fn reconcile_stale_turn_by_key_with_probes_pg<L, I>(
+pub async fn reconcile_stale_turn_by_key_with_probe_pg<L>(
     pool: &PgPool,
     session_key: &str,
     liveness_probe: L,
-    inflight_probe: I,
 ) -> Result<SessionReconcileOutcome>
 where
     L: Fn(&str, &str) -> IndependentLiveness + Clone + Send + 'static,
-    I: Fn(&str, &str) -> InflightObservation + Clone + Send + 'static,
 {
     match reconcile_stale_turns_matching_with_warrant_pg(
         pool,
         Some(session_key),
         liveness_probe.clone(),
-        inflight_probe.clone(),
         None,
     )
     .await?
@@ -150,12 +129,6 @@ where
             precondition_changed: true,
             ..
         } => {
-            // Do not fall through to the operator-only IdleWithoutInflight
-            // qualification after a stale-candidate CAS miss. Besides avoiding a
-            // second destructive attempt from a later snapshot in the same
-            // request, this keeps the single candidate/apply test seam from being
-            // reached twice. The retryable 409 makes the caller obtain a fresh
-            // snapshot instead.
             return precondition_changed_outcome_pg(pool, session_key).await;
         }
         _ => {}
@@ -163,12 +136,10 @@ where
 
     // #5176 — the widened qualification is scoped to this keyed operator call:
     // no active dispatch, no inflight episode, and terminal tmux evidence.
-    match reconcile_idle_without_inflight_pg(pool, session_key, liveness_probe, inflight_probe)
-        .await?
-    {
+    match reconcile_terminal_tmux_pg(pool, session_key, liveness_probe).await? {
         CandidateApplyOutcome::Reconciled => {
             return Ok(SessionReconcileOutcome::Reconciled(
-                StaleTurnQualification::IdleWithoutInflight,
+                StaleTurnQualification::TerminalTmux,
             ));
         }
         CandidateApplyOutcome::PreconditionChanged => {
@@ -230,128 +201,6 @@ async fn load_precondition_diagnostic_pg(
     }))
 }
 
-/// One observation of the persistent inflight-turn record for a session's
-/// channel. `Unknown` is NOT "absent": an unparseable session key, an
-/// unreadable runtime root, or two rows claiming one tmux session all mean "we
-/// could not establish this", never "nothing is running". A `Present`
-/// observation carries the episode's identity so that `Present(A) ->
-/// Present(B)` cannot collapse into "nothing changed".
-///
-/// How `Unknown` behaves depends on which gate reads it, and the two are
-/// deliberately different. The `IdleWithoutInflight` qualification demands
-/// `Absent`, so `Unknown` fails closed there. The apply-time check below is a
-/// transition test, so `Unknown -> Unknown` proceeds: a session this host can
-/// never probe (a remote session key, for instance) must not become
-/// permanently unreconcilable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InflightObservation {
-    Present(InflightEpisodeIdentity),
-    Absent,
-    Unknown,
-}
-
-impl InflightObservation {
-    /// The 3-valued presence, without identity, for logs. The reconciler never
-    /// records an episode identity in a log line.
-    fn presence_label(&self) -> &'static str {
-        match self {
-            Self::Present(_) => "present",
-            Self::Absent => "absent",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    /// Did the external inflight authority move between the candidate decision
-    /// and this observation?
-    ///
-    /// This is a transition test, NOT an absolute predicate. The stale-heartbeat
-    /// qualification never required inflight absence, so demanding `Absent` at
-    /// apply time would let one leftover orphan record block that row's recovery
-    /// forever. Requiring only "no transition since the candidate decision"
-    /// keeps a pre-existing `Present` reconcilable while still refusing to idle
-    /// a row whose authority changed under us.
-    fn changed_since(&self, baseline: &Self) -> bool {
-        match (baseline, self) {
-            (Self::Present(before), Self::Present(after)) => {
-                // Required axes: no production writer reassigns either one
-                // inside an episode.
-                before.started_at != after.started_at
-                    || before.user_msg_id != after.user_msg_id
-                    // Auxiliary axes: a production writer can fill each in, or
-                    // restamp it, on a row that is already on disk, so each
-                    // fires only when BOTH observations carry a value. See
-                    // `InflightEpisodeIdentity` for the per-field measurement.
-                    || differs_when_both_present(&before.turn_nonce, &after.turn_nonce)
-                    || differs_when_both_present(
-                        &before.turn_start_offset,
-                        &after.turn_start_offset,
-                    )
-            }
-            // Every other pairing is a presence change and holds the tick:
-            // `Present->Absent`, `Present->Unknown`, `Absent->Present`,
-            // `Absent->Unknown`, `Unknown->Present`, `Unknown->Absent`.
-            (Self::Absent, Self::Absent) | (Self::Unknown, Self::Unknown) => false,
-            _ => true,
-        }
-    }
-}
-
-/// An auxiliary identity axis fires only when both observations carry a value.
-/// A field going from absent to present is the writer filling it in, not the
-/// authority changing hands.
-fn differs_when_both_present<T: PartialEq>(before: &Option<T>, after: &Option<T>) -> bool {
-    matches!((before, after), (Some(before), Some(after)) if before != after)
-}
-
-/// The session-key inflight probe over the owner runtime's inflight `lookup`.
-pub fn channel_inflight_probe(
-    lookup: InflightEpisodeProbe,
-) -> impl Fn(&str, &str) -> InflightObservation + Clone + Send + 'static {
-    move |session_key, provider| channel_inflight_observation(session_key, provider, lookup)
-}
-
-pub fn channel_inflight_observation(
-    session_key: &str,
-    provider: &str,
-    lookup: InflightEpisodeProbe,
-) -> InflightObservation {
-    let Some(identity) = SessionIdentity::parse(session_key) else {
-        return InflightObservation::Unknown;
-    };
-    let Some(db_provider) = ProviderKind::from_str(provider) else {
-        return InflightObservation::Unknown;
-    };
-    if identity.host != crate::services::platform::session_host_label() {
-        return InflightObservation::Unknown;
-    }
-    if !identity.records_provider(&db_provider) {
-        return InflightObservation::Unknown;
-    }
-    match lookup(&db_provider, &identity.tmux_name) {
-        InflightEpisodeLookup::Claimed(episode) => InflightObservation::Present(episode),
-        InflightEpisodeLookup::Unclaimed => InflightObservation::Absent,
-        // A store that could not be read, and a tmux session two rows both
-        // claim, are both "we do not know". Reporting either as `Absent` would
-        // let a read failure authorize destruction, and would let whichever row
-        // a directory scan happened to yield first decide the verdict.
-        InflightEpisodeLookup::Unprobeable | InflightEpisodeLookup::Ambiguous => {
-            InflightObservation::Unknown
-        }
-    }
-}
-
-async fn probe_inflight<I>(candidate: &StaleTurnCandidate, probe: &I) -> InflightObservation
-where
-    I: Fn(&str, &str) -> InflightObservation + Clone + Send + 'static,
-{
-    let key = candidate.session_key.clone();
-    let provider = candidate.provider.clone();
-    let probe = probe.clone();
-    tokio::task::spawn_blocking(move || probe(&key, &provider))
-        .await
-        .unwrap_or(InflightObservation::Unknown)
-}
-
 async fn probe_tmux<L>(candidate: &StaleTurnCandidate, probe: &L) -> IndependentLiveness
 where
     L: Fn(&str, &str) -> IndependentLiveness + Clone + Send + 'static,
@@ -371,41 +220,21 @@ fn tmux_is_terminal(liveness: IndependentLiveness) -> bool {
     )
 }
 
-/// The apply-time re-read of both external authorities.
-///
-/// The two axes are checked differently, exactly as the design specifies. The
-/// inflight axis is a compare-and-swap against what the candidate decision saw,
-/// because a pre-existing record is not disqualifying. The tmux axis is an
-/// absolute predicate — apply-time evidence must still be terminal — so
-/// `NoPane -> ReadyForInput` moves but still passes. Neither is stronger than
-/// the other; a live pane and a changed episode each hold the tick.
-///
-/// A held tick is written to nothing — no ledger, no circuit, no column, no
-/// file — so the next tick re-captures a fresh baseline and decides again. That
-/// is why a transition can never become a permanent denial: whatever the new
-/// authority is, the next tick treats it as the baseline and reconciles as soon
-/// as it stops moving.
-async fn external_authority_permits_apply<L, I>(
+async fn external_authority_permits_apply<L>(
     candidate: &StaleTurnCandidate,
     liveness_probe: &L,
-    inflight_probe: &I,
-    baseline_inflight: &InflightObservation,
 ) -> bool
 where
     L: Fn(&str, &str) -> IndependentLiveness + Clone + Send + 'static,
-    I: Fn(&str, &str) -> InflightObservation + Clone + Send + 'static,
 {
     let apply_tmux = probe_tmux(candidate, liveness_probe).await;
-    let apply_inflight = probe_inflight(candidate, inflight_probe).await;
-    if tmux_is_terminal(apply_tmux) && !apply_inflight.changed_since(baseline_inflight) {
+    if tmux_is_terminal(apply_tmux) {
         return true;
     }
     tracing::info!(
         target: "reconcile",
         session_key = %candidate.session_key,
         ?apply_tmux,
-        baseline_inflight = baseline_inflight.presence_label(),
-        apply_inflight = apply_inflight.presence_label(),
         "held this tick because external authority moved after the candidate decision; the next tick re-decides from a fresh baseline"
     );
     false
@@ -424,30 +253,17 @@ pub struct ApplySummary {
     pub precondition_changed: bool,
 }
 
-async fn reconcile_idle_without_inflight_pg<L, I>(
+async fn reconcile_terminal_tmux_pg<L>(
     pool: &PgPool,
     session_key: &str,
     liveness_probe: L,
-    inflight_probe: I,
 ) -> Result<CandidateApplyOutcome>
 where
     L: Fn(&str, &str) -> IndependentLiveness + Clone + Send + 'static,
-    I: Fn(&str, &str) -> InflightObservation + Clone + Send + 'static,
 {
     let Some(candidate) = load_busy_session_pg(pool, session_key).await? else {
         return Ok(CandidateApplyOutcome::Unchanged);
     };
-
-    let baseline_inflight = probe_inflight(&candidate, &inflight_probe).await;
-    if baseline_inflight != InflightObservation::Absent {
-        tracing::info!(
-            target: "reconcile",
-            session_key = %candidate.session_key,
-            inflight = baseline_inflight.presence_label(),
-            "preserved busy session because an inflight turn record was present or unprobeable"
-        );
-        return Ok(CandidateApplyOutcome::Unchanged);
-    }
 
     let baseline_tmux = probe_tmux(&candidate, &liveness_probe).await;
     if !tmux_is_terminal(baseline_tmux) {
@@ -455,7 +271,7 @@ where
             target: "reconcile",
             session_key = %candidate.session_key,
             liveness = ?baseline_tmux,
-            "preserved busy session without inflight because independent liveness was not terminal"
+            "preserved busy session because independent liveness was not terminal"
         );
         return Ok(CandidateApplyOutcome::Unchanged);
     }
@@ -463,30 +279,19 @@ where
     #[cfg(any(test, feature = "test-support"))]
     await_stale_sweep_apply_barrier(&candidate.session_key).await;
 
-    // Both external authorities are re-read here, immediately before the
-    // destructive UPDATE. This path's candidate qualification already required
-    // `Absent`, so the transition test reduces to "still `Absent`" — one rule
-    // shared with the stale-heartbeat path above.
-    if !external_authority_permits_apply(
-        &candidate,
-        &liveness_probe,
-        &inflight_probe,
-        &baseline_inflight,
-    )
-    .await
-    {
+    if !external_authority_permits_apply(&candidate, &liveness_probe).await {
         // Same reporting as a failed DB CAS, for the same reason: retryable,
         // not "this session does not qualify".
         return Ok(CandidateApplyOutcome::PreconditionChanged);
     }
 
-    let reconciled = reconcile_idle_without_inflight_candidate_pg(pool, &candidate).await?;
+    let reconciled = reconcile_terminal_tmux_candidate_pg(pool, &candidate).await?;
     if reconciled > 0 {
         tracing::warn!(
             target: "reconcile",
             session_key = %candidate.session_key,
-            qualification = StaleTurnQualification::IdleWithoutInflight.as_str(),
-            "reconciled a busy session with no inflight turn record and terminal tmux evidence"
+            qualification = StaleTurnQualification::TerminalTmux.as_str(),
+            "reconciled a busy session with terminal tmux evidence"
         );
         Ok(CandidateApplyOutcome::Reconciled)
     } else {
@@ -510,25 +315,27 @@ async fn load_busy_session_pg(
                 last_heartbeat
            FROM sessions
           WHERE status IN ('turn_active', 'working')
+            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') = ''
             AND session_key = $1",
     )
     .bind(session_key)
     .fetch_optional(pool)
     .await
-    .map_err(|error| anyhow!("load busy session for idle-without-inflight reconcile: {error}"))
+    .map_err(|error| anyhow!("load busy session for terminal tmux reconcile: {error}"))
 }
 
-async fn reconcile_idle_without_inflight_candidate_pg(
+async fn reconcile_terminal_tmux_candidate_pg(
     pool: &PgPool,
     candidate: &StaleTurnCandidate,
 ) -> Result<usize> {
     sqlx::query(
         "UPDATE sessions
             SET session_info = 'reconciled busy ' || status ||
-                               ' (no dispatch, no inflight turn, terminal tmux)',
+                               ' (no dispatch, terminal tmux)',
                 status = 'idle'
           WHERE session_key = $1
+            AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $2
             AND status = $3
             AND COALESCE(BTRIM(active_dispatch_id), '') =
@@ -543,12 +350,7 @@ async fn reconcile_idle_without_inflight_candidate_pg(
     .execute(pool)
     .await
     .map(|result| result.rows_affected() as usize)
-    .map_err(|error| {
-        anyhow!(
-            "reconcile busy session without inflight {}: {error}",
-            candidate.session_key
-        )
-    })
+    .map_err(|error| anyhow!("reconcile busy session {}: {error}", candidate.session_key))
 }
 
 fn structural_candidate_apply(eligible: bool) -> bool {
@@ -571,35 +373,19 @@ async fn destructive_warrant_bind(
     }
 }
 
-pub async fn reconcile_stale_turns_matching_with_warrant_pg<L, I>(
+pub async fn reconcile_stale_turns_matching_with_warrant_pg<L>(
     pool: &PgPool,
     session_key: Option<&str>,
     liveness_probe: L,
-    inflight_probe: I,
     automatic_warrant: Option<(Option<SweepWarrantPort<'_>>, AxisBSite)>,
 ) -> Result<ApplySummary>
 where
     L: Fn(&str, &str) -> IndependentLiveness + Clone + Send + 'static,
-    I: Fn(&str, &str) -> InflightObservation + Clone + Send + 'static,
 {
     let candidates = load_stale_turn_candidates_pg(pool, session_key).await?;
     let mut summary = ApplySummary::default();
 
     for candidate in candidates {
-        // Read the inflight authority FIRST, before the tmux gate, so the
-        // protected span starts as early as this loop can make it. Anything
-        // later — after the tmux probe, or after the warrant await — would let
-        // a turn that starts during the skipped step be captured as the
-        // baseline and then compare equal to itself at apply time, which is the
-        // exact shape this slice exists to refuse. The cost of reading it for
-        // candidates that go on to fail the tmux gate is accepted: a wider
-        // protected span is worth more than a saved probe.
-        //
-        // It is a baseline, never a gate. The stale-heartbeat qualification
-        // does not require inflight absence, so gating on it here would let a
-        // pre-existing orphan record deny this row forever.
-        let baseline_inflight = probe_inflight(&candidate, &inflight_probe).await;
-
         let baseline_tmux = probe_tmux(&candidate, &liveness_probe).await;
         if !tmux_is_terminal(baseline_tmux) {
             tracing::info!(
@@ -631,17 +417,7 @@ where
         #[cfg(any(test, feature = "test-support"))]
         await_stale_sweep_apply_barrier(&candidate.session_key).await;
 
-        // The correction this slice lands: this shared path used to read no
-        // inflight record at all, on any of the three entry points that reach
-        // it (both automatic sweeps and the operator's first branch).
-        if !external_authority_permits_apply(
-            &candidate,
-            &liveness_probe,
-            &inflight_probe,
-            &baseline_inflight,
-        )
-        .await
-        {
+        if !external_authority_permits_apply(&candidate, &liveness_probe).await {
             // Surface this the same way a failed DB CAS is surfaced. Both mean
             // "a precondition this decision was built on is no longer true, so
             // retry against a fresh snapshot", and the operator has no way to
@@ -694,6 +470,7 @@ async fn load_stale_turn_candidates_pg(
                 last_heartbeat
            FROM sessions
           WHERE status IN ('turn_active', 'working')
+            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') = ''
             AND last_heartbeat < NOW() - ($1::BIGINT * INTERVAL '1 second')
             AND ($2::TEXT IS NULL OR session_key = $2)",
@@ -719,6 +496,9 @@ fn independent_tmux_liveness(session_key: &str, provider: &str) -> IndependentLi
         return IndependentLiveness::RemoteOrInvalid;
     }
 
+    if crate::services::session_host::marker_refusal(&identity.tmux_name).is_some() {
+        return IndependentLiveness::LiveOrAmbiguous;
+    }
     let runtime_kind =
         crate::services::tmux_common::resolve_tmux_runtime_kind_marker(&identity.tmux_name);
     let output_path = resolve_session_temp_path(&identity.tmux_name, "jsonl");
@@ -748,6 +528,7 @@ async fn reconcile_candidate_pg(pool: &PgPool, candidate: &StaleTurnCandidate) -
                                ' (no dispatch, stale heartbeat, terminal tmux)',
                 status = 'idle'
           WHERE session_key = $2
+            AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $3
             AND status = $4
             AND COALESCE(BTRIM(active_dispatch_id), '') =
@@ -860,12 +641,8 @@ mod tests {
         );
     }
 
-    /// #5176 — the reproduction. A busy session with a FRESH heartbeat (so the
-    /// historical guard reports "session is live"), no active dispatch, no
-    /// inflight turn record, and a pane parked at the prompt is a zombie, and
-    /// the operator endpoint must be able to reconcile it.
     #[tokio::test]
-    async fn keyed_reconcile_pg_releases_busy_session_without_inflight() {
+    async fn keyed_reconcile_pg_releases_busy_session_with_terminal_pane() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         // 30s: far inside STALE_TURN_GRACE, i.e. the heartbeat guard says LIVE.
@@ -879,24 +656,20 @@ mod tests {
         .await;
 
         assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
+            reconcile_stale_turn_by_key_with_probe_pg(
                 &pool,
                 "host:zombie-fresh-heartbeat",
                 |_, _| IndependentLiveness::ReadyForInput,
-                |_, _| InflightObservation::Absent,
             )
             .await
             .unwrap(),
-            SessionReconcileOutcome::Reconciled(StaleTurnQualification::IdleWithoutInflight)
+            SessionReconcileOutcome::Reconciled(StaleTurnQualification::TerminalTmux)
         );
         assert_eq!(
             load_state(&pool, "host:zombie-fresh-heartbeat").await,
             (
                 "idle".to_string(),
-                Some(
-                    "reconciled busy turn_active (no dispatch, no inflight turn, terminal tmux)"
-                        .to_string()
-                )
+                Some("reconciled busy turn_active (no dispatch, terminal tmux)".to_string())
             )
         );
 
@@ -912,9 +685,7 @@ mod tests {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
-        seed_session(&pool, "host:live-inflight", "turn_active", None, 30).await;
         seed_session(&pool, "host:live-pane", "turn_active", None, 30).await;
-        seed_session(&pool, "host:unknown-inflight", "turn_active", None, 30).await;
         seed_session(
             &pool,
             "host:live-dispatch-fresh",
@@ -924,41 +695,10 @@ mod tests {
         )
         .await;
 
-        // A turn-bridge loop still owns this turn.
         assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                "host:live-inflight",
-                |_, _| IndependentLiveness::ReadyForInput,
-                |_, _| episode("episode-live", 7, Some("nonce-live")),
-            )
-            .await
-            .unwrap(),
-            SessionReconcileOutcome::Unchanged
-        );
-
-        // No inflight record, but the pane is streaming or unprobeable.
-        assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                "host:live-pane",
-                |_, _| IndependentLiveness::LiveOrAmbiguous,
-                |_, _| InflightObservation::Absent,
-            )
-            .await
-            .unwrap(),
-            SessionReconcileOutcome::Unchanged
-        );
-
-        // Inflight presence could not be established — absence of proof is not
-        // proof of absence, so it must fail closed like the tmux probe does.
-        assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                "host:unknown-inflight",
-                |_, _| IndependentLiveness::ReadyForInput,
-                |_, _| InflightObservation::Unknown,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&pool, "host:live-pane", |_, _| {
+                IndependentLiveness::LiveOrAmbiguous
+            },)
             .await
             .unwrap(),
             SessionReconcileOutcome::Unchanged
@@ -968,23 +708,15 @@ mod tests {
         // historical guard: a dispatched turn is never reconciled, no matter
         // how terminal the local evidence looks.
         assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                "host:live-dispatch-fresh",
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| InflightObservation::Absent,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&pool, "host:live-dispatch-fresh", |_, _| {
+                IndependentLiveness::NoPane
+            },)
             .await
             .unwrap(),
             SessionReconcileOutcome::Unchanged
         );
 
-        for key in [
-            "host:live-inflight",
-            "host:live-pane",
-            "host:unknown-inflight",
-            "host:live-dispatch-fresh",
-        ] {
+        for key in ["host:live-pane", "host:live-dispatch-fresh"] {
             assert_eq!(
                 load_state(&pool, key).await,
                 ("turn_active".to_string(), Some("original".to_string())),
@@ -994,31 +726,6 @@ mod tests {
 
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    /// One `Present` observation with an explicit episode identity.
-    fn episode(
-        started_at: &str,
-        user_msg_id: u64,
-        turn_nonce: Option<&str>,
-    ) -> InflightObservation {
-        episode_at_offset(started_at, user_msg_id, turn_nonce, None)
-    }
-
-    fn episode_at_offset(
-        started_at: &str,
-        user_msg_id: u64,
-        turn_nonce: Option<&str>,
-        turn_start_offset: Option<u64>,
-    ) -> InflightObservation {
-        InflightObservation::Present(
-            crate::services::stale_turn_reconciler::InflightEpisodeIdentity {
-                started_at: started_at.to_string(),
-                user_msg_id,
-                turn_nonce: turn_nonce.map(str::to_string),
-                turn_start_offset,
-            },
-        )
     }
 
     /// A probe whose reading changes after the candidate decision: call `0` is
@@ -1092,12 +799,9 @@ mod tests {
         within_deadline(await_stale_sweep_apply_barrier("remote-host:unrelated")).await;
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &task_pool,
-                key,
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| InflightObservation::Unknown,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&task_pool, key, |_, _| {
+                IndependentLiveness::NoPane
+            })
             .await
             .unwrap()
         });
@@ -1116,12 +820,9 @@ mod tests {
         drop(guard);
 
         assert_eq!(
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                key,
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| InflightObservation::Unknown,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&pool, key, |_, _| {
+                IndependentLiveness::NoPane
+            },)
             .await
             .unwrap(),
             SessionReconcileOutcome::Reconciled(StaleTurnQualification::StaleHeartbeat)
@@ -1132,7 +833,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn idle_without_inflight_cas_rejects_heartbeat_move_pg() {
+    async fn terminal_tmux_cas_rejects_heartbeat_move_pg() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:idle-cas-heartbeat";
@@ -1142,12 +843,9 @@ mod tests {
         let _guard = install_stale_sweep_apply_barrier(key, barrier);
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &task_pool,
-                key,
-                |_, _| IndependentLiveness::ReadyForInput,
-                |_, _| InflightObservation::Absent,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&task_pool, key, |_, _| {
+                IndependentLiveness::ReadyForInput
+            })
             .await
             .unwrap()
         });
@@ -1219,7 +917,6 @@ mod tests {
                 &task_pool,
                 Some(key),
                 |_, _| IndependentLiveness::NoPane,
-                |_, _| InflightObservation::Unknown,
                 None,
             )
             .await
@@ -1277,12 +974,9 @@ mod tests {
         let _guard = install_stale_sweep_apply_barrier(key, barrier);
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
-            reconcile_stale_turn_by_key_with_probes_pg(
-                &task_pool,
-                key,
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| InflightObservation::Unknown,
-            )
+            reconcile_stale_turn_by_key_with_probe_pg(&task_pool, key, |_, _| {
+                IndependentLiveness::NoPane
+            })
             .await
             .unwrap()
         });
@@ -1331,7 +1025,6 @@ mod tests {
             STALE_TURN_GRACE.as_secs() as i64 + 60,
         )
         .await;
-        // The operator's IdleWithoutInflight branch takes a fresh heartbeat.
         seed_session(&pool, idle_path, "turn_active", None, 30).await;
 
         assert_eq!(
@@ -1342,7 +1035,6 @@ mod tests {
                     IndependentLiveness::NoPane,
                     IndependentLiveness::LiveOrAmbiguous,
                 ),
-                |_, _| InflightObservation::Unknown,
                 None,
             ))
             .await
@@ -1355,318 +1047,19 @@ mod tests {
 
         // Same rule on the operator's second branch, reported as retryable.
         assert!(matches!(
-            within_deadline(reconcile_stale_turn_by_key_with_probes_pg(
+            within_deadline(reconcile_stale_turn_by_key_with_probe_pg(
                 &pool,
                 idle_path,
                 transitioning(
                     IndependentLiveness::ReadyForInput,
                     IndependentLiveness::LiveOrAmbiguous,
                 ),
-                |_, _| InflightObservation::Absent,
             ))
             .await
             .unwrap(),
             SessionReconcileOutcome::PreconditionChanged(_)
         ));
         assert_eq!(load_state(&pool, idle_path).await.0, "turn_active");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// I-5b — the shared stale-heartbeat path re-reads the inflight record too.
-    /// It never did before, and that gap is exactly what let a turn that started
-    /// after the candidate decision be idled.
-    ///
-    /// Both directions are asserted together on purpose. A transition
-    /// (`Absent -> Present`) holds the tick, but a presence that was already
-    /// there at the candidate decision and never moved still reconciles: the
-    /// stale-heartbeat qualification never required inflight absence, so an
-    /// absolute `Absent` requirement at apply time would turn one leftover
-    /// orphan record into a permanent denial for that row.
-    #[tokio::test]
-    async fn apply_time_inflight_reprobe_holds_a_new_turn_without_denying_a_stable_orphan_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let arrived = "remote-host:inflight-arrived";
-        let orphan = "remote-host:inflight-stable-orphan";
-        let idle_path = "remote-host:inflight-idle-path";
-        for key in [arrived, orphan] {
-            seed_session(
-                &pool,
-                key,
-                "turn_active",
-                None,
-                STALE_TURN_GRACE.as_secs() as i64 + 60,
-            )
-            .await;
-        }
-        seed_session(&pool, idle_path, "turn_active", None, 30).await;
-
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(arrived),
-                |_, _| IndependentLiveness::NoPane,
-                transitioning(
-                    InflightObservation::Absent,
-                    episode("episode-arrived", 21, Some("nonce-arrived")),
-                ),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            0,
-            "a turn that started after the candidate decision must hold the tick"
-        );
-        assert_eq!(load_state(&pool, arrived).await.0, "turn_active");
-
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(orphan),
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| episode("episode-orphan", 22, Some("nonce-orphan")),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            1,
-            "an inflight record that never moved is not a new permanent denial"
-        );
-        assert_eq!(load_state(&pool, orphan).await.0, "idle");
-
-        // The operator's second branch shares the rule; there the candidate
-        // qualification is already `Absent`, so it reduces to "still absent".
-        assert!(matches!(
-            within_deadline(reconcile_stale_turn_by_key_with_probes_pg(
-                &pool,
-                idle_path,
-                |_, _| IndependentLiveness::ReadyForInput,
-                transitioning(
-                    InflightObservation::Absent,
-                    episode("episode-idle-path", 23, None),
-                ),
-            ))
-            .await
-            .unwrap(),
-            // An external hold is reported exactly like a failed DB CAS: the
-            // operator is told to retry against a fresh snapshot, not that the
-            // session failed to qualify.
-            SessionReconcileOutcome::PreconditionChanged(_)
-        ));
-        assert_eq!(load_state(&pool, idle_path).await.0, "turn_active");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// I-10 — the inflight baseline is captured before the tmux gate, so the
-    /// span this slice protects starts as early as the candidate loop can make
-    /// it. A turn that starts while the tmux pane is being probed must still
-    /// land on the `Absent -> Present` side of the comparison rather than being
-    /// absorbed as the baseline.
-    #[tokio::test]
-    async fn inflight_baseline_is_captured_before_the_tmux_gate_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let key = "remote-host:probe-order";
-        seed_session(
-            &pool,
-            key,
-            "turn_active",
-            None,
-            STALE_TURN_GRACE.as_secs() as i64 + 60,
-        )
-        .await;
-
-        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
-        let tmux_order = order.clone();
-        let inflight_order = order.clone();
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(key),
-                move |_, _| {
-                    tmux_order.lock().unwrap().push("tmux");
-                    IndependentLiveness::NoPane
-                },
-                move |_, _| {
-                    inflight_order.lock().unwrap().push("inflight");
-                    InflightObservation::Unknown
-                },
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            1
-        );
-        assert_eq!(
-            order.lock().unwrap().as_slice(),
-            ["inflight", "tmux", "tmux", "inflight"],
-            "the inflight baseline must precede the tmux gate, or a turn that starts \
-             during the tmux probe is captured as the baseline and compares equal to itself"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// I-9 (ERRATUM E1) — presence alone is not the re-probe operand.
-    /// `Present(A) -> Present(B)` is a transition even though both readings are
-    /// "present", because the authority behind them is not the same episode.
-    ///
-    /// The hold is not a denial: the same row reconciles on the next tick, whose
-    /// candidate decision re-captures `Present(B)` as its own baseline. And a
-    /// re-write of the SAME episode is not a transition, which is why identity
-    /// is compared on stable fields rather than on mtime or size.
-    #[tokio::test]
-    async fn inflight_identity_swap_holds_one_tick_then_self_resolves_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let swapped = "remote-host:identity-swap";
-        let rewritten = "remote-host:identity-rewritten";
-        for key in [swapped, rewritten] {
-            seed_session(
-                &pool,
-                key,
-                "turn_active",
-                None,
-                STALE_TURN_GRACE.as_secs() as i64 + 60,
-            )
-            .await;
-        }
-
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(swapped),
-                |_, _| IndependentLiveness::NoPane,
-                transitioning(
-                    episode("episode-a", 31, Some("nonce-a")),
-                    episode("episode-b", 32, Some("nonce-b")),
-                ),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            0,
-            "a live turn that replaced an orphan record must not collapse into no transition"
-        );
-        assert_eq!(load_state(&pool, swapped).await.0, "turn_active");
-
-        // Self-resolution: nothing recorded the hold, so the next tick takes
-        // `Present(B)` as its baseline and applies once B stops moving.
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(swapped),
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| episode("episode-b", 32, Some("nonce-b")),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            1,
-            "the held tick must not latch: the next tick re-decides from a fresh baseline"
-        );
-        assert_eq!(load_state(&pool, swapped).await.0, "idle");
-
-        // The counter-direction that rules out an mtime/size identity: the same
-        // episode persisted again, with only unobserved progress advancing.
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(rewritten),
-                |_, _| IndependentLiveness::NoPane,
-                |_, _| episode("episode-same", 33, Some("nonce-same")),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            1,
-            "re-persisting the same episode is not a transition"
-        );
-        assert_eq!(load_state(&pool, rewritten).await.0, "idle");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// I-11 — `turn_start_offset` is the axis that separates two turns the
-    /// required axes cannot.
-    ///
-    /// `started_at` has one-second resolution and TUI-direct turns carry
-    /// `user_msg_id == 0`, so two consecutive turns collide on both required
-    /// axes; a legacy row with no `turn_nonce` leaves that auxiliary axis
-    /// abstaining too. The canonical `inflight::InflightTurnIdentity` already
-    /// carries the offset for exactly this collision.
-    #[tokio::test]
-    async fn same_second_zero_id_turns_are_separated_by_the_start_offset_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let collided = "remote-host:offset-collision";
-        let abstains = "remote-host:offset-abstains";
-        for key in [collided, abstains] {
-            seed_session(
-                &pool,
-                key,
-                "turn_active",
-                None,
-                STALE_TURN_GRACE.as_secs() as i64 + 60,
-            )
-            .await;
-        }
-        let same_second = "2026-08-24 12:00:00";
-
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(collided),
-                |_, _| IndependentLiveness::NoPane,
-                transitioning(
-                    // The orphan: legacy row, no nonce to break the tie.
-                    episode_at_offset(same_second, 0, None, Some(4096)),
-                    // The live turn that replaced it: same second, same zero id.
-                    episode_at_offset(same_second, 0, Some("nonce-new"), Some(8192)),
-                ),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            0,
-            "two turns that collide on started_at and user_msg_id must still be told apart"
-        );
-        assert_eq!(load_state(&pool, collided).await.0, "turn_active");
-
-        // The counter-direction that keeps the axis auxiliary rather than
-        // required: production restamps the offset on a row already on disk, so
-        // an observation that carries no offset must not fabricate a change.
-        assert_eq!(
-            within_deadline(reconcile_stale_turns_matching_with_warrant_pg(
-                &pool,
-                Some(abstains),
-                |_, _| IndependentLiveness::NoPane,
-                transitioning(
-                    episode_at_offset(same_second, 41, Some("nonce-same"), None),
-                    episode_at_offset(same_second, 41, Some("nonce-same"), Some(512)),
-                ),
-                None,
-            ))
-            .await
-            .unwrap()
-            .reconciled,
-            1,
-            "an axis only one observation carries must abstain, not invent a transition"
-        );
-        assert_eq!(load_state(&pool, abstains).await.0, "idle");
 
         pool.close().await;
         pg_db.drop().await;

@@ -21,15 +21,12 @@ use crate::services::turn_orchestrator::HANDBACK_NOT_WRITTEN;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
-#[cfg(not(any(test, feature = "test-support")))]
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const INJECTED_REACTION: char = '➕';
 const UNCONFIRMED_REACTION: char = '❓';
 const UNCONFIRMED_NOTICE: &str = "❓ 터미널 입력을 확인하지 못했습니다. 중복이면 무시하세요.";
 const QUEUE_UNKNOWN_NOTICE: &str = "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.";
-/// Prefixes intake handles as dispatches, never as typed input.
-const NOT_TYPED: [&str; 1] = ["DISPATCH:"];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
@@ -56,23 +53,27 @@ fn parse(value: Option<&str>) -> Gate {
     }
 }
 
-/// Tests never read the process env; a channel is open only while a test opens it.
-fn listed(channel: u64, platform_has_flock: bool) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    return test_support::gate_open(channel, platform_has_flock);
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        if !platform_has_flock {
-            return false;
-        }
-        static PROCESS: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
-        let gate = PROCESS.get_or_init(|| parse(std::env::var(DISCORD_INJECT_ENV).ok().as_deref()));
-        match gate {
+fn allows<G: std::borrow::Borrow<Gate>>(
+    channel: u64,
+    platform_has_flock: bool,
+    source: impl FnOnce() -> G,
+) -> bool {
+    platform_has_flock
+        && match source().borrow() {
             Gate::Off => false,
             Gate::All => true,
             Gate::Channels(ids) => ids.contains(&channel),
         }
-    }
+}
+
+fn listed(channel: u64, platform_has_flock: bool) -> bool {
+    let source = || {
+        static PROCESS: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
+        PROCESS.get_or_init(|| parse(std::env::var(DISCORD_INJECT_ENV).ok().as_deref()))
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let source = test_support::gate_source(source);
+    allows(channel, platform_has_flock, source)
 }
 
 /// Whether the gate lists `channel`, or the parent of thread `channel`. Never on Windows, whose
@@ -83,13 +84,13 @@ fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
 }
 
 /// Whether the legacy live offer may take a message on `channel`: a listed target that no Herdr
-/// host runs. A channel an input owner holds never reaches this check; see [`owner_takes`].
 pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     if !listed_target(channel, parent) {
         return false;
     }
-    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
-    !herdr(Some(channel.get())) && !parent.is_some_and(|id| herdr(Some(id.get())))
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    let tmux = |id: ChannelId| matches!(parent_policy(id.get()), PolicyHost::Tmux);
+    tmux(channel) && parent.is_none_or(tmux)
 }
 
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
@@ -119,45 +120,6 @@ fn owned_busy_result(
     parent: Option<ChannelId>,
 ) -> bool {
     owned && *provider == ProviderKind::Claude && queued_head_covers(channel, parent)
-}
-
-fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
-    result == Ok(true)
-}
-
-async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
-    if !confirmed_owner_adoption(
-        crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-            .await,
-    ) {
-        return false;
-    }
-    shared
-        .mailbox(channel)
-        .v2_request(|slot| {
-            Ok(slot.as_ref().is_some_and(|owner| {
-                owner.snapshot.items.is_empty() && owner.snapshot.head_injection.is_none()
-            }))
-        })
-        .await
-        .unwrap_or(false)
-}
-
-pub(super) async fn queue_commit_options(
-    data: &Data,
-    live: &LiveText<'_>,
-) -> super::super::intake_queue_transaction::IntakeQueueCommitOptions {
-    super::super::intake_queue_transaction::IntakeQueueCommitOptions {
-        defer_pending_reaction: !live.message.author.bot
-            && !live.author_is_allowed_automation
-            && owned_busy_result(
-                next_owned_input(&data.shared, live.channel_id).await,
-                &data.provider,
-                live.channel_id,
-                live.parent,
-            ),
-        ..Default::default()
-    }
 }
 
 /// Re-read the exact waiting front and its merged originals before publishing a handback.
@@ -225,7 +187,6 @@ pub(super) struct LiveText<'a> {
     /// The message; a handback's queue entry carries its id and author, and the paste names the
     /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
-    pub(super) author_is_allowed_automation: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
     pub(super) has_reply_boundary: bool,
@@ -238,8 +199,7 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     let restart = &shared.restart;
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
         && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
-        && !NOT_TYPED.iter().any(|prefix| live.text.starts_with(prefix))
-        && restart.reconcile_done.load(Relaxed)
+        && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
 }
@@ -282,12 +242,17 @@ fn declined(live: &LiveText<'_>, veto: &'static str) {
 }
 
 /// True when the message reached the pane, its handback, or another owner.
-pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+pub(super) async fn offered(
+    ctx: &serenity::Context,
+    data: &Data,
+    live: &LiveText<'_>,
+    owner_custody: bool,
+) -> bool {
     #[cfg(unix)]
     if let Some(attempt) = acp_steer::offer(data, live).await {
         return settle(ctx, data, live, attempt).await;
     }
-    if owner_takes(&data.shared, live.channel_id).await {
+    if owner_custody {
         return false;
     }
     if !covers(live.channel_id, live.parent) {
@@ -301,17 +266,6 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_outcome(live.message.id.get(), &attempt);
     settle(ctx, data, live, attempt).await
-}
-
-/// An input owner takes every arrival on its channel, Herdr-hosted ones included, through intake,
-/// so the legacy offer never registers the same original beside it.
-pub(in crate::services::discord) async fn owner_takes(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> bool {
-    crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-        .await
-        != Ok(false)
 }
 
 async fn attempt(
@@ -405,10 +359,6 @@ async fn settle(
             mark(ctx, data, channel, message, queued).await;
             let advance = crate::services::discord::advance_last_message_checkpoint;
             advance(shared, &data.provider, channel, message);
-            if super::super::queue_status_presentation::queue_status_card_enabled() {
-                let ack = super::queue_effects::render_visible_queued_ack;
-                ack(ctx, data, channel, message, live.text, false).await;
-            }
             return true;
         }
         // The owner already answered a failed write; an unknown one may have landed.
@@ -476,21 +426,41 @@ mod tests {
             Some("all"),
         ]
         .map(parse);
-        let listed = Gate::Channels([7, 8, 9].into_iter().collect());
+        let channels = Gate::Channels([7, 8, 9].into_iter().collect());
         let expected = [
             Gate::Off,
             Gate::Off,
             Gate::All,
-            listed,
+            channels,
             Gate::Off,
             Gate::Off,
         ];
         assert_eq!(parsed, expected);
+        for gate in &parsed {
+            assert!(!allows(7, false, || gate));
+        }
+        assert!(allows(7, true, || &parsed[2]));
+        assert!(allows(7, true, || &parsed[3]));
+        assert!(!allows(7, true, || &parsed[4]));
+
+        let (a, b) = (9_106_018_201, 9_106_018_202);
+        let outer = test_support::open_gate(a);
+        let other = test_support::open_gate(b);
+        let inner = test_support::open_gate(a);
+        assert!(listed(a, true));
+        assert!(!listed(a, false));
+        drop(inner);
+        assert!(listed(a, true));
+        drop(outer);
+        assert!(!listed(a, true));
+        assert!(listed(b, true));
+        drop(other);
+        assert!(!listed(b, true));
     }
 }
 
 #[cfg(all(test, unix))]
-mod payload_tests;
+pub(in crate::services::discord::router) mod payload_tests;
 
 #[cfg(unix)]
-mod acp_steer;
+pub(in crate::services::discord::router) mod acp_steer;

@@ -1,10 +1,10 @@
-use crate::services::{discord::codex_absence::replacement::Replacement, session_host};
+use crate::services::session_host;
 #[cfg(unix)]
 pub mod submit;
 #[cfg(unix)]
 use submit::settle_submit;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use submit::{settle_submit_for_test, test_support::install_clear_end};
+pub use submit::test_support::install_clear_end;
 
 pub(crate) mod evidence;
 pub use evidence::write_codex_tui_launch_options_evidence;
@@ -29,7 +29,6 @@ pub enum CodexWarmFallbackReason {
     RolloutBindingMismatch,
     LaunchOptionsChanged,
     InputReadinessFailed,
-    StrandedDraft,
     SubmitFailed,
 }
 
@@ -40,7 +39,6 @@ impl CodexWarmFallbackReason {
             Self::RolloutBindingMismatch => "rollout_binding_mismatch",
             Self::LaunchOptionsChanged => "launch_options_changed",
             Self::InputReadinessFailed => "input_readiness_failed",
-            Self::StrandedDraft => "stranded_draft",
             Self::SubmitFailed => "submit_failed",
         }
     }
@@ -51,8 +49,7 @@ impl CodexWarmFallbackReason {
             Self::RolloutBindingMismatch => "Codex TUI warm follow-up rollout binding mismatch",
             Self::LaunchOptionsChanged => "Codex TUI warm follow-up launch options changed",
             Self::InputReadinessFailed => "Codex TUI warm follow-up input readiness failed",
-            Self::StrandedDraft => "Codex TUI warm follow-up found a stranded prompt draft",
-            Self::SubmitFailed => "Codex TUI warm follow-up submit failed with draft preserved",
+            Self::SubmitFailed => "Codex TUI warm follow-up submit failed",
         }
     }
 }
@@ -60,7 +57,6 @@ impl CodexWarmFallbackReason {
 pub enum CodexWarmFollowupOutcome {
     Terminal(Result<(), String>),
     Fallback(CodexWarmFallbackReason),
-    FallbackAfterPaneKill(CodexWarmFallbackReason, Option<Replacement>),
     LegacyPath,
 }
 
@@ -135,30 +131,10 @@ enum WarmInputDecision {
 
 fn decide_warm_input(snapshot: &PromptReadinessSnapshot) -> WarmInputDecision {
     if snapshot.tmux_pane_alive && snapshot.capture_available && snapshot.composer_marker_detected {
-        if snapshot.prompt_draft_detected {
-            WarmInputDecision::Fallback(CodexWarmFallbackReason::StrandedDraft)
-        } else {
-            WarmInputDecision::ReusePane
-        }
+        WarmInputDecision::ReusePane
     } else {
         WarmInputDecision::Fallback(CodexWarmFallbackReason::InputReadinessFailed)
     }
-}
-
-fn snapshot_has_stranded_draft(snapshot: &PromptReadinessSnapshot) -> bool {
-    decide_warm_input(snapshot)
-        == WarmInputDecision::Fallback(CodexWarmFallbackReason::StrandedDraft)
-}
-
-fn submit_failure_allows_fallback(
-    first_draft_matches: bool,
-    second_draft_matches: bool,
-    rollout_len_before_submit: u64,
-    rollout_len_after_submit: Option<u64>,
-) -> bool {
-    first_draft_matches
-        && second_draft_matches
-        && rollout_len_after_submit == Some(rollout_len_before_submit)
 }
 
 fn pre_enter_failure_allows_fallback(
@@ -290,16 +266,6 @@ fn warm_followup_on(
         cancel_token.as_ref(),
         tmux_session_name,
     );
-    let initial_snapshot = super::input::prompt_readiness_snapshot(tmux_session_name);
-    if snapshot_has_stranded_draft(&initial_snapshot) {
-        let reason = CodexWarmFallbackReason::StrandedDraft;
-        log_fallback(
-            tmux_session_name,
-            reason,
-            "draft visible before readiness wait",
-        );
-        return CodexWarmFollowupOutcome::Fallback(reason);
-    }
     if let Err(error) = super::input::wait_until_codex_tui_input_ready(
         tmux_session_name,
         PromptReadinessKind::Followup,
@@ -364,13 +330,12 @@ fn warm_followup_on(
         cancel_token.as_deref(),
     );
     if let Some(settled) = settle_submit(
-        target,
         tmux_session_name,
         outcome,
         rollout_path,
         rollout_len_before_submit,
         prompt,
-        (report_channel_id, cancel_token.as_ref()),
+        report_channel_id,
     ) {
         return settled;
     }
@@ -504,66 +469,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn verified_warm_effect_rechecks_before_a_retry_safe_draft_kill() {
-        use crate::services::codex_tui::canary::CANARY_TMUX;
-        use crate::services::codex_tui::host_input::spy::{SpyGuard, SpyState, known, resolved};
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _hooks = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-            std::ffi::OsStr::new("0"),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let rollout = dir.path().join("rollout.jsonl");
-        std::fs::write(&rollout, "{}\n").unwrap();
-        let prompt = "keep this draft";
-        let draft = PromptReadinessSnapshot {
-            composer_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: format!(
-                "╭────────────────────────────────────────╮\n│ {prompt} ▌ │\n╰────────────────────────────────────────╯\n  ⏎ send"
-            ),
-        };
-        assert!(super::super::input::prompt_draft_matches(&draft, prompt));
-        let target = resolved(known(session_host::HostKind::Tmux));
-        let guard = SpyGuard::install(SpyState {
-            pane_pid: Some(4242),
-            ..SpyState::default()
-        });
-        crate::services::codex::SOURCE_MODE_TEST
-            .with(|m| m.set(Some(crate::services::codex::CodexSourceMode::Verified)));
-        let outcome = settle_submit(
-            &target,
-            CANARY_TMUX,
-            CodexFollowupPromptSubmitOutcome::RetrySafeDraft {
-                first: draft.clone(),
-                second: draft,
-            },
-            &rollout,
-            3,
-            prompt,
-            (
-                Some(crate::services::codex_tui::canary::CANARY_CHANNEL),
-                None,
-            ),
-        );
-        crate::services::codex::SOURCE_MODE_TEST.with(|m| m.set(None));
-        assert!(matches!(
-            outcome,
-            Some(CodexWarmFollowupOutcome::Terminal(Err(_)))
-        ));
-        assert!(
-            guard.calls().is_empty(),
-            "eligibility changed before kill: {:?}",
-            guard.calls()
-        );
-        assert_eq!(std::fs::read_to_string(rollout).unwrap(), "{}\n");
-    }
-
-    /// Points session temp files at a fresh root with hooks pinned on, under the shared env lock.
     fn isolated_launch_evidence_env() -> (
         std::sync::MutexGuard<'static, ()>,
         tempfile::TempDir,
@@ -599,8 +504,12 @@ mod tests {
         let tmux = "AgentDesk-codex-warm-evidence";
 
         use evidence::{LaunchOptionsMismatch, judge};
-        let first = launched_options("turn one").with_developer_instructions(Some("initial"));
-        let next = launched_options("turn two").with_resume_session_id(Some("session-one"));
+        let first = launched_options("turn one")
+            .with_developer_instructions(Some("initial"))
+            .with_add_dirs(&["/fixture/private-dir-before"]);
+        let next = launched_options("turn two")
+            .with_resume_session_id(Some("session-one"))
+            .with_add_dirs(&["/fixture/private-dir-before"]);
         for nonce in [None, Some("herdr-launch")] {
             let key = format!("{tmux}-{}", nonce.unwrap_or("tmux"));
             assert_eq!(
@@ -628,12 +537,14 @@ mod tests {
                 .with_readonly_mode(true)
                 .with_fast_mode_enabled(Some(false))
                 .with_goals_enabled(Some(true))
-                .with_cwd(Some("/tmp/another"));
+                .with_cwd(Some("/tmp/another"))
+                .with_add_dirs(&["/fixture/private-dir-after"]);
             let mismatch = judge(&key, &changed, nonce).unwrap_err();
             assert_eq!(mismatch.kind(), "changed");
             assert_eq!(
                 mismatch.changed_field_names(),
                 Some(vec![
+                    "add_dir",
                     "compact_token_limit",
                     "cwd",
                     "fast_mode_enabled",
@@ -643,141 +554,37 @@ mod tests {
                     "reasoning_effort"
                 ])
             );
-            assert!(
-                mismatch
-                    .detail_log()
-                    .contains("reasoning_effort: <none> -> high")
+            let detail = mismatch.detail_log();
+            for expected in [
+                "add_dir: <redacted> -> <redacted>",
+                "compact_token_limit: 217600 -> 272000",
+                "cwd: <redacted> -> <redacted>",
+                "model: gpt-6-luna -> gpt-6-sol",
+                "reasoning_effort: <none> -> high",
+                "readonly_mode: false -> true",
+            ] {
+                assert!(detail.contains(expected), "{detail}");
+            }
+            for hidden in [
+                "/fixture/private-dir-before",
+                "/fixture/private-dir-after",
+                "/tmp/work",
+                "/tmp/another",
+            ] {
+                assert!(!detail.contains(hidden), "{detail}");
+                assert!(!format!("{mismatch:?}").contains(hidden));
+            }
+
+            let custom = next
+                .clone()
+                .with_model(Some("private-model-selector"))
+                .with_reasoning_effort(Some("private-effort-value"));
+            let custom = judge(&key, &custom, nonce).unwrap_err();
+            assert_eq!(
+                custom.detail_log(),
+                "model: gpt-6-luna -> <redacted>; reasoning_effort: <none> -> <redacted>"
             );
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn warm_followup_kills_and_relaunches_only_a_confirmed_tmux_session() {
-        use crate::services::codex_tui::host_input::spy::{
-            SpyGuard, SpyState, known, non_tmux_targets, resolved,
-        };
-        use crate::services::codex_tui::host_input::{InputRefusal, InputRun, StopCause};
-        use crate::services::session_host::HostKind;
-
-        let dir = tempfile::tempdir().unwrap();
-        let rollout = dir.path().join("rollout.jsonl");
-        std::fs::write(&rollout, "{}\n").unwrap();
-        let len = std::fs::metadata(&rollout).unwrap().len();
-        let prompt = "keep this draft";
-        let draft = PromptReadinessSnapshot {
-            composer_marker_detected: true,
-            prompt_draft_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: format!(
-                "old output\n\
-                 ╭────────────────────────────────────────╮\n\
-                 │ {prompt} ▌                              │\n\
-                 ╰────────────────────────────────────────╯\n\
-                   Esc to interrupt   Ctrl+J newline   ⏎ send"
-            ),
-        };
-        let stranded = || CodexFollowupPromptSubmitOutcome::RetrySafeDraft {
-            first: draft.clone(),
-            second: draft.clone(),
-        };
-        let selection = CodexTuiSessionSelection {
-            requested_session_id: Some("session-one".to_string()),
-            selected_session_id: Some("session-one".to_string()),
-            resume: true,
-            reason: "test".to_string(),
-            rollout_path: Some(rollout.clone()),
-            rollout_start_offset: Some(0),
-            candidate_count: 1,
-        };
-        let options = CodexLaunchOptions::new(prompt);
-        let pinned = || SpyState {
-            pane_pid: Some(4242),
-            ..SpyState::default()
-        };
-        let session = "AgentDesk-codex-p6b";
-
-        for (target, refusal) in non_tmux_targets() {
-            let guard = SpyGuard::install(pinned());
-            let (sender, _receiver) = std::sync::mpsc::channel();
-            let entry = warm_followup_on(
-                &target,
-                WarmFollowupRequest {
-                    selection: &selection,
-                    launch_options: &options,
-                    force_fresh: false,
-                    session_exists: true,
-                    live_pane: true,
-                    prompt,
-                    sender,
-                    cancel_token: None,
-                    report_channel_id: None,
-                },
-            );
-            assert!(
-                matches!(entry, CodexWarmFollowupOutcome::Terminal(Err(_))),
-                "{refusal:?}"
-            );
-            let settled = settle_submit(
-                &target,
-                session,
-                stranded(),
-                &rollout,
-                len,
-                prompt,
-                (None, None),
-            );
-            assert!(
-                matches!(settled, Some(CodexWarmFollowupOutcome::Terminal(Err(_)))),
-                "{refusal:?}: no relaunch"
-            );
-            assert!(
-                guard.calls().is_empty(),
-                "{refusal:?}: no read, key or kill"
-            );
-        }
-
-        // Positive control: a confirmed tmux draft is killed in the legacy order, then relaunched.
-        let tmux = resolved(known(HostKind::Tmux));
-        let guard = SpyGuard::install(pinned());
-        let settled = settle_submit(
-            &tmux,
-            session,
-            stranded(),
-            &rollout,
-            len,
-            prompt,
-            (None, None),
-        );
-        assert!(matches!(
-            settled,
-            Some(CodexWarmFollowupOutcome::FallbackAfterPaneKill(
-                CodexWarmFallbackReason::SubmitFailed,
-                _
-            ))
-        ));
-        let reason = CodexWarmFallbackReason::SubmitFailed.reason_text();
-        let kill_session = format!("kill_session:{reason}");
-        assert_eq!(
-            guard.calls(),
-            ["pane_pid", "kill_tree", kill_session.as_str(), "stopped"]
-        );
-        drop(guard);
-
-        // A gate refusal ends the attempt on tmux too: no kill and no cold relaunch.
-        let guard = SpyGuard::install(pinned());
-        let run = InputRun::Indeterminate {
-            confirmed: 1,
-            cause: StopCause::Refused(InputRefusal::IdentityMismatch),
-        };
-        let refused = CodexFollowupPromptSubmitOutcome::Refused { run };
-        let settled = settle_submit(&tmux, session, refused, &rollout, len, prompt, (None, None));
-        assert!(matches!(
-            settled,
-            Some(CodexWarmFollowupOutcome::Terminal(Err(_)))
-        ));
-        assert!(guard.calls().is_empty());
     }
 }
 

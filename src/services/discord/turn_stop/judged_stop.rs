@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy, inflight};
 use super::{LegacyTmuxName, StopOutcome, StopTarget, bind_judged_legacy, stop_active_turn_on};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
@@ -208,13 +210,14 @@ impl ChannelStop {
             .is_some_and(|handle| handle.same_actor(&self.mailbox))
     }
 
+    fn turn_in_progress(&self) -> bool {
+        self.same_actor()
+            && !self.token.cancelled.load(Ordering::Acquire)
+            && !self.token.is_completion_cleanup()
+    }
+
     async fn rejudge_native(&self, reason: &str) -> Option<super::NativeStop> {
-        if !self.same_actor()
-            || self
-                .token
-                .cancelled
-                .load(std::sync::atomic::Ordering::Acquire)
-            || self.token.is_completion_cleanup()
+        if !self.turn_in_progress()
             || self.token.tmux_session_name().as_deref() != self.legacy_name()
             || !self
                 .legacy_name()
@@ -255,7 +258,7 @@ fn decision_of(result: &CancelActiveTurnResult) -> StopCancel {
 }
 
 fn inflight_name(provider: &ProviderKind, channel: ChannelId) -> Result<Option<String>, String> {
-    let row = inflight::load_inflight_state_read_only_result(provider, channel.get())?;
+    let row = inflight::legacy_channel_state_result(provider, channel.get())?;
     Ok(row.and_then(|row| row.tmux_session_name))
 }
 
@@ -273,6 +276,7 @@ pub enum CommandStop {
     Native(super::NativeStop),
     Observed(bool),
     HostRefused,
+    ActiveTurnRefused,
     AlreadyStopping,
     Stop(ChannelStop),
     Session(super::SessionStop),
@@ -308,7 +312,7 @@ pub async fn begin_slash_stop(
     let judgement = ChannelStop::judge(shared, provider, channel, None, false).await;
     #[cfg(unix)]
     let cancelled_herdr = herdr_turn(&judgement)
-        .filter(|token| token.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        .filter(|token| token.cancelled.load(Ordering::Acquire))
         .cloned();
     #[cfg(not(unix))]
     let cancelled_herdr = None;
@@ -401,9 +405,7 @@ async fn begin_judged_stop(
     }
     #[cfg(unix)]
     if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
-        match crate::services::discord::inflight::removal::boot_reaper::recorded_recovery::cancel_restarted(
-            shared, channel.get(),
-        ).await {
+        match shared.cancel_restarted_agy(channel.get()).await {
             Ok(Some(sent)) => return CommandStop::Observed(sent),
             Ok(None) => {}
             Err(error) => {
@@ -415,15 +417,27 @@ async fn begin_judged_stop(
     #[cfg(not(unix))]
     let _ = reason;
     if matches!(judgement, Ok(None))
-        && *provider == ProviderKind::Claude
+        && let Some(shadow) = super::session_stop::stop_provider(provider)
         && !crate::services::tui_o::turn_mode::transcript_turns(channel.get())
         && let Some(reason) = reason
     {
-        return super::owned_input_stop::interrupt(shared, channel, reason).await;
+        return super::owned_input_stop::interrupt(shared, channel, reason, provider, shadow).await;
     }
     if matches!(judgement, Ok(None))
         && crate::services::tui_o::turn_mode::transcript_turns(channel.get())
     {
+        #[cfg(unix)]
+        if reason.is_some()
+            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+            && crate::services::session_host::thread_host::runs_herdr(channel.get())
+        {
+            use super::codex_stop_delivery::{RestartedStop, stop_restarted};
+            return match stop_restarted(shared, provider, channel).await {
+                RestartedStop::Refused => CommandStop::HostRefused,
+                RestartedStop::Idle => CommandStop::NoActiveTurn,
+                RestartedStop::Observed(sent) => CommandStop::Observed(sent),
+            };
+        }
         let session = super::SessionStop::judge(shared, provider, channel).await;
         return match (reason, session) {
             (Some(reason), CommandStop::Session(stop)) if *provider == ProviderKind::Claude => {
@@ -433,7 +447,10 @@ async fn begin_judged_stop(
         };
     }
     if keeps_turn(&judgement) {
-        return CommandStop::HostRefused;
+        return match judgement {
+            Ok(Some(stop)) if stop.turn_in_progress() => CommandStop::ActiveTurnRefused,
+            _ => CommandStop::HostRefused,
+        };
     }
     let Ok(Some(stop)) = judgement else {
         return CommandStop::NoActiveTurn;

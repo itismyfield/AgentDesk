@@ -11,8 +11,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use adk_runtime::services::transcript_view::TranscriptView;
-
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentSkillView {
     pub id: String,
@@ -23,6 +22,8 @@ pub struct AgentSkillView {
     pub updated_at: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(test, derive(Default))]
 #[derive(Debug, Serialize)]
 pub struct DispatchedSessionView {
     pub id: i64,
@@ -58,26 +59,26 @@ pub struct TimelineEventView {
     pub duration_ms: Option<i64>,
 }
 
-pub fn agent_skill_json(
+pub fn agent_skill(
     id: String,
     name: Option<String>,
     description: Option<String>,
     source_path: Option<String>,
     trigger_patterns: Option<String>,
     updated_at: Option<String>,
-) -> Value {
-    json!(AgentSkillView {
+) -> AgentSkillView {
+    AgentSkillView {
         id,
         name,
         description,
         source_path,
         trigger_patterns,
         updated_at,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn dispatched_session_json(
+pub fn dispatched_session_view(
     id: i64,
     session_key: Option<String>,
     agent_id: Option<String>,
@@ -93,8 +94,8 @@ pub fn dispatched_session_json(
     channel_web_url: Option<String>,
     channel_deeplink_url: Option<String>,
     kanban_card_id: Option<String>,
-) -> Value {
-    json!(DispatchedSessionView {
+) -> DispatchedSessionView {
+    DispatchedSessionView {
         id,
         session_key,
         agent_id,
@@ -114,7 +115,7 @@ pub fn dispatched_session_json(
         deeplink_url: channel_web_url,
         thread_deeplink_url: channel_deeplink_url,
         kanban_card_id,
-    })
+    }
 }
 
 pub fn timeline_event_json(
@@ -144,32 +145,28 @@ pub fn timeline_event_json(
 /// session lingered. Using `(channel_id, agent_id)` collapses each agent to one
 /// canonical row per channel even when a legacy session row carries a different
 /// provider snapshot.
-pub fn dedup_dispatched_sessions(resolved: Vec<Value>) -> Vec<Value> {
-    fn effective_priority(value: &Value) -> u8 {
-        let status = value.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        let has_dispatch = value
-            .get("active_dispatch_id")
-            .map(|v| !v.is_null())
-            .unwrap_or(false);
-        match status {
+pub fn dedup_dispatched_sessions(
+    resolved: Vec<DispatchedSessionView>,
+) -> Vec<DispatchedSessionView> {
+    fn effective_priority(value: &DispatchedSessionView) -> u8 {
+        match value.status.as_str() {
             "working" => 0,
-            _ if has_dispatch => 1,
+            _ if value.active_dispatch_id.is_some() => 1,
             "idle" => 2,
             _ => 3,
         }
     }
 
-    let mut best_index_for_key: std::collections::HashMap<(String, String), usize> =
+    let mut best_index_for_key: std::collections::HashMap<(&str, &str), usize> =
         std::collections::HashMap::new();
     let mut keep: Vec<bool> = vec![true; resolved.len()];
     for (idx, value) in resolved.iter().enumerate() {
         let channel = value
-            .get("channel_id")
-            .and_then(|v| v.as_str())
-            .or_else(|| value.get("thread_channel_id").and_then(|v| v.as_str()));
-        let agent_id = value.get("agent_id").and_then(|v| v.as_str());
-        if let (Some(cid), Some(aid)) = (channel, agent_id) {
-            let key = (cid.to_string(), aid.to_string());
+            .channel_id
+            .as_deref()
+            .or(value.thread_channel_id.as_deref());
+        if let (Some(cid), Some(aid)) = (channel, value.agent_id.as_deref()) {
+            let key = (cid, aid);
             match best_index_for_key.get(&key) {
                 None => {
                     best_index_for_key.insert(key, idx);
@@ -220,50 +217,51 @@ mod tests {
 
     #[test]
     fn dedup_dispatched_sessions_collapses_same_agent_channel_across_providers() {
-        let stale = json!({
-            "agent_id": "project-agentdesk",
-            "provider": "codex",
-            "status": "idle",
-            "active_dispatch_id": null,
-            "thread_channel_id": "100000000000000073",
-            "channel_id": "100000000000000073",
-        });
-        let fresh = json!({
-            "agent_id": "project-agentdesk",
-            "provider": "claude",
-            "status": "working",
-            "active_dispatch_id": "dispatch-1",
-            "thread_channel_id": "100000000000000073",
-            "channel_id": "100000000000000073",
-        });
+        let stale = DispatchedSessionView {
+            agent_id: Some("project-agentdesk".into()),
+            provider: Some("codex".into()),
+            status: "idle".into(),
+            thread_channel_id: Some("100000000000000073".into()),
+            channel_id: Some("100000000000000073".into()),
+            ..Default::default()
+        };
+        let fresh = DispatchedSessionView {
+            agent_id: Some("project-agentdesk".into()),
+            provider: Some("claude".into()),
+            status: "working".into(),
+            active_dispatch_id: Some("dispatch-1".into()),
+            thread_channel_id: Some("100000000000000073".into()),
+            channel_id: Some("100000000000000073".into()),
+            ..Default::default()
+        };
 
         let result = dedup_dispatched_sessions(vec![stale, fresh]);
 
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0]["status"], "working");
-        assert_eq!(result[0]["provider"], "claude");
+        assert_eq!(result[0].status, "working");
+        assert_eq!(result[0].provider.as_deref(), Some("claude"));
     }
 
     #[test]
     fn build_channel_deeplinks_emits_https_and_discord_scheme_pair() {
         let (web, deep) =
-            build_channel_deeplinks(Some("1485506232256168011"), Some("100000000000000071"));
+            build_channel_deeplinks(Some("1482703373600000011"), Some("100000000000000071"));
 
         assert_eq!(
             web.as_deref(),
-            Some("https://discord.com/channels/100000000000000071/1485506232256168011"),
+            Some("https://discord.com/channels/100000000000000071/1482703373600000011"),
         );
         assert_eq!(
             deep.as_deref(),
-            Some("discord://discord.com/channels/100000000000000071/1485506232256168011"),
+            Some("discord://discord.com/channels/100000000000000071/1482703373600000011"),
         );
 
-        let (web_none, deep_none) = build_channel_deeplinks(Some("1485506232256168011"), None);
+        let (web_none, deep_none) = build_channel_deeplinks(Some("1482703373600000011"), None);
         assert!(web_none.is_none());
         assert!(deep_none.is_none());
 
         let (web_bad_guild, deep_bad_guild) =
-            build_channel_deeplinks(Some("1485506232256168011"), Some("123"));
+            build_channel_deeplinks(Some("1482703373600000011"), Some("123"));
         assert!(web_bad_guild.is_none());
         assert!(deep_bad_guild.is_none());
 
@@ -299,7 +297,7 @@ mod tests {
 
     #[test]
     fn dispatched_session_response_shape_keeps_dashboard_aliases() {
-        let session = dispatched_session_json(
+        let session = json!(dispatched_session_view(
             7,
             Some("host:session".to_string()),
             Some("agent-1".to_string()),
@@ -315,7 +313,7 @@ mod tests {
             Some("https://discord.com/channels/guild-1/channel-1".to_string()),
             Some("discord://discord.com/channels/guild-1/channel-1".to_string()),
             Some("card-1".to_string()),
-        );
+        ));
 
         assert_eq!(
             session,

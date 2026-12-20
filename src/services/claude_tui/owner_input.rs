@@ -16,7 +16,6 @@ use std::{
 pub type Commit = Arc<dyn Fn(Option<PaneEpoch>) -> Result<(), String> + Send + Sync>;
 pub type Pin = Arc<dyn Fn(Option<PaneEpoch>, String) -> Result<(), String> + Send + Sync>;
 pub type Hold = Arc<dyn Fn(serde_json::Value) -> Result<(), String> + Send + Sync>;
-/// The owner's consent to the attempt's first key, asked before any C-s.
 pub type Approve = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 #[cfg(unix)]
 pub(crate) type PreparationWatch = Box<dyn FnMut() -> super::busy_inject::Screen + Send>;
@@ -26,7 +25,6 @@ struct Scope {
     channel: u64,
     commit: Commit,
     approve: Approve,
-    readiness_deadline: Option<std::time::Instant>,
     pin: Pin,
     hold: Hold,
     allowed: AtomicBool,
@@ -70,10 +68,6 @@ pub fn key_attempted() -> Option<bool> {
     Some(current()?.keyed.load(Ordering::SeqCst))
 }
 
-pub(crate) fn readiness_deadline() -> Option<std::time::Instant> {
-    current()?.readiness_deadline
-}
-
 pub fn active() -> bool {
     current().is_some()
 }
@@ -99,7 +93,6 @@ pub(crate) fn epoch() -> Option<PaneEpoch> {
     #[cfg(not(unix))]
     None
 }
-/// Why the owner refused a leaf before C-s; either way no key reached the pane.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyRefusal {
     /// tmux did not report the physical pane identity.
@@ -110,8 +103,6 @@ pub enum ReadyRefusal {
     Lease(String),
 }
 
-/// Before any C-s: the owner consents to the first key, and the known execution, the server-side
-/// pane identity and the writer lease still hold. A refusal here leaves no key and no payload start.
 pub fn ready_payload() -> Result<(), ReadyRefusal> {
     let Some(scope) = current() else {
         return Ok(());
@@ -133,7 +124,6 @@ pub fn ready_payload() -> Result<(), ReadyRefusal> {
     result
 }
 
-/// After the optional C-s and before content: the idempotent payload-start commit.
 pub fn start_payload() -> Result<(), String> {
     let Some(scope) = current() else {
         return Ok(());
@@ -147,7 +137,6 @@ pub(crate) fn before_payload() -> Result<(), String> {
     start_payload()
 }
 
-/// A key (C-s included) is about to reach the pane; no later refusal is a not-sent proof.
 pub fn keyed() {
     if let Some(scope) = current() {
         scope.keyed.store(true, Ordering::SeqCst);
@@ -188,8 +177,6 @@ pub fn vetoed(reason: &str) {
     }
 }
 
-/// The first payload key, with no C-s before it, was held before tmux ran it: nothing reached
-/// the pane, so the attempt still proves not-sent.
 #[cfg(unix)]
 pub fn first_key_held(reason: &str) {
     if let Some(scope) = current() {
@@ -317,9 +304,6 @@ impl submission_fence::SubmissionFence for Scope {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn stash_any_channel(&self) -> bool {
-        true
-    }
     fn idle_stash_context(&self) -> Option<submission_fence::IdleStashContext> {
         Some(submission_fence::IdleStashContext {
             channel: self.channel,
@@ -446,7 +430,7 @@ pub fn launch_hook() -> Option<LaunchHook> {
 
 /// Refuses a write that is not the created execution's first prompt while an owner waits for it.
 #[cfg(unix)]
-pub fn launch_refuses_live() -> Result<(), String> {
+pub(crate) fn launch_refuses_live() -> Result<(), String> {
     match LAUNCH.with(|hook| hook.borrow().is_some()) {
         true => Err("owner launch: a live session takes no first prompt".into()),
         false => Ok(()),
@@ -508,11 +492,9 @@ pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
     /// A driver that ended well without handing its first prompt over wrote nothing owned.
-    pub fn finish(self, driven: Result<(), String>) -> Result<(), String> {
+    pub fn finish<E>(self, driven: Result<(), E>, not_owned: impl FnOnce() -> E) -> Result<(), E> {
         match driven {
-            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => {
-                Err("NotSent(\"launch_not_owned\")".into())
-            }
+            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => Err(not_owned()),
             other => other,
         }
     }
@@ -536,24 +518,15 @@ pub fn capture_scope<R>(
     run: impl FnOnce() -> R,
 ) -> (R, Option<NotSentProof>) {
     let approve: Approve = Arc::new(|| Ok(()));
-    capture_owner_scope(
-        provider,
-        target,
-        channel,
-        (commit, approve, None),
-        pin,
-        hold,
-        run,
-    )
+    capture_owner_scope(provider, target, channel, (commit, approve), pin, hold, run)
 }
 
-/// As `capture_scope`, with the owner asked to approve the first key before any C-s.
 #[cfg(unix)]
 pub fn capture_owner_scope<R>(
     provider: String,
     target: serde_json::Value,
     channel: u64,
-    (commit, approve, readiness_deadline): (Commit, Approve, Option<std::time::Instant>),
+    (commit, approve): (Commit, Approve),
     pin: Pin,
     hold: Hold,
     run: impl FnOnce() -> R,
@@ -570,7 +543,6 @@ pub fn capture_owner_scope<R>(
         channel,
         commit,
         approve,
-        readiness_deadline,
         pin,
         hold,
         allowed: AtomicBool::new(false),
@@ -770,8 +742,12 @@ impl NotSentProof {
     pub fn take_preparation_watch(&mut self) -> Option<(u64, PreparationWatch)> {
         self.preparation_watch.take()
     }
+    pub fn matches_attempt(&self, key: &serde_json::Value) -> bool {
+        self.attempt == *key
+    }
+
     pub fn into_reason(self, key: &serde_json::Value) -> Result<String, String> {
-        if self.attempt != *key {
+        if !self.matches_attempt(key) {
             return Err("NotSent proof belongs to another attempt".into());
         }
         Ok(self.reason)
@@ -796,7 +772,7 @@ pub fn pre_key_hold_enabled(channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-pub fn scope_pre_key_hold_enabled() -> bool {
+pub(crate) fn scope_pre_key_hold_enabled() -> bool {
     current().is_some_and(|scope| pre_key_hold_enabled(scope.channel))
 }
 

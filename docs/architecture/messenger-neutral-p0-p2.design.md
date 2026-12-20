@@ -1,5 +1,17 @@
 <!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
+<!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_terminal_tests/o_stream_regression_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_sweeper/tick.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_admitted_restart.rs src/services/discord/recovery_engine/herdr_before_start_restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_before_start_restart_tests.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/idle_captured_response.rs src/services/discord/recovery_engine/manual_rebind/live_bridge_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs src/services/discord/recovery_engine/restore_inflight/replay_hold.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/routing_orphan.rs src/services/discord/recovery_engine/status_panel_completion_producer.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/startup_reclaim.rs -->
 
 기준: **d40c06eb47a358373a740b8596144640a3b8ba63**, 2026-11-16 WSL의 정적 설계다. 2026-11-17 코디네이터 결정으로 P0-C를 C1/C2로 분할하고 cancel-handoff custody를 Discord 혼합 wrapper에 남긴다. P0-A/B 구현 뒤 main `2f32ed6e23`을 합친 C1 시작점은 `a067a4d7b2`다. 최초 정적 집계는 원래 기준 SHA의 측정이며 새 head의 실행 증거로 재사용하지 않는다.
 
@@ -92,7 +104,7 @@
 | post_message_with_nonce | 107 | 미지원이면 nonce/enforce를 버리고 plain post |
 | post_message_with_reference_and_nonce | 118 | nonce 미지원이어도 reference 경로 유지 |
 | edit_message | 136 | 미지원 Err; 편집 ID 반환 |
-| resolve_dm_channel | 150 | 미지원 Err; DM channel ID 반환 |
+| DM 채널 조회 (#8813에서 삭제) | 150 | 당시 미지원 Err; DM channel ID 반환 |
 
 `OutboundDelivery::deliver`는 같은 파일 159행의 **별도 caller-facing delivery trait**다. 이번 “두 trait”은 이것과 DiscordOutboundClient가 아니라 DiscordOutboundClient와 TurnGateway를 뜻한다. dedup reservation·intent delivery 소유를 삭제하지 않는다.
 
@@ -167,7 +179,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 새 정본은 `domain::outbound::port::MessengerOutbound: Send + Sync`다. object-safe를 위해 모든 async 메서드는 `Pin<Box<dyn Future<Output=...> + Send + 'a>>`를 반환한다. 현재 DiscordOutboundClient의 async_fn_in_trait를 이름만 바꿔 dyn으로 쓰지 않는다. self와 빌린 body/opts의 수명을 같은 `'a`로 묶는다. 기존 generic delivery는 `T: MessengerOutbound + ?Sized`를 받아 불필요한 Arc/box task를 만들지 않는다.
 
-기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. UserRef는 신규 messenger_types 안의 opaque raw 문자열 값으로 정의하고 open_dm에서만 사용한다. 기존 OutboundUserId snowflake wire는 교체하지 않는다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
+기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. 초안의 UserRef, open_dm과 기존 사용자 ID 전송은 #8813 이후 이관 대상에서 제외한다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
 
 | 기존 trait·메서드(좌표) | 새 정본/보존 경로 | 빠지는 것·의미 조건 |
 |---|---|---|
@@ -176,7 +188,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 | post_message_with_nonce (107) | send_message(..., idempotency_key, enforce_idempotency) | nonce 문자열과 enforce bool을 별도 보존; legacy 무시 default를 caps로 갑자기 거절하지 않음 |
 | post_message_with_reference_and_nonce (118) | send_message(..., reply_to + idempotency) | nonce 미지원 client에서도 reference를 잃지 않는 dispatch 분기 |
 | edit_message (136) | edit_message(conv, message, body) → MessageRef | target/returned ID 및 typed length/transient error 유지 |
-| resolve_dm_channel (150) | open_dm(user_ref) → ConversationId | 미지원 Err/실제 DM 생성 동작 보존 |
+| DM 채널 조회 (150) | 초안의 open_dm(user_ref) → ConversationId | #8813에서 삭제되어 이관 대상에서 제외 |
 | TurnGateway::output_pool (`src/services/discord/gateway.rs:61`) | 기존 TurnContext의 관측 accessor | 송신 caps가 아님. pool handle/None 유지 |
 | has_raw_output_boundaries (64) | TurnContext의 관측 accessor | task-local scope 존재 여부를 static caps로 캐시하지 않음 |
 | output_provider (68) | TurnContext 관측 accessor | bot_owner_provider default 위임 보존 |
@@ -415,8 +427,8 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/tmux_watcher/terminal_send.rs`
 - `src/services/discord/tmux_watcher/tests.rs`
 - `src/services/discord/tmux_watcher/turn_identity_tests.rs`
-- `src/services/discord/tui_prompt_relay/bridge_gateway.rs`
-- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs`
+- `src/services/discord/tui_prompt_relay/bridge_gateway.rs` (removed)
+- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs` (removed)
 - `src/services/discord/tui_prompt_relay/tests.rs`
 
 **F-set (5파일, 시험 포함)**
@@ -437,7 +449,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)
 - `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs` (removed)
-- `src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs`
+- [당시 intake replay 시작 시험](https://github.com/itismyfield/AgentDesk/blob/fa3e396cd8f5b10df7e3fa783baa4d58e577370f/src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs) (후속 #8705에서 삭제된 역사적 참조)
 - `src/services/discord/turn_end_summary.rs`
 - `src/services/discord/turn_end_summary_tests.rs`
 - `src/services/discord/watcher_summary_authority_tests.rs`
@@ -491,7 +503,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/runtime_bootstrap.rs` | `restore_queued_and_inflight_for_tests:26` (27) [T] | T |
 | `src/services/discord/runtime_bootstrap/queued_placeholders.rs` | `delete_stale_queued_placeholder_cards:103` (104) | A |
 | `src/services/discord/runtime_bootstrap/queued_recovery.rs` | `restore_queued_and_inflight_work:26` (27); `restore_and_hold:57` (58) | P → P2-G |
-| `src/services/discord/runtime_bootstrap/queued_recovery_draft_tests.rs` | `run:383` (384) [T]; `catch_up_missed_messages:401` (402) [T]; `delete_stale_queued_placeholder_cards:418` (419) [T]; `flush_restart_reports:436` (436) [T]; `restore_queued_and_inflight_work:442` (443) [T]; `restore_tmux_watchers:461` (461) [T] | T |
+| [조사 당시의 부팅 큐 초안 복구 시험 (#9791에서 삭제)](https://github.com/itismyfield/AgentDesk/blob/d40c06eb47a358373a740b8596144640a3b8ba63/src/services/discord/runtime_bootstrap/queued_recovery_draft_tests.rs#L383-L461) | `run:383` (384) [T]; `catch_up_missed_messages:401` (402) [T]; `delete_stale_queued_placeholder_cards:418` (419) [T]; `flush_restart_reports:436` (436) [T]; `restore_queued_and_inflight_work:442` (443) [T]; `restore_tmux_watchers:461` (461) [T] | T |
 | `src/services/discord/runtime_bootstrap/queued_recovery_held.rs` | `spawn_retries:109` (110) | P → P2-G |
 | `src/services/discord/session_runtime/channel_routing.rs` | `validate_rest_channel_routing:123` (124); `validate_rest_channel_routing_with_parent:136` (137); `resolve_runtime_channel_binding_status:220` (221); `resolve_channel_name:264` (265); `resolve_thread_parent:276` (277); `checked_thread_parent:296` (297) | A |
 | `src/services/discord/startup_reclaim.rs` | `read_reclaim_messages:208` (209); `reclaim_frozen_panels:231` (232); `reclaim_orphan_placeholders:279` (280); `run_startup_reclaim_sweep:361` (362); `run_startup_reclaim_plan:372` (373) | A |
@@ -601,3 +613,5 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 - **옛 형식 복원:** ChannelId/u64 및 snowflake serde/SQL·inflight wire를 그대로 둔다. MessageRef.raw만 추가하며 옛 u64 메시지 저장의 Slack 지원은 아직 미해결이다.
 - **문서 선언만 있는 가드:** 새 backedge 0, cap, 선택 수, cfg/test 쌍은 구현 조각의 실제 gate 결과로 확인한다. 디자인 레그에서 그 gate의 실행을 대신한 것으로 선언하지 않았다.
 - **잘못된 0/PASS:** cargo 미실행·선택 0·source-reader 없음은 N/A로 보고한다. 현재 HTTP 전수의 test-only 함수와 보류 C2/D를 P2 완료 수에 합산하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_hold_tests/routine_presentation_tests.rs src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs src/services/discord/turn_bridge/stream_tick/routine_stream_tests.rs -->

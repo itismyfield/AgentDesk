@@ -97,7 +97,9 @@ describe("overlay primitives with real dialog libraries", () => {
     trigger.focus();
     await click(trigger);
 
-    expect(document.querySelector("[role='dialog']")).not.toBeNull();
+    const dialog = document.querySelector("[role='dialog']");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
 
     await pressEscape();
     await waitForReturnFocus();

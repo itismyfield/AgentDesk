@@ -1,23 +1,23 @@
 use super::*;
-pub mod backstop;
+pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
 pub mod input_owner;
 #[cfg(any(test, feature = "test-support"))]
 pub use input_owner::admission as input_admission;
-pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::spawn_turn_completion_idle_queue_listener;
+#[cfg(any(test, feature = "test-support"))]
+pub use backstop::{
+    BackstopSlot as BackstopSlotForTests, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
+    deferred_idle_queue_initial_presleep, emit_idle_queue_backstop_warn,
+    hook_tests as backstop_hooks_for_tests, idle_queue_backstop_backlog_units,
+};
 pub use backstop::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
@@ -26,7 +26,7 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub mod auto_queue_eligibility;
+pub(super) mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
@@ -36,11 +36,17 @@ pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
+#[cfg(any(test, feature = "test-support"))]
+pub use turn_admission::mailbox_recovery_kickoff;
 pub use turn_admission::{
-    input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
-    mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
-    mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
+    input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
+    mailbox_enqueue_observed_intervention, mailbox_try_start_turn_adopting,
+    mailbox_try_start_turn_behind_queue, mailbox_try_start_turn_kinded_with_feedback,
+    mailbox_try_start_turn_unless_released,
 };
+
+pub use input_owner::ingress::EnqueueCustody;
+use input_owner::ingress::commit_in_custody;
 
 tokio::task_local! {
     static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
@@ -53,6 +59,28 @@ mod idle_queue_kick_hook_tests;
 pub use idle_queue_kick_hook_tests::{
     IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
 };
+
+#[cfg(unix)]
+async fn waiting_native_owner(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Option<std::sync::Arc<super::native_owners::ChannelOwner>>, String> {
+    if *provider != ProviderKind::Claude {
+        return Ok(None);
+    }
+    let owners = shared.restart.native_channel_owners.get();
+    if !crate::services::tui_o::writer::host::channel_accepts(channel.get())
+        && !owners.is_some_and(|owners| owners.knows(channel.get()))
+    {
+        return Ok(None);
+    }
+    owners
+        .ok_or_else(|| "native channel owner not active".to_owned())?
+        .channel(channel.get())
+        .await
+        .map(Some)
+}
 
 pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
@@ -84,12 +112,41 @@ pub async fn cancel_queued_primary_message_with_audit(
             );
         }
     };
-    let result: CancelQueuedMessageResult = mailbox
-        .cancel_queued_primary_message(
-            crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
-            queue_persistence_context(shared, provider, channel_id),
-        )
-        .await;
+    let cancel = mailbox.cancel_queued_primary_message(
+        crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
+        queue_persistence_context(shared, provider, channel_id),
+    );
+    #[cfg(unix)]
+    let result = match async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        if let Some(store) = store.as_mut() {
+            store
+                .revoke_waiting_reservation(&mailbox, Some(message_id.get()))
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        Ok::<_, String>(cancel.await)
+    }
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return (
+                CancelQueuedMessageResult {
+                    removed: None,
+                    queue_exit_events: Vec::new(),
+                    persistence_error: Some(error),
+                },
+                Vec::new(),
+            );
+        }
+    };
+    #[cfg(not(unix))]
+    let result = cancel.await;
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -134,7 +191,6 @@ pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids:
 
 pub struct CancelledInput {
     pub author: u64,
-    pub bot: bool,
     pub id: u64,
     pub text: String,
 }
@@ -170,9 +226,26 @@ pub async fn mailbox_cancel_all_waiting(
             };
         }
     };
-    let cleared = mailbox
-        .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
-        .await;
+    let clear =
+        mailbox.v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose());
+    #[cfg(unix)]
+    let cleared = async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        if let Some(store) = store.as_mut() {
+            store
+                .revoke_waiting_reservation(&mailbox, None)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        clear.await
+    }
+    .await;
+    #[cfg(not(unix))]
+    let cleared = clear.await;
     let (mut report, events) = match cleared {
         Ok(Some(result)) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
@@ -192,7 +265,6 @@ pub async fn mailbox_cancel_all_waiting(
             let input =
                 |item: crate::services::turn_orchestrator::PendingQueueItem| CancelledInput {
                     author: item.author_id,
-                    bot: item.author_is_bot,
                     id: item.message_id,
                     text: item.text,
                 };
@@ -231,7 +303,6 @@ pub async fn mailbox_cancel_all_waiting(
             let queued = (originals.iter())
                 .map(|(id, original)| CancelledInput {
                     author: original.as_ref().map_or(0, |i| i.author_id.get()),
-                    bot: original.as_ref().is_some_and(|i| i.author_is_bot),
                     id: id.get(),
                     text: original
                         .as_ref()
@@ -412,7 +483,7 @@ pub fn schedule_writer_ready_queue_kick(
 ) {
     super::task_supervisor::spawn_observed("writer_ready_queue_kick", async move {
         #[cfg(unix)]
-        match input_ingress::installed(&shared.mailbox(channel_id)).await {
+        match input_owner::ingress::installed(&shared.mailbox(channel_id)).await {
             Ok(true) => {
                 (shared.router_ports.owner_wake)(&shared, channel_id);
                 return;
@@ -551,10 +622,8 @@ async fn kick_queue_channel_if_context_available(
         }
     };
     #[cfg(any(test, feature = "test-support"))]
-    {
-        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff).await
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
+    let kickoff =
+        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);
     kickoff.await
 }
 

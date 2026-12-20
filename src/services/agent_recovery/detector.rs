@@ -1,4 +1,5 @@
 use super::policy::{RecoveryPolicy, TriggerKind};
+pub(crate) use crate::domain::provider_error::has_account_quota_marker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailboxStallKind {
@@ -7,7 +8,6 @@ pub enum MailboxStallKind {
     ExplicitBackgroundWork,
     TmuxAliveRelayDead,
     OrphanPendingToken,
-    UnpairedActiveToken,
     Other,
 }
 
@@ -38,9 +38,7 @@ pub fn classify_trigger(
         } => {
             if !matches!(
                 kind,
-                MailboxStallKind::TmuxAliveRelayDead
-                    | MailboxStallKind::OrphanPendingToken
-                    | MailboxStallKind::UnpairedActiveToken
+                MailboxStallKind::TmuxAliveRelayDead | MailboxStallKind::OrphanPendingToken
             ) {
                 return None;
             }
@@ -57,28 +55,6 @@ pub fn classify_trigger(
     policy.allows(trigger).then_some(trigger)
 }
 
-const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
-
-/// Match account quota markers in a lowercased provider error.
-pub fn has_account_quota_marker(lowercase_message: &str) -> bool {
-    // Claude can append "The usage limit has been reached" to this temporary error.
-    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
-        return false;
-    }
-    [
-        "quota exceeded",
-        "quota exhausted",
-        "exceeded your current quota",
-        "insufficient_quota",
-        "resource_exhausted",
-        "usage limit",
-        "you've hit your limit",
-        "quota has been exceeded",
-    ]
-    .iter()
-    .any(|marker| lowercase_message.contains(marker))
-}
-
 pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
     let lower = message.to_ascii_lowercase();
     if lower.contains("produced no output for") {
@@ -91,7 +67,7 @@ pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
             "rate limit",
             "rate_limit",
             "rate-limit",
-            TEMPORARY_USAGE_LIMIT_MARKER,
+            crate::domain::provider_error::TEMPORARY_USAGE_LIMIT_MARKER,
         ]
         .iter()
         .any(|marker| lower.contains(marker))
@@ -115,7 +91,6 @@ pub fn mailbox_kind_from_name(name: &str) -> MailboxStallKind {
         "explicit_background_work" => MailboxStallKind::ExplicitBackgroundWork,
         "tmux_alive_relay_dead" => MailboxStallKind::TmuxAliveRelayDead,
         "orphan_pending_token" => MailboxStallKind::OrphanPendingToken,
-        "unpaired_active_token" => MailboxStallKind::UnpairedActiveToken,
         _ => MailboxStallKind::Other,
     }
 }

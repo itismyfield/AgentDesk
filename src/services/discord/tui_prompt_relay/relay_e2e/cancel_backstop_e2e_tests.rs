@@ -3,9 +3,8 @@
 #[path = "cold_start_incident_e2e_tests.rs"]
 mod cold_start_incident;
 
-use crate::services::session_host;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,25 +58,13 @@ fn isolated(test: &str) -> bool {
     crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
 }
 
-// Debug intake and restore futures need room on both their polling thread and runtime workers.
-fn run_with_large_stack<F: std::future::Future<Output = ()> + 'static>(
-    scenario: impl FnOnce() -> F + Send + 'static,
-) {
-    std::thread::Builder::new()
-        .name("cancel-backstop-e2e".to_string())
-        .stack_size(16 << 20)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .thread_stack_size(16 << 20)
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(scenario());
-        })
+fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
         .unwrap()
-        .join()
-        .unwrap();
+        .block_on(scenario);
 }
 
 fn seed_row(
@@ -228,7 +215,7 @@ async fn answered_once(h: &RelayE2eHarness) {
                         .lock()
                         .unwrap()
                         .values()
-                        .any(|(_, text)| text == "ok")
+                        .any(|message| message.content == "ok")
             })
         }
     })
@@ -275,7 +262,7 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
     )) {
         return;
     }
-    run_with_large_stack(|| async {
+    run_scenario(async {
         let h = harness().await;
         let base = recent_snowflake_base();
         let (active, queued, stop) = (base | 1, base | 2, base | 3);
@@ -399,145 +386,6 @@ fn idle_pane(row: &str) -> String {
     )
 }
 
-/// The same real watcher loop and pane protocol used by streaming_harness_tests.
-struct Watcher {
-    _task: AbortOnDrop<()>,
-    cancelled: Arc<AtomicBool>,
-    tmux: String,
-    transcript: PathBuf,
-    root: PathBuf,
-    _path: crate::config::TestEnvVarGuard,
-    _interval: crate::config::TestEnvVarGuard,
-}
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
-}
-
-impl Watcher {
-    async fn stop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        if let Some(task) = self._task.0.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-
-    fn pane(&self, state: &str) {
-        std::fs::write(self.root.join("pane.next"), format!("{state}\n")).unwrap();
-        std::fs::rename(self.root.join("pane.next"), self.root.join("pane")).unwrap();
-    }
-
-    fn generation(&self) {
-        let path = PathBuf::from(session_host::session_temp_path(&self.tmux, "generation"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "cancel-reclaim-generation").unwrap();
-    }
-
-    fn append(&self, text: &str) {
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.transcript)
-            .unwrap()
-            .write_all(text.as_bytes())
-            .unwrap();
-    }
-
-    fn attach(h: &RelayE2eHarness, transcript: PathBuf, tmux: String) -> Self {
-        Self::attach_restoring(h, transcript, tmux, None, true)
-    }
-
-    fn attach_restoring(
-        h: &RelayE2eHarness,
-        transcript: PathBuf,
-        tmux: String,
-        restored: Option<&inflight::InflightTurnState>,
-        with_generation: bool,
-    ) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let root = h.root.path().to_path_buf();
-        let binary = root.join("tmux");
-        let script = format!(
-            r#"#!/bin/sh
-while [ "${{1#-}}" != "$1" ]; do shift; done
-case "$*" in *"{tmux}"*) read -r state < '{root}/pane' ;; *) state=dead ;; esac
-case "$1" in
- has-session) [ "$state" = dead ] && {{ echo "can't find session" >&2; exit 1; }}; exit 0 ;;
- list-panes) [ "$state" = dead ] && echo 1 || echo 0; exit 0 ;;
- capture-pane) case "$state" in busy) printf '%s\n' '⏺ Running 1 shell command…' '· Actioning… (4m 7s · esc to interrupt)' ;; idle) cat '{root}/idle-pane' ;; esac; exit 0 ;;
- kill-session) echo "$*" >> '{root}/tmux-kills'; exit 0 ;;
-esac
-exit 0
-"#,
-            root = root.display()
-        );
-        std::fs::write(&binary, script).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = format!(
-            "{}:{}",
-            root.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let path_guard = set_fixture_path(&h._env_lock, "PATH", Path::new(&path));
-        let interval = set_fixture_path(
-            &h._env_lock,
-            "AGENTDESK_STATUS_INTERVAL_SECS",
-            Path::new("0"),
-        );
-        std::fs::write(root.join("pane"), "busy\n").unwrap();
-        std::fs::write(root.join("idle-pane"), idle_pane("❯\u{a0}")).unwrap();
-        let (cancelled, paused, resume_offset, pause_epoch, turn_delivered, heartbeat) = {
-            let handle = h
-                .shared
-                .tmux_watchers
-                .get(&h.channel_id)
-                .expect("attached watcher");
-            (
-                handle.cancel.clone(),
-                handle.paused.clone(),
-                handle.resume_offset.clone(),
-                handle.pause_epoch.clone(),
-                handle.turn_delivered.clone(),
-                handle.last_heartbeat_ts_ms.clone(),
-            )
-        };
-        let restored = restored
-            .and_then(|row| discord::tmux::restored_watcher_turn_from_inflight(row, &tmux, false));
-        let task = tokio::spawn(discord::tmux::tmux_output_watcher_with_restore(
-            h.channel_id,
-            h.ctx.http.clone(),
-            h.shared.clone(),
-            transcript.display().to_string(),
-            tmux.clone(),
-            0,
-            cancelled.clone(),
-            paused,
-            resume_offset,
-            pause_epoch,
-            turn_delivered,
-            heartbeat,
-            restored,
-        ));
-        let watcher = Self {
-            _task: AbortOnDrop(Some(task)),
-            cancelled,
-            tmux,
-            transcript,
-            root,
-            _path: path_guard,
-            _interval: interval,
-        };
-        watcher.pane("busy");
-        if with_generation {
-            watcher.generation();
-        }
-        watcher
-    }
-}
-
 fn user(text: &str) -> String {
     format!(
         "{}\n",
@@ -562,68 +410,41 @@ fn result() -> String {
 }
 
 #[test]
-fn restart_restores_q_and_inflight_then_runs_q_once() {
+fn restart_delivers_persisted_input_once_without_a_turn_row() {
     if !isolated(concat!(
         module_path!(),
-        "::restart_restores_q_and_inflight_then_runs_q_once"
+        "::restart_delivers_persisted_input_once_without_a_turn_row"
     )) {
         return;
     }
-    run_with_large_stack(|| async {
+    run_scenario(async {
         let mut h = harness().await;
+        super::registered_bootstrap_e2e::register_channel(&h);
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
-        let (held, token) = hold_a_turn(&h, active).await;
+        let (held, _) = hold_a_turn(&h, active).await;
         h.deliver_user_message(queued, Q).await.unwrap();
         assert_eq!(queued_ids(&h).await, vec![queued]);
-        assert_eq!(h.durable_queue().len(), 1, "Q was persisted before restart");
+        let persisted = h.durable_queue();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].message_id.get(), queued);
         abort_held_intake(held).await;
         h.answer_placeholders_immediately();
-        // Legacy row has no channel-name binding; recovery preserves the direct-provider route for Q.
-        let tmux = "cancel-backstop-restored-fixture".to_string();
-        let transcript = h.attach_tmux_watcher(&tmux, "cancel-reclaim-restored.jsonl");
-        let mut watcher = Watcher::attach(&h, transcript.clone(), tmux.clone());
-        watcher.stop().await;
-        h.shared.tmux_watchers.remove(&h.channel_id);
-        watcher.pane("busy");
-        std::fs::write(&transcript, user("restored turn A")).unwrap();
-        let anchor = h.channel_id.say(&h.ctx.http, "...").await.unwrap().id;
-        let mut row = seed_row(&h, active, &token, Some(&tmux), Some(&transcript));
-        row.current_msg_id = anchor.get();
-        row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-        row.set_relay_owner_kind(inflight::RelayOwnerKind::Watcher);
-        row.born_generation = 0;
-        row.worktree_path = Some(h.root.path().display().to_string());
-        row.session_id = Some(super::SESSION_UUID.to_string());
-        write_row(&row);
-        let root = discord::runtime_store::discord_inflight_root().unwrap();
-        let row_path = inflight::inflight_state_path(&root, &CLAUDE, h.channel_id.get());
-        let mut wire = serde_json::to_value(&row).unwrap();
-        for field in ["turn_nonce", "relay_owner_kind", "restart_generation"] {
-            wire.as_object_mut().unwrap().remove(field);
-        }
-        std::fs::write(&row_path, serde_json::to_vec_pretty(&wire).unwrap()).unwrap();
-
-        // Keep the root and Discord transport, while replacing every in-memory mailbox owner.
-        let shared = discord::make_shared_data_for_tests();
+        let mut shared = discord::make_shared_data_for_tests();
+        let registry = Arc::new(discord::health::HealthRegistry::new());
+        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(USER_ID);
             settings.allow_all_users = true;
         }
-        shared.http.cached_serenity_ctx.set(h.ctx.clone()).unwrap();
-        shared
-            .http
-            .cached_bot_token
-            .set(h.data.token.clone())
-            .unwrap();
         h.shared = shared.clone();
         h.data.shared = shared.clone();
-        let mut completions = h.subscribe_completions();
-        assert!(
-            discord::restart_report::load_restart_report(&CLAUDE, h.channel_id.get()).is_none(),
-            "legacy fixture exercises ordinary inflight restore without a restart report"
-        );
+        h.cache_relay_transport();
+        registry
+            .register("claude".to_string(), shared.clone())
+            .await;
+        h.health_registry = Some(registry);
         let cards = discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
             &h.ctx.http,
             &shared,
@@ -631,69 +452,8 @@ fn restart_restores_q_and_inflight_then_runs_q_once() {
         )
         .await;
         assert!(cards.is_empty(), "the restored queue has no stale cards");
-        shared.restart.reconcile_done.store(true, Ordering::SeqCst);
-        let restored = h.mailbox().await;
-        assert_eq!(
-            restored.active_user_message_id.map(|id| id.get()),
-            Some(active)
-        );
-        assert!(
-            restored.cancel_token.is_some(),
-            "legacy inflight recovered foreground ownership"
-        );
-        assert_eq!(
-            shared
-                .tmux_watchers
-                .get(&h.channel_id)
-                .unwrap()
-                .tmux_session_name,
-            tmux,
-            "normal restore preserves the fixture's legacy raw tmux identity"
-        );
-        assert!(
-            shared.core.lock().await.sessions[&h.channel_id]
-                .channel_name
-                .is_none(),
-            "ordinary legacy restore retains Q's direct-provider route"
-        );
-        assert_eq!(queued_ids(&h).await, vec![queued]);
-        assert!(
-            h.provider_inputs().is_empty(),
-            "Q cannot launch before restored A ends"
-        );
-        discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
-        watcher.append(&format!(
-            "{}{}",
-            said("restored turn A final response"),
-            result()
-        ));
-        watcher.pane("idle");
-        let owner = tokio::time::timeout(WAIT, async {
-            loop {
-                let event = completions.recv().await.unwrap();
-                if event.queue_is_eligible() && event.turn_id == Some(active) {
-                    break event;
-                }
-            }
-        })
-        .await
-        .expect("restored turn's completion event owns queue eligibility");
-        assert_eq!(owner.channel_id, h.channel_id);
+        discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
+        discord::spawn_turn_completion_idle_queue_listener(shared, CLAUDE);
         answered_once(&h).await;
-        let restored_identity = shared.tmux_watchers.get(&h.channel_id).map(|watcher| {
-            (
-                watcher.tmux_session_name.clone(),
-                watcher.output_path.clone(),
-                watcher.cancel.clone(),
-            )
-        });
-        if let Some((session, output, cancel)) = restored_identity {
-            shared.tmux_watchers.cancel_and_remove_channel_if_current(
-                &h.channel_id,
-                &session,
-                &output,
-                &cancel,
-            );
-        }
     });
 }

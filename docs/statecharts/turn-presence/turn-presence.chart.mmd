@@ -6,7 +6,7 @@ stateDiagram-v2
     CollectAfter --> Admit: stable projection and fences
     CollectAfter --> CollectBefore: changed inputs, one retry
     CollectAfter --> Unbound: guard/read fault or second failure
-    Unbound --> Unknown: present inflight blocks absence
+    Unbound --> Unknown: binding or ownership remains uncertain
     Unknown --> Notice: continuous Unknown reaches grace
     Unknown --> CollectBefore: next read
     Admit --> ReadOpen
@@ -33,3 +33,11 @@ stateDiagram-v2
         WaitingInput --> RestartNotice: eligible cause and 60 seconds of waiting
         RestartUnknown --> BootEvidence: collect again
     }
+    NoSession --> QuietUnbound: no mailbox work
+    RestartUnknown --> QuietUnbound: unbound hold without mailbox work
+    QuietUnbound --> QuietUnbound: local 3s tick, unchanged before fallback
+    QuietUnbound --> CollectBefore: mailbox or local evidence changed
+    QuietUnbound --> SharedDigest: NOTIFY generation changed, reconnect or 60s fallback
+    SharedDigest --> QuietUnbound: channel keys unchanged, retain generation sampled before read
+    SharedDigest --> CollectBefore: changed evidence or read failure
+    QuietUnbound --> Recheck: input or effect requires fresh PG evidence

@@ -225,7 +225,8 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     let before = ChannelMailboxRegistry::default();
     let handle = before.handle(ChannelId::new(CHANNEL));
     handle.v2_adopt(file.clone(), "held".into()).await.unwrap();
-    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"o-held"}}});
+    let context = json!({"origin":"headless","source":"imessage",
+        "metadata":{"human_input":{"origin_id":"o-held"}}});
     let ticket = handle.v2_admit_ticket_with_context(item(1, &[1], None), "held-1".into(), context);
     ticket.await.unwrap();
     let refused = handle.v2_request(|slot| {
@@ -299,10 +300,9 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
                         "expected_transcript":null,"binding_watermark":null}}),
             };
             let leaf: Leaf = Box::new(|_| Ok(Completion::Submitted));
-            match submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf).await? {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+            submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf)
+                .await?
+                .for_handoff()
         })
     });
     Arc::new(Drive {
@@ -481,6 +481,63 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
         assert!(entry["input"]["attempt"].is_null());
         assert_eq!(entry["disposition"], "known_not_sent");
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/expired-http")
+        .join(format!("{CHANNEL}.json"));
+    let registry = ChannelMailboxRegistry::default();
+    let handle = registry.handle(ChannelId::new(CHANNEL));
+    handle.v2_adopt(path, "expired-http".into()).await.unwrap();
+    let context = json!({"origin":"headless","source":"ha"});
+    let mut input = item(1, &[1], None);
+    input.author_is_bot = true;
+    handle
+        .v2_admit_ticket_with_context(input.clone(), "expired-http-ticket".into(), context)
+        .await
+        .unwrap();
+
+    expire_unattempted_start_wait(&handle).await;
+    assert!(
+        handle
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().is_empty()))
+            .await
+            .unwrap()
+    );
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(1));
+    assert_eq!(drain(&pool, &handle, "claude", CHANNEL).await, Ok(0));
+    let posted = posts(&pool).await;
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].2, "retained_input_notice");
+    assert!(
+        posted[0]
+            .0
+            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
+    );
+    assert!(!posted[0].0.contains(input.text.as_str()));
+    let snapshot = handle
+        .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 0);
+    let retained = snapshot["retained_inputs"].as_array().unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(
+        retained[0]["input"]["original"]["text"],
+        input.text.as_str()
+    );
+    assert_eq!(retained[0]["disposition"], "known_not_sent");
+    assert_eq!(retained[0]["notice"]["enqueued"], true);
+
     pool.close().await;
     db.drop().await;
 }

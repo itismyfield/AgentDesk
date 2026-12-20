@@ -1,6 +1,10 @@
 use super::*;
 
 impl InflightTurnState {
+    pub(in crate::services::discord) fn born_in_generation(&self, generation: u64) -> bool {
+        self.born_generation != 0 && self.born_generation == generation
+    }
+
     pub fn restamp_external_turn_lease(
         &mut self,
         lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,

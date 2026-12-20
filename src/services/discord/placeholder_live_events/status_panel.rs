@@ -224,7 +224,8 @@ impl StatusPanelState {
     }
 
     pub(super) fn apply(&mut self, event: StatusEvent) {
-        self.tool_activity.apply(&event, self.tool_cwd.as_deref());
+        self.tool_activity
+            .apply_with_slots(&event, self.tool_cwd.as_deref(), &mut self.subagents);
         match event {
             StatusEvent::ToolActivity { .. } => {}
             StatusEvent::ToolActivityCwd { cwd } => self.tool_cwd = Some(cwd),
@@ -665,12 +666,7 @@ pub(super) fn render_status_panel_for(
         sections.push(section);
     }
 
-    // #4367: the in-progress-only Subagents section (filter + #3404 compaction +
-    // empty-section guard) lives in `subagent_panel::render_live_subagents_section`,
-    // mirroring #4093's Tasks extraction. The Codex suppression stays here.
-    if !matches!(provider, ProviderKind::Codex)
-        && let Some(section) = render_live_subagents_section(&snapshot.subagents)
-    {
+    if let Some(section) = render_live_subagents_section(&snapshot.subagents) {
         sections.push(section);
     }
 
@@ -830,11 +826,16 @@ fn trim_subagents(slots: &mut Vec<SubagentSlot>, tombstones: &mut SubagentKeyTom
     }
 }
 
+pub(super) fn panel_time(
+    base: std::time::Instant,
+    offset: std::time::Duration,
+) -> std::time::Instant {
+    base + offset
+}
+
 pub(super) fn panel_now() -> std::time::Instant {
+    let offset = std::time::Duration::ZERO;
     #[cfg(any(test, feature = "test-support"))]
-    {
-        return std::time::Instant::now() + super::test_clock::offset();
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    std::time::Instant::now()
+    let offset = offset + super::test_clock::offset();
+    panel_time(std::time::Instant::now(), offset)
 }

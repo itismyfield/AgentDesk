@@ -29,7 +29,7 @@ pub(super) const STEERING_NOTICE: &str =
 pub struct Piece {
     pub source: Range<usize>,
     pub payload: String,
-    pub correlation: String,
+    pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
 }
@@ -49,6 +49,13 @@ impl State {
 }
 
 impl Plan {
+    pub(super) fn done_body(&self) -> Option<&str> {
+        match &self.recorded.terminal {
+            Terminal::Done { body, .. } => Some(body.as_str()),
+            Terminal::Failed => None,
+        }
+    }
+
     pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
         match &self.recorded.terminal {
             Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
@@ -62,7 +69,7 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 4 } else { 3 },
+            version: if self.recorded.footer.is_some() { 5 } else { 3 },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -84,7 +91,18 @@ impl Plan {
         if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
+        if seal.steered.windows(2).any(|ids| ids[0] >= ids[1])
+            || seal
+                .steered
+                .iter()
+                .any(|id| *id == 0 || *id == seal.key.id.get())
+        {
+            return Err("invalid agy steering membership");
+        }
         let mut fingerprint = Sha256::new();
+        for id in &seal.steered {
+            fingerprint.update(id.to_be_bytes());
+        }
         fingerprint.update(seal.last_seq.to_be_bytes());
         let (body, footer) = match &seal.terminal {
             Terminal::Done {
@@ -157,6 +175,7 @@ impl Plan {
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,
@@ -165,6 +184,10 @@ impl Plan {
             footer,
         })
     }
+}
+
+pub fn hash_echo(content: &str) -> Hash {
+    hash(super::super::confirm::echo_text(content))
 }
 
 impl Piece {
@@ -180,7 +203,7 @@ impl Piece {
             payload_hash: hash(&payload),
             output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
-            correlation: format!("agy:{}", &key[..32]),
+            nonce: format!("agy:{}", &key[..21]),
         }
     }
 }

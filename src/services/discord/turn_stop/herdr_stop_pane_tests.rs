@@ -338,7 +338,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 } else {
                     reply.finish(shared, provider, channel).await;
                 }
-                let released = matches!(evidence, OwnEnd | ExecutionGone);
+                let released = matches!(evidence, OwnEnd | ExecutionGone | UnreadableInflight);
                 let after = mailbox.snapshot().await;
                 assert_eq!(after.cancel_token.is_none(), released, "{evidence:?}");
                 if let Some(current) = after.cancel_token {
@@ -444,21 +444,382 @@ fn claude_stop_uses_current_foreground_evidence() {
     });
 }
 
-fn text_stop(case: &Case, runtime: &tokio::runtime::Runtime) -> HerdrStop {
+fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, surface: &'static str) -> HerdrStop {
+    use crate::services::discord::turn_stop::judged_stop::begin_slash_stop;
     use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
 
     let _registry = case.rig.registry_on_this_thread();
-    let stop = runtime.block_on(begin_user_stop(
-        &case.shared,
-        &case.provider,
-        case.channel,
-        true,
-        "!stop",
-    ));
+    let stop = if surface == "/stop" {
+        runtime
+            .block_on(begin_slash_stop(&case.shared, &case.provider, case.channel))
+            .0
+    } else {
+        runtime.block_on(begin_user_stop(
+            &case.shared,
+            &case.provider,
+            case.channel,
+            true,
+            surface,
+        ))
+    };
     let CommandStop::Herdr(stop) = stop else {
-        panic!("!stop did not select the Herdr owner for {}", case.channel);
+        panic!(
+            "{surface} did not select the Herdr owner for {}",
+            case.channel
+        );
     };
     stop
+}
+
+#[test]
+fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::{
+        PostToolUse, PreToolUse, Stop, UserPromptSubmit,
+    };
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use serde_json::Value;
+
+    let captured: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/hook_payload/claude-2.1.283.json"
+    ))
+    .unwrap();
+    let interactive = captured["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["name"] == "tui_startup_clear_compact_exit")
+        .unwrap();
+    let event = |name: &str| {
+        interactive["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == name)
+            .unwrap()
+    };
+    let submit = event("UserPromptSubmit");
+    let stop = event("Stop");
+    assert_eq!(submit["transcript_exists_at_hook"], false);
+    assert_eq!(submit["payload"]["prompt_id"], stop["payload"]["prompt_id"]);
+    let transcript = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.283.jsonl");
+    let mut rows = transcript
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap());
+    let (mut enqueue, mut user) = (rows.next().unwrap(), rows.next().unwrap());
+    assert_ne!(user["promptId"], user["uuid"]);
+    enqueue["sessionId"] = json!("parent");
+    user["sessionId"] = json!("parent");
+    user["message"]["content"] = json!("Run a 90-second foreground sleep");
+    let busy = "⏺ Running 90-second foreground sleep command (15s)\n  ⎿  $ python3 -c \"import time; time.sleep(90)\" (15s)\n  (ctrl+b to run in background)\n✻ Gesticulating… (18s · ↓ 543 tokens)\n────────\n❯\n────────";
+    let code_mode =
+        include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
+    let quiet = "────────\n❯\n────────";
+    assert!(crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_marker(busy));
+    with_pool(|pool, root, runtime| {
+        for (n, surface, mode, screen, expected) in [
+            (834, "!stop", "first", busy, Foreground::Tool),
+            (835, "/stop", "before-flush", busy, Foreground::Tool),
+            (836, "!stop", "post", quiet, Foreground::Unknown),
+            (837, "!stop", "final-stop", quiet, Foreground::Unknown),
+            (
+                838,
+                "/stop",
+                "continuing-stop",
+                code_mode,
+                Foreground::Generating,
+            ),
+            (839, "/stop", "orphan", quiet, Foreground::Unknown),
+            (840, "!stop", "restart", quiet, Foreground::Unknown),
+            (841, "/stop", "wrong-id", quiet, Foreground::Unknown),
+            (842, "!stop", "no-id", quiet, Foreground::Unknown),
+            (843, "/stop", "wrong-source", quiet, Foreground::Unknown),
+            (844, "/stop", "stop-before-pin", quiet, Foreground::Unknown),
+            (
+                845,
+                "/stop",
+                "stop-before-user-flush",
+                quiet,
+                Foreground::Unknown,
+            ),
+        ] {
+            let before_pin = matches!(mode, "first" | "stop-before-pin");
+            let case = if before_pin {
+                runtime.block_on(Case::unwritten_claude(make, pool, root, n))
+            } else {
+                runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n))
+            };
+            let session = &case.owner.logical_key;
+            let start = HerdrTurnStart::at_end_of(
+                &case.record.execution_nonce,
+                &case.path,
+                Some(chrono::Utc::now()),
+            );
+            assert!(
+                case.token
+                    .herdr_interrupt_state()
+                    .unwrap()
+                    .record_turn_start(start)
+            );
+            let payload = |event: &Value| {
+                let mut payload = event["payload"].clone();
+                payload["session_id"] = json!("parent");
+                payload["transcript_path"] = json!(case.path);
+                payload["prompt_id"] = user["promptId"].clone();
+                payload
+            };
+            let hook = |kind, payload: &Value, continuing| {
+                activity::deliver_hook_payload_for_tests(session, kind, payload, continuing);
+            };
+            let mut submitted = payload(submit);
+            match mode {
+                "wrong-id" => submitted["prompt_id"] = user["uuid"].clone(),
+                "wrong-source" => {
+                    submitted["transcript_path"] = json!(case.path.with_extension("old"))
+                }
+                "no-id" => {
+                    submitted.as_object_mut().unwrap().remove("prompt_id");
+                }
+                _ => {}
+            }
+            if mode == "stop-before-user-flush" {
+                activity::deliver_hook_for_tests(session, UserPromptSubmit, None);
+                assert_eq!(
+                    activity::observe_for_stop(session).foreground,
+                    Foreground::Generating
+                );
+            }
+            if !matches!(mode, "post" | "orphan") {
+                if before_pin {
+                    assert!(!case.path.exists());
+                }
+                hook(UserPromptSubmit, &submitted, false);
+                if mode == "stop-before-user-flush" {
+                    hook(Stop, &payload(stop), false);
+                    assert_eq!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Generating
+                    );
+                } else {
+                    assert!(!matches!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Generating | Foreground::Tool
+                    ));
+                }
+                if mode == "stop-before-pin" {
+                    hook(Stop, &payload(stop), false);
+                    hook(UserPromptSubmit, &submitted, false);
+                }
+            }
+            if before_pin {
+                std::fs::write(&case.path, format!("{enqueue}\n")).unwrap();
+                activity::bind_source_for_tests(session);
+            } else {
+                case.append_claude_row(enqueue.clone());
+            }
+            let mut row = user.clone();
+            row["timestamp"] = json!(chrono::Utc::now());
+            case.append_claude_row(row);
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                "message":{"content":[{"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}]}
+            }));
+            let metadata = || json!({"type":"permission-mode","permissionMode":"default","sessionId":"parent"});
+            case.append_claude_row(metadata());
+            if matches!(
+                mode,
+                "first" | "before-flush" | "final-stop" | "continuing-stop" | "restart"
+            ) {
+                assert_eq!(
+                    activity::observe_for_stop(session).foreground,
+                    Foreground::Generating,
+                    "{mode}"
+                );
+            }
+            let mut tool = payload(submit);
+            tool["hook_event_name"] = json!("PreToolUse");
+            tool["tool_use_id"] = json!("fg");
+            tool["tool_name"] = json!("Bash");
+            tool["tool_input"] = json!({"command":"sleep 90"});
+            if matches!(mode, "first" | "before-flush" | "post" | "restart") {
+                hook(PreToolUse, &tool, false);
+                assert_eq!(
+                    activity::observe_for_stop(session).foreground,
+                    Foreground::Tool,
+                    "{mode}"
+                );
+            }
+            match mode {
+                "post" => {
+                    tool["hook_event_name"] = json!("PostToolUse");
+                    hook(PostToolUse, &tool, false);
+                }
+                "final-stop" => {
+                    hook(Stop, &payload(stop), false);
+                    case.append_claude_row(metadata());
+                    hook(UserPromptSubmit, &submitted, false);
+                }
+                "continuing-stop" => {
+                    hook(Stop, &payload(stop), true);
+                    case.append_claude_row(json!({
+                        "type":"system","subtype":"stop_hook_summary","preventedContinuation":true,
+                        "sessionId":"parent"
+                    }));
+                    assert_eq!(
+                        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(
+                            &case.path
+                        ),
+                        crate::services::tui_turn_state::TuiTurnState::Idle,
+                    );
+                }
+                "stop-before-pin" | "stop-before-user-flush" => {
+                    assert_eq!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Unknown
+                    );
+                    hook(UserPromptSubmit, &submitted, false);
+                }
+                "restart" => activity::forget_for_tests(session),
+                _ => {}
+            }
+            activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                expected,
+                "{mode}"
+            );
+            let sent = matches!(expected, Foreground::Generating | Foreground::Tool);
+            case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":screen,"revision":3,"truncated":false}}));
+            let delivery = if sent {
+                HerdrDelivery::Sent
+            } else {
+                HerdrDelivery::NotSent(HerdrNotSent::Idle)
+            };
+            assert_eq!(
+                user_stop(&case, runtime, surface),
+                HerdrStop::Requested(delivery),
+                "{mode}"
+            );
+            assert_eq!(case.escapes(), usize::from(sent), "{mode}");
+        }
+    });
+}
+
+#[test]
+fn herdr_slash_stop_keeps_a_prompt_submitted_during_a_pending_claude_switch() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit;
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+
+    with_pool(|pool, root, runtime| {
+        for (n, cause) in [
+            (1_408, events::BindingCause::Clear),
+            (1_409, events::BindingCause::Fork),
+        ] {
+            let mut case = runtime.block_on(Case::unwritten_claude(make, pool, root, n));
+            let session = &case.owner.logical_key;
+            std::fs::write(
+                &case.path,
+                format!("{}\n", json!({"type":"mode","sessionId":"parent"})),
+            )
+            .unwrap();
+            activity::bind_source_for_tests(session);
+            let old = dedupe::runtime_binding_for_tmux_session(session).unwrap();
+            let path = case.path.with_file_name("fresh.jsonl");
+            let next = path.to_str().unwrap();
+            let now = chrono::Utc::now();
+            let signal = events::HookSignal {
+                event: "session_start".into(),
+                source: Some(
+                    if cause == events::BindingCause::Clear {
+                        "clear"
+                    } else {
+                        "fork"
+                    }
+                    .into(),
+                ),
+                transcript_path: Some(next.into()),
+                received_at: now,
+                published_at: Some(now),
+            };
+            let proposal = events::Proposal {
+                channel_id: case.channel.get(),
+                provider: "claude",
+                tmux_session: session,
+                session_id: Some("fresh"),
+                path: next,
+                replaced: Some((old.output_path.as_str(), old.session_id.as_deref())),
+                cause: events::CauseSource::Hook(cause),
+                hook: Some(&signal),
+            };
+            assert_eq!(
+                events::record_pending(&proposal).unwrap(),
+                events::PendingRecord::Recorded
+            );
+            assert_eq!(
+                dedupe::runtime_binding_for_tmux_session(session)
+                    .unwrap()
+                    .session_id
+                    .as_deref(),
+                Some("parent")
+            );
+            assert!(!path.exists());
+            activity::deliver_hook_payload_for_tests(
+                session,
+                UserPromptSubmit,
+                &json!({
+                    "session_id":"fresh","transcript_path":path,"prompt_id":"fresh-prompt"
+                }),
+                false,
+            );
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                Foreground::Unknown
+            );
+
+            std::fs::write(
+                &path,
+                format!("{}\n", json!({"type":"mode","sessionId":"fresh"})),
+            )
+            .unwrap();
+            let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+                &std::fs::metadata(&path).unwrap(),
+            );
+            let source = events::SourceId {
+                session_id: "fresh".into(),
+                path: path.clone(),
+                dev,
+                ino,
+            };
+            assert_eq!(
+                events::record_verified(&proposal, &source).unwrap(),
+                events::Committed::Appended
+            );
+            dedupe::register_tmux_runtime_binding(
+                session,
+                dedupe::TuiRuntimeBinding {
+                    session_id: Some("fresh".into()),
+                    output_path: next.into(),
+                    ..old
+                },
+            );
+            case.path = path;
+            case.append_claude_row(json!({"type":"user","uuid":"fresh-row","promptId":"fresh-prompt","sessionId":"fresh",
+                "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"go"}}));
+            activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                Foreground::Generating,
+                "{cause:?}"
+            );
+            assert_eq!(
+                user_stop(&case, runtime, "/stop"),
+                HerdrStop::Requested(HerdrDelivery::Sent),
+                "{cause:?}"
+            );
+            assert_eq!(case.escapes(), 1, "{cause:?}");
+        }
+    });
 }
 
 #[test]
@@ -472,7 +833,7 @@ fn herdr_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
     with_pool(|pool, root, runtime| {
         for (n, screen, state, keys) in [
             (826, wrapped, TuiTurnState::Streaming, 1),
-            (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 0),
+            (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 1),
             (828, "1. Allow once\n2. Deny", TuiTurnState::Streaming, 0),
             (829, "─\n❯\n─", TuiTurnState::Idle, 0),
         ] {
@@ -501,7 +862,7 @@ fn herdr_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
             }
             assert_eq!(observe_claude_jsonl_turn_state(&case.path), state);
             case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":screen,"revision":3,"truncated":false}}));
-            let stop = text_stop(&case, runtime);
+            let stop = user_stop(&case, runtime, "!stop");
             assert_eq!(
                 stop.reply(),
                 if keys == 1 { sent() } else { idle() },
@@ -573,7 +934,7 @@ fn herdr_text_stop_rejects_finished_or_unwitnessed_foreground() {
                 Foreground::Unknown,
                 "{mode}"
             );
-            let stop = text_stop(&case, runtime);
+            let stop = user_stop(&case, runtime, "!stop");
             assert_eq!(stop.reply(), idle(), "{mode}");
             assert_eq!(case.escapes(), 0, "{mode}");
         }
@@ -710,7 +1071,7 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
     let live =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
     let footer = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
-    assert_eq!(claude_tui_stop_pane_evidence(live), (true, true, false));
+    assert_eq!(claude_tui_stop_pane_evidence(live), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let reply =
         |blocks: serde_json::Value| json!({"type":"assistant","message":{"content":blocks}});
@@ -802,10 +1163,7 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let generating = live
         .replace(tool, "")
         .replace(spinner, "✽ Ideating… (7s · ↓ 300 tokens)");
-    assert_eq!(
-        claude_tui_stop_pane_evidence(&generating),
-        (true, true, false)
-    );
+    assert_eq!(claude_tui_stop_pane_evidence(&generating), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let running = code_mode_turn(300 * 1024);
     let reply = r#"{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"text","text":"작업"#;

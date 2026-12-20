@@ -17,20 +17,21 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{
-    ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict, force_kill_verdict,
+    ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict_using, force_kill_verdict,
+    kill_tmux_preserving_claude_end,
 };
 use poise::serenity_prelude::ChannelId;
 
 mod background;
 pub mod catalog;
+
 mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
 
-pub const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
-    std::time::Duration::from_secs(5);
+const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
+struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
 
 impl Drop for ResumeCriticalSectionWatchdog {
     fn drop(&mut self) {
@@ -38,7 +39,7 @@ impl Drop for ResumeCriticalSectionWatchdog {
     }
 }
 
-pub fn start_resume_critical_section_watchdog(
+fn start_resume_critical_section_watchdog(
     channel_id: ChannelId,
     provider: &ProviderKind,
     warn_after: std::time::Duration,
@@ -122,6 +123,7 @@ pub struct ResumeRebindOutcome {
 pub enum ResumeRebindError {
     /// No `sessions` row exists for the given `session_key`.
     SessionNotFound,
+    TargetBoundElsewhere,
     /// The channel has an in-flight dispatch or active turn; rebinding now would
     /// leave the running process writing to the old transcript.
     ActiveTurn,
@@ -297,6 +299,53 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     tmux_name: &str,
     opts: &ResumePreviousOptions,
 ) -> Result<ResumeRebindOutcome, ResumeRebindError> {
+    perform_resume_rebind_using(
+        pool,
+        ports,
+        session_key,
+        provider,
+        channel_id,
+        (tmux_name, opts),
+        kill_tmux_preserving_claude_end,
+    )
+    .await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod rebind_test_support {
+    use super::*;
+
+    pub async fn perform_resume_rebind_with_kill<R: ResumeRuntimePort + TurnStopPort>(
+        pool: &PgPool,
+        ports: ResumePorts<'_, R>,
+        session_key: &str,
+        provider: Option<ProviderKind>,
+        channel_id: Option<ChannelId>,
+        target: (&str, &ResumePreviousOptions),
+        kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
+    ) -> Result<ResumeRebindOutcome, ResumeRebindError> {
+        perform_resume_rebind_using(
+            pool,
+            ports,
+            session_key,
+            provider,
+            channel_id,
+            target,
+            kill_tmux,
+        )
+        .await
+    }
+}
+
+async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
+    pool: &PgPool,
+    ports: ResumePorts<'_, R>,
+    session_key: &str,
+    provider: Option<ProviderKind>,
+    channel_id: Option<ChannelId>,
+    (tmux_name, opts): (&str, &ResumePreviousOptions),
+    kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
+) -> Result<ResumeRebindOutcome, ResumeRebindError> {
     let registry = ports.registry;
     let resume_runtime = if let (Some(registry), Some(provider), Some(channel_id)) =
         (registry, provider.as_ref(), channel_id)
@@ -339,7 +388,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
 
     let Some(SessionRebindContext {
         resolved_session_key: _,
-        session_id,
+        session_id: row_id,
         active_dispatch_id,
         cwd: current_cwd,
         claude_session_id: current_session_id,
@@ -388,7 +437,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             let provider = provider.clone().ok_or_else(refusal)?;
             let transition = _transition_guard.ok_or_else(refusal)?;
             let request = HostedResumeRequest {
-                row_id: session_id,
+                row_id,
                 key: session_key.to_owned(),
                 provider,
                 channel: ChannelId::new(channel),
@@ -471,6 +520,15 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
                 return Err(ResumeRebindError::TargetCwdMissing(cwd.to_string()));
             }
             let cwd = if matches!(provider, Some(ProviderKind::Claude)) {
+                if let Ok(target) = uuid::Uuid::parse_str(session_id.trim())
+                    && dispatched_sessions_db::claude_resume_bound_elsewhere_pg(
+                        pool, row_id, target,
+                    )
+                    .await
+                    .map_err(ResumeRebindError::Database)?
+                {
+                    return Err(ResumeRebindError::TargetBoundElsewhere);
+                }
                 catalog::resolve_cwd_off_runtime(
                     current_cwd.clone(),
                     opts.cwd.clone(),
@@ -485,6 +543,23 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
                     .or_else(|| current_cwd.clone())
                     .ok_or(ResumeRebindError::MissingCwd)?
             };
+            if matches!(provider, Some(ProviderKind::Codex)) {
+                catalog::validate_codex_target_off_runtime(
+                    session_id.trim().to_string(),
+                    cwd.clone(),
+                    channel_id.map(|id| id.get()),
+                    tmux_name.to_string(),
+                )
+                .await
+                .map_err(|error| match error {
+                    catalog::CodexTargetError::TranscriptMissing(reason) => {
+                        ResumeRebindError::TargetTranscriptMissing(reason)
+                    }
+                    catalog::CodexTargetError::Filesystem(reason) => {
+                        ResumeRebindError::Filesystem(reason)
+                    }
+                })?;
+            }
             (session_id.trim().to_string(), cwd, false)
         }
         _ => {
@@ -545,9 +620,16 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     // having destroyed the live session (teardown is skipped), so the channel
     // keeps working on its old binding and the operator can retry. Only once
     // the row is repointed do we kill the old tmux and mirror in memory.
-    let rows = rebind_session_provider_by_id_pg(pool, session_id, &target_cwd, &target_session_id)
-        .await
-        .map_err(ResumeRebindError::Database)?;
+    let rows = rebind_session_provider_by_id_pg(
+        pool,
+        row_id,
+        &target_cwd,
+        &target_session_id,
+        matches!(provider, Some(ProviderKind::Claude)),
+    )
+    .await
+    .map_err(ResumeRebindError::Database)?
+    .ok_or(ResumeRebindError::TargetBoundElsewhere)?;
     if rows == 0 {
         // Row disappeared between the context load and the update.
         return Err(ResumeRebindError::SessionNotFound);
@@ -568,7 +650,13 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     let mut lifecycle_path = "skipped-no-runtime";
     if let Some((registry, verdict)) = teardown {
         let reason = "resume rebind (/resume)";
-        let kill = force_kill_turn_with_verdict(Some(registry), verdict, reason, "force_kill");
+        let kill = force_kill_turn_with_verdict_using(
+            Some(registry),
+            verdict,
+            reason,
+            "force_kill",
+            kill_tmux,
+        );
         let lifecycle = kill.await;
         tmux_killed = lifecycle.tmux_killed;
         lifecycle_path = lifecycle.lifecycle_path;
@@ -671,7 +759,7 @@ impl From<crate::services::discord::health::health_port::HostedResumeError> for 
     }
 }
 
-pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
+fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
     let tmux_session = tmux_session.trim().to_string();
     if crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_session) {
         ResumeRuntimeBindingClearOutcome::Cleared { tmux_session }
@@ -683,7 +771,7 @@ pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingC
 /// An auto-selected previous-session candidate: the worktree and provider
 /// session id to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviousSessionCandidate {
-    pub cwd: String,
-    pub session_id: String,
+struct PreviousSessionCandidate {
+    cwd: String,
+    session_id: String,
 }

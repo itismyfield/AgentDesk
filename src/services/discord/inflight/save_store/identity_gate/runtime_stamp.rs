@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 use crate::services::discord::turn_stop::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
@@ -27,6 +27,9 @@ pub struct TuiTerminalRange {
     parked: Option<Box<ParkedProof>>,
 }
 pub type CodexRange = TuiTerminalRange;
+
+#[derive(Debug)]
+struct TerminalRowUnverified;
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -77,6 +80,7 @@ impl InflightTurnState {
         message: StreamMessage,
     ) -> (StreamMessage, Option<CodexRange>, bool) {
         let StreamMessage::CodexTuiTerminalDone {
+            error,
             result,
             session_id,
             rollout_path,
@@ -90,9 +94,12 @@ impl InflightTurnState {
         else {
             return (message, None, false);
         };
-        let done = StreamMessage::Done {
-            result: result.clone(),
-            session_id: session_id.clone(),
+        let done = match &error {
+            Some(error) => error.clone().into(),
+            None => StreamMessage::Done {
+                result: result.clone(),
+                session_id: session_id.clone(),
+            },
         };
         let Some(root) = inflight_runtime_root() else {
             return (done, None, true);
@@ -102,7 +109,7 @@ impl InflightTurnState {
             (self, persisted_baseline),
             expected,
             can_deliver_directly,
-            (&result, session_id.as_deref(), &rollout_path),
+            (&result, session_id.as_deref(), &rollout_path, error),
             (&tmux_session_name, &turn_nonce),
             (source_start, complete_record_end),
         );
@@ -114,12 +121,12 @@ fn admit_codex_terminal_range_in_root(
     states: (&mut InflightTurnState, &mut InflightTurnState),
     expected: &InflightTurnIdentity,
     can_deliver_directly: bool,
-    frame: (&str, Option<&str>, &str),
+    frame: (&str, Option<&str>, &str, Option<CodexTurnError>),
     authority: (&str, &str),
     range: (u64, u64),
 ) -> Result<CodexRange, GuardedSaveOutcome> {
     let (local, baseline) = states;
-    let (result, session, rollout) = frame;
+    let (result, session, rollout, error) = frame;
     let (tmux, nonce) = authority;
     let (start, end) = range;
     let session = nonempty(session).ok_or(GuardedSaveOutcome::Unnameable)?;
@@ -137,7 +144,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let path = inflight_state_path(root, &ProviderKind::Codex, local.channel_id);
     let _lock = lock_inflight_state_path(&path).map_err(|_| GuardedSaveOutcome::IoError)?;
-    let fresh = read_inflight_state_for_guarded_write(
+    let mut fresh = read_inflight_state_for_guarded_write(
         &path,
         &ProviderKind::Codex,
         local.channel_id,
@@ -159,6 +166,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let (canonical, generation) =
         captured_terminal_admission::legacy_source(&fresh, rollout, tmux, session, (start, end))?;
+    fresh.tui_terminal_error = error;
     persist_terminal_range(
         root,
         &path,
@@ -269,6 +277,9 @@ fn persist_terminal_range(
     local.session_id.clone_from(&persisted.session_id);
     local.tui_terminal_source_file_identity = persisted.tui_terminal_source_file_identity;
     local.tui_terminal_generation_mtime_ns = persisted.tui_terminal_generation_mtime_ns;
+    local
+        .tui_terminal_error
+        .clone_from(&persisted.tui_terminal_error);
     local.last_offset = persisted.last_offset;
     local.save_generation = persisted.save_generation;
     #[cfg(any(test, feature = "test-support"))]
@@ -443,7 +454,7 @@ impl TuiTerminalRange {
         &self,
         local: &InflightTurnState,
         validate: impl FnOnce(&InflightTurnState) -> T,
-    ) -> Result<T, ()> {
+    ) -> Result<T, TerminalRowUnverified> {
         let source = &self.source;
         let (start, _) = source.range;
         if source.delivery_channel_id != local.channel_id
@@ -453,19 +464,19 @@ impl TuiTerminalRange {
             || local.rebind_origin
             || local.terminal_delivery_committed
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
-        let root = inflight_runtime_root().ok_or(())?;
+        let root = inflight_runtime_root().ok_or(TerminalRowUnverified)?;
         let provider = ProviderKind::from_str_or_unsupported(&source.provider);
         let runtime = if provider == ProviderKind::Claude {
             RuntimeHandoffKind::ClaudeTui
         } else if provider == ProviderKind::Codex {
             RuntimeHandoffKind::CodexTui
         } else {
-            return Err(());
+            return Err(TerminalRowUnverified);
         };
         let path = inflight_state_path(&root, &provider, local.channel_id);
-        let _lock = lock_inflight_state_path(&path).map_err(|_| ())?;
+        let _lock = lock_inflight_state_path(&path).map_err(|_| TerminalRowUnverified)?;
         let fresh = read_inflight_state_for_guarded_write(
             &path,
             &provider,
@@ -473,7 +484,7 @@ impl TuiTerminalRange {
             &self.identity,
             "terminal_delivery::codex_terminal_range",
         )
-        .map_err(|_| ())?;
+        .map_err(|_| TerminalRowUnverified)?;
         if !self.identity.matches_state(&fresh)
             || fresh.provider_kind() != Some(provider.clone())
             || fresh.runtime_kind != Some(runtime)
@@ -488,7 +499,7 @@ impl TuiTerminalRange {
             || tmux_generation_file_mtime_ns(&source.tmux_session_name)
                 != source.generation_mtime_ns
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
         Ok(validate(&fresh))
     }
@@ -503,7 +514,10 @@ impl TuiTerminalRange {
                         == Some(self.source.generation_mtime_ns)))
     }
 
-    pub fn revalidated_source(&self, local: &InflightTurnState) -> Result<Option<CodexRange>, ()> {
+    pub fn revalidated_source(
+        &self,
+        local: &InflightTurnState,
+    ) -> Result<Option<CodexRange>, impl std::fmt::Debug + use<>> {
         self.with_revalidated_row(local, |fresh| {
             let source = &self.source;
             let (start, end) = source.range;
@@ -556,16 +570,13 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     expected: &InflightTurnIdentity,
     caller: &'static str,
 ) -> GuardedSaveOutcome {
-    let requested = InflightTurnState::clone(state.local_state());
-    let baseline = state.baseline_state().cloned();
+    let requested = state.local_state();
+    let baseline = state.baseline_state();
     let Some(provider) = requested.provider_kind() else {
         return GuardedSaveOutcome::IoError;
     };
     let captured_nonce = requested.turn_nonce.as_deref();
-    if baseline
-        .as_ref()
-        .is_some_and(|row| !row.owned_by_turn_nonce(captured_nonce))
-    {
+    if baseline.is_some_and(|row| !row.owned_by_turn_nonce(captured_nonce)) {
         return GuardedSaveOutcome::SuccessorOwned;
     }
     let path = inflight_state_path(root, &provider, requested.channel_id);
@@ -584,15 +595,35 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         Err(outcome) => return outcome,
     };
     if let Some(refusal) =
-        stamp_guard::stamp_identity_refusal(&provider, &requested, expected, &on_disk, caller)
+        stamp_guard::stamp_identity_refusal(&provider, requested, expected, &on_disk, caller)
     {
         return refusal;
     }
 
-    if !hosted_binding_write_admitted(&on_disk, &requested) {
+    let mut candidate = std::borrow::Cow::Borrowed(requested);
+    if let Some(base) = baseline
+        && on_disk.tmux_execution_nonce.is_some()
+        && host_locator::runtime_binding_admitted(base, &on_disk)
+        && [base, requested].into_iter().all(|row| {
+            host_locator::hosted_binding(row) == (None, None, None, None)
+                && row.tmux_session_name == on_disk.tmux_session_name
+                && InflightEpisodePin::from_state(row)
+                    .is_same_episode_as(&InflightEpisodePin::from_state(&on_disk))
+        })
+    {
+        let row = candidate.to_mut();
+        row.tmux_execution_nonce = on_disk.tmux_execution_nonce.clone();
+        row.session_id = row.session_id.take().or_else(|| on_disk.session_id.clone());
+        row.output_path = row
+            .output_path
+            .take()
+            .or_else(|| on_disk.output_path.clone());
+        row.runtime_kind = row.runtime_kind.or(on_disk.runtime_kind);
+    }
+    if !host_locator::runtime_binding_admitted(&on_disk, &candidate) {
         return GuardedSaveOutcome::AuthorityPinned;
     }
-    if !merge_runtime_stamp_progress(&mut on_disk, &requested) {
+    if !merge_runtime_stamp_progress(&mut on_disk, &candidate) {
         tracing::warn!(
             provider = %provider.as_str(),
             channel_id = requested.channel_id,
@@ -602,101 +633,58 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         return GuardedSaveOutcome::AuthorityPinned;
     }
 
-    let requested_runtime = (
-        requested.runtime_kind,
-        &requested.tmux_session_name,
-        &requested.output_path,
-        &requested.input_fifo_path,
-        &requested.session_id,
-        hosted_binding(&requested),
-    );
-    let durable_runtime = (
-        on_disk.runtime_kind,
-        &on_disk.tmux_session_name,
-        &on_disk.output_path,
-        &on_disk.input_fifo_path,
-        &on_disk.session_id,
-        hosted_binding(&on_disk),
-    );
-    let requested_owner = (
-        requested.watcher_owner_channel_id,
-        requested.watcher_owns_live_relay,
-        requested.relay_owner_kind,
-    );
-    let durable_owner = (
-        on_disk.watcher_owner_channel_id,
-        on_disk.watcher_owns_live_relay,
-        on_disk.relay_owner_kind,
-    );
-    let (apply_runtime, apply_owner) = if let Some(baseline) = baseline.as_ref() {
-        let baseline_runtime = (
-            baseline.runtime_kind,
-            &baseline.tmux_session_name,
-            &baseline.output_path,
-            &baseline.input_fifo_path,
-            &baseline.session_id,
-            hosted_binding(baseline),
-        );
-        let baseline_owner = (
-            baseline.watcher_owner_channel_id,
-            baseline.watcher_owns_live_relay,
-            baseline.relay_owner_kind,
-        );
-        let runtime_changed = requested_runtime != baseline_runtime;
-        let owner_changed = requested_owner != baseline_owner;
-        if runtime_changed
-            && durable_runtime != baseline_runtime
-            && durable_runtime != requested_runtime
-        {
-            return GuardedSaveOutcome::AuthorityPinned;
-        }
-        if owner_changed && durable_owner != baseline_owner && durable_owner != requested_owner {
-            return GuardedSaveOutcome::AuthorityPinned;
-        }
-        (runtime_changed, owner_changed)
-    } else {
-        (true, true)
-    };
-
-    if apply_runtime {
-        on_disk.runtime_kind = requested.runtime_kind;
-        on_disk
-            .tmux_session_name
-            .clone_from(&requested.tmux_session_name);
-        on_disk.output_path.clone_from(&requested.output_path);
-        on_disk
-            .input_fifo_path
-            .clone_from(&requested.input_fifo_path);
-        on_disk.session_id.clone_from(&requested.session_id);
-        copy_hosted_binding(&mut on_disk, &requested);
+    let unbound = on_disk.tmux_execution_nonce.is_none();
+    macro_rules! merge_group {
+        ($($field:ident),+ $(,)?) => {{
+            let same = |a: &InflightTurnState, b: &InflightTurnState| {
+                $(a.$field == b.$field)&&+
+            };
+            if baseline.is_none_or(|base| !same(base, requested)) {
+                if baseline.is_some_and(|base| !same(base, &on_disk)) && !same(&candidate, &on_disk) {
+                    return GuardedSaveOutcome::AuthorityPinned;
+                }
+                $(on_disk.$field.clone_from(&candidate.$field);)+
+            }
+        }};
     }
-    if apply_owner {
-        on_disk.watcher_owner_channel_id = requested.watcher_owner_channel_id;
-        on_disk.watcher_owns_live_relay = requested.watcher_owns_live_relay;
-        on_disk.relay_owner_kind = requested.relay_owner_kind;
-    }
-    match persist_under_lock_with_snapshot(
-        root,
-        &path,
-        &on_disk,
-        "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root",
+    merge_group!(
+        runtime_kind,
+        tmux_session_name,
+        output_path,
+        input_fifo_path,
+        session_id,
+        hosted_record_id,
+        hosted_execution_nonce,
+        host_locator,
+        tmux_execution_nonce,
+    );
+    merge_group!(
+        watcher_owner_channel_id,
+        watcher_owns_live_relay,
+        relay_owner_kind
+    );
+    const CODE_LOCATION: &str =
+        "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root";
+    let persist = || persist_under_lock_with_snapshot(root, &path, &on_disk, CODE_LOCATION);
+    let result = match (
+        unbound,
+        on_disk.tmux_execution_nonce.as_deref(),
+        on_disk.tmux_session_name.as_deref(),
     ) {
-        Ok(Some(persisted)) => {
-            state.adopt_persisted(persisted);
-            GuardedSaveOutcome::Saved
+        (true, Some(nonce), Some(owner)) => {
+            use crate::services::tui_prompt_dedupe::binding_context::{
+                SpawnNonceMarker, observe_spawn_nonce_marker,
+            };
+            crate::services::session_host::with_tmux_source_authority(owner, |_| {
+                match observe_spawn_nonce_marker(owner) {
+                    SpawnNonceMarker::Known(current) if current == nonce => persist(),
+                    _ => Ok(None),
+                }
+            })
         }
-        Ok(None) => GuardedSaveOutcome::AuthorityPinned,
-        Err(error) => {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id = requested.channel_id,
-                caller,
-                error = %error,
-                "runtime-handoff stamp failed; leaving durable row untouched"
-            );
-            GuardedSaveOutcome::IoError
-        }
-    }
+        _ => persist(),
+    };
+    finish_guarded_stamp(state, result, expected, caller)
 }
 
 #[cfg(test)]
@@ -792,6 +780,7 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&local);
             let mut baseline = local.clone();
             let frame = |nonce: &str| StreamMessage::CodexTuiTerminalDone {
+                error: None,
                 captured_source: None,
                 result: "answer".into(),
                 session_id: Some("raw-session".into()),
@@ -826,7 +815,7 @@ mod tests {
             assert_eq!(source.source.delivery_channel_id, local.channel_id);
             persisted.set_relay_owner_kind(RelayOwnerKind::Watcher);
             save_inflight_state_in_root(&root, &persisted).unwrap();
-            assert!(matches!(latch.revalidated_source(&local), Err(())));
+            assert!(latch.revalidated_source(&local).is_err());
         }
     }
 
@@ -862,6 +851,110 @@ mod tests {
             (Some("/projects/claude-4997.jsonl"), 42_001)
         );
         assert_eq!(persisted.input_fifo_path, seed.input_fifo_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prelaunch_handoff_preserves_tmux_pin_progress_and_concurrent_owner() {
+        let _guard = crate::config::TestRuntimeRootGuard::new();
+        let root = inflight_runtime_root().unwrap();
+        let provider = ProviderKind::Claude;
+        let channel = 42_592_551;
+        let pane = format!("prelaunch-{}", uuid::Uuid::new_v4());
+        let mut seed = runtime_seed(provider.clone(), channel, Some(&pane));
+        seed.turn_nonce = Some("prelaunch-turn".into());
+        seed.born_generation = 1;
+        seed.runtime_kind = None;
+        seed.session_id = None;
+        seed.output_path = None;
+        seed.input_fifo_path = Some("/runtime/prelaunch.input".into());
+        seed.last_offset = 0;
+        save_inflight_state_in_root(&root, &seed).unwrap();
+        let base = load(&root, &provider, channel);
+        let expected = InflightTurnIdentity::from_state(&base);
+        let stamp = |row: &mut InflightTurnState| {
+            stamp_runtime_handoff_if_matches_identity_in_root(
+                &root,
+                (&base, row),
+                &expected,
+                "test::prelaunch",
+            )
+        };
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let marker = PathBuf::from(session_temp_path(&pane, "spawn_nonce"));
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, &nonce).unwrap();
+        let mut pin = base.clone();
+        pin.tmux_execution_nonce = Some(nonce.clone());
+        pin.session_id = Some("pinned-session".into());
+        pin.output_path = Some("/projects/pinned.jsonl".into());
+        pin.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+        pin.input_fifo_path = None;
+        pin.last_offset = 990;
+        assert_eq!(stamp(&mut pin), GuardedSaveOutcome::Saved);
+        let mut owner = base.clone();
+        owner.watcher_owner_channel_id = Some(channel + 1);
+        owner.set_relay_owner_kind(RelayOwnerKind::Watcher);
+        assert_eq!(stamp(&mut owner), GuardedSaveOutcome::Saved);
+        assert_eq!(owner.last_offset, 990);
+        assert_eq!(owner.session_id, pin.session_id);
+        assert_eq!(owner.tmux_execution_nonce, pin.tmux_execution_nonce);
+        let mut ready = base.clone();
+        ready.runtime_kind = pin.runtime_kind;
+        ready.output_path.clone_from(&pin.output_path);
+        ready.input_fifo_path = None;
+        ready.last_offset = 512;
+        for field in [
+            "session",
+            "path",
+            "pane",
+            "nonce",
+            "host",
+            "generation",
+            "kind",
+            "owner",
+        ] {
+            let mut wrong = ready.clone();
+            match field {
+                "session" => wrong.session_id = Some("other".into()),
+                "path" => wrong.output_path = Some("/projects/other.jsonl".into()),
+                "pane" => wrong.tmux_session_name = Some("other-pane".into()),
+                "nonce" => wrong.tmux_execution_nonce = Some("different".into()),
+                "host" => wrong.hosted_execution_nonce = Some(nonce.clone()),
+                "generation" => wrong.born_generation += 1,
+                "kind" => wrong.runtime_kind = Some(RuntimeHandoffKind::CodexTui),
+                _ => wrong.watcher_owner_channel_id = Some(channel + 2),
+            }
+            assert_eq!(
+                stamp(&mut wrong),
+                GuardedSaveOutcome::AuthorityPinned,
+                "{field}"
+            );
+        }
+        assert_eq!(stamp(&mut ready), GuardedSaveOutcome::Saved);
+        let saved = load(&root, &provider, channel);
+        assert_eq!(saved.last_offset, 990);
+        assert_eq!(saved.watcher_owner_channel_id, Some(channel + 1));
+        assert_eq!(saved.tmux_execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(saved.session_id, pin.session_id);
+        assert_eq!(ready.save_generation, saved.save_generation);
+        assert_eq!(ready.tmux_execution_nonce, saved.tmux_execution_nonce);
+        assert_eq!(ready.session_id, saved.session_id);
+        assert_eq!(
+            save_inflight_state_if_identity_unchanged_in_root(&root, &owner, "test::stale_owner"),
+            GuardedSaveOutcome::AuthorityPinned
+        );
+        assert_eq!(
+            save_inflight_state_if_identity_unchanged_in_root(
+                &root,
+                &mut ready,
+                "test::after_ready"
+            ),
+            GuardedSaveOutcome::Saved
+        );
+        ready.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(&root, &ready).unwrap();
+        assert_ne!(stamp(&mut base.clone()), GuardedSaveOutcome::Saved);
     }
 
     #[test]
@@ -996,6 +1089,7 @@ impl InflightTurnState {
             kind,
         }
         | StreamMessage::CodexTuiTerminalDone {
+            error: _,
             result,
             session_id,
             rollout_path: transcript_path,
@@ -1153,7 +1247,13 @@ impl InflightTurnState {
         .map_err(|_| GuardedSaveOutcome::IoError)?;
         *self = local;
         *baseline = persisted;
-        admitted.map(|kind| (done, None, true, Some(kind)))
+        admitted.map(|kind| {
+            let message = self
+                .tui_terminal_error
+                .clone()
+                .map_or(done, StreamMessage::from);
+            (message, None, true, Some(kind))
+        })
     }
 }
 

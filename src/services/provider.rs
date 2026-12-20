@@ -32,7 +32,7 @@ pub use registry::{
 pub use session_probe::SessionProbe;
 
 pub use crate::domain::provider::LegacyDispatchKind;
-pub use crate::domain::provider::naming::tmux_env_suffix;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
 pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
@@ -225,9 +225,6 @@ pub struct CancelToken {
     /// Durable episode identity shared with the Discord mailbox actor and inflight row.
     /// `None` is reserved for explicitly restored legacy rows.
     turn_nonce: Option<String>,
-    /// Wrapper prompt handoff completed before its JSONL user envelope appeared.
-    /// The stop path must treat this window as submitted, not as prior-turn idle.
-    claude_interrupt_submit_pending: AtomicBool,
     /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
@@ -283,7 +280,6 @@ impl CancelToken {
             claude_interrupt_generation: NEXT_CLAUDE_INTERRUPT_GENERATION
                 .fetch_add(1, Ordering::Relaxed),
             turn_nonce,
-            claude_interrupt_submit_pending: AtomicBool::new(false),
             herdr_interrupt: Mutex::new(None),
             replay_attempt: std::sync::OnceLock::new(),
             native_stop: Default::default(),

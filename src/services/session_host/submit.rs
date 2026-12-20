@@ -9,8 +9,6 @@ use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
 pub enum InputSource {
     Inherited,
     Control,
-    #[cfg(unix)]
-    LegacyWrapper,
 }
 
 #[derive(Clone, Copy)]
@@ -20,18 +18,15 @@ pub(super) enum TmuxInputMode<'a> {
     Busy { program: &'a Path, target: &'a str },
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Target<'a> {
     Tmux {
         session: &'a str,
         mode: TmuxInputMode<'a>,
     },
-    Buffer(TmuxInputMode<'a>),
+    #[cfg(any(test, feature = "test-support"))]
+    Recording(fn(SubmitPayload<'_>) -> Result<Output, String>),
     Herdr(&'a HerdrTarget),
-    #[cfg(unix)]
-    Wrapper {
-        path: &'a str,
-        nonblocking_open: bool,
-    },
 }
 
 /// Only adapters construct tmux authorities; they consume the original identity and owner
@@ -42,6 +37,62 @@ pub struct AuthorizedHostTarget<'a> {
 }
 
 impl<'a> AuthorizedHostTarget<'a> {
+    pub(crate) fn platform(session: &'a str) -> Self {
+        Self::tmux(session, TmuxInputMode::Platform, InputSource::Inherited)
+    }
+
+    pub(crate) fn submission(session: &'a str) -> Self {
+        Self::tmux(session, TmuxInputMode::Submission, InputSource::Inherited)
+    }
+
+    pub(super) fn tmux(session: &'a str, mode: TmuxInputMode<'a>, source: InputSource) -> Self {
+        Self {
+            target: Target::Tmux { session, mode },
+            source,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn recording(send: fn(SubmitPayload<'_>) -> Result<Output, String>) -> Self {
+        Self {
+            target: Target::Recording(send),
+            source: InputSource::Inherited,
+        }
+    }
+
+    pub(crate) fn plan_paste<'b>(&self, buffer: &'b str, text: &'b str) -> SubmitPayload<'b> {
+        match self.target {
+            Target::Herdr(_) => SubmitPayload::BracketedText(text),
+            _ => SubmitPayload::Paste {
+                buffer,
+                delete: true,
+            },
+        }
+    }
+
+    pub(crate) fn submit_plan(&self, payload: SubmitPayload<'_>) -> Result<Output, String> {
+        let authority = Self {
+            target: self.target,
+            source: self.source,
+        };
+        match self.target {
+            #[cfg(any(test, feature = "test-support"))]
+            Target::Recording(send) => send(payload),
+            Target::Herdr(target) if matches!(payload, SubmitPayload::LoadText { .. }) => {
+                target.discard_pin();
+                SubmitOutcome::herdr_written(Ok(HostMutation::Confirmed))
+            }
+            Target::Herdr(_) => SubmitOutcome::herdr_written(
+                super::host_for(HostKind::Herdr)
+                    .submit(authority, payload)
+                    .into_herdr(),
+            ),
+            _ => super::host_for(HostKind::Tmux)
+                .submit(authority, payload)
+                .into_output(),
+        }
+    }
+
     pub(crate) fn herdr(target: &'a HerdrTarget) -> Self {
         Self {
             target: Target::Herdr(target),
@@ -49,6 +100,8 @@ impl<'a> AuthorizedHostTarget<'a> {
         }
     }
 }
+
+pub(crate) const HERDR_UNSENT: &str = "herdr input not sent";
 
 #[derive(Clone, Copy)]
 pub enum PinnedInput<'a> {
@@ -69,10 +122,6 @@ pub enum SubmitPayload<'a> {
         buffer: &'a str,
         text: &'a str,
     },
-    LoadFile {
-        buffer: &'a str,
-        path: &'a str,
-    },
     Paste {
         buffer: &'a str,
         delete: bool,
@@ -88,14 +137,6 @@ pub enum SubmitPayload<'a> {
         input: PinnedInput<'a>,
         pin: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
     },
-    #[cfg(unix)]
-    WrapperFrame(WrapperFrame<'a>),
-}
-
-#[cfg(unix)]
-pub enum WrapperFrame<'a> {
-    Encoded(&'a str),
-    Line(&'a dyn std::fmt::Display),
 }
 
 pub enum KeyOutcome {
@@ -109,8 +150,6 @@ enum Evidence {
     Bounded(Result<Output, BoundedTmuxError>),
     Herdr(Result<HostMutation, HostError>),
     Key(KeyOutcome),
-    #[cfg(unix)]
-    Wrapper(Result<(), String>),
 }
 
 pub struct SubmitOutcome {
@@ -118,34 +157,29 @@ pub struct SubmitOutcome {
     evidence: Evidence,
 }
 
-#[cfg(test)]
-thread_local! { static SUBMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
-
-#[cfg(test)]
-pub(crate) struct SubmitSpy(Option<usize>);
-
-#[cfg(test)]
-impl SubmitSpy {
-    pub(crate) fn new() -> Self {
-        Self(SUBMITS.replace(Some(0)))
-    }
-    pub(crate) fn calls(&self) -> usize {
-        SUBMITS.get().unwrap()
-    }
-}
-
-#[cfg(test)]
-impl Drop for SubmitSpy {
-    fn drop(&mut self) {
-        SUBMITS.set(self.0);
-    }
-}
-
 fn uncertain(detail: impl Into<String>) -> HostMutation {
     HostMutation::Indeterminate(detail.into())
 }
 
 impl SubmitOutcome {
+    pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
+        match result {
+            Ok(HostMutation::Confirmed) => Ok(Output {
+                status: Default::default(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }),
+            Ok(HostMutation::Refused(refusal)) => {
+                Err(format!("{HERDR_UNSENT}: refused {refusal:?}"))
+            }
+            Ok(HostMutation::Indeterminate(detail)) => {
+                Err(format!("herdr input may have landed: {detail}"))
+            }
+            Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
+            Err(error) => Err(format!("herdr input failed: {error:?}")),
+        }
+    }
+
     pub(super) fn refused(message: &str) -> Self {
         Self {
             mutation: HostMutation::Refused(HostRefusal::Precondition(message.into())),
@@ -205,14 +239,6 @@ impl SubmitOutcome {
         }
     }
 
-    #[cfg(unix)]
-    pub(super) fn wrapper(mutation: HostMutation, result: Result<(), String>) -> Self {
-        Self {
-            mutation,
-            evidence: Evidence::Wrapper(result),
-        }
-    }
-
     pub fn into_output(self) -> Result<Output, String> {
         match self.evidence {
             Evidence::Output(output) => output,
@@ -236,14 +262,6 @@ impl SubmitOutcome {
             _ => KeyOutcome::Failed,
         }
     }
-
-    #[cfg(unix)]
-    pub fn into_wrapper(self) -> Result<(), String> {
-        match self.evidence {
-            Evidence::Wrapper(result) => result,
-            _ => Err("host submit evidence is not a wrapper frame".into()),
-        }
-    }
 }
 
 pub(super) fn submit(
@@ -251,8 +269,6 @@ pub(super) fn submit(
     target: AuthorizedHostTarget<'_>,
     payload: SubmitPayload<'_>,
 ) -> SubmitOutcome {
-    #[cfg(test)]
-    SUBMITS.set(SUBMITS.get().map(|calls| calls + 1));
     let source = target.source;
     let owner = crate::services::claude_tui::owner_input::original_identity();
     let result = match target.target {

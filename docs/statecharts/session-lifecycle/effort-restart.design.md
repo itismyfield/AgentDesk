@@ -58,7 +58,7 @@ Claude:
 - 실제 active ultracode까지 확인한 후 Applied로 응답한다. capability probe의 별도 프로세스 active 값은 실제 새 TUI의 applied 증거로 재사용하지 않는다. ready 시점에는 재기동 완료/적용 확인 대기를 구분한다.
 
 Codex:
-- channel override > 기존 role/wrapper/environment fallback > CLI default 순으로 한 번 결정한 effort를 CodexLaunchOptions.reasoning_effort에 넣는다.
+- channel override > 기존 role/environment fallback > CLI default 순으로 한 번 결정한 effort를 CodexLaunchOptions.reasoning_effort에 넣는다.
 - 기존 append_codex_common_launch_args 경로의 -c model_reasoning_effort="ultra"를 사용한다. AGENTDESK_CODEX_REASONING_EFFORT를 프로세스 전역에서 바꾸지 않는다.
 - tmux와 Herdr의 option fingerprint에도 같은 값을 넣는다. 기존 fresh/후속 입력의 drift 비교를 무력화하지 않는다.
 - resume <기존 thread ID>를 사용하고 새 session ID 생성이나 --last/--fork 계열로 대체하지 않는다.
@@ -228,7 +228,7 @@ prod 파일(신규 child 포함):
 - src/services/claude/tui_session_launch/prepared.rs
 - src/services/codex.rs
 
-대상 시험: capability_false_or_unknown_has_zero_save_stop; truthful_effort_choices_match_provider_model_capabilities; ultra_persists_and_normal_effort_turns_ultracode_off; channel_effort_outranks_env_and_wrapper_high; legacy_five_levels_restore; merged_settings_keep_hooks_fast.
+대상 시험: capability_false_or_unknown_has_zero_save_stop; truthful_effort_choices_match_provider_model_capabilities; ultra_persists_and_normal_effort_turns_ultracode_off (fastMode와 hooks·statusLine 병합 포함); channel_effort_outranks_env_and_wrapper_high; legacy_five_levels_restore.
 
 수정 전 RED 계약: 현 main에는 ultra 저장/launch·Codex 채널 override·capability 추출이 없어 새 시험이 RED여야 한다. 기존 ultracode 제외 시험은 supported/unsupported/unknown 및 invalid raw 값 검증으로 바꾼다.
 
@@ -597,7 +597,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | Codex options | codex.rs:147-158,170-188 | resume/model/reasoning_effort 저장 |
 | Codex config argv | codex.rs:417-437 | -c model_reasoning_effort="<value>", -m model |
 | Codex exec resume | codex.rs:485-496 | exec resume ID |
-| Codex wrapper | codex.rs:332-358,499-516 | env effort→--reasoning-effort, --resume-session-id |
+| Codex effort 선택 | `src/services/codex/effort.rs`의 `resolve` | 채널 설정, 환경 변수, 호출자가 지정한 기본값 순으로 첫 비어 있지 않은 값 선택 |
 | Codex tmux TUI resume argv | codex/tui_session_launch/launch_policy.rs:147-162 | resume 먼저, common options, ID 마지막 |
 | Codex warm/absence launch | codex/absence_launch.rs:121-138,171-198,326-395 | env effort, same session selection/preflight, new incarnation, launch, resume proof |
 | Codex process launch | `codex/process_session_launch.rs` (removed) | env effort로만 시작 |
@@ -605,7 +605,6 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | Codex Herdr identity | codex/herdr_turn.rs:196-203 | expected_native_session_id=None, resume=false |
 | Codex Herdr fresh guard | codex/tui_session_launch/launch_policy.rs:176-180,208-212,227-258 | resume launch 거절(다음 단락 참조) |
 | Codex warm fingerprint | codex_tui/warm_followup.rs:125-126 | reasoning_effort도 launch fingerprint에 포함 |
-| wrapper default | codex_tmux_wrapper/input.rs:279-290 | explicit effort 없고 model 지정이면 high, 양쪽 없으면 None |
 | incarnation 새 nonce | tui_prompt_dedupe/binding_context.rs:333-363 | 새 UUID execution_nonce, expected_native_session_id, launch_mode resume/fresh |
 | incarnation durable | tui_prompt_dedupe/binding_context.rs:366-401 | temp write/fsync/hard-link/parent sync 후 immutable publish; verified Codex archive |
 | Herdr incarnation | herdr_launch.rs:469-496,731 | command 생성 전 durable evidence; stamp spawn markers |
@@ -622,7 +621,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 - `relaunch_effort_tests.rs:183-202`는 unknown 문자열 거절을 유지하되 `ultracode` invalid raw 값 거절과 canonical ultra·Codex 지원 계약을 나눠 고친다. raw unknown은 launch하지 않는다.
 - 실제 CLI flag/model effort·same native ID·새 execution nonce 증거를 시험한다. ultra는 Claude effort xhigh와 동치가 아니므로 xhigh 응답으로 active 성공 판정 금지.
 - Claude launch는 기존 generated --settings JSON에 ultracode true/false를 합성한다. 단독 --settings JSON으로 기존 hooks/fastMode를 덮어쓰지 않는다. 다른 effort 선택은 explicit false를 써 inherited/stored request를 끈다.
-- Codex launch는 채널 effort > env 기본 > CLI 기본 순서. wrapper의 pinned model high fallback이 채널 effort를 덮지 않도록 시험한다.
+- Codex launch는 채널 effort > env 기본 > CLI 기본 순서. 호출자가 지정한 기본값 high가 채널 effort를 덮지 않도록 시험한다.
 - Herdr Bound warm fingerprint는 바뀐 effort를 기존 pane followup으로 보내지 않고 재기동 계획으로 보내야 한다.
 - post-launch applied 확인은 requested 전달과 구분한다. Claude ultracodeAvailable 관측 경로는 아직 실증 필요; 확인 불가를 성공이나 정책 거절 사유로 꾸미지 않는다.
 

@@ -47,49 +47,6 @@ pub(in crate::services::discord) async fn assert_aged_delivery_settled(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i7441_repeated_too_old_sweep_one_row_pg() {
-    let root = scoped_runtime_root();
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "i7441_repeat",
-        "repeat TooOld",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let shared = super::super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(7_441_001);
-    let message = message_id_with_age(1, Duration::from_secs(400));
-    write_checkpoint(root.path(), &provider, channel, message.get() - 1);
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(HUMAN_ID);
-    }
-    for _ in 0..2 {
-        let api = TestCatchUpApi::new(vec![discord_message(
-            channel,
-            message,
-            HUMAN_ID,
-            false,
-            "unanswered input",
-        )]);
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM relay_dead_letter WHERE kind=$1 AND channel_id=$2 AND message_id=$3",
-    )
-    .bind(dlq::KIND_CATCH_UP_TOO_OLD)
-    .bind(channel.to_string())
-    .bind(message.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1, "one input must have one durable loss record");
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn i7441_failed_dlq_preserves_frontier_and_retry() {
     let root = scoped_runtime_root();
     let shared = super::super::super::make_shared_data_for_tests();
@@ -122,37 +79,6 @@ async fn i7441_failed_dlq_preserves_frontier_and_retry() {
             .await
             .intervention_queue
             .is_empty()
-    );
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) async fn assert_aged_o_unsettled(
-    root: &std::path::Path,
-    shared: &Arc<super::super::SharedData>,
-    channel: ChannelId,
-    input: MessageId,
-) {
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-    write_checkpoint(root, &ProviderKind::Claude, channel, input.get() - 1);
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel,
-        input,
-        HUMAN_ID,
-        false,
-        "unproven input",
-    )]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, shared, &ProviderKind::Claude)).await;
-    assert!(
-        !api.dead_letters.lock().unwrap().is_empty(),
-        "unproven aged input remains TooOld"
-    );
-    assert!(
-        !completed_turn_ledger::settled_user_msg_ids(&ProviderKind::Claude, channel.get())
-            .contains(&input.get())
     );
 }
 

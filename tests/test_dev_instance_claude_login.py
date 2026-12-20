@@ -12,7 +12,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
-NO_OPT_IN_PREPARE_SHA256 = 'c26aa90be17818e5682cc655bda69f7b8efd580b96e2a9e89b8e02075f9bbe48'
+NO_OPT_IN_PREPARE_SHA256 = '9188ea8c3a206a6fe81ca714d3df3759da9c6887141d028054aa72774e23cfd4'
 
 
 class ClaudeLoginTests(TestCase):
@@ -165,8 +165,8 @@ class ClaudeLoginTests(TestCase):
         self.assertEqual(env['HOME'], str(root/'home'))
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], expected['config_dir'])
         self.assertEqual(env['CODEX_HOME'], str(root/'home/.adk/profiles/codex/test-codex'))
-        from scripts.dev_instance.config import claude_runtime_path
-        self.assertEqual(env['PATH'], claude_runtime_path(self.fixture.worktree, True))
+        from scripts.dev_instance.config import provider_runtime_path
+        self.assertEqual(env['PATH'], provider_runtime_path(self.fixture.worktree, True))
         self.assertFalse(any((root/'home').rglob('auth.json')))
         self.assertEqual(list((root/'credential').iterdir()), [])
         self.assertEqual(validate(self.fixture.base, m['instance_id'], {})['claude_login'], expected)
@@ -398,3 +398,175 @@ class ClaudeLoginTests(TestCase):
         (slot/'.credentials.json').unlink(); slot.rmdir(); slot.symlink_to(home/'.claude')
         with self.assertRaises(InstanceError):
             child_environment(manifest, {})
+
+    def check_codex_slot_loss(self, invoke, manifest, source, executable, env):
+        import os
+        from scripts.dev_instance.lifecycle import CleanupPending
+        from scripts.dev_instance.manifest import resource_plan
+
+        home = self.fixture.home
+        root = Path(manifest['root'])
+        worktree = self.fixture.worktree
+        (worktree / '.git/info/exclude').write_text('target/\n')
+        binary = worktree / 'target/debug/agentdesk'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'fixture')
+        binary.chmod(0o775)
+        resources = home / 'resources.json'
+        resources.write_text(json.dumps(dict(postgres_bin=str(executable), initdb_bin=str(executable),
+                                             psql_bin=str(executable), herdr_bin=str(executable), startup_timeout=.1,
+                                             stop_grace=.1, max_aux=resource_plan(env)[0], pg_pool=4, pg_reserve=1)))
+        up = ['up', '--instance', root.name, '--head', manifest['head'], '--resources', str(resources),
+              '--binary-sha256', hashlib.sha256(binary.read_bytes()).hexdigest(), '--wall-timeout', '2', '--stop-grace', '.1']
+        frame = dict(kind='admission', schema=1, identities=dict(announce_bot_token='900003', claude_bot_token='900001',
+                                                                codex_bot_token='900002', notify_bot_token='900006'))
+        def lose_slot(*args, **kwargs):
+            source.unlink()
+            return frame['identities']
+
+        read, write = os.pipe()
+        with os.fdopen(write, 'w') as writer:
+            print(json.dumps(frame), file=writer)
+        with os.fdopen(read) as stream, patch('sys.stdin', stream), \
+                patch('scripts.dev_instance.identity.probe', side_effect=lose_slot), \
+                patch('scripts.dev_instance.keeper.launch', side_effect=CleanupPending(None)):
+            code, blocked = invoke(up)
+        self.assertFalse(source.exists())
+        with self.subTest(path='identity lookup'):
+            self.assertEqual((code, blocked['status'], (self.fixture.base / '.gateway.lease').exists(),
+                              (root / 'runtime/agentdesk').exists()), (4, 'BLOCKED', False, False))
+        return up
+
+    def test_codex_test_slot_blocks_until_login_and_isolates_codex_home(self):
+        import contextlib
+        import io
+        import os
+        from scripts.dev_instance import __main__ as cli
+
+        home = self.fixture.home
+        root = self.fixture.base / self.fixture.instance_id
+        executable = home / '.local/bin/codex'
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b'\x7fELFfixture')
+        executable.chmod(0o700)
+        production = home / '.codex/auth.json'
+        production.parent.mkdir(mode=0o700)
+        production.write_bytes(b'OPERATING_SENTINEL')
+        production.chmod(0)
+        profile = home / 'profile.json'
+        profile.write_text(json.dumps(declarations.profile()))
+        slot = home / '.adk/dev/codex-login/slot-1'
+        output = root / 'home/.adk/profiles/codex/test-codex/auth.json'
+        command = ['prepare', str(self.fixture.worktree), '--profile', str(profile),
+                   '--instance', root.name, '--codex-login']
+
+        def invoke(args):
+            stdout = io.StringIO()
+            with patch.dict(os.environ, {'HOME': str(home), 'PATH': str(executable.parent)}, clear=True), \
+                    patch.object(Path, 'home', return_value=home), contextlib.redirect_stdout(stdout):
+                code = cli.main(args)
+            return code, json.loads(stdout.getvalue())
+
+        def check_blocked(login_allowed):
+            code, blocked = invoke(command)
+            self.assertEqual((code, blocked['status'], blocked['live_ready']), (4, 'BLOCKED', False))
+            self.assertFalse(root.exists())
+            if login_allowed:
+                self.assertIn(f'CODEX_HOME={slot} codex login', blocked['login'])
+            else:
+                self.assertEqual(blocked['login'], [])
+                self.assertNotIn('codex login', json.dumps(blocked))
+
+        check_blocked(True)
+        slot.parent.symlink_to(production.parent)
+        with self.subTest(path='linked parent'):
+            check_blocked(False)
+        slot.parent.unlink()
+        slot.parent.mkdir()
+        slot.symlink_to(production.parent)
+        with self.subTest(path='linked slot'):
+            check_blocked(False)
+        slot.unlink()
+        slot.mkdir(mode=0o700)
+        check_blocked(True)
+        slot.chmod(0o750)
+        with self.subTest(path='shared empty slot'):
+            check_blocked(False)
+        slot.chmod(0o700)
+        source = slot / 'auth.json'
+        for target in (production, home / 'absent'):
+            source.symlink_to(target)
+            with self.subTest(link=target):
+                check_blocked(False)
+            source.unlink()
+        source.write_bytes(b'SYNTHETIC_TEST_LOGIN')
+        source.chmod(0o600)
+        other = slot / 'linked'
+        os.link(source, other)
+        with self.subTest(path='hard link'):
+            check_blocked(False)
+        other.unlink()
+        self.assertEqual(invoke([*command, '--codex-slot', '4'])[0], 2)
+        self.assertFalse(root.exists())
+
+        for bad in (0o644, 0o400):
+            source.chmod(bad)
+            with self.subTest(mode=bad):
+                check_blocked(False)
+        source.chmod(0o600)
+        slot.chmod(0o750)
+        with self.subTest(path='shared slot'):
+            check_blocked(False)
+        slot.chmod(0o700)
+        from scripts.dev_instance.config import check_codex_slot, discover_codex_cli
+
+        def lost_slot(value, **options):
+            if options.get('read'):
+                source.unlink()
+            return check_codex_slot(value, **options)
+
+        with patch('scripts.dev_instance.manifest.check_codex_slot', side_effect=lost_slot):
+            self.assertEqual(invoke(command)[0], 4)
+        self.assertFalse(root.exists())
+        source.write_bytes(b'SYNTHETIC_TEST_LOGIN')
+        source.chmod(0o600)
+        code, manifest = invoke(command)
+        self.assertEqual(code, 0, manifest)
+        self.assertEqual(manifest['codex_login'], {'mode': 'test_slot', 'account_slot': 1, 'login_home': str(slot),
+                                                 'codex_home': str(output.parent), 'cli': str(executable)})
+        self.assertEqual(manifest['codex_login'], json.loads((root / 'receipt.json').read_text())['codex_login'])
+        self.assertNotIn('SYNTHETIC_TEST_LOGIN', json.dumps(manifest))
+        env = child_environment(manifest, {'CODEX_HOME': str(production.parent)})
+        self.assertEqual((env['CODEX_HOME'], env['AGENTDESK_CODEX_PATH']), (str(output.parent), str(executable)))
+        self.assertEqual((stat.S_IMODE(output.stat().st_mode), output.stat().st_nlink), (0o600, 1))
+        self.assertFalse(output.samefile(source))
+        self.assertEqual(output.read_bytes(), b'SYNTHETIC_TEST_LOGIN')
+        self.assertEqual(stat.S_IMODE(production.stat().st_mode), 0)
+        up = self.check_codex_slot_loss(invoke, manifest, source, executable, env)
+        code, blocked = invoke(up)
+        self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
+        self.assertIn(f'CODEX_HOME={slot} codex login', blocked['login'])
+        source.write_bytes(output.read_bytes())
+        source.chmod(0o600)
+        output.unlink()
+        code, blocked = invoke(up)
+        self.assertEqual((code, blocked['status'], blocked['login']), (4, 'BLOCKED', []))
+        self.assertNotIn('codex login', json.dumps(blocked))
+        self.assertEqual({p.name for p in (root / 'runtime').iterdir()}, {'tmux', 'herdr'})
+        self.assertEqual({p.name for p in self.fixture.base.iterdir()}, {root.name})
+        self.assertEqual(invoke(['down', '--instance', root.name])[0], 0)
+        self.assertFalse(root.exists())
+
+        executable.unlink()
+        base = home / 'npm/node_modules/@openai/codex'
+        script = base / 'bin/codex.js'
+        script.parent.mkdir(parents=True)
+        script.write_text('not a native binary')
+        executable.symlink_to(script)
+        native = base / 'node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex/codex'
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b'\x7fELFfixture')
+        native.chmod(0o700)
+        with patch('scripts.dev_instance.config.platform.machine', return_value='x86_64'), \
+                patch('scripts.dev_instance.config.sys.platform', 'linux'):
+            self.assertEqual(discover_codex_cli(home), str(native))

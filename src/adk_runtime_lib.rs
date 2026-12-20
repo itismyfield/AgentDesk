@@ -106,6 +106,7 @@ pub mod services {
     pub mod codex;
     pub mod codex_tui;
     pub mod cswap;
+    pub mod dashboard_response;
     pub mod dcserver_singleton;
     pub mod discord_http;
     pub mod disk_monitor;
@@ -113,7 +114,6 @@ pub mod services {
     pub mod git;
     pub mod herdr_admission;
     pub mod herdr_launch;
-    pub mod legacy_body_census;
     pub mod mcp_config;
     pub mod memory;
     #[allow(dead_code)]
@@ -136,6 +136,7 @@ pub mod services {
     pub mod provider_teardown;
     pub mod provider_usage;
     pub mod release_source;
+    pub mod remote_agent_mailbox;
     pub mod resident_loops;
     #[allow(dead_code)]
     pub mod session_backend;
@@ -162,9 +163,8 @@ pub mod services {
         pub mod exact_episode;
         pub mod exact_pg;
         pub mod exact_submission;
-        #[cfg(all(test, unix))]
-        mod gates_m1;
         pub mod ownership;
+        mod payload;
         pub mod repost;
         pub mod shadow;
         mod size_estimate;

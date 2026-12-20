@@ -61,11 +61,6 @@ fn b2_legacy_warm_submit_and_reader_collect_the_actual_token() {
     let outcome = guarded_outcome::with_owner(None, || {
         run_claude_tui_warm_followup_submit_and_stream(
             &FollowupHost::legacy_tmux(session),
-            ClaudeTuiWarmFollowupSubmitPlan {
-                submit_existing_session: true,
-                recheck_busy_before_submit: false,
-            },
-            false,
             session,
             sid,
             &path,

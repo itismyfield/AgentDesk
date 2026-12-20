@@ -49,7 +49,7 @@ fn incarnation(session: &str, transcript: &Path) -> Incarnation {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Bound {
     row: String,
     start: u64,
@@ -57,7 +57,7 @@ struct Bound {
     turn: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct State {
     frame_bytes: usize,
     separator: bool,
@@ -201,7 +201,7 @@ fn suffix(entry: &Entry, prompt: &str) -> bool {
         }
 }
 
-fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
+pub(super) fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
     if record.get("type")?.as_str()? != "event_msg"
         || record.pointer("/payload/type")?.as_str()? != "item_completed"
         || record.pointer("/payload/item/type")?.as_str()? != "UserMessage"

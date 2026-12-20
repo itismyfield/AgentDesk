@@ -1,7 +1,6 @@
 //! Source discovery runs even when Legacy body delivery cannot run.
 use super::super::host_defer_gate::with_mirror_timeout_summary;
 use super::*;
-use crate::services::discord::recovery_engine::herdr_row_end::row_end_pass;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
 #[cfg(all(test, unix))]
@@ -10,7 +9,7 @@ mod restore_after_rehydration_tests;
 
 pub(super) const CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES: u64 = 65_536;
 
-pub(super) struct ClaudeLegacyBodyCandidate {
+pub(super) struct ClaudeIdleSource {
     pub tmux_session_name: String,
     pub channel_id: ChannelId,
     pub binding: TuiRuntimeBinding,
@@ -22,7 +21,7 @@ pub(super) struct CodexResolvedSource {
     pub channel_id: ChannelId,
     pub binding: TuiRuntimeBinding,
     pub rollout_path: PathBuf,
-    pub legacy_body: bool,
+    pub scan_legacy_inputs: bool,
 }
 
 pub(super) async fn claude_rehydrate_source_phase(
@@ -31,8 +30,6 @@ pub(super) async fn claude_rehydrate_source_phase(
 ) {
     let now = tokio::time::Instant::now();
     if now >= *next_rehydrate {
-        // Rows a restart left behind are picked before the bindings; their end runs on its own task.
-        row_end_pass(shared, &ProviderKind::Claude).await;
         // Pane probes block; keep the existing pass on the blocking pool.
         let shared_for_rehydrate = shared.clone();
         let rehydrate_result = tokio::task::spawn_blocking(move || {
@@ -51,15 +48,11 @@ pub(super) async fn claude_rehydrate_source_phase(
     }
 }
 
-pub(super) async fn claude_source_phase(
-    shared: &Arc<SharedData>,
-) -> Vec<ClaudeLegacyBodyCandidate> {
+pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeIdleSource> {
     let mut candidates = Vec::new();
     for (tmux_session_name, binding) in
         super::background_child_completion::claude_bindings_after_child_completions(shared).await
     {
-        #[cfg(test)]
-        note_source(&tmux_session_name);
         let Some(channel_id) = owner_channel_for_tmux_session(
             shared,
             &ProviderKind::Claude,
@@ -85,37 +78,37 @@ pub(super) async fn claude_source_phase(
         let transcript_turns =
             crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
         // Source publication keeps the existing EOF or bounded last-prompt boundary.
-        let transcript_path = super::claude_source::resolve_idle_relay_transcript_with_scan_offset(
-            shared,
-            &tmux_session_name,
-            channel_id,
-            &binding,
-            false,
-            |path| {
-                let eof = claude_tui_rehydrate_start_offset(path);
-                if transcript_turns {
-                    return Some(eof);
-                }
-                match scan_claude_idle_transcript_for_last_prompt(
-                    path,
-                    eof.saturating_sub(CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES),
-                ) {
-                    Ok(ClaudeIdleTranscriptScan::Prompt {
-                        prompt_start_offset,
-                        ..
-                    }) => Some(prompt_start_offset),
-                    Ok(
-                        ClaudeIdleTranscriptScan::NoPrompt { offset }
-                        | ClaudeIdleTranscriptScan::CompactionReanchor { offset },
-                    ) => Some(offset),
-                    Err(error) => {
-                        tracing::debug!(%error, transcript_path = %path.display(),
-                            "deferred Claude source registration until its initial prompt scan succeeds");
-                        None
+        let transcript_path =
+            super::claude_source::resolved_claude_idle_relay_transcript_with_scan_offset(
+                shared,
+                &tmux_session_name,
+                channel_id,
+                &binding,
+                |path| {
+                    let eof = claude_tui_rehydrate_start_offset(path);
+                    if transcript_turns {
+                        return Some(eof);
                     }
-                }
-            },
-        );
+                    match scan_claude_idle_transcript_for_last_prompt(
+                        path,
+                        eof.saturating_sub(CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES),
+                    ) {
+                        Ok(ClaudeIdleTranscriptScan::Prompt {
+                            prompt_start_offset,
+                            ..
+                        }) => Some(prompt_start_offset),
+                        Ok(
+                            ClaudeIdleTranscriptScan::NoPrompt { offset }
+                            | ClaudeIdleTranscriptScan::CompactionReanchor { offset },
+                        ) => Some(offset),
+                        Err(error) => {
+                            tracing::debug!(%error, transcript_path = %path.display(),
+                            "deferred Claude source registration until its initial prompt scan succeeds");
+                            None
+                        }
+                    }
+                },
+            );
         if let Some(path) = transcript_path.as_deref() {
             super::super::subagent_card::observe(shared, channel_id, path);
         }
@@ -128,7 +121,7 @@ pub(super) async fn claude_source_phase(
                         path,
                     )
             });
-            candidates.push(ClaudeLegacyBodyCandidate {
+            candidates.push(ClaudeIdleSource {
                 tmux_session_name,
                 channel_id,
                 binding,
@@ -189,14 +182,8 @@ pub(super) async fn codex_source_phase(
 ) -> Vec<CodexResolvedSource> {
     let now = tokio::time::Instant::now();
     if now >= *next_rehydrate {
-        row_end_pass(shared, &ProviderKind::Codex).await;
         let shared_for_rehydrate = shared.clone();
         let completed = super::codex_idle_rollout::codex_discovery_pass(move || {
-            #[cfg(test)]
-            super::codex_idle_rollout::note_relay_target(
-                super::codex_idle_rollout::RelayUse::Discovery,
-                &shared_for_rehydrate,
-            );
             rehydrate_codex_source_bindings(&shared_for_rehydrate);
         })
         .await;
@@ -211,16 +198,9 @@ pub(super) async fn codex_source_phase(
         crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::CodexTui)
     {
         #[cfg(test)]
-        note_source(&tmux_session_name);
-        #[cfg(test)]
         super::codex_idle_rollout::note_poll(
             &tmux_session_name,
             super::codex_idle_rollout::PollNote::Visit,
-        );
-        #[cfg(test)]
-        super::codex_idle_rollout::note_relay_target(
-            super::codex_idle_rollout::RelayUse::Owner,
-            shared,
         );
         let Some(channel_id) = owner_channel_for_tmux_session(
             shared,
@@ -249,36 +229,10 @@ pub(super) async fn codex_source_phase(
             channel_id,
             binding,
             rollout_path,
-            legacy_body: !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()),
+            scan_legacy_inputs: !crate::services::tui_o::turn_mode::transcript_turns(
+                channel_id.get(),
+            ),
         });
     }
     candidates
-}
-
-// Per-session witnesses keep the task and cadence live while a test disables only body work.
-#[cfg(test)]
-pub(super) static PHASE_PROBE: Mutex<std::collections::BTreeMap<String, (usize, usize, bool)>> =
-    Mutex::new(std::collections::BTreeMap::new());
-
-#[cfg(test)]
-fn note_source(tmux: &str) {
-    if let Some(counts) = PHASE_PROBE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(tmux)
-    {
-        counts.0 += 1;
-    }
-}
-
-#[cfg(test)]
-pub(super) fn skip_body_for_test(tmux: &str) -> bool {
-    PHASE_PROBE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(tmux)
-        .is_some_and(|counts| {
-            counts.1 += 1;
-            counts.2
-        })
 }

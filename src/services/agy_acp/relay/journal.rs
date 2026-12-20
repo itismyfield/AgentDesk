@@ -225,9 +225,9 @@ pub struct Entry {
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct Frontier {
-    log_id: Uuid,
-    end: u64,
+pub(super) struct Frontier {
+    pub(super) log_id: Uuid,
+    pub(super) end: u64,
     digest: [u8; HASH],
 }
 
@@ -333,11 +333,13 @@ impl Journal {
     }
 }
 
+pub(super) struct Scan(pub(super) Frontier);
+
 /// Reads one execution. The header is checked on open and the first position is just after it.
 pub struct Prefix {
     file: File,
     frontier_path: PathBuf,
-    cursor: Frontier,
+    cursor: Scan,
     limit: Frontier,
 }
 
@@ -362,7 +364,7 @@ impl Prefix {
         let mut reader = Self {
             file: open_private(&dir.join(LOG))?,
             frontier_path: dir.join(FRONTIER),
-            cursor,
+            cursor: Scan(cursor),
             limit: cursor,
         };
         let end = reader.durable_end()?;
@@ -376,17 +378,39 @@ impl Prefix {
     }
 
     pub(super) fn digest(&self) -> [u8; HASH] {
-        self.cursor.digest
+        self.cursor.0.digest
+    }
+
+    pub(super) fn changed(&self, dir: &Path) -> io::Result<bool> {
+        check_directory(dir)?;
+        let current = open_private(&dir.join(LOG))?.metadata()?;
+        let held = self.file.metadata()?;
+        Ok((current.dev(), current.ino()) != (held.dev(), held.ino())
+            || current.len() < self.limit.end)
+    }
+
+    pub(super) fn replay_before(
+        &mut self,
+        end: u64,
+        mut observe: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let start = Frontier::empty(self.cursor.0.log_id);
+        let saved = std::mem::replace(&mut self.cursor, Scan(start));
+        while let Some(entry) = self.next_until(end)? {
+            observe(entry)?;
+        }
+        self.cursor = saved;
+        Ok(())
     }
 
     pub fn position(&self) -> u64 {
-        self.cursor.end
+        self.cursor.0.end
     }
 
     pub fn durable_end(&mut self) -> io::Result<u64> {
         let next: Frontier = serde_json::from_reader(open_private(&self.frontier_path)?)
             .map_err(|_| invalid("invalid relay frontier"))?;
-        if next.log_id != self.cursor.log_id
+        if next.log_id != self.cursor.0.log_id
             || next.end < self.limit.end
             || (next.end == self.limit.end && next.digest != self.limit.digest)
             || next.end > self.file.metadata()?.len()
@@ -423,12 +447,12 @@ impl Prefix {
         (&mut self.file).take(len).read_to_end(&mut bytes)?;
         let mut digest = [0; HASH];
         self.file.read_exact(&mut digest)?;
-        let next = self.cursor.advance(&bytes)?;
+        let next = self.cursor.0.advance(&bytes)?;
         if next.digest != digest || (next.end == self.limit.end && digest != self.limit.digest) {
             return Err(invalid("damaged relay prefix"));
         }
         let record = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
-        self.cursor = next;
+        self.cursor.0 = next;
         Ok(Some(Entry {
             span: Span {
                 log_id: next.log_id,

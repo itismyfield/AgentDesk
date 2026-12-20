@@ -7,8 +7,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::execution_mode::{
     ExecutionDefinition, RoutineExecutionMode, RunnerSpec, is_definition_constraint_violation,
 };
@@ -87,26 +85,19 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
     let run_id = claimed.run_id.clone();
     let spec = run_spec(&pool, &run_id).await;
     assert_eq!(spec["execution_mode"], Value::Null, "{spec}");
-    assert_eq!(spec["execution_compatibility"], "legacy_persistent");
-    assert_eq!(spec["execution_strategy"], "persistent");
-    assert_eq!(spec["headless_failure_notice_limit"], 3);
-
-    // The first start pins the backend; a later retry on another backend does not move it.
-    for backend in ["tmux", "process"] {
-        assert!(
-            store
-                .mark_agent_turn_started(
-                    &run_id,
-                    &format!("turn-{backend}"),
-                    Some(json!({"execution_mode": backend})),
-                    "boot-agent",
-                    "primary",
-                )
-                .await
-                .unwrap()
-        );
+    assert_eq!(spec["effective_execution_mode"], "thread");
+    for key in [
+        "execution_compatibility",
+        "execution_strategy",
+        "headless_failure_notice_limit",
+        "timeout_secs",
+        "max_retries",
+        "fallback_agent_id",
+        "provider",
+        "model",
+    ] {
+        assert!(spec.get(key).is_none(), "{key}: {spec}");
     }
-    assert_eq!(run_spec(&pool, &run_id).await["execution_backend"], "tmux");
 
     // The run's own thread replacement follows the run; an operator PATCH does not.
     assert!(
@@ -133,21 +124,12 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
         .expect("patched routine");
     assert_eq!(patched.execution_strategy, "fresh");
 
-    let running = store.list_running_agent_runs(10).await.unwrap();
-    let running = running
-        .iter()
-        .find(|run| run.run_id == run_id)
-        .expect("running run");
-    assert_eq!(
-        (
-            running.execution_strategy.as_str(),
-            running.discord_thread_id.as_deref(),
-            running.timeout_secs,
-            running.max_retries,
-            running.fallback_agent_id.as_deref(),
-        ),
-        ("persistent", Some("333"), None, 0, None)
-    );
+    let pinned = store
+        .routine_as_claimed(&routine.id, &run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pinned.discord_thread_id.as_deref(), Some("333"));
 
     // The next claim takes the patched definition.
     assert!(
@@ -177,16 +159,15 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
     );
     let spec = run_spec(&pool, &next.run_id).await;
     assert_eq!(spec["execution_mode"], "thread", "{spec}");
-    assert_eq!(spec["execution_compatibility"], "explicit");
-    assert_eq!(spec["headless_failure_notice_limit"], 9);
-    assert_eq!(spec["execution_backend"], Value::Null);
+    assert_eq!(spec["effective_execution_mode"], "thread");
+    assert!(spec.get("headless_failure_notice_limit").is_none());
 
     pool.close().await;
     db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
+async fn explicit_and_legacy_modes_reject_dynamic_dm_before_launch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
@@ -215,33 +196,26 @@ async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
         )
         .await
         .unwrap();
-    // No provider is registered, so an admitted agent start defers instead of launching.
-    let executor = build_routine_agent_executor(
-        Arc::new(pool.clone()),
-        Some(Arc::new(HealthRegistry::new())),
-        60,
-    );
-    let dirs = [temp.path().to_path_buf()];
 
-    let outcomes = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 10, false)
         .await
         .unwrap();
-    let status_of = |routine_id: &str| {
+    for routine in [&legacy, &explicit] {
         let outcome = outcomes
             .iter()
-            .find(|outcome| outcome.routine_id == routine_id)
+            .find(|outcome| outcome.routine_id == routine.id)
             .expect("outcome per routine");
-        (outcome.status.clone(), outcome.error.clone())
-    };
-    assert_eq!(status_of(&legacy.id).0, "deferred", "{outcomes:?}");
-    let (status, error) = status_of(&explicit.id);
-    assert_eq!(status, "failed", "{outcomes:?}");
-    assert!(
-        error
-            .as_deref()
-            .is_some_and(|error| error.contains("dmUserId")),
-        "{error:?}"
-    );
+        assert_eq!(outcome.status, "failed");
+        assert_eq!(outcome.action, "error");
+        let result = serde_json::to_string(&(&outcome.error, &outcome.result_json)).unwrap();
+        assert!(!result.contains("brief") && !result.contains("4242"));
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE reason_code='routine_input'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
 
     pool.close().await;
     db.drop().await;
@@ -305,9 +279,8 @@ async fn definition_constraints_reject_writes_that_race_past_the_api_pg() {
             projection.execution_mode,
             projection.effective_execution_mode,
             projection.execution_compatibility,
-            projection.headless_failure_notice_limit,
         ),
-        (None, Some("thread"), "legacy_fresh", 3)
+        (None, Some("thread"), "legacy_fresh")
     );
 
     // The runner CHECK must refuse rows whose kind or mode is missing, not let them pass as UNKNOWN.
@@ -362,7 +335,6 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         }
     };
 
-    // persistent -> fresh during the run: cleanup still sees the persistent run and skips it.
     let persistent = store
         .attach_routine(routine("persistent.js", "persistent", Some("1001")))
         .await
@@ -377,7 +349,6 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         .await
         .unwrap();
 
-    // fresh thread A -> B during the run: cleanup still targets A.
     let fresh = store
         .attach_routine(routine("fresh.js", "fresh", Some("2001")))
         .await
@@ -416,18 +387,18 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
                 .await
                 .unwrap()
                 .expect("routine");
-            (routine.execution_strategy, routine.discord_thread_id)
+            routine.discord_thread_id
         }
     };
     let expected = [
-        (&persistent.id, &persistent_run.run_id, "persistent", "1001"),
-        (&fresh.id, &fresh_run.run_id, "fresh", "2001"),
-        (&legacy.id, &legacy_run.run_id, "fresh", "3002"),
+        (&persistent.id, &persistent_run.run_id, "1001"),
+        (&fresh.id, &fresh_run.run_id, "2001"),
+        (&legacy.id, &legacy_run.run_id, "3002"),
     ];
-    for (routine_id, run_id, strategy, thread) in expected {
+    for (routine_id, run_id, thread) in expected {
         assert_eq!(
             as_claimed(routine_id.clone(), run_id.clone()).await,
-            (strategy.to_string(), Some(thread.to_string())),
+            Some(thread.to_string()),
             "{routine_id}"
         );
     }
@@ -439,22 +410,19 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         .unwrap();
     let recovered = store.recover_stale_running_runs().await.unwrap();
     assert_eq!(recovered.len(), 3, "{recovered:?}");
-    for (routine_id, run_id, strategy, thread) in expected {
+    for (routine_id, run_id, thread) in expected {
         let row = recovered
             .iter()
             .find(|row| &row.run_id == run_id)
             .expect("recovered run");
         assert_eq!(
-            (
-                row.execution_strategy.as_str(),
-                row.discord_thread_id.as_deref()
-            ),
-            (strategy, Some(thread)),
+            row.discord_thread_id.as_deref(),
+            Some(thread),
             "{routine_id}"
         );
         assert_eq!(
             as_claimed(routine_id.clone(), run_id.clone()).await,
-            (strategy.to_string(), Some(thread.to_string()))
+            Some(thread.to_string())
         );
     }
 
@@ -462,287 +430,681 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
     db.drop().await;
 }
 
-#[cfg(unix)]
-mod command_runner {
-    use std::sync::Arc;
-
-    use chrono::{Duration, Utc};
-    use serde_json::Value;
-    use sqlx::PgPool;
-
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::routines::execution_mode::{
-        ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
-    };
-    use crate::services::routines::store::{NewRoutine, RoutineStore};
-    use crate::services::routines::{RoutineScriptLoader, run_due_tick};
-    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
-
-    fn store(pool: &PgPool) -> RoutineStore {
-        RoutineStore::new_with_timezone_and_checkpoint_limit(
-            Arc::new(pool.clone()),
-            "UTC",
-            64 * 1024,
-        )
-    }
-
-    fn new_routine(name: &str, script_ref: Option<&str>) -> NewRoutine {
-        NewRoutine {
-            agent_id: None,
-            fallback_agent_id: None,
-            max_retries: Some(0),
-            script_ref: script_ref.map(str::to_string),
-            name: name.into(),
-            status: None,
-            execution_strategy: "fresh".into(),
-            schedule: None,
-            next_due_at: Some(Utc::now() - Duration::minutes(1)),
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: None,
-        }
-    }
-
-    async fn attach_command(store: &RoutineStore, name: &str, script: &str, due: bool) -> String {
-        let definition = ExecutionDefinition {
-            mode: RoutineExecutionMode::Script,
-            runner: RunnerSpec::Command {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), script.into()],
-                cwd: "/tmp".into(),
-            },
-        };
-        let mut routine = new_routine(name, None);
-        routine.discord_thread_id = Some("1450000000000000001".into());
-        if !due {
-            routine.next_due_at = None;
-        }
-        store
-            .attach_routine_with_execution(routine, Some(&definition), 3)
-            .await
-            .unwrap()
-            .id
-    }
-
-    async fn run_row(
-        pool: &PgPool,
-        run_id: &str,
-    ) -> (String, Option<String>, Option<String>, Option<Value>) {
-        sqlx::query_as(
-            "SELECT status, action, turn_id, result_json FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    }
-
-    async fn closed_run(
-        pool: &PgPool,
-        routine_id: &str,
-    ) -> (String, Option<String>, Option<String>, Option<Value>) {
-        poll_within(
-            async || {
-                sqlx::query_as(
-                    "SELECT status, action, turn_id, result_json FROM routine_runs
-                     WHERE routine_id = $1 AND status <> 'running'",
-                )
-                .bind(routine_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "command run still open".to_owned())
-            },
-            WAIT_CAP,
-            "command run closes",
-        )
-        .await
-        .unwrap()
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_long_command_run_leaves_later_due_runs_to_the_next_tick_pg() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let store = store(&pool);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("quick.js");
-        std::fs::write(
-            &path,
-            r#"agentdesk.routines.register({
-                 name: "quick",
-                 tick() { return { action: "complete" }; }
-               });"#,
-        )
-        .unwrap();
-        let loader = RoutineScriptLoader::new().unwrap();
-        loader.load_script(dir.path(), &path).unwrap();
-        let long = attach_command(&store, "long", "sleep 600", true).await;
-
-        let first = await_within(
-            run_due_tick(&store, &loader, &[], None, None, 5, false),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-        assert!(first.is_empty(), "{first:?}");
-        let quick = store
-            .attach_routine(new_routine("quick", Some("quick.js")))
-            .await
-            .unwrap()
-            .id;
-        let second = await_within(
-            run_due_tick(&store, &loader, &[], None, None, 5, false),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(second.len(), 1, "{second:?}");
-        assert_eq!(second[0].routine_id, quick);
-        let running: String =
-            sqlx::query_scalar("SELECT status FROM routine_runs WHERE routine_id = $1")
-                .bind(&long)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(running, "running");
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn command_run_closes_from_its_exit_and_boot_recovery_interrupts_without_respawn_pg() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let store = store(&pool);
-        let loader = RoutineScriptLoader::new().unwrap();
-        let logger = crate::services::discord::health::routine_ports::build_routine_discord_logger(
-            Arc::new(pool.clone()),
-            None,
-        );
-        let exit_two = attach_command(&store, "exit-two", "exit 2", true).await;
-
-        let outcomes = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
-            .await
-            .unwrap();
-        assert!(outcomes.is_empty(), "{outcomes:?}");
-        let (status, action, turn_id, result) = closed_run(&pool, &exit_two).await;
-        assert_eq!(
-            (status.as_str(), action.as_deref()),
-            ("failed", Some("command"))
-        );
-        assert_eq!(turn_id, None, "a command run starts no provider turn");
-        assert_eq!(result.unwrap()["exit_code"], 2);
-
-        let marker = tempfile::tempdir().unwrap();
-        let marker_path = marker.path().join("spawned");
-        let recovered_id = attach_command(
-            &store,
-            "recovered",
-            &format!("echo spawned > {}", marker_path.display()),
-            false,
-        )
-        .await;
-        let claimed = store.claim_run_now(&recovered_id).await.unwrap().unwrap();
+#[tokio::test(flavor = "current_thread")]
+async fn retired_stored_command_does_not_block_due_quickjs_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quick.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+             name: "quick",
+             tick() { return { action: "complete" }; }
+           });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(dir.path(), &path).unwrap();
+    for (id, stored_script_ref, runner) in [
+        ("retired-no-script", None, json!({"kind": "command"})),
+        (
+            "retired-with-script",
+            Some(script_ref.as_str()),
+            json!({
+                "kind": "command", "program": dir.path().join("absent"), "args": [], "cwd": dir.path()
+            }),
+        ),
+    ] {
         sqlx::query(
-            "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+            "INSERT INTO routines (
+                 id, name, script_ref, execution_strategy, execution_mode, runner, next_due_at
+             ) VALUES ($1, 'retired', $2, 'fresh', 'script', $3, NOW() - INTERVAL '2 minutes')",
         )
-        .bind(&claimed.run_id)
+        .bind(id)
+        .bind(stored_script_ref)
+        .bind(runner)
         .execute(&pool)
         .await
         .unwrap();
-
-        let recovered = store.recover_stale_running_runs().await.unwrap();
-        assert_eq!(recovered.len(), 1);
-        assert_eq!(recovered[0].run_id, claimed.run_id);
-        assert_eq!(run_row(&pool, &claimed.run_id).await.0, "interrupted");
-        logger.log_recovery(&store, &recovered[0]).await;
-        let routine = store.get_routine(&recovered_id).await.unwrap().unwrap();
-        logger
-            .log_stale_paused(&store, &routine, 86_400, 3_600)
-            .await;
-        logger
-            .log_routine_event_by_id(
-                &store,
-                &recovered_id,
-                crate::services::routines::RoutineLifecycleEvent::Paused,
-            )
-            .await;
-        let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            posted, 0,
-            "script failures and recoveries stay on the dashboard"
-        );
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 5, false)
-            .await
-            .unwrap();
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| outcome.routine_id != recovered_id),
-            "{outcomes:?}"
-        );
-        let runs: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM routine_runs WHERE routine_id = $1")
-                .bind(&recovered_id)
+    }
+    let mut record = routine(&script_ref, "fresh", None);
+    record.agent_id = None;
+    let quick = store.attach_routine(record).await.unwrap();
+    let (claimed, outcomes) = run_due_tick(&store, &loader, None, None, 3, false)
+        .await
+        .unwrap();
+    assert_eq!(claimed, 3);
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+    assert!(outcomes.iter().any(|row| {
+        row.routine_id == quick.id && row.action == "complete" && row.status == "succeeded"
+    }));
+    for id in ["retired-no-script", "retired-with-script"] {
+        assert!(outcomes.iter().any(|row| {
+            row.routine_id == id && row.action == "error" && row.status == "failed"
+        }));
+        let recorded: (String, Option<String>) =
+            sqlx::query_as("SELECT status, turn_id FROM routine_runs WHERE routine_id = $1")
+                .bind(id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(runs, 1);
-        assert!(
-            !marker_path.exists(),
-            "the interrupted run is never respawned"
-        );
-
-        pool.close().await;
-        db.drop().await;
+        assert_eq!(recorded, ("failed".into(), None));
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn script_mode_quickjs_agent_action_fails_as_forbidden_pg() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let store = store(&pool);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agent.js");
-        std::fs::write(
-            &path,
-            r#"agentdesk.routines.register({
-                 name: "agent",
-                 tick() { return { action: "agent", prompt: "do it" }; }
-               });"#,
-        )
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let loader = RoutineScriptLoader::new().unwrap();
+    let logger = crate::services::discord::health::routine_ports::build_routine_discord_logger(
+        Arc::new(pool.clone()),
+        None,
+    );
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Script,
+        runner: RunnerSpec::quickjs("stale.js"),
+    };
+    let mut record = routine("stale.js", "fresh", Some("1450000000000000001"));
+    record.agent_id = None;
+    record.next_due_at = None;
+    let stale = store
+        .attach_routine_with_execution(record, Some(&definition), 3)
+        .await
+        .unwrap()
+        .id;
+    let claimed = store.claim_run_now(&stale).await.unwrap().unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+    )
+    .bind(&claimed.run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let recovered = store.recover_stale_running_runs().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, claimed.run_id);
+    let status: String = sqlx::query_scalar("SELECT status FROM routine_runs WHERE id = $1")
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
         .unwrap();
-        let loader = RoutineScriptLoader::new().unwrap();
-        loader.load_script(dir.path(), &path).unwrap();
-        let definition = ExecutionDefinition {
-            mode: RoutineExecutionMode::Script,
-            runner: RunnerSpec::quickjs("agent.js"),
-        };
-        store
+    assert_eq!(status, "interrupted");
+    logger.log_recovery(&store, &recovered[0]).await;
+    let routine = store.get_routine(&stale).await.unwrap().unwrap();
+    logger
+        .log_stale_paused(&store, &routine, 86_400, 3_600)
+        .await;
+    logger
+        .log_routine_event_by_id(
+            &store,
+            &stale,
+            crate::services::routines::RoutineLifecycleEvent::Paused,
+        )
+        .await;
+    let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        posted, 0,
+        "script failures and recoveries stay on the dashboard"
+    );
+    let (claimed_count, outcomes) = run_due_tick(&store, &loader, None, None, 5, false)
+        .await
+        .unwrap();
+    assert_eq!(claimed_count, 0);
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM routine_runs WHERE routine_id = $1")
+        .bind(&stale)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn script_mode_quickjs_agent_action_fails_as_forbidden_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+             name: "agent",
+             tick() { return { action: "agent", prompt: "do it" }; }
+           });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &path).unwrap();
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Script,
+        runner: RunnerSpec::quickjs("agent.js"),
+    };
+    let mut record = routine("agent.js", "fresh", None);
+    record.agent_id = None;
+    store
+        .attach_routine_with_execution(record, Some(&definition), 3)
+        .await
+        .unwrap();
+
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "failed");
+    assert_eq!(outcomes[0].error.as_deref(), Some("agent_action_forbidden"));
+    let turn_id: Option<String> =
+        sqlx::query_scalar("SELECT turn_id FROM routine_runs WHERE id = $1")
+            .bind(&outcomes[0].run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(turn_id, None);
+
+    pool.close().await;
+    db.drop().await;
+}
+
+struct InputBotHttp {
+    thread_http: Option<Arc<poise::serenity_prelude::Http>>,
+    mention: Option<u64>,
+}
+
+impl crate::services::routines::discord_port::RoutineBotHttpPort for InputBotHttp {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> futures::future::BoxFuture<'a, crate::services::routines::discord_port::RoutineBotHttpResult>
+    {
+        Box::pin(async {
+            self.thread_http
+                .clone()
+                .ok_or(("404", "test bot is absent".into()))
+        })
+    }
+
+    fn input_target<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+        thread: bool,
+    ) -> futures::future::BoxFuture<
+        'a,
+        anyhow::Result<crate::services::routines::discord_port::RoutineInputTarget>,
+    > {
+        Box::pin(async move {
+            Ok(
+                crate::services::routines::discord_port::RoutineInputTarget {
+                    mention: self.mention,
+                    thread_http: self.thread_http.clone().filter(|_| thread),
+                },
+            )
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_per_run_pg() {
+    use axum::http::Method;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("input.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "input", tick() { return {action:"agent",prompt:"brief"}; }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let created = Arc::new(AtomicUsize::new(0));
+    let counter = created.clone();
+    let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start_with(Arc::new(
+        move |method, path| {
+            (*method == Method::POST && path == "/api/v10/channels/6551001/threads").then(|| {
+                let id = 6552001 + counter.fetch_add(1, Ordering::SeqCst);
+                (200, json!({"id":id.to_string(), "type":11, "name":"input", "guild_id":"1234", "parent_id":"6551001"}))
+            })
+        }
+    )).await;
+    let bot = InputBotHttp {
+        thread_http: Some(mock.http.clone()),
+        mention: Some(410),
+    };
+    for (mode, expected_channels) in [
+        (Some(RoutineExecutionMode::Channel), ["6551001", "6551001"]),
+        (Some(RoutineExecutionMode::Thread), ["6552001", "6552002"]),
+        (None, ["6552003", "6552004"]),
+    ] {
+        let definition = mode.map(|mode| ExecutionDefinition {
+            mode,
+            runner: RunnerSpec::quickjs(&script_ref),
+        });
+        let routine = store
             .attach_routine_with_execution(
-                new_routine("agent", Some("agent.js")),
-                Some(&definition),
+                routine(&script_ref, "fresh", Some("9999")),
+                definition.as_ref(),
                 3,
             )
             .await
             .unwrap();
+        for expected in expected_channels {
+            let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+            let outcome = crate::services::routines::execute_claimed_script_run(
+                &store,
+                &loader,
+                Some(&bot),
+                claimed.clone(),
+                false,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(outcome.status, "succeeded");
+            let recorded_result = outcome.result_json.unwrap();
+            assert_eq!(recorded_result["reason"], "input_enqueued");
+            if mode == Some(RoutineExecutionMode::Channel) {
+                assert!(recorded_result.get("input_thread_id").is_none());
+            } else {
+                assert_eq!(recorded_result["input_thread_id"], expected);
+            }
+            let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT bot, target, content, reason_code FROM message_outbox WHERE session_key = $1 AND source = 'routine-runtime'"
+            ).bind(format!("routine:{}:run:{}", routine.id, claimed.run_id))
+             .fetch_all(&pool).await.unwrap();
+            assert_eq!(
+                rows,
+                vec![(
+                    "announce".into(),
+                    format!("channel:{expected}"),
+                    "<@410> brief".into(),
+                    "routine_input".into()
+                )]
+            );
+            assert!(
+                store
+                    .get_routine(&routine.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .in_flight_run_id
+                    .is_none()
+            );
+            let stale = crate::services::routines::execute_claimed_script_run(
+                &store,
+                &loader,
+                Some(&bot),
+                claimed,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(stale.is_none());
+        }
+    }
+    assert_eq!(created.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        6
+    );
+    pool.close().await;
+    db.drop().await;
+}
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 1, false)
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside_the_window_pg() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let check = temp.path().join("check");
+    std::fs::write(&check, "#!/bin/sh\nprintf 'x' >> checks\necho ready\n").unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = temp.path().join("window.js");
+    std::fs::write(&path, r#"agentdesk.routines.register({
+        name: "window",
+        metadata: { check: { entrypoint: "check", oncePerWindow: true,
+            window: {days: ["Fri"], start: "10:00", end: "14:00"} } },
+        tick() { return {action:"agent",prompt:"brief",checkpoint:{checkpointAfterDelivery:{cursor:"advanced"}}}; }
+    });"#).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let bot = InputBotHttp {
+        thread_http: None,
+        mention: None,
+    };
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Channel,
+        runner: RunnerSpec::quickjs(&script_ref),
+    };
+    let routine = store
+        .attach_routine_with_execution(routine(&script_ref, "fresh", None), Some(&definition), 3)
+        .await
+        .unwrap();
+    let now = "2026-12-18T02:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    for expected in ["succeeded", "skipped"] {
+        sqlx::query("UPDATE routines SET next_due_at = NOW() - INTERVAL '1 second' WHERE id = $1")
+            .bind(&routine.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, outcomes) = crate::services::routines::CHECK_NOW
+            .scope(
+                now,
+                run_due_tick(&store, &loader, Some(&bot), None, 1, false),
+            )
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
-        assert_eq!(outcomes[0].status, "failed");
-        assert_eq!(outcomes[0].error.as_deref(), Some("agent_action_forbidden"));
-        let (_, _, turn_id, _) = run_row(&pool, &outcomes[0].run_id).await;
-        assert_eq!(turn_id, None);
-
-        pool.close().await;
-        db.drop().await;
+        assert_eq!(outcomes[0].status, expected, "{outcomes:?}");
     }
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("checks")).unwrap(),
+        "x"
+    );
+    let checkpoint = store
+        .get_routine(&routine.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    assert_eq!(checkpoint["cursor"], "advanced");
+    assert_eq!(
+        checkpoint["$adk"]["quiet_until"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap(),
+        now + Duration::hours(3)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM message_outbox WHERE reason_code='routine_input'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_agent_input_insert_does_not_consume_the_checkpoint_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("input.js");
+    std::fs::write(&path, r#"agentdesk.routines.register({
+       name: "input", tick() { return {action:"agent",prompt:"brief",checkpoint:{checkpointAfterDelivery:{cursor:"advanced"}}}; }
+    });"#).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let bot = InputBotHttp {
+        thread_http: None,
+        mention: None,
+    };
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Channel,
+        runner: RunnerSpec::quickjs(&script_ref),
+    };
+    let routine = store
+        .attach_routine_with_execution(routine(&script_ref, "fresh", None), Some(&definition), 3)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE message_outbox ADD CONSTRAINT test_refuse_routine_input CHECK (reason_code <> 'routine_input')")
+        .execute(&pool).await.unwrap();
+    let failed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+    let outcome = crate::services::routines::execute_claimed_script_run(
+        &store,
+        &loader,
+        Some(&bot),
+        failed,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.status, "failed");
+    assert_eq!(
+        store.list_runs(&routine.id, 1).await.unwrap()[0].status,
+        "failed"
+    );
+    let definition = store.get_routine(&routine.id).await.unwrap().unwrap();
+    assert!(definition.in_flight_run_id.is_none());
+    assert_eq!(definition.checkpoint, None);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM message_outbox WHERE reason_code='routine_input'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+
+    sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT test_refuse_routine_input")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+    let input_once = || {
+        crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            claimed.clone(),
+            false,
+            None,
+        )
+    };
+    let (a, b) = tokio::join!(input_once(), input_once());
+    let outcomes: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "succeeded");
+    let closed = store.get_routine(&routine.id).await.unwrap().unwrap();
+    assert!(closed.in_flight_run_id.is_none());
+    assert_eq!(closed.checkpoint, Some(json!({"cursor":"advanced"})));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM message_outbox WHERE reason_code='routine_input'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn command_watch_consumes_only_the_first_committed_input_pg() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("watch.js");
+    std::fs::write(
+        &manifest,
+        r#"agentdesk.routines.register({metadata: {check: {
+          wake_on_check: true, entrypoint: "probe", prompt: "Inspect the result."
+        }}});"#,
+    )
+    .unwrap();
+    let probe = dir.path().join("probe");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\ntest -f detected || exit 1\nprintf 'new result'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(dir.path(), &manifest).unwrap();
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Channel,
+        runner: RunnerSpec::quickjs(&script_ref),
+    };
+    let mut scheduled = routine(&script_ref, "fresh", None);
+    scheduled.schedule = Some("@every 60s".into());
+    let attached = store
+        .attach_routine_with_choice(
+            scheduled,
+            Some(&definition),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                wake_on_check: true,
+                one_shot: true,
+                expires_at: Some(Utc::now() + Duration::hours(1)),
+            },
+        )
+        .await
+        .unwrap();
+    let bot = InputBotHttp {
+        thread_http: None,
+        mention: Some(410),
+    };
+    assert!(store.claim_run_now(&attached.id).await.unwrap().is_none());
+
+    let (_, skipped) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(skipped[0].status, "skipped");
+    assert_eq!(
+        store
+            .get_routine(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "enabled"
+    );
+    std::fs::write(dir.path().join("detected"), "").unwrap();
+    let make_due = || RoutinePatch {
+        next_due_at: Some(Some(Utc::now() - Duration::minutes(1))),
+        ..Default::default()
+    };
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
+    let hidden = dir.path().join("missing");
+    std::fs::rename(&probe, &hidden).unwrap();
+    let (_, missing) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(missing[0].status, "failed");
+    assert!(
+        store
+            .get_routine(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .in_flight_run_id
+            .is_none()
+    );
+    std::fs::rename(hidden, &probe).unwrap();
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE message_outbox ADD CONSTRAINT reject_test_wake CHECK (source <> 'routine-runtime')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, failed) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(failed[0].status, "failed");
+    let rolled_back = store.get_routine(&attached.id).await.unwrap().unwrap();
+    assert_eq!(rolled_back.status, "enabled");
+    assert!(rolled_back.in_flight_run_id.is_none());
+    sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT reject_test_wake")
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, completed) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        completed[0].result_json.as_ref().unwrap()["reason"],
+        "input_enqueued"
+    );
+    let final_row = store.get_routine(&attached.id).await.unwrap().unwrap();
+    assert_eq!(final_row.pause_reason.as_deref(), Some("completed"));
+    assert_eq!(final_row.next_due_at, None);
+    assert!(
+        !store
+            .resume_routine(&attached.id, Some(make_due().next_due_at.unwrap()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .patch_routine(&attached.id, make_due())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let messages: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE source = 'routine-runtime'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("Inspect the result."));
+    assert!(messages[0].contains("new result"));
+
+    pool.close().await;
+    db.drop().await;
 }

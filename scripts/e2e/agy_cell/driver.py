@@ -15,19 +15,19 @@ from scripts.dev_instance.files import InstanceError, safe_absolute
 from scripts.e2e.continuous import budget, channel_lock, release_host, runner
 from scripts.e2e.continuous.store import write_json
 
-from . import NOT_LIVE_BEFORE_DEADLINE, instance, scenario
+from . import instance, is_startup_reason, scenario
 
 SPEC = Path(__file__).with_name("E-66.yaml")
 PROFILES = scenario.AGY_PROFILES
-STEPS = ("T1", "L", "T2")
 
 
 def assertion(name, complete, reasons):
-    return {"key": f"E-66/{name}", "status": "PASS" if complete and name not in reasons else "FAIL",
-            "complete": complete}
+    passed = complete and name not in reasons and (name != "scenario" or not reasons)
+    return {"key": f"E-66/{name}", "status": "PASS" if passed else "FAIL", "complete": complete,
+            **({"reasons": reasons[name]} if name in reasons else {})}
 
 
-def report(result, config, run_id):
+def report(result, config, run_id, cell=None):
     """Schema-2 runner report: identity of the admitted instance, per-step assertions and the evidence file."""
     sent = result.get("transmissions")
     if result.get("status") in ("DEFERRED_BUSY", "DEFERRED_DEPLOY") and sent == 0:
@@ -37,18 +37,34 @@ def report(result, config, run_id):
              "reason": result.get("status")}
     if "instance_id" not in result or "nonce" not in result:
         reasons = result.get("reasons")
-        if (value["status"] == "FAIL" and sent == 0 and isinstance(reasons, dict)
-                and reasons.get("instance") == [NOT_LIVE_BEFORE_DEADLINE]):
-            value["reason"] = NOT_LIVE_BEFORE_DEADLINE
+        causes = reasons.get("instance") if isinstance(reasons, dict) else None
+        if (value["status"] == "FAIL" and sent == 0 and isinstance(causes, list)
+                and len(causes) == 1 and is_startup_reason(causes[0])):
+            value["reason"] = causes[0]
         return value
     reasons, inputs = result.get("reasons") or {}, result.get("inputs") or {}
+    steps = scenario.step_names("E-66", cell == "agy-acp" if cell is not None else "stop_command" in result)
+    completed = set(inputs)
+    stop = result.get("stop_command")
+    if not isinstance(stop, dict) or stop.get("observed") is not True or "stop_followup" not in inputs:
+        completed.discard("stop_command")
+    for name in ("input_while_busy", "restart_resume"):
+        phase = result.get(name)
+        if (isinstance(phase, dict) and phase.get("observed") is True and "input_while_busy" in inputs
+                and (name != "restart_resume" or "restart_followup" in inputs)):
+            completed.add(name)
+        else:
+            completed.discard(name)
     evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
     write_json(evidence, result)
     value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
                  binary_sha256=result.get("binary_sha256"),
                  profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
-                 assertions=[assertion(name, len(inputs) == len(STEPS) if name == "scenario" else name in inputs,
-                                       reasons) for name in (*STEPS, "scenario")])
+                 assertions=[assertion(name, set(steps) <= completed if name == "scenario" else name in completed,
+                                       reasons) for name in (*steps, "scenario") if name not in ("stop_followup", "restart_followup")])
+    if "stop_command" in steps and value["status"] == "PASS" and any(
+            item["status"] != "PASS" for item in value["assertions"]):
+        value.update(status="FAIL", reason="incomplete_e66_assertions")
     return value
 
 
@@ -68,19 +84,26 @@ def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensu
     base = base or safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec(SPEC)
 
-    def scenario_run(uuid):
-        return execute(base, uuid, spec, profiles=(cell,), budget_until=until)
-
     def action():
         try:
-            return live(config, ensure(config, head), head, scenario_run)
+            uuid = ensure(config, head)
+            deadline = until
+
+            def scenario_run(uuid, **options):
+                return execute(base, uuid, spec, profiles=(cell,), budget_until=deadline, **options)
+
+            if cell == "agy-acp":
+                wall_end = clock() + instance.WALL_TIMEOUT_S
+                deadline = wall_end if until is None else min(until, wall_end)
+                return live(config, uuid, head, scenario_run, agy_acp_restart_once=True)
+            return live(config, uuid, head, scenario_run)
         except (InstanceError, OSError, ValueError, KeyError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
 
     result = instance.guarded(config, action, idle)
     if result["status"] == "DISABLED":
         return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "CELL_DISABLED", "transmissions": 0}
-    return report(result, config, run_id)
+    return report(result, config, run_id, cell)
 
 
 def tick(config_path, now=None, run_request=None, clock=None):

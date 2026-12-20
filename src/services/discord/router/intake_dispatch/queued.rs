@@ -4,8 +4,10 @@ use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, admit_text_intake,
     finish_admitted_local,
 };
+use crate::db::decisions::DecisionProvenance;
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
 use crate::services::provider::ProviderKind;
 
@@ -31,7 +33,7 @@ pub(crate) struct AdmittedQueuedIntake {
     restore_owner: Option<QueuedRestoreOwner>,
     agy_input: Option<ClaimedInput>,
     /// The Decision event this start is journaled under, when the original is one.
-    decision: Option<uuid::Uuid>,
+    decision: Option<DecisionProvenance>,
 }
 struct QueuedRestoreOwner {
     original: Intervention,
@@ -98,19 +100,21 @@ pub(crate) async fn admit_queued_intake(
     // is taken here, before any node can start it, and every return to the queue gives it back.
     let pool = deps.shared.pg_pool.as_ref();
     let decision = decision_queue::begin(pool, channel_id.get(), intervention).await;
-    if decision == decision_queue::Dequeued::Closed {
+    if matches!(decision, decision_queue::Dequeued::Closed) {
         let abandon = super::super::super::mailbox_abandon_pending_dispatch;
         let _ = abandon(deps.shared, &provider, channel_id, intervention.message_id).await;
         return QueuedAdmissionDisposition::ClosedDecision;
     }
-    let journaled = match decision {
+    let unread = matches!(decision, decision_queue::Dequeued::Unread);
+    let approved = match decision {
         decision_queue::Dequeued::Journaled(event) => Some(event),
         _ => None,
     };
+    let journaled = approved.as_ref().map(DecisionProvenance::event_id);
     let submission = queued_submission(provider, channel_id, intervention, owner, flags);
-    let agy = match decision {
-        decision_queue::Dequeued::Unread => Err("decision event unread".to_string()),
-        _ => queued_agy_input(deps, &submission, intervention).await,
+    let agy = match unread {
+        true => Err("decision event unread".to_string()),
+        false => queued_agy_input(deps, &submission, intervention).await,
     };
     let admission = match &agy {
         Ok(_) => admit_text_intake(deps, &submission).await,
@@ -125,7 +129,8 @@ pub(crate) async fn admit_queued_intake(
     if matches!(
         &admission,
         IntakeAdmission::WriterBlocked {
-            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. }
+            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. },
+            ..
         }
     ) && crate::services::tui_input::input_key::is_discord_key(intervention.message_id.get())
         && super::intake_route::startup_failed(submission.provider.as_str(), channel_id.get())
@@ -159,9 +164,9 @@ pub(crate) async fn admit_queued_intake(
             }
         }
     }
-    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
+    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
     let transient = match &admission {
-        IntakeAdmission::Transient(reason) => Some(*reason),
+        IntakeAdmission::Transient(reason, _) => Some(*reason),
         _ => None,
     };
     let local_permit = match admission {
@@ -203,10 +208,9 @@ pub(crate) async fn admit_queued_intake(
             return QueuedAdmissionDisposition::RejectedNonPortableAttachment;
         }
         IntakeAdmission::DeferredOpenRoute { .. }
-        | IntakeAdmission::Transient(_)
-        | IntakeAdmission::DeferredWriterBoot(_)
+        | IntakeAdmission::Transient(..)
+        | IntakeAdmission::DeferredWriterBoot(..)
         | IntakeAdmission::WriterBlocked { .. }
-        | IntakeAdmission::DeferredTurnMode(_)
         | IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::Blocked { .. } => {
             decision_queue::end(pool, journaled, decision_queue::Ended::WaitsAgain).await;
@@ -282,7 +286,7 @@ pub(crate) async fn admit_queued_intake(
         local_permit,
         restore_owner,
         agy_input: agy.ok().flatten(),
-        decision: journaled,
+        decision: approved,
     })
 }
 
@@ -336,7 +340,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
     provider: &ProviderKind,
     channel: u64,
     front: &crate::services::discord::queue_io::input_owner::drive::Front,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
     if !crate::services::tui_input::input_key::is_discord_key(input)
@@ -353,7 +357,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
                 mailbox, input, front,
             )
             .await?
-            .ok_or("front_not_granted")?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
             super::boot_custody::watch_notice_sources(
                 (shared, &http),
                 provider,
@@ -376,9 +380,10 @@ pub(in crate::services::discord) async fn fail_writer_front(
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.fail_claimed_locally((claimed.front(), claimed.number()), 0)
+                    Ok(owner.fail_claimed_locally((claimed.front(), claimed.number()), 0))
                 })
-                .await
+                .await?
+                .map_err(Failure::from)
         }
         .await,
     )
@@ -392,7 +397,8 @@ pub(crate) async fn start_owner_front(
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
-) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+) -> Result<super::super::IntakeExecution, Failure> {
+    let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
@@ -406,15 +412,16 @@ pub(crate) async fn start_owner_front(
     match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
             submission.owner = Some(owner);
-            finish_admitted_local(deps, permit, submission).await
+            finish_admitted_local(deps, permit, submission)
+                .await
+                .map_err(|error| Failure::from(error.to_string()))
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
-        IntakeAdmission::Transient(reason) => {
+        IntakeAdmission::DeferredWriterBoot(..) => Err(held(Cause::WriterBoot, "writer_boot_held")),
+        IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(super::TRANSIENT_HELD.into())
+            Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
-        _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
+        _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }
 
@@ -498,8 +505,10 @@ pub(crate) async fn finish_admitted_queued_intake(
     admitted: AdmittedQueuedIntake,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
     use super::super::IntakeExecution::{ConsumedProtected, Deferred, Executed};
-    let decision = admitted.decision;
-    let result = finish_admitted(deps, admitted).await;
+    let approved = admitted.decision.clone();
+    let decision = approved.as_ref().map(DecisionProvenance::event_id);
+    let start = finish_admitted(deps, admitted);
+    let result = crate::services::discord::decision_drain::carrying(approved, start).await;
     let ended = match &result {
         Ok(Executed) => decision_queue::Ended::Started,
         Ok(Deferred) => decision_queue::Ended::WaitsAgain,
@@ -523,12 +532,18 @@ async fn finish_admitted(
     if owner.dispatch_lease.superseded_by_clear() {
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    match agy_input::with_claim(
+    let origins = owner
+        .original
+        .source_message_queued_generations
+        .iter()
+        .filter(|source| source.origin.as_deref() == Some("http_start"))
+        .filter_map(|source| source.origin_id.clone())
+        .collect();
+    let start = agy_input::with_claim(
         admitted.agy_input,
-        finish_admitted_local(deps, permit, admitted.submission),
-    )
-    .await
-    {
+        Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
+    );
+    match super::QUEUED_START_ORIGINS.scope(origins, start).await {
         Err(error) => match error.downcast::<super::QueuedTransitionBusyHandoff>() {
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.

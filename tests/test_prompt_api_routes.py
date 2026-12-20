@@ -256,11 +256,13 @@ class PromptRoutes(unittest.TestCase):
             self.assertIn('inspection_unavailable: no_prompt_files', output.getvalue())
 
     def run_staging(self, *, strict=False, boundary='direct', source='configured', deploy=None):
-        deploy = deploy or Path(os.environ.get('AGENTDESK_TEST_DEPLOY_SH', REPO / 'scripts/deploy-release.sh')).read_text()
+        entry = Path(os.environ.get('AGENTDESK_TEST_DEPLOY_SH', REPO / 'scripts/deploy-release.sh'))
+        deploy = deploy or entry.read_text()
+        lib = entry.parent / 'lib'
+        self.assertLess(deploy.index('\n_stage_release_prompts\n'), deploy.index('\n_stage_release_assets\n'))
         parser = deploy.split('# Parse flags non-destructively', 1)[1].split('case "$DEPLOY_FAST"', 1)[0]
         parser = parser[parser.index('\n'):]
-        seam = deploy.split('# Stage agent prompt files atomically', 1)[1].split('# Stage managed skills', 1)[0]
-        seam = seam[seam.index('OBSIDIAN_DEFAULT_VAULT_ROOT='):]
+        seam = '_stage_release_prompts\n'
         release = self.root / 'release'
         staged = release / 'config/agents.new'
         for directory in (staged, release / 'runtime/self_hosted_deploy'):
@@ -268,20 +270,23 @@ class PromptRoutes(unittest.TestCase):
                 shutil.rmtree(directory)
         scripts = self.root / 'scripts'
         scripts.mkdir(exist_ok=True)
-        shutil.copyfile(REPO / 'scripts/check_prompt_api_routes.py', scripts / 'check_prompt_api_routes.py')
+        for name in ('check_prompt_api_routes.py', '_defaults.sh'):
+            shutil.copyfile(REPO / 'scripts' / name, scripts / name)
         events = self.root / 'events'
         events.write_text('')
         variables = dict(ADK_REL=release, REPO=self.root, SCRIPT_DIR=scripts, DEPLOY_FAST='0',
+                         REL_LAUNCHD_ENV_FILE=release / 'config/launchd.env',
                          DEPLOY_LOCK_FILE=release / 'deploy.lock', DEPLOY_LOCK_TIMEOUT_SECS='1',
                          REPORT_CHANNEL_ID='fixture', REPORT_PROVIDER='fixture', DEPLOY_DELAY_SECS='0',
-                         DEPLOY_TEST_MODE='1', POST_DEPLOY_SMOKE_SCOPE='api', BUNDLE_ID='fixture',
+                         AGENTDESK_RESTART_REPORT_ORIGIN='', DEPLOY_TEST_MODE='1',
+                         POST_DEPLOY_SMOKE_SCOPE='api', BUNDLE_ID='fixture',
                          PLIST_REL='fixture', DEPLOY_PEER_VERDICT_TIMEOUT_SECS='1',
                          DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS='1')
         script = '#!/bin/bash\nset -euo pipefail\n'
         script += ''.join(f'{key}={shlex.quote(str(value))}\n' for key, value in variables.items())
-        script += parser + '\n'
-        for name in ('_acquire_release_deploy_lock', '_spawn_detached_helper'):
-            script += name + '() {' + deploy.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+        script += '. "$SCRIPT_DIR/_defaults.sh"\n' + parser + '\n'
+        for module in ('deploy_lock.sh', 'deploy_assets.sh'):
+            script += f'. {shlex.quote(str(lib / module))}\n'
         script += '''
 rm() { [ "$*" = "-rf $ADK_REL/config/agents.new" ]; }
 rsync() { printf 'STAGED\n' >> "$REPO/events"; cp -a "$2"/. "$3"; }
@@ -289,7 +294,7 @@ date() { printf 'fixture-time\n'; }
 tmux() {
     [ "$#" = 5 ] && [ "$1 $2 $3" = 'new-session -d -s' ]
     printf 'HELPER\n' >> "$REPO/events"
-    env -i HOME="$HOME" PATH="$PATH" /bin/bash "$5"
+    env -i HOME="$HOME" PATH="$PATH" AGENTDESK_OBSIDIAN_AGENTS_SRC="$HOME/stale" /bin/bash "$5"
 }
 '''
         lock = 'flock' if boundary == 'flock' else 'lockf'
@@ -380,9 +385,29 @@ tmux() {
             with self.subTest(boundary=boundary):
                 result = self.run_staging(strict=True, boundary=boundary)
                 self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stderr, b'', result)
                 self.assertIn(b'unknown_path /api/send', result.stdout)
                 self.assertIn(b'--strict-prompts', result.stdout)
                 self.assertEqual(self.events, events)
+
+    def test_launchd_prompt_source_and_explicit_override(self):
+        env_file = self.root / 'release/config/launchd.env'
+        env_file.parent.mkdir(parents=True)
+        fallback = self.root / 'node prompts'
+        fallback.mkdir()
+        (fallback / 'node.prompt.md').write_text('http://localhost:1/api/send')
+        env_file.write_text(f'DEPLOY_STRICT_PROMPTS=0\nexport AGENTDESK_OBSIDIAN_AGENTS_SRC="{fallback}"\n')
+        self.prompt.write_text('http://localhost:1/api/discord/send')
+        for boundary in ('direct', 'helper'):
+            for source, rc, expected in (('unset', 1, b'node.prompt.md:1: unknown_path /api/send'),
+                                         ('configured', 0, b'candidate_urls=1'),
+                                         ('empty', 0, b'state=missing_config')):
+                with self.subTest(boundary=boundary, source=source):
+                    result = self.run_staging(strict=True, boundary=boundary, source=source)
+                    self.assertEqual(result.returncode, rc, result)
+                    self.assertIn(expected, result.stdout)
+                    self.assertEqual('STAGED' in self.events, source != 'empty')
+                    self.assertEqual('ACTIVATE' in self.events, rc == 0)
 
     def test_optional_prompt_source_skip(self):
         mirror = self.root / 'release/config/agents/old.prompt.md'
@@ -394,21 +419,23 @@ tmux() {
                 with self.subTest(strict=strict, source=source):
                     result = self.run_staging(strict=strict, source=source)
                     explicit = source == 'missing'
-                    path = self.root / ('absent' if explicit else 'ObsidianVault/RemoteVault/adk-config/agents')
                     state = 'missing_path' if explicit else 'missing_config'
-                    prefix = '⚠ Optional connector obsidian_agent_prompts invalid' if explicit else 'ℹ Optional connector obsidian_agent_prompts skipped'
-                    expected = (f'{prefix}: {path}\n  state={state} reason={state}; core release deploy will continue.\n'
+                    heading = ('⚠ Optional connector obsidian_agent_prompts has an invalid configured source'
+                               if explicit else 'ℹ Optional connector obsidian_agent_prompts skipped')
+                    expected = (f'{heading}\n  state={state} reason={state}; core release deploy will continue.\n'
                                 f'  Existing {mirror.parent}/ will be retained.\nSENTINEL\n')
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected.encode(), b''))
                     self.assertEqual(self.events, ['ACTIVATE', 'RESTART'])
                     self.assertEqual(mirror.read_bytes(), b'original mirror')
                     self.assertFalse((mirror.parent.parent / 'agents.new').exists())
 
-    def test_unset_prompt_override_checks_existing_fallback(self):
-        fallback = self.root / 'ObsidianVault/RemoteVault/adk-config/agents'
-        fallback.mkdir(parents=True)
-        (fallback / 'agent.prompt.md').write_text('http://localhost:1/api/send')
+    def test_unset_prompt_source_ignores_an_existing_legacy_home_vault(self):
+        legacy = self.root.joinpath('ObsidianVault', 'RemoteVault', 'adk-config', 'agents')
+        legacy.mkdir(parents=True)
+        (legacy / 'agent.prompt.md').write_text('http://localhost:1/api/send')
         result = self.run_staging(strict=True, source='unset')
-        self.assertEqual(result.returncode, 1, result)
-        self.assertIn(b'unknown_path /api/send', result.stdout)
-        self.assertEqual(self.events, ['STAGED'])
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn(b'state=missing_config', result.stdout)
+        self.assertNotIn(b'unknown_path', result.stdout)
+        self.assertEqual(self.events, ['ACTIVATE', 'RESTART'])
+        self.assertFalse((self.root / 'release/config/agents.new').exists())

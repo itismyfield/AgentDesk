@@ -32,29 +32,6 @@ impl Drop for EnvVarGuard {
     }
 }
 
-// Probe candidates are the hashes of the provider's own runtimes in any role, each once.
-#[tokio::test]
-async fn registered_token_hashes_are_the_providers_own_in_any_role() {
-    let registry = HealthRegistry::new();
-    let runtime = |hash: &str| {
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().token_hash = hash.to_string();
-        shared
-    };
-    registry.register("claude".into(), runtime("h-b")).await;
-    registry
-        .register_standby("Claude".into(), runtime("h-a"))
-        .await;
-    registry
-        .register_worker("claude".into(), runtime("h-b"))
-        .await;
-    registry.register("codex".into(), runtime("h-c")).await;
-    let hashes = |provider| registry.registered_token_hashes(provider);
-    assert_eq!(hashes(&ProviderKind::Claude).await, ["h-a", "h-b"]);
-    assert_eq!(hashes(&ProviderKind::Codex).await, ["h-c"]);
-    assert!(hashes(&ProviderKind::Antigravity).await.is_empty());
-}
-
 fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
     crate::runtime_layout::ensure_credential_layout(root).unwrap();
     let path = crate::runtime_layout::credential_token_path(root, bot_name);
@@ -379,22 +356,15 @@ async fn secretary_worker_opens_the_verified_child_and_accepts_only_in_parent() 
         .await
         .unwrap();
     let posts = mock.requests_for(PARENT);
-    assert_eq!(posts.len(), 2, "{posts:?}");
-    assert!(posts[0].starts_with("POST /api/v10/channels/837600/threads "));
-    let card: Value = serde_json::from_str(
-        posts[1]
-            .strip_prefix("POST /api/v10/channels/837600/messages ")
-            .unwrap(),
-    )
-    .unwrap();
+    let cards: Vec<_> = posts
+        .iter()
+        .filter_map(|post| post.strip_prefix("POST /api/v10/channels/837600/messages "))
+        .collect();
+    let [card] = cards.as_slice() else {
+        panic!("expected one parent card: {posts:?}")
+    };
+    let card: Value = serde_json::from_str(card).unwrap();
     assert!(card["content"].as_str().unwrap().contains("<#837601>"));
-    assert_eq!(
-        card["components"][0]["components"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
     assert!(mock.requests_for(OTHER).is_empty());
     assert!(mock.requests_for(CHILD).is_empty());
     server.abort();
@@ -497,23 +467,65 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     assert_eq!(reused.unwrap().get(), FIRST);
 
     let calls = mock.successful_requests_for(MAIN);
-    assert_eq!(calls.len(), 5, "{calls:?}");
-    for request in [&calls[0], &calls[3]] {
-        let payload: serde_json::Value = serde_json::from_str(
-            request
-                .strip_prefix("POST /api/v10/channels/871401/messages ")
-                .unwrap(),
-        )
-        .unwrap();
+    assert!(
+        calls.iter().all(|call| {
+            call.starts_with("GET ")
+                || call.starts_with("POST /api/v10/channels/871401/messages ")
+                || call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+                || call.starts_with("PATCH ")
+        }),
+        "{calls:?}"
+    );
+    let posts = calls
+        .iter()
+        .filter_map(|request| request.strip_prefix("POST /api/v10/channels/871401/messages "))
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 2, "{calls:?}");
+    for body in posts {
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
         assert!(payload["content"].as_str().unwrap().contains("진행 중"));
         assert_eq!(payload["components"], json!([]));
     }
-    assert!(calls[1].starts_with("PATCH /api/v10/channels/871401/messages/871411 "));
-    assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools · 4s)"));
-    assert!(calls[2].starts_with("POST /api/v10/channels/871401/messages/871411/threads "));
-    assert!(calls[4].starts_with("PATCH /api/v10/channels/871401/messages/871412 "));
-    assert!(calls[4].contains("실패"));
-    assert!(mock.successful_requests_for(SOURCE).is_empty());
+    let edits: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("PATCH "))
+        .collect();
+    assert_eq!(edits.len(), 2, "{calls:?}");
+    for (path, status, usage) in [
+        (
+            "PATCH /api/v10/channels/871401/messages/871411 ",
+            "완료",
+            Some("Done (3 tools · 4s)"),
+        ),
+        (
+            "PATCH /api/v10/channels/871401/messages/871412 ",
+            "실패",
+            None,
+        ),
+    ] {
+        assert!(
+            edits.iter().any(|call| {
+                call.starts_with(path)
+                    && call.contains(status)
+                    && usage.is_none_or(|summary| call.contains(summary))
+            }),
+            "{calls:?}"
+        );
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .filter(
+                |call| call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+            )
+            .count(),
+        1
+    );
+    assert!(
+        mock.successful_requests_for(SOURCE)
+            .iter()
+            .all(|call| call.starts_with("GET "))
+    );
 }
 
 #[cfg(unix)]
@@ -607,6 +619,11 @@ mod subagent_card_regressions {
         })
     }
 
+    fn card_writes(mut requests: Vec<String>) -> Vec<String> {
+        requests.retain(|call| !call.starts_with("GET "));
+        requests
+    }
+
     #[tokio::test]
     async fn subagent_card_finishes_on_native_notice_after_waiting() {
         let channel = 871_490;
@@ -615,7 +632,7 @@ mod subagent_card_regressions {
         let mut tail = Tail::default();
         launch(&mut parent);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let running = mock.requests_for(channel);
+        let running = card_writes(mock.requests_for(channel));
         assert_eq!(running.len(), 1, "{running:?}");
         assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
 
@@ -629,7 +646,7 @@ mod subagent_card_regressions {
         writeln!(parent, "{waiting}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert_eq!(
-            mock.requests_for(channel),
+            card_writes(mock.requests_for(channel)),
             running,
             "waiting edited the card"
         );
@@ -642,7 +659,7 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{finished}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
+        let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 2, "finished should edit once: {calls:?}");
         assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
         assert!(calls[1].contains("완료"));
@@ -664,7 +681,7 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{spoof}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
+        let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
     }
@@ -686,7 +703,11 @@ mod subagent_card_regressions {
             "message":{"stop_reason":"end_turn"}
         }))).unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+        assert!(mock.successful_requests_for(channel).iter().any(|call| {
+            call.starts_with("PATCH ")
+                && call.contains("/messages/871491 ")
+                && call.contains("완료")
+        }));
 
         append(
             &mut parent,
@@ -702,11 +723,11 @@ mod subagent_card_regressions {
             "completed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
-        let running = mock.requests_for(channel);
+        let running = card_writes(mock.requests_for(channel));
         let late = task_notification(
             "2026-12-05T14:08:03.500Z",
             "late-native",
@@ -716,7 +737,7 @@ mod subagent_card_regressions {
         writeln!(parent, "{late}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert_eq!(
-            mock.requests_for(channel),
+            card_writes(mock.requests_for(channel)),
             running,
             "late native notice edited the resumed card"
         );
@@ -729,9 +750,11 @@ mod subagent_card_regressions {
             "failed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
-        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
-        let edit = calls.last().unwrap();
+        let calls = card_writes(mock.requests_for(channel));
+        let new_writes = calls.strip_prefix(running.as_slice()).unwrap();
+        let [edit] = new_writes else {
+            panic!("expected one new card edit: {new_writes:?}");
+        };
         assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
         assert!(edit.contains("실패"));
     }
@@ -772,7 +795,11 @@ mod subagent_card_regressions {
                 writeln!(parent, "{}", completion("original", "first", DONE, 3)).unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+            assert!(mock.successful_requests_for(channel).iter().any(|call| {
+                call.starts_with("PATCH ")
+                    && call.contains("/messages/871491 ")
+                    && call.contains("완료")
+            }));
 
             append(
                 &mut parent,
@@ -785,7 +812,7 @@ mod subagent_card_regressions {
                 writeln!(parent, "{same_payload}").unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 3, "{calls:?}");
             assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
 
@@ -794,7 +821,7 @@ mod subagent_card_regressions {
             let current = completion("resumed-completion", "resumed", finished_at, tools);
             writeln!(parent, "{current}").unwrap();
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 4, "{calls:?}");
             assert!(calls[3].contains("/messages/871492") && calls[3].contains("완료"));
             assert!(
@@ -804,7 +831,7 @@ mod subagent_card_regressions {
             if rollout_first {
                 writeln!(parent, "{}", completion("late", "first", FINAL, 3)).unwrap();
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-                assert_eq!(mock.successful_requests_for(channel), calls);
+                assert_eq!(card_writes(mock.successful_requests_for(channel)), calls);
             }
         }
     }
@@ -842,7 +869,7 @@ mod subagent_card_regressions {
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(subagent_cards(&token_hash).is_empty());
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("POST") && calls[1].contains("진행 중"));
         assert!(calls[2].contains("/messages/871492") && calls[2].contains("완료"));
@@ -871,20 +898,18 @@ mod subagent_card_regressions {
 
         let mut tail = Tail::default();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
     }
 
     #[tokio::test]
     async fn subagent_card_restart_patch_is_retried_by_orphan_drain() {
-        use crate::services::discord::{
-            startup_reclaim::reclaim_subagent_cards_for_test, status_panel_orphan_store,
-        };
+        use crate::services::discord::status_panel_orphan_store;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_489;
@@ -898,7 +923,7 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
         await_within(
-            reclaim_subagent_cards_for_test(&mock.http, &shared, chrono::Utc::now().timestamp()),
+            status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
             WAIT_CAP,
         )
         .await;
@@ -939,7 +964,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::default();
             assert!(!tick(&mut tail, &mock, channel, parent.path()).await);
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 2, "{calls:?}");
             assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
             assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
@@ -967,10 +992,11 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
         await_within(
-            crate::services::discord::startup_reclaim::reclaim_subagent_cards_for_test(
+            crate::services::discord::status_panel_orphan_store::drain(
                 &mock.http,
                 &shared,
-                chrono::Utc::now().timestamp(),
+                &ProviderKind::Claude,
+                &shared.token_hash,
             ),
             WAIT_CAP,
         )

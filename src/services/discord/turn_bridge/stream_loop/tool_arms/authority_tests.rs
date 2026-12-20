@@ -78,7 +78,7 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
 
     let channel = ChannelId::new(42_593_140);
     let mut inflight_state = bridge_state(channel.get());
-    inflight_state.current_msg_id = 1_534_511_598_012_600_371;
+    inflight_state.current_msg_id = 1_552_091_866_667_000_000;
     inflight_state.current_msg_len = 4;
     inflight_state.full_response = "base".to_string();
     assert!(
@@ -321,34 +321,82 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
 }
 
 #[cfg(unix)]
+use super::super::super::terminal_outcome_delivery::delivery_epilogue_test_support::{
+    ReplaceBehaviour, TerminalDeliveryDriver,
+};
+
+#[cfg(unix)]
 #[tokio::test]
 async fn restart_text_in_read_only_turn_does_not_create_handoff() {
-    use super::super::super::terminal_outcome_delivery::delivery_epilogue_test_support::{
-        ReplaceBehaviour, TerminalDeliveryDriver,
-    };
+    let command = "agentdesk restart-dcserver";
+    let output = format!("The runbook documents `{command}`.");
+    stream_tool_pairs(
+        ProviderKind::Claude,
+        [
+            (
+                "Read",
+                serde_json::json!({"file_path":"docs/restart-dcserver.md"}),
+                output.clone(),
+            ),
+            (
+                "exec_command",
+                serde_json::json!({"cmd": format!("cat guide.md | awk '/{command}/'")}),
+                output,
+            ),
+        ],
+    )
+    .await;
+}
 
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_large_wait_result_finishes_the_streamed_subagent() {
+    let provider = ProviderKind::Codex;
+    let output =
+        serde_json::json!({"status":{"agent-1":{"completed":"x".repeat(9000)}},"timed_out":false})
+            .to_string();
+    let driver = stream_tool_pairs(
+        provider.clone(),
+        [
+            (
+                "spawn_agent",
+                serde_json::json!({"message":"inspect"}),
+                serde_json::json!({"agent_id":"agent-1"}).to_string(),
+            ),
+            ("wait_agent", serde_json::json!({"ids":["agent-1"]}), output),
+        ],
+    )
+    .await;
+    let live = &driver.shared.ui.placeholder_live_events;
+    let channel = ChannelId::new(driver.inflight.channel_id);
+    let footer = live
+        .render_completion_footer(channel, &provider, "⠸")
+        .block
+        .unwrap_or_default();
+    assert!(
+        footer.contains("Subagents") && footer.contains('✓'),
+        "{footer}"
+    );
+    let panel = live.render_status_panel(channel, &provider, 1_700_000_000);
+    assert!(!panel.contains("Subagents"), "{panel}");
+}
+
+#[cfg(unix)]
+async fn stream_tool_pairs(
+    provider: ProviderKind,
+    pairs: [(&str, serde_json::Value, String); 2],
+) -> TerminalDeliveryDriver {
     let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     let mut row = driver.inflight.clone();
     let identity = crate::services::discord::inflight::InflightTurnIdentity::from_state(&row);
     let mut baseline = row.clone();
     let mut expected_message = (row.current_msg_id, row.current_msg_len);
     let mut current_message = MessageId::new(row.current_msg_id);
-    let provider = row.provider_kind().unwrap();
     let channel = ChannelId::new(row.channel_id);
     let nonce = row.turn_nonce.clone();
-    let command = "agentdesk restart-dcserver";
     let mut pending_names = Default::default();
     let mut pending_ids = Default::default();
-    for (name, input) in [
-        (
-            "Read",
-            serde_json::json!({"file_path": "docs/restart-dcserver.md"}),
-        ),
-        (
-            "exec_command",
-            serde_json::json!({"cmd": format!("cat guide.md | awk '/{command}/'")}),
-        ),
-    ] {
+    for (name, input, content) in pairs {
         for message in [
             StreamToolArmMessage::ToolUse {
                 name: name.into(),
@@ -356,7 +404,7 @@ async fn restart_text_in_read_only_turn_does_not_create_handoff() {
                 tool_use_id: Some(name.into()),
             },
             StreamToolArmMessage::ToolResult {
-                content: format!("The runbook documents `{command}`."),
+                content,
                 is_error: false,
                 tool_use_id: Some(name.into()),
             },
@@ -412,4 +460,5 @@ async fn restart_text_in_read_only_turn_does_not_create_handoff() {
             .any(|effect| effect.content.starts_with("♻️ dcserver 재시작 중"));
         assert_eq!((row.restart_mode, notice), (None, false), "{name}");
     }
+    driver
 }

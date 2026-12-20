@@ -22,9 +22,6 @@ pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
-// A remote database update may not raise a local watcher event.
-#[cfg(unix)]
-const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
@@ -298,6 +295,10 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
     fn supervises(&self, channel: u64) -> bool {
         self.channels().contains(&channel)
     }
@@ -318,10 +319,6 @@ pub trait Effects: Send + Sync + 'static {
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
-    /// The durable row's hold on the channel's queue, when a prior process's Herdr turn owns it.
-    async fn row_hold(&self, _channel: u64) -> Option<&'static str> {
-        None
-    }
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
     /// The tmux session and transcript a busy inject would pick, by the same candidate order.
     async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
@@ -331,16 +328,16 @@ pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
-    quiet_unbound: Mutex<HashMap<u64, (Instant, Arc<super::activity::unbound::live::Stamp>)>>,
+    quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
+            #[cfg(unix)]
+            quiet_unbound: super::activity::unbound::live::Quiet::new(effects.presence_pool()),
             effects,
             channels: HashMap::new(),
-            #[cfg(unix)]
-            quiet_unbound: Mutex::new(HashMap::new()),
         }
     }
 
@@ -353,12 +350,8 @@ impl<E: Effects> Supervisor<E> {
                     continue;
                 }
                 let presence = self.presence(channel);
-                let worker = Self {
-                    effects: self.effects.clone(),
-                    channels: HashMap::from([(channel, presence)]),
-                    #[cfg(unix)]
-                    quiet_unbound: Mutex::new(HashMap::new()),
-                };
+                let mut worker = Self::new(self.effects.clone());
+                worker.channels.insert(channel, presence);
                 // Preserve the channel key when the worker unwinds.
                 workers.spawn(async move {
                     (
@@ -409,7 +402,12 @@ impl<E: Effects> Supervisor<E> {
                 return;
             }
             let now = Instant::now();
+            #[cfg(unix)]
+            let wake = self.quiet_unbound.begin_tick();
             self.tick(now).await;
+            #[cfg(unix)]
+            self.quiet_unbound.wait(now, now + TICK, wake).await;
+            #[cfg(not(unix))]
             tokio::time::sleep_until(now + TICK).await;
         }
     }
@@ -468,31 +466,15 @@ impl<E: Effects> Supervisor<E> {
                 continue;
             }
             #[cfg(unix)]
+            if self
+                .quiet_unbound
+                .unchanged(channel, now, self.effects.mailbox(channel))
+                .await
             {
-                let previous = lock(&self.quiet_unbound).get(&channel).cloned();
-                if let Some((read_at, stamp)) = previous
-                    && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                {
-                    let local_stamp = stamp.clone();
-                    let local_same =
-                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
-                            .await
-                            .unwrap_or(false);
-                    if local_same {
-                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
-                            continue;
-                        }
-                        if let Some(checked_at) = stamp
-                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
-                            .await
-                        {
-                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
-                            continue;
-                        }
-                    }
-                }
-                lock(&self.quiet_unbound).remove(&channel);
+                continue;
             }
+            #[cfg(unix)]
+            let wake_gen = self.quiet_unbound.generation();
             let reading = self.effects.read(channel).await;
             let waiting = self.effects.mailbox(channel).await;
             // A judgment a later read or rebuild already moved past is never published.
@@ -526,7 +508,6 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, presence, action).await;
             }
-            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
                 && (reading.observed.activity == Activity::Idle
@@ -536,7 +517,7 @@ impl<E: Effects> Supervisor<E> {
                     ))
                 && let Some(stamp) = reading.unbound
             {
-                lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
+                self.quiet_unbound.record(channel, now, wake_gen, stamp);
             }
         }
     }
@@ -592,10 +573,10 @@ impl<E: Effects> Supervisor<E> {
             }
             Action::WakeOwner => self.effects.wake_owner(channel),
             Action::CheckHeld(head) => {
-                let reason = match self.effects.row_hold(channel).await {
-                    Some(reason) => reason,
-                    None if self.effects.legacy_gate_blocked(channel).await => "legacy_tui_gate",
-                    None => "unknown",
+                let reason = if self.effects.legacy_gate_blocked(channel).await {
+                    "legacy_tui_gate"
+                } else {
+                    "unknown"
                 };
                 let mut presence = lock(presence);
                 let still = presence.activity == Activity::Idle
@@ -831,10 +812,6 @@ fn held_notice(reason: &str) -> String {
             "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
             clock()
         ),
-        "restarted_herdr_row" | "restarted_herdr_row_unread" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 재시작 전 턴의 정리를 기다리고 있습니다.",
-            clock()
-        ),
         _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
     };
     crate::services::discord::session_notice::subtext("⚠️", &text)
@@ -902,6 +879,11 @@ impl Effects for LiveEffects {
         })
     }
 
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        self.shared.pg_pool.as_ref()
+    }
+
     fn channels(&self) -> Vec<u64> {
         registered(&self.provider)
     }
@@ -918,7 +900,10 @@ impl Effects for LiveEffects {
     }
 
     async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+        let read = reading_now(&self.shared, &self.provider, ChannelId::new(channel));
+        crate::logging::pg_census::PRESENCE_READER
+            .scope("turn_presence.supervisor", read)
+            .await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {
@@ -962,14 +947,6 @@ impl Effects for LiveEffects {
         blocked(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    #[cfg(unix)]
-    async fn row_hold(&self, channel: u64) -> Option<&'static str> {
-        let hold =
-            crate::services::discord::recovery_engine::herdr_row_end::owner::restarted_herdr_hold;
-        let generation = self.shared.restart.current_generation;
-        hold(&self.provider, channel, generation).map(|hold| hold.reason())
-    }
-
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
@@ -983,8 +960,6 @@ impl Effects for LiveEffects {
         }
         let channel_id = ChannelId::new(channel);
         let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let read = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = read(&self.provider, channel);
         let named = {
             let core = self.shared.core.lock().await;
             let session = core.sessions.get(&channel_id);
@@ -992,7 +967,6 @@ impl Effects for LiveEffects {
         };
         let candidates = [
             watcher.map(|binding| binding.tmux_session_name),
-            row.and_then(|row| row.tmux_session_name),
             named.map(|name| self.provider.build_tmux_session_name(&name)),
         ];
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;

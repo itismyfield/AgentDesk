@@ -1099,7 +1099,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
+            Some(RuntimeHandoffKind::from_label("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1268,8 +1268,8 @@ mod active_bridge_turn_guard_tests {
             900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
             900_000_000_008_476_102,
-            1_520_972_895_491_325_952,
-            1_520_975_526_431_424_663,
+            1_524_925_066_667_000_000,
+            1_527_943_600_000_000_000,
             "deploy release".to_string(),
             Some("019f10e3-3dad-73c2-9d8c-e6188e4ccc7c".to_string()),
             Some("AgentDesk-codex-adk-cdx".to_string()),
@@ -1830,7 +1830,7 @@ mod watcher_stream_progress_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1509350490461180415);
+        let channel_id = ChannelId::new(1511072275863000000);
         let tmux_session_name = "AgentDesk-claude-adk-issue-4115-rewind-progress";
         let mut state = InflightTurnState::new(
             provider.clone(),
@@ -1891,10 +1891,6 @@ mod watcher_stream_progress_tests {
 
 #[cfg(test)]
 mod restored_turn_injected_anchor_tests {
-    mod task_notification_kind_restart_invariant_tests {
-        include!("tmux/task_notification_kind_restart_roundtrip_tests.rs");
-    }
-
     use super::restored_watcher_turn_from_inflight;
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::provider::ProviderKind;
@@ -1966,7 +1962,7 @@ mod streaming_rollover_frozen_prefix_persistence_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1_521_269_012_347_097_158);
+        let channel_id = ChannelId::new(1_530_962_133_334_000_000);
         let tmux_session_name = "AgentDesk-claude-adk-3871-persist";
         let state = InflightTurnState::new(
             provider.clone(),

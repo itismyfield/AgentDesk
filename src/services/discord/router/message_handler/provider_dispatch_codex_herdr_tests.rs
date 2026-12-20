@@ -22,7 +22,9 @@ use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_tes
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{
+    HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+};
 use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
@@ -34,8 +36,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
-#[derive(Default)]
 struct Launcher {
+    rig: Arc<HerdrRig>,
+    parent: Option<u64>,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
     /// The next create never reaches the server.
@@ -53,7 +56,25 @@ impl HerdrLaunchHost for Launcher {
         }
     }
 
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn parent_workspace(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
+        _: &ServerWitness,
+    ) -> Result<String, String> {
+        if parent.pane == "parent-pane" {
+            Ok("parent-workspace".into())
+        } else {
+            Err("unknown parent pane".into())
+        }
+    }
+
+    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        if self.parent.is_some()
+            && !matches!(&request.placement, crate::services::herdr_launch::HerdrPlacement::ParentTab { workspace_id, parent } if workspace_id == "parent-workspace" && parent.pane == "parent-pane")
+        {
+            return HerdrCreateOutcome::NotSent("expected tab in parent workspace".into());
+        }
         self.creates.fetch_add(1, Ordering::SeqCst);
         if self.unsent.swap(false, Ordering::SeqCst) {
             return HerdrCreateOutcome::NotSent("connect refused".into());
@@ -65,6 +86,10 @@ impl HerdrLaunchHost for Launcher {
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         let nonce = probe.execution_nonce.clone();
+        self.rig.run_provider(&context_of(&nonce), false);
+        self.rig.foreground(&[PROVIDER]);
+        self.rig.show_panes(&[PANE]);
+        self.rig.answer("pane.read", Value::Null);
         self.nonces.lock().unwrap().push(nonce.clone());
         let stamp = |pid, seconds| crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid,
@@ -99,6 +124,22 @@ impl CodexHerdrPorts for Ports<'_> {
     }
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.launcher.clone())
+    }
+
+    fn save_settings_resume(
+        &self,
+        record: &HostedExecution,
+        native: String,
+    ) -> Result<String, String> {
+        self.boot.save_settings_resume(record, native)
+    }
+
+    fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+        self.boot.cancel_settings_resume(operation)
+    }
+
+    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+        self.boot.effort_resume()
     }
 
     fn unplaced_lease(
@@ -164,6 +205,10 @@ struct Fixture {
 
 impl Fixture {
     fn with_root(tag: &str, root: TestRuntimeRootGuard) -> Self {
+        Self::with_parent(tag, root, None)
+    }
+
+    fn with_parent(tag: &str, root: TestRuntimeRootGuard, parent: Option<u64>) -> Self {
         let help = "--dangerously-bypass-hook-trust --no-daemon";
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
             .lock()
@@ -192,11 +237,20 @@ impl Fixture {
             "http://127.0.0.1:9".into(),
         );
         let ingress = Ingress::new();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rig = Arc::new(HerdrRig::start());
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(parent) = parent {
+            let rig = rig.clone();
+            thread_local! {
+                static CHILD_SCOPE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
+            }
+            builder
+                .on_thread_start(move || {
+                    CHILD_SCOPE.set(Some(Box::new(followup::child_scope(parent, &rig))));
+                })
+                .on_thread_stop(|| CHILD_SCOPE.set(None));
+        }
+        let rt = builder.worker_threads(2).enable_all().build().unwrap();
         let owner = HostedOwner {
             provider: "codex".into(),
             discord_token_hash: TOKEN.into(),
@@ -228,7 +282,7 @@ impl Fixture {
             db: Some(db),
             pool,
             owner,
-            rig: Arc::new(HerdrRig::start()),
+            rig,
             cwd: cwd.path().canonicalize().unwrap(),
             home,
             started: AtomicBool::new(false),
@@ -276,6 +330,16 @@ impl Fixture {
 
     fn logical(&self) -> &str {
         &self.owner.logical_key
+    }
+
+    fn launcher(&self, parent: Option<u64>) -> Arc<Launcher> {
+        Arc::new(Launcher {
+            rig: self.rig.clone(),
+            parent,
+            creates: AtomicUsize::new(0),
+            nonces: Mutex::default(),
+            unsent: AtomicBool::new(false),
+        })
     }
 
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
@@ -326,7 +390,6 @@ impl Fixture {
             return None;
         }
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
-        self.rig.run_provider(&context_of(&nonce), false);
         if ready {
             self.rig.answer("pane.read", screen(READY));
         }
@@ -347,10 +410,14 @@ impl Fixture {
 
     /// SessionStart(startup) of `session`, relayed with the launch context at `context`.
     fn session_start(&self, context: &Path, session: &str, path: &Path) -> u16 {
+        self.session_hook(context, session, path, "startup")
+    }
+
+    fn session_hook(&self, context: &Path, session: &str, path: &Path, source: &str) -> u16 {
         let envelope = HookBindingEnvelope::capture_from_env("codex", |name| {
             (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.as_os_str().to_owned())
         });
-        let payload = json!({"session_id": session, "source": "startup",
+        let payload = json!({"session_id": session, "source": source,
             "hook_event_name": "SessionStart", "cwd": self.cwd, "transcript_path": path});
         let uri = format!("/hooks/codex/SessionStart?session_id={session}");
         self.started.store(true, Ordering::SeqCst);
@@ -447,9 +514,24 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
+                let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
+                    || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
+                    let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
+                    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, load_hosted_execution_pg};
+                    let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
+                        panic!("missing child session")
+                    };
+                    let plan = crate::services::turn_host::HerdrTurnPlan {
+                        endpoint: turn.endpoint.clone(),
+                        row: Some(observed),
+                        bootstrap: false,
+                    };
+                    plan.codex_child(CHANNEL, Some(&key), &turn.owner).unwrap()
+                } else { None };
+                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute_planned(turn, child, ports, sender));
                 let result = match owner_hook {
-                    Some(guard) => guard.finish(result),
+                    Some(guard) => guard.finish(result, || "NotSent(\"launch_not_owned\")".into()),
                     None => result,
                 };
                 if let Some(pin) = strict_pin {
@@ -556,117 +638,34 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
 }
 
 #[test]
-fn stale_codex_herdr_turn_releases_only_after_its_own_rollout_completion_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
-    };
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::{self, inflight, router::thread_guard_test_api};
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    use std::os::unix::fs::MetadataExt;
-
-    let fx = Fixture::admitted("stale-release");
-    let launcher = Arc::new(Launcher::default());
+fn codex_herdr_bound_session_restores_lost_selector_pg() {
+    use super::super::provider_isolation::restore_live_tui_provider_session_from_binding;
+    use poise::serenity_prelude::ChannelId;
+    let fx = Fixture::admitted("restore-selector");
+    let launcher = fx.launcher(None);
     let mut source = None;
     let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         let nonce = fx.start_provider(&launcher, true).unwrap();
         source = fx.answer(&nonce);
     });
     assert_eq!(result, Ok(()));
-    let (session, path) = source.unwrap();
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    let (sid, _) = source.unwrap();
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
-    let channel = ChannelId::new(CHANNEL);
-    let provider = ProviderKind::Codex;
-    let message = MessageId::new(7_968_301);
-    let event = |kind, turn| json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}});
-    let sends = fx.rig.sends().len();
-    fx.rt.block_on(async {
-        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-        let own = Arc::get_mut(&mut shared).unwrap();
-        own.provider = provider.clone();
-        own.token_hash = TOKEN.into();
-        let generation_path = discord::runtime_store::generation_path().unwrap();
-        std::fs::create_dir_all(generation_path.parent().unwrap()).unwrap();
-        std::fs::write(generation_path, "1").unwrap();
-        own.restart.current_generation = discord::runtime_store::process_generation();
-        shared.restart.reconcile_done.store(true, Ordering::Release);
-        let mailbox = shared.mailbox(channel);
-        let actor = Arc::new(CancelToken::new());
-        mailbox
-            .restore_active_turn(actor.clone(), UserId::new(7), message)
-            .await;
-        let key = format!("codex/{TOKEN}/{NODE}:{}", fx.logical());
-        let HostedLookup::Found(found) =
-            load_hosted_execution_pg(&fx.pool, HostedLookupKey::SessionKey(&key)).await
-        else {
-            panic!("the Codex execution must be bound to its session row");
-        };
-        let HostedRecord::Known(record) = &found.record else {
-            panic!("the hosted record must identify the running provider");
-        };
-        let before = std::fs::metadata(&path).unwrap();
-        let mut row = inflight::InflightTurnState::new(
-            provider.clone(),
-            CHANNEL,
-            Some("stale-codex-holder".into()),
-            7,
-            message.get(),
-            0,
-            "the already running turn".into(),
-            Some(session),
-            Some(fx.logical().into()),
-            Some(path.display().to_string()),
+    let shared = stop_runtime(&fx);
+    let key = format!("codex/{TOKEN}/{NODE}:{}", fx.logical());
+    let recovered = fx
+        .rt
+        .block_on(restore_live_tui_provider_session_from_binding(
+            &shared,
+            ChannelId::new(CHANNEL),
+            &ProviderKind::Codex,
+            Some(fx.logical()),
+            Some(&key),
             None,
-            0,
-        );
-        row.session_key = Some(key);
-        row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-        row.turn_nonce = actor.turn_nonce().map(str::to_owned);
-        row.hosted_record_id = Some(found.session_id());
-        row.hosted_execution_nonce = Some(record.execution_nonce.clone());
-        row.herdr_turn_start = serde_json::from_value(json!({
-            "turn_nonce": row.turn_nonce, "execution_nonce": record.execution_nonce,
-            "source": path, "file": [before.dev(), before.ino()], "offset": before.len(),
-            "submitted_at": null,
-        }))
-        .unwrap();
-        inflight::save_inflight_state(&row).unwrap();
-        let row_path = inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().unwrap(),
-            &provider,
-            CHANNEL,
-        );
-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&row_path).unwrap()).unwrap();
-        saved["updated_at"] = json!(
-            (chrono::Local::now() - chrono::Duration::minutes(6))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        );
-        std::fs::write(row_path, serde_json::to_vec(&saved).unwrap()).unwrap();
-        append(
-            &path,
-            &[event("task_started", "own"), event("task_complete", "t1")],
-        );
-        fx.rig.answer("pane.read", Value::Null);
-        let before = fx.rig.requests().len();
-        assert!(thread_guard_test_api::queue_guard_active(&shared, &provider, channel).await);
-        assert!(mailbox.has_active_turn().await.unwrap());
-
-        append(&path, &[event("task_complete", "own")]);
-        assert!(
-            !thread_guard_test_api::queue_guard_active(&shared, &provider, channel).await,
-            "the pinned Codex turn's own completion releases the stale mailbox"
-        );
-        assert!(!mailbox.has_active_turn().await.unwrap());
-        assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
-        assert!(
-            fx.rig.requests()[before..]
-                .iter()
-                .all(|call| call["method"] != "pane.read")
-        );
-    });
-    assert_eq!(fx.rig.sends().len(), sends);
+        ));
+    assert_eq!(recovered.map(|(id, _)| id), Some(sid));
 }
 
 /// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
@@ -717,7 +716,7 @@ fn hold_of(nonce: &str) -> PathBuf {
 #[test]
 fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg() {
     let fx = Fixture::admitted("unclear");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     fx.rig.leave_sends_unanswered(true);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         fx.start_provider(&launcher, true);

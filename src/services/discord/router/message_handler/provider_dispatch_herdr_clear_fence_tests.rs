@@ -189,6 +189,31 @@ fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg() {
         )
         .await;
         assert!(!restarted.core.lock().await.sessions[&channel].cleared);
+        let recent = crate::services::discord::load_channel_recent_context(
+            restarted.pg_pool.as_ref(),
+            channel,
+            None,
+            false,
+            false,
+            false,
+            crate::services::discord::prompt_builder::DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+            false,
+        )
+        .await
+        .unwrap();
+        let previous = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+            fx.cwd.path(),
+            &old,
+            fx.home().as_deref(),
+        )
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+        assert!(recent.rendered_context.contains(&format!(
+            "provider=claude session_id={old} path={previous:?}"
+        )));
         assert!(
             fence::load_for_owner_pg(&fx.pool, &fx.owner)
                 .await

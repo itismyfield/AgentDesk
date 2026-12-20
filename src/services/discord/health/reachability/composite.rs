@@ -1,6 +1,7 @@
 //! Tier A obligation↔receipt verdict, its health-detail report, and the 4987 §5.1 polarity switch.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -9,13 +10,16 @@ use crate::services::discord::outbound::delivery_record::delivery_record_path;
 use crate::services::discord::outbound::receipt_index::{
     CoverageProvenance, ReceiptIndex, ReceiptIndexRead, read_receipt_index_at,
 };
-use crate::services::discord::relay_health::RelayHealthSnapshot;
 use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
+use super::discovery::TranscriptStat;
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
-use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
+use super::ledger::{
+    LedgerIncarnation, LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path,
+    read_ledger_snapshot_at,
+};
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::verdict::{
@@ -35,14 +39,6 @@ const OBLIGATION_WARN_BOUND_SECS: u64 = 120;
 /// calling a relay lost (4987 §7).
 const OBLIGATION_FAIL_BOUND_SECS: u64 = 600;
 
-/// Turn age past which a reconfirmed token-without-row stops passing health
-/// (4987 §6.3 row 1): two observation ticks. Deliberately not the stall
-/// classifier's `UNPAIRED_ACTIVE_TOKEN_GRACE_SECS` — that one decides when to
-/// call the shape stuck, this one how long health may vouch for a turn with
-/// no durable row.
-pub(in crate::services::discord) const ROWLESS_REACHABILITY_GRACE_SECS: u64 =
-    2 * REACHABILITY_OBSERVATION_INTERVAL_SECS;
-
 /// Which tier decided the verdict. Only the in-band tier remains, so the wire
 /// value is always `"in_band"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,18 +52,6 @@ pub(in crate::services::discord) enum RelayVerdictTier {
 pub(in crate::services::discord) struct RelayVerdict {
     in_band: ReachabilityVerdict,
     coverage: CoverageReport,
-}
-
-/// Severity rank used to let a rowless-turn `Unknown` yield to a stronger
-/// ladder verdict. Spelled per variant so a reordered enum cannot reorder it.
-fn in_band_rank(verdict: &ReachabilityVerdict) -> u8 {
-    match verdict {
-        // `Expired` claims no loss; `permits_health` is still false for it.
-        ReachabilityVerdict::Reachable | ReachabilityVerdict::Expired { .. } => 0,
-        ReachabilityVerdict::Degraded { .. } => 1,
-        ReachabilityVerdict::TransportUnknown { .. } | ReachabilityVerdict::Unknown { .. } => 2,
-        ReachabilityVerdict::Unreachable { .. } => 3,
-    }
 }
 
 /// Wrap a Tier A verdict with an empty coverage report.
@@ -130,14 +114,6 @@ pub(in crate::services::discord) struct RelayVerdictReport {
     pub oldest_unsatisfied_age_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_ranges: Option<u32>,
-    /// Incarnation-scoped telemetry; [`ReachabilityUnknownReason::RowlessActiveTurn`]
-    /// explains why it cannot speak for the current turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub incarnation_live_obligations: Option<u32>,
-    /// Covered under a generation key with no additional witness; a nonce-less
-    /// incarnation reports every covered obligation here.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unproven_ranges: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     /// How long an `expired` entry's ledger went without an observation commit.
@@ -159,8 +135,6 @@ impl RelayVerdictReport {
         governs_health_polarity: bool,
     ) -> Self {
         let mut unobserved_for_secs = None;
-        let mut incarnation_live_obligations = None;
-        let mut unproven_ranges = None;
         let (oldest_unsatisfied_age_secs, uncovered_ranges, reason) = match verdict.in_band() {
             ReachabilityVerdict::Reachable => (None, None, None),
             ReachabilityVerdict::Expired {
@@ -190,27 +164,6 @@ impl RelayVerdictReport {
                 Some(transport_evidence_str(*evidence)),
             ),
             ReachabilityVerdict::Unknown {
-                reason:
-                    reason @ ReachabilityUnknownReason::RowlessActiveTurn {
-                        incarnation_live_obligations: live,
-                        uncovered_ranges: uncovered,
-                        unproven_ranges: unproven,
-                    },
-                since_secs,
-            } => {
-                incarnation_live_obligations = Some(*live);
-                unproven_ranges = Some(*unproven);
-                // An age only exists when something is actually held. With
-                // nothing held there is no oldest unsatisfied obligation, and
-                // publishing `0` would read as one a second old.
-                let held = *uncovered + *unproven;
-                (
-                    (held > 0).then_some(*since_secs),
-                    Some(*uncovered),
-                    Some(unknown_reason_str(*reason)),
-                )
-            }
-            ReachabilityVerdict::Unknown {
                 reason,
                 since_secs: _,
             } => (None, None, Some(unknown_reason_str(*reason))),
@@ -221,8 +174,6 @@ impl RelayVerdictReport {
             decided_by: verdict.decided_by(),
             oldest_unsatisfied_age_secs,
             uncovered_ranges,
-            incarnation_live_obligations,
-            unproven_ranges,
             reason,
             unobserved_for_secs,
             health_polarity_abstained: verdict.abstains_from_health_polarity(),
@@ -248,7 +199,6 @@ fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
         ReachabilityUnknownReason::TranscriptCoordinateDivergence => {
             "transcript_coordinate_divergence"
         }
-        ReachabilityUnknownReason::RowlessActiveTurn { .. } => "rowless_active_turn",
         ReachabilityUnknownReason::ReadTruncated => "read_truncated",
         ReachabilityUnknownReason::ReceiptStoreUnreadable => "receipt_store_unreadable",
     }
@@ -275,33 +225,6 @@ pub(in crate::services::discord) enum TranscriptLiveness {
     Resolved { eof: u64, alive: bool },
 }
 
-/// A mailbox turn with no inflight row, split at [`ROWLESS_REACHABILITY_GRACE_SECS`].
-/// Inside it the rowless shape is the normal turn-boundary window of 4987 §6.3
-/// row 1 and takes the obligation ladder; past it the turn is `Unknown` unless
-/// the ladder has something stronger to say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowlessTurn {
-    None,
-    WithinGrace,
-    OutlivedGrace,
-}
-
-impl RowlessTurn {
-    pub(in crate::services::discord) fn of(health: &RelayHealthSnapshot) -> Self {
-        if !(health.unpaired_active_token_reconfirmed
-            && health.mailbox_has_cancel_token
-            && !health.bridge_inflight_present)
-        {
-            return Self::None;
-        }
-        match health.mailbox_turn_age_secs {
-            Some(age) if age < ROWLESS_REACHABILITY_GRACE_SECS => Self::WithinGrace,
-            // An unreadable turn age cannot place the turn inside the grace.
-            _ => Self::OutlivedGrace,
-        }
-    }
-}
-
 /// The Tier A materials one classification consumes; nothing here opens a file.
 pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub provider: &'a ProviderKind,
@@ -322,8 +245,6 @@ pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub transcript: TranscriptLiveness,
     /// The bounded per-tick read did not see the whole tail.
     pub read_truncated: bool,
-    /// The mailbox reports an active turn with no in-flight row.
-    pub rowless_turn: RowlessTurn,
     /// A placeholder exists for the turn while its terminal receipt does not.
     pub placeholder_present: bool,
     pub now_epoch_ms: u64,
@@ -500,7 +421,7 @@ fn classify_with_coverage(
     let held_ranges = (sweep.uncovered_ages_secs.len() + sweep.unproven_ages_secs.len()) as u32;
     let oldest_held = oldest_uncovered.max(oldest_unproven);
 
-    let ladder = match oldest_held {
+    match oldest_held {
         // Every obligation retired, or none was ever framed (4987 §4.1); §-1.4
         // gates this on positive alive evidence, not its absence.
         None => {
@@ -555,32 +476,6 @@ fn classify_with_coverage(
                 }
             }
         }
-    };
-
-    // Graded after the sweep so it publishes the coverage it saw. The counts
-    // are the INCARNATION's (covered obligations are never subtracted); see
-    // `ReachabilityUnknownReason::RowlessActiveTurn`.
-    if inputs.rowless_turn != RowlessTurn::OutlivedGrace {
-        return ladder;
-    }
-    let rowless = ReachabilityVerdict::unknown(
-        ReachabilityUnknownReason::RowlessActiveTurn {
-            incarnation_live_obligations: ledger.live_obligations().len() as u32,
-            uncovered_ranges: sweep.uncovered_ages_secs.len() as u32,
-            unproven_ranges: sweep.unproven_ages_secs.len() as u32,
-        },
-        oldest_held.unwrap_or(0),
-    );
-    // A stuck turn's own prose can age past `fail_bound` only after the turn
-    // outlived the grace, so a strictly stronger ladder verdict must win here.
-    // An equal-rank verdict carrying the manual redelivery ban also wins, so the
-    // rowless reason never strips the duplicate-send warning.
-    if in_band_rank(&ladder) > in_band_rank(&rowless)
-        || ladder.requires_manual_redelivery_ban_notice()
-    {
-        ladder
-    } else {
-        rowless
     }
 }
 
@@ -622,7 +517,6 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
     /// 4987 §-1.4's second alive witness: pane up with nothing pending, so a
     /// non-growing transcript is idle rather than dead.
     pub pane_idle_confirmed: bool,
-    pub rowless_turn: RowlessTurn,
     /// A placeholder message is outstanding for this channel.
     pub placeholder_present: bool,
     /// #5942: caller-owned since establishing it costs a tmux round trip
@@ -636,6 +530,109 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
 pub(in crate::services::discord) fn observe_relay_verdict(
     probe: RelayVerdictProbe<'_>,
 ) -> RelayVerdict {
+    observe_relay_health(probe).0
+}
+
+pub(in crate::services::discord) enum CoveredIdleSource {
+    Watched(TranscriptStat),
+    Retired {
+        channel: u64,
+        log: std::path::PathBuf,
+        incarnation: LedgerIncarnation,
+        observed: u64,
+        receipts: Box<ReceiptIndexRead>,
+    },
+}
+
+impl CoveredIdleSource {
+    pub(in crate::services::discord) fn confirms_inactive(
+        self,
+        provider: &ProviderKind,
+        path: Option<&str>,
+    ) -> bool {
+        use crate::services::discord::{
+            host_defer_gate::TmuxMirrorEpoch, terminal_delivery_custody,
+        };
+        use crate::services::tui_prompt_dedupe::binding_events;
+        use crate::services::tui_turn_state::jsonl_relay_inactive;
+
+        let age = Duration::from_secs(REACHABILITY_OBSERVATION_INTERVAL_SECS);
+        match (self, path) {
+            (Self::Watched(stat), Some(path)) => jsonl_relay_inactive(
+                provider,
+                Path::new(path),
+                (stat.file_id.dev, stat.file_id.ino),
+                age,
+                |eof| eof > 0 && eof == stat.len,
+            ),
+            (
+                Self::Retired {
+                    channel,
+                    log,
+                    incarnation,
+                    observed,
+                    receipts,
+                },
+                None,
+            ) => {
+                let Some(nonce) = incarnation.spawn_nonce.as_deref() else {
+                    return false;
+                };
+                let name = &incarnation.tmux_session_name;
+                let Some(source) = binding_events::single_execution_source(
+                    &log,
+                    channel,
+                    provider.as_str(),
+                    name,
+                    nonce,
+                ) else {
+                    return false;
+                };
+                let id = (incarnation.transcript_dev, incarnation.transcript_ino);
+                let generation = incarnation.generation_mtime_ns;
+                (source.dev, source.ino) == id
+                    && terminal_delivery_custody::retains_channel(channel) == Ok(false)
+                    && jsonl_relay_inactive(provider, &source.path, id, age, |eof| {
+                        eof >= observed
+                            && receipts.settles_transcript(provider, name, generation, eof)
+                    })
+                    && TmuxMirrorEpoch::matches_retired_execution(name, generation, nonce)
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(in crate::services::discord) enum IdleOutputEvidence {
+    Unproved,
+    NotObserved,
+    Covered(CoveredIdleSource),
+}
+
+pub(in crate::services::discord) fn outbound_quiet_long_enough(
+    now_epoch_ms: u64,
+    last_outbound_activity_ms: Option<i64>,
+) -> bool {
+    last_outbound_activity_ms.is_none_or(|at| {
+        i64::try_from(now_epoch_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(at)
+            >= 1000 * REACHABILITY_OBSERVATION_INTERVAL_SECS as i64
+    })
+}
+
+pub(in crate::services::discord) fn reachability_ledger_operand_exists(
+    provider: &ProviderKind,
+    channel_id: u64,
+) -> bool {
+    ledger_path(provider, channel_id)
+        .as_deref()
+        .is_some_and(ledger_file_exists)
+}
+
+pub(in crate::services::discord) fn observe_relay_health(
+    probe: RelayVerdictProbe<'_>,
+) -> (RelayVerdict, IdleOutputEvidence) {
     let divergence_outcome = divergence(
         CoordinateObservation::observe(probe.row_output_path),
         CoordinateObservation::observe(probe.registry_output_path),
@@ -643,10 +640,13 @@ pub(in crate::services::discord) fn observe_relay_verdict(
 
     let Some(provider) = probe.provider else {
         // No provider owns this channel, so nothing can even be located.
-        return compose_relay_verdict(ReachabilityVerdict::unknown(
-            ReachabilityUnknownReason::ProviderUnresolved,
-            0,
-        ));
+        return (
+            compose_relay_verdict(ReachabilityVerdict::unknown(
+                ReachabilityUnknownReason::ProviderUnresolved,
+                0,
+            )),
+            IdleOutputEvidence::Unproved,
+        );
     };
 
     let ledger_path = ledger_path(provider, probe.channel_id);
@@ -654,7 +654,8 @@ pub(in crate::services::discord) fn observe_relay_verdict(
         .as_deref()
         .map_or((None, false, None), read_ledger_snapshot_at);
 
-    let receipts = delivery_record_path(provider, probe.channel_id)
+    let receipt_path = delivery_record_path(provider, probe.channel_id);
+    let receipts = receipt_path
         .as_deref()
         .map_or(ReceiptIndexRead::Absent, read_receipt_index_at);
 
@@ -680,13 +681,87 @@ pub(in crate::services::discord) fn observe_relay_verdict(
         // The observation task records its own truncation in the ledger it
         // writes; this reader doesn't tail, so it has none of its own.
         read_truncated: false,
-        rowless_turn: probe.rowless_turn,
         placeholder_present: probe.placeholder_present,
         now_epoch_ms: probe.now_epoch_ms,
         process_started_at_epoch_ms: probe.process_started_at_epoch_ms,
     });
 
-    RelayVerdict { in_band, coverage }
+    let idle = if ledger_path.is_some() && receipt_path.is_some() && receipts.no_pending_delivery()
+    {
+        match in_band.unknown_reason() {
+            Some(ReachabilityUnknownReason::NeverObserved) => IdleOutputEvidence::NotObserved,
+            Some(ReachabilityUnknownReason::TranscriptUnresolved)
+                if matches!(probe.executor, ExecutorWitness::Absent)
+                    && probe.registry_output_path.is_none() =>
+            {
+                retired_source_for_idle(probe.channel_id, ledger, receipts)
+            }
+            Some(ReachabilityUnknownReason::IncarnationNotAliveWitnessed(
+                NotAliveObligationState::NoneOutstanding,
+            )) if coverage.observation_state == "current" => {
+                covered_source_for_idle(provider, ledger.as_ref(), transcript, &receipts)
+            }
+            _ => IdleOutputEvidence::Unproved,
+        }
+    } else {
+        IdleOutputEvidence::Unproved
+    };
+    (RelayVerdict { in_band, coverage }, idle)
+}
+
+fn retired_source_for_idle(
+    channel: u64,
+    ledger: Option<ReachabilityLedger>,
+    receipts: ReceiptIndexRead,
+) -> IdleOutputEvidence {
+    use crate::services::tui_prompt_dedupe::binding_events;
+
+    if let Some(ledger) = ledger
+        && ledger.incarnation.generation_mtime_ns > 0
+        && ledger.cursor_offset == ledger.last_observed_len
+        && ledger.bootstrap_offset <= ledger.cursor_offset
+        && ledger.counters.incomplete_observations == 0
+        && ledger.counters.retired_classified_drop == 0
+        && ledger
+            .live_obligations()
+            .iter()
+            .all(|r| r.start < r.end && r.end <= ledger.cursor_offset)
+        && let Ok(Some(log)) = binding_events::log_path(channel)
+    {
+        return IdleOutputEvidence::Covered(CoveredIdleSource::Retired {
+            channel,
+            log,
+            incarnation: ledger.incarnation,
+            observed: ledger.last_observed_len,
+            receipts: Box::new(receipts),
+        });
+    }
+    IdleOutputEvidence::Unproved
+}
+
+fn covered_source_for_idle(
+    provider: &ProviderKind,
+    ledger: Option<&ReachabilityLedger>,
+    transcript: TranscriptLiveness,
+    receipts: &ReceiptIndexRead,
+) -> IdleOutputEvidence {
+    let (Some(ledger), TranscriptLiveness::Resolved { eof, .. }) = (ledger, transcript) else {
+        return IdleOutputEvidence::Unproved;
+    };
+    if ledger.cursor_offset != eof
+        || ledger.last_observed_len != eof
+        || ledger.counters.retired_classified_drop != 0
+        || (ledger.bootstrap_offset != 0
+            && !matches!(receipts, ReceiptIndexRead::Ready(index) if index.clone().with_frontier_clamped_to_eof(eof).covers(
+                provider, &ledger.incarnation.tmux_session_name, ledger.incarnation.generation_mtime_ns, (0, ledger.bootstrap_offset),
+            )))
+    {
+        return IdleOutputEvidence::Unproved;
+    }
+    IdleOutputEvidence::Covered(CoveredIdleSource::Watched(TranscriptStat {
+        file_id: ledger.incarnation.identity(),
+        len: eof,
+    }))
 }
 
 /// Resolve the registry's transcript and decide 4987 §-1.4's alive question.

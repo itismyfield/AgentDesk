@@ -5,12 +5,11 @@ const STREAMING_FOOTER: &str =
     include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
 
 #[test]
-fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
+fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
     let fx = Fixture::new();
-    let draft = STREAMING_FOOTER.replace("❯", "❯ queued follow-up");
     let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
     run(async {
-        for (name, pane) in [("draft", &draft), ("modal", &modal)] {
+        for (name, pane) in [("modal", &modal)] {
             let session = format!("AgentDesk-claude-token-veto-{name}");
             let (token, path) = generating_turn(&fx, &session);
             let user =
@@ -151,7 +150,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
     use super::super::claude_stop_foreground::ForegroundEvidence;
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
-    use crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     use ClaudeTuiInterruptPhase::{ActiveGeneration, Ambiguous, PromptReady};
     use std::io::Write;
 
@@ -182,7 +181,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
         assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
         assert_eq!(evidence.phase(None), Ambiguous);
-        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), Ambiguous);
+        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), ActiveGeneration);
         assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
         fx.pane(screen);
         run(async {
@@ -194,6 +193,13 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
             );
             assert!(stop.await.sent_keys);
         });
+        assert_eq!(
+            fx.calls()
+                .into_iter()
+                .filter(|call| call.starts_with("send-keys "))
+                .collect::<Vec<_>>(),
+            [format!("send-keys -t ={session}: Escape")]
+        );
         writeln!(
             transcript,
             "{}",

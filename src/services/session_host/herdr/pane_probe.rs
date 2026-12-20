@@ -14,7 +14,7 @@ use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
 use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
 
 /// How long a new pane is watched for its provider process, and how often.
-pub(crate) const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
+pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
 /// A Linux start reads up to a second early.
 pub const START_SLACK: Duration = Duration::from_secs(1);
@@ -78,13 +78,23 @@ pub trait ProcessOs: Send + Sync {
     fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
+    #[cfg(unix)]
+    fn descendants(
+        &self,
+        _: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
+    #[cfg(unix)]
+    fn argv(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified>;
     fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified>;
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified>;
-    /// Only for the provenance text; never compared.
     fn exec_path(&self, pid: u32) -> Option<String>;
     /// When this host booted; no process that started before it can still run.
     fn boot_time(&self) -> Option<StartIdentity> {
@@ -147,11 +157,11 @@ pub(crate) struct HostOs;
 
 /// Foreground information alone misses suspended or background children of a shell.
 #[cfg(unix)]
-fn has_children(root: u32) -> Result<bool, RestoreUnverified> {
+fn process_parents() -> Result<std::collections::HashMap<u32, u32>, RestoreUnverified> {
     use crate::services::process;
     use std::process::{Command, Stdio};
     let unreadable = RestoreUnverified::ProcessUnreadable;
-    let mut command = Command::new("ps");
+    let mut command = Command::new("/bin/ps");
     command
         .args(["-eo", "pid=,ppid="])
         .stdout(Stdio::piped())
@@ -161,28 +171,64 @@ fn has_children(root: u32) -> Result<bool, RestoreUnverified> {
     let output =
         process::wait_with_output_timeout(child, Duration::from_secs(2), "Herdr shell children")
             .map_err(|_| unreadable)?;
-    if !output.status.success() {
+    if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return Err(unreadable);
     }
     let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
-    let mut root_seen = false;
+    let mut parents = std::collections::HashMap::new();
     for line in processes.lines() {
         let mut fields = line.split_whitespace().map(str::parse::<u32>);
-        match (fields.next(), fields.next(), fields.next()) {
-            (Some(Ok(pid)), Some(Ok(parent)), None) if pid != root && parent == root => {
-                return Ok(true);
-            }
-            (Some(Ok(pid)), Some(Ok(_)), None) => root_seen |= pid == root,
-            _ => return Err(unreadable),
+        let (Some(Ok(pid)), Some(Ok(parent)), None) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(unreadable);
+        };
+        if parents.insert(pid, parent).is_some() {
+            return Err(unreadable);
         }
     }
-    root_seen.then_some(false).ok_or(unreadable)
+    Ok(parents)
 }
 
 impl ProcessOs for HostOs {
     #[cfg(unix)]
     fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        has_children(pid)
+        let parents = process_parents()?;
+        if !parents.contains_key(&pid) {
+            return Err(RestoreUnverified::ProcessUnreadable);
+        }
+        Ok(parents
+            .iter()
+            .any(|(&child, &parent)| child != pid && parent == pid))
+    }
+    #[cfg(unix)]
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        use std::collections::{BTreeMap, HashMap};
+        let parents = process_parents()?;
+        if !parents.contains_key(&root) {
+            return Err(RestoreUnverified::ProcessUnreadable);
+        }
+        let mut by_parent = HashMap::<u32, Vec<u32>>::new();
+        for (pid, parent) in parents {
+            by_parent.entry(parent).or_default().push(pid);
+        }
+        let mut descendants = BTreeMap::new();
+        let mut pending = vec![root];
+        while let Some(parent) = pending.pop() {
+            for pid in by_parent.remove(&parent).into_iter().flatten() {
+                if pid == root || descendants.insert(pid, parent).is_some() {
+                    return Err(RestoreUnverified::ProcessUnreadable);
+                }
+                pending.push(pid);
+            }
+        }
+        Ok(descendants)
+    }
+    #[cfg(unix)]
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        provenance::process_argv(pid)
     }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
@@ -316,6 +362,24 @@ pub(crate) fn occupant(
 
 /// Root shell and provider of the pane `read` reports, as launch evidence, or why not. Each
 /// attempt is the whole proof; a gap a shell-startup child can cause is read again in the window.
+pub(crate) fn verify_expected(
+    now: &ExpectedExecution,
+    root: (u32, &str),
+    process: (u32, &str),
+) -> Result<(), &'static str> {
+    if (now.root.pid, now.root.start.as_str()) != root {
+        return Err("root replaced");
+    }
+    if (
+        now.provider_process.pid,
+        now.provider_process.start.as_str(),
+    ) != process
+    {
+        return Err("provider replaced");
+    }
+    Ok(())
+}
+
 pub(crate) fn probe(
     read: &dyn Fn() -> PaneProcesses,
     os: &dyn ProcessOs,

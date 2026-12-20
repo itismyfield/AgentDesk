@@ -222,7 +222,7 @@ pub(crate) async fn prepare_locked(
                             WHERE jsonb_typeof(v) <> 'string')
            AND jsonb_typeof(worker.labels) = 'array'
            AND worker.labels @> $8::JSONB
-           AND ((NOT $4 AND $5 IS NULL AND $6 IS NULL) OR ($4
+           AND ((NOT $4 AND $5::TEXT IS NULL AND $6::BIGINT IS NULL) OR ($4
                 AND worker.instance_id = $5
                 AND EXISTS (
                     SELECT 1 FROM intake_session_owners owner
@@ -304,10 +304,10 @@ impl<'a> PreparedSweep<'a> {
                 wait_for_completion, preserve_on_cancel, agent_id, provider,
                 owner_instance_id, owner_generation, admission_kind,
                 status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-                replay_source_message_ids
+                replay_source_message_ids, routing_plan
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                       $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-                      $23, $24, $25, $26, $27, $28)
+                      $23, $24, $25, $26, $27, $28, $29)
             RETURNING id"#,
         )
         .bind(&target)
@@ -338,6 +338,12 @@ impl<'a> PreparedSweep<'a> {
         .bind(&source.execution_requirements)
         .bind(&source.attachment_refs)
         .bind(source.replay_source_message_ids.as_deref())
+        .bind(
+            source
+                .routing_plan
+                .as_ref()
+                .filter(|plan| plan["home_proof"]["o_home"] == target),
+        )
         .fetch_one(&mut *tx)
         .await?;
         Ok((

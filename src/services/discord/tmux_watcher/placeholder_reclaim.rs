@@ -27,9 +27,6 @@ pub(super) fn drop_placeholder_orphan_record(
 /// the local id for an in-turn retry + enqueues a durable record; committed /
 /// permanent failure drops the handles and compare-and-clears the persisted
 /// `current_msg_id` (#3077 pattern) so a later segment cannot edit the stale id.
-/// `false` preserves the local handle for retry. The fresh-idle no-result caller
-/// also treats it as a bounded finalize deferral; a redrive shield deliberately
-/// uses that non-destructive path for at most 900s.
 #[allow(clippy::too_many_arguments)]
 pub async fn reclaim_orphan_external_input_placeholder(
     http: &Arc<serenity::Http>,
@@ -44,33 +41,6 @@ pub async fn reclaim_orphan_external_input_placeholder(
     let Some(msg_id) = *placeholder_msg_id else {
         return true;
     };
-    if let Some((nudged_at_millis, frontier_token, shield_identity)) =
-        shared.redrive_placeholder_shield_context(provider, channel_id)
-        && shield_identity.is_some()
-        && shield_identity
-            == crate::services::discord::inflight::load_inflight_state(provider, channel_id.get())
-                .map(|state| {
-                    crate::services::discord::inflight::InflightTurnIdentity::from_state(&state)
-                })
-        && shared.relay_frontier_token(channel_id).reset_incarnation
-            == frontier_token.reset_incarnation
-        && super::panel_decisions::redrive_shielded_placeholder(
-            nudged_at_millis,
-            msg_id.created_at().timestamp_millis(),
-            shared.committed_relay_offset(channel_id) <= frontier_token.committed_offset,
-            chrono::Utc::now().timestamp_millis(),
-        )
-    {
-        tracing::debug!(
-            target: "agentdesk::discord::relay_recovery",
-            event = "redrive_placeholder_reclaim_shielded",
-            channel_id = channel_id.get(),
-            message_id = msg_id.get(),
-            frontier_at_nudge = frontier_token.committed_offset,
-            "redrive-created placeholder preserved while the frontier is frozen"
-        );
-        return false;
-    }
     let outcome = delete_nonterminal_placeholder(
         http,
         channel_id,

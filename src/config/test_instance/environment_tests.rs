@@ -93,105 +93,6 @@ fn instance_backend_refuses_foreign_files_before_create_or_spawn() {
             *slot.borrow_mut() = Some(crate::cli::args::ParseOutcome::RunServer);
         });
         assert!(crate::run_from_args().is_err());
-        use crate::services::session_backend::{ProcessBackend, SessionBackend, SessionConfig};
-        let root = &current().unwrap().unwrap().root;
-        let foreign = root.parent().unwrap().join("foreign-output");
-        let config = SessionConfig {
-            session_name: format!("{}-test", current().unwrap().unwrap().tmux.prefix),
-            working_dir: root.to_string_lossy().into_owned(),
-            agentdesk_exe: "/synthetic/never-spawn".into(),
-            output_path: foreign.to_string_lossy().into_owned(),
-            prompt_path: root.join("prompt").to_string_lossy().into_owned(),
-            wrapper_subcommand: "tmux-wrapper".into(),
-            wrapper_args: vec![],
-            env_vars: vec![],
-            unset_env: vec![],
-        };
-        assert!(ProcessBackend::new().create_session(&config).is_err());
-        assert!(!foreign.exists());
-        let capture = root.join("backend-env");
-        let wrapper = root.join("fake-wrapper");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"$PATH\" > '{}'\n{} > '{}'\n",
-                root.join("backend-argv").display(),
-                root.join("backend-path").display(),
-                crate::services::provider_auth_profile::instance_env_tests::CAPTURE,
-                capture.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell =
-            crate::services::provider_auth_profile::instance_env_tests::synthetic_login_shell(root);
-        let _shell =
-            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("SHELL", &shell);
-        let _binary = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_PATH",
-            &wrapper,
-        );
-        let resolution = crate::services::platform::resolve_provider_binary("codex");
-        let config = SessionConfig {
-            agentdesk_exe: wrapper.to_string_lossy().into_owned(),
-            output_path: root.join("backend-output").to_string_lossy().into_owned(),
-            env_vars: vec![("PATH".into(), resolution.exec_path.unwrap())],
-            ..config
-        };
-        let handle = ProcessBackend::new().create_session(&config).unwrap();
-        if let crate::services::session_backend::SessionHandle::Process { child, .. } = handle {
-            assert!(
-                child
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .unwrap()
-                    .wait()
-                    .unwrap()
-                    .success()
-            );
-        } else {
-            panic!("expected a real child");
-        }
-        crate::services::provider_auth_profile::instance_env_tests::assert_environment_capture(
-            &std::fs::read(&capture).unwrap(),
-            root,
-            "tmux-wrapper",
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("backend-path")).unwrap(),
-            std::env::var("PATH").unwrap()
-        );
-        let argv = std::fs::read_to_string(root.join("backend-argv")).unwrap();
-        assert_eq!(argv.lines().next(), Some("tmux-wrapper"));
-        for expected in [
-            "--output-file",
-            "--input-fifo",
-            "--prompt-file",
-            "--cwd",
-            "--input-mode",
-            "pipe",
-        ] {
-            assert!(argv.lines().any(|argument| argument == expected));
-        }
-        std::fs::remove_file(&capture).unwrap();
-        for (key, value) in [
-            ("HOME", "/synthetic/foreign-home"),
-            ("MEMENTO_ACCESS_KEY", "synthetic-secret"),
-            ("OPENAI_API_KEY", "synthetic-secret"),
-            ("BASH_ENV", "/synthetic/foreign-env"),
-            ("XDG_DATA_HOME", "/synthetic/foreign-data"),
-        ] {
-            assert!(
-                ProcessBackend::new()
-                    .create_session_with_command_env_for_test(&config, |command| {
-                        command.env(key, value);
-                    })
-                    .is_err()
-            );
-            assert!(!capture.exists());
-        }
         let _home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "HOME",
             std::ffi::OsStr::new("/synthetic/foreign-home"),
@@ -636,6 +537,11 @@ fn claude_login_rejects_slot_one_unknown_keys_and_receipt_drift() {
 
 #[test]
 fn review_codex_override_is_never_executed_in_opt_in() {
+    let selector = "krx_config_unix_tests::environment_tests::review_codex_override_is_never_executed_in_opt_in";
+    if std::env::var_os("ADK_TEST_COMBINED_SLOT_CHILD").is_some() {
+        check_combined_codex_slot(selector);
+        return;
+    }
     const CASE: &str = "ADK_REVIEW_CODEX_CHILD";
     if std::env::var_os(CASE).is_some() {
         initialize().unwrap();
@@ -701,7 +607,6 @@ fn review_codex_override_is_never_executed_in_opt_in() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let selector = "krx_config_unix_tests::environment_tests::review_codex_override_is_never_executed_in_opt_in";
     let out = tests::command(&root)
         .args(["--exact", selector, "--nocapture"])
         .env(CASE, "1")
@@ -709,6 +614,7 @@ fn review_codex_override_is_never_executed_in_opt_in() {
         .output()
         .unwrap();
     tests::assert_single_test_passed(&out, selector);
+    check_combined_codex_slot(selector);
 }
 
 #[test]
@@ -785,7 +691,6 @@ fn review_builder_purposes_and_metadata_admission() {
             B::for_future_for_test(&binary, &resolution),
             B::for_resolved_version_probe_for_test(&binary, &resolution),
             B::for_version_smoke_for_test(cli.to_str().unwrap(), cli.to_str().unwrap()),
-            B::for_tmux_wrapper_argv(cli.to_str().unwrap()),
         ];
         for (i, mut builder) in constructors.into_iter().enumerate() {
             builder
@@ -815,7 +720,7 @@ fn review_builder_purposes_and_metadata_admission() {
                 .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
                 .collect::<Vec<_>>();
             let result = builder.into_command();
-            if mode.starts_with("opt-in") && (i < 4 || i == 6) {
+            if mode.starts_with("opt-in") && i < 4 {
                 assert!(result.is_err(), "purpose {i} must refuse before spawn");
             } else {
                 let command = result.unwrap();
@@ -856,29 +761,6 @@ fn review_builder_purposes_and_metadata_admission() {
                     evidence.providers["claude"].credential_profiles["test-claude"],
                     present
                 );
-                let (binary, _) = ClaudeBinary::resolve().unwrap();
-                let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
-                    tmux_session_name: "metadata".into(),
-                    working_dir: root.clone(),
-                    claude_bin: binary,
-                    agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
-                    hook_endpoint: "http://127.0.0.1:18791".into(),
-                    session_id: "00000000-0000-4000-8000-000000000001".into(),
-                    system_prompt: None,
-                    model: None,
-                    resume: false,
-                };
-                let files =
-                    crate::services::claude_tui::session::prepare_claude_tui_launch(&config)
-                        .unwrap();
-                let mut wrapper = B::for_tmux_wrapper_argv(cli.to_str().unwrap());
-                wrapper.command_mut().args(
-                    crate::services::claude_tui::session::build_claude_tui_args(
-                        &config,
-                        &files.hook_settings_path,
-                    ),
-                );
-                assert_eq!(wrapper.into_command().is_ok(), present);
             }
             assert!(!root.join("runtime/provider-started").exists());
         }
@@ -931,13 +813,12 @@ fn review_builder_purposes_and_metadata_admission() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
-    use crate::services::claude_command::ClaudeCommandBuilder;
+fn linux_claude_slot_admits_tui_transcript_only_under_declared_slot() {
     use crate::services::claude_tui::transcript_tail::claude_transcript_path;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const CHILD: &str = "ADK_LINUX_CLAUDE_SLOT_CHILD";
-    const SELECTOR: &str = "krx_config_unix_tests::environment_tests::linux_claude_slot_admits_tui_transcript_and_declared_cli";
+    const SELECTOR: &str = "krx_config_unix_tests::environment_tests::linux_claude_slot_admits_tui_transcript_only_under_declared_slot";
     const REJECTED: &str = "test instance host declaration rejected";
 
     if std::env::var_os(CHILD).is_some() {
@@ -985,27 +866,6 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
             claude_transcript_path(root, session_id, Some(&data)).unwrap_err(),
             REJECTED
         );
-
-        let wrapper = |program: &Path, settings: &Path| {
-            let mut builder =
-                ClaudeCommandBuilder::for_tmux_wrapper_argv(program.to_str().unwrap());
-            builder.command_mut().arg("--settings").arg(settings).args([
-                "--strict-mcp-config",
-                "--mcp-config",
-                r#"{"mcpServers":{}}"#,
-                "--setting-sources",
-                "",
-            ]);
-            builder.into_command()
-        };
-        let settings = root.join("tmp/claude-hooks.json");
-        assert!(wrapper(&cli, &settings).is_ok());
-        let other_cli = root.join("fixture-worktree/target/debug/claude");
-        assert_eq!(wrapper(&other_cli, &settings).unwrap_err(), REJECTED);
-        assert_eq!(
-            wrapper(&cli, &slot.join("foreign-hooks.json")).unwrap_err(),
-            REJECTED
-        );
         return;
     }
 
@@ -1037,12 +897,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         .unwrap();
     tests::assert_single_test_passed(&output, SELECTOR);
     let logs = String::from_utf8_lossy(&output.stderr);
-    for check in [
-        "validate_provider_home.path",
-        "checked_path.symlink",
-        "admit_claude_wrapper.program",
-        "admit_claude_wrapper.settings",
-    ] {
+    for check in ["validate_provider_home.path", "checked_path.symlink"] {
         assert!(logs.contains(&format!(r#"check="{check}""#)), "{logs}");
     }
 }
@@ -1053,6 +908,7 @@ mod login_admission_tests {
         HostedExecution, HostedOwner, HostedRecord, HostedState,
     };
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude::herdr_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
@@ -1085,6 +941,15 @@ mod login_admission_tests {
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         struct Ports(std::sync::atomic::AtomicUsize);
         impl HerdrTurnPorts for Ports {
+            fn child(
+                &self,
+                turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+                nonce: &str,
+            ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+            {
+                crate::services::claude::herdr_turn::child::of(turn, nonce)
+            }
+
             fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
                 crate::services::discord::HERDR_OWNER_PORT
             }
@@ -1704,4 +1569,78 @@ fn claude_login_username_comes_from_effective_user_only() {
         }
         tests::assert_single_test_passed(&child.output().unwrap(), NAME);
     }
+}
+
+fn check_combined_codex_slot(name: &str) {
+    use crate::services::platform::binary_resolver::resolve_provider_binary;
+    use crate::services::provider::ProviderKind;
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "ADK_TEST_COMBINED_SLOT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        initialize().unwrap();
+        let root = &current().unwrap().unwrap().root;
+        environment::set_metadata_program_for_tests(
+            root.ancestors().nth(4).unwrap().join("metadata-probe"),
+        );
+        let cli = std::env::var("AGENTDESK_CODEX_PATH").unwrap();
+        assert_eq!(
+            resolve_provider_binary("codex").resolved_path.as_deref(),
+            Some(cli.as_str())
+        );
+        assert!(crate::services::claude_command::ClaudeBinary::resolve().is_ok());
+        let codex_home = environment::provider_home("codex").unwrap().unwrap();
+        let mut overlay = ProviderAuthOverlay {
+            profile_id: "test-codex".into(),
+            provider: ProviderKind::Codex,
+            home: Some(codex_home.clone()),
+            env: [(
+                "CODEX_HOME".into(),
+                codex_home.to_string_lossy().into_owned(),
+            )]
+            .into(),
+            unset: Default::default(),
+        };
+        assert!(environment::provider_shell_environment(&overlay).is_ok());
+        overlay
+            .env
+            .insert("CODEX_HOME".into(), "/synthetic/operating-home".into());
+        assert!(environment::provider_shell_environment(&overlay).is_err());
+        overlay.env.insert(
+            "CODEX_HOME".into(),
+            codex_home.to_string_lossy().into_owned(),
+        );
+        std::fs::remove_file(codex_home.join("auth.json")).unwrap();
+        assert!(environment::provider_shell_environment(&overlay).is_err());
+        assert!(resolve_provider_binary("codex").resolved_path.is_none());
+        return;
+    }
+    let (_temp, root, host) = claude_login_fixture(false);
+    bind_claude_login(&root, &host);
+    let login_home = host.join(".adk/dev/codex-login/slot-1");
+    let codex_home = root.join("home/.adk/profiles/codex/test-codex");
+    for dir in [&login_home, &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("auth.json");
+        std::fs::write(&file, "synthetic").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let cli = host.join(".local/bin/codex");
+    std::fs::write(&cli, "synthetic executable").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["manifest.json", "receipt.json"] {
+        let path = root.join(name);
+        let mut doc = read_json(&path).unwrap();
+        doc["codex_login"] = serde_json::json!({"mode":"test_slot","account_slot":1,
+            "login_home":login_home,"codex_home":codex_home,"cli":cli});
+        std::fs::write(path, doc.to_string()).unwrap();
+    }
+    let out = tests::command(&root)
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    tests::assert_single_test_passed(&out, name);
 }

@@ -27,6 +27,83 @@ pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, resul
 }
 
 impl TurnViewReconciler {
+    pub(in crate::services::discord) async fn confirm_joined(
+        &self,
+        shared: &SharedData,
+        channel: u64,
+        message: u64,
+    ) {
+        if reaction_lifecycle::is_real_discord_message_id_value(message) {
+            self.native_marker(
+                shared,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                TurnViewState::Joined,
+            )
+            .await;
+        }
+    }
+
+    pub(in crate::services::discord) async fn confirm_consumed(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> TurnViewDelivery {
+        self.native_marker(shared, channel, message, TurnViewState::Completed)
+            .await
+    }
+
+    async fn native_marker(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+        message: MessageId,
+        state: TurnViewState,
+    ) -> TurnViewDelivery {
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        let lock = self.target_lock(target);
+        let result = 'marker: {
+            let _guard = lock.lock().await;
+            let generation = shared.restart.current_generation;
+            if state == TurnViewState::Joined
+                && self.recently_finalized_state(target, generation).is_some()
+            {
+                break 'marker TurnViewDelivery::Delivered;
+            }
+            let Some(identity) = self.resolve_identity(
+                shared,
+                target.kind,
+                TurnViewIdentity::IntakeShared,
+                CONSUMED,
+            ) else {
+                break 'marker TurnViewDelivery::Failed;
+            };
+            let desired = reaction_set::for_state(state)[0];
+            let reactions: &[char] = if state == TurnViewState::Joined {
+                &['➕', '📬', '⏳', '🔄']
+            } else {
+                &['✅', '📬', '⏳', '➕', '🔄']
+            };
+            for &emoji in reactions {
+                let delivery = self
+                    .apply_reaction(shared, target, emoji, emoji == desired, &identity, CONSUMED)
+                    .await;
+                if !delivery.delivered() {
+                    break 'marker delivery;
+                }
+            }
+            let owner = TurnViewOwner::for_message(channel, message, generation);
+            let applied = Self::applied_target(owner, state, identity, None);
+            self.targets.insert(target, applied.clone());
+            self.finalize_target_locked(target, &applied, CONSUMED, &lock);
+            TurnViewDelivery::Delivered
+        };
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_diff_or_cold_terminal(
         &self,
@@ -224,43 +301,57 @@ impl TurnViewReconciler {
                 || QUEUE_EXIT_FEEDBACK_REACTIONS.contains(&emoji)
                 || INJECTION_REACTIONS.contains(&emoji)
         );
+        let http = &identity.http;
         #[cfg(any(test, feature = "test-support"))]
-        let result = if let Some(route) = self.test_reaction_route.get() {
-            match route {
-                reaction_hook_test_support::Route::Record(_) => {
-                    tokio::task::yield_now().await;
-                    self.record_reaction_op(target, emoji, add, identity);
-                    return TurnViewDelivery::Delivered;
-                }
-                reaction_hook_test_support::Route::Http(_) => {
-                    reaction_hook_test_support::deliver_http(route.http(), target, request).await
-                }
+        let http = match self.test_reaction_route.get() {
+            Some(reaction_hook_test_support::Route::Http(client)) => client,
+            None if self.test_http_reactions.load(Ordering::Relaxed) => shared
+                .http
+                .cached_serenity_ctx
+                .get()
+                .map_or(http, |ctx| &ctx.http),
+            route => {
+                tokio::task::yield_now().await;
+                let delivery = if route.is_some() {
+                    TurnViewDelivery::Delivered
+                } else {
+                    self.test_deliveries
+                        .lock()
+                        .expect("turn view test delivery lock")
+                        .pop_front()
+                        .unwrap_or(TurnViewDelivery::Delivered)
+                };
+                self.record_reaction_op(target, emoji, add, identity);
+                return delivery;
             }
-        } else if self.test_http_reactions.load(Ordering::Relaxed) {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .expect("HTTP reaction tests must install a local REST client");
-            reaction_hook_test_support::deliver_http(&http, target, request).await
-        } else {
-            tokio::task::yield_now().await;
-            let delivery = self
-                .test_deliveries
-                .lock()
-                .expect("turn view test delivery lock")
-                .pop_front()
-                .unwrap_or(TurnViewDelivery::Delivered);
-            self.record_reaction_op(target, emoji, add, identity);
-            return delivery;
         };
-        #[cfg(not(any(test, feature = "test-support")))]
-        let result = reaction_lifecycle::try_reaction_raw_with_shared_detailed(
-            &identity.http,
-            shared,
-            target.channel_id,
-            target.message_id,
-            request,
-        )
-        .await;
+        #[cfg(any(test, feature = "test-support"))]
+        assert!(
+            http.ratelimiter.is_none()
+                && http
+                    .proxy
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix("http://"))
+                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+                    .is_some_and(|address| address.ip().is_loopback())
+        );
+        let result = if source == CONSUMED {
+            reaction_lifecycle::try_reaction_raw_once_on_channel_detailed(
+                http,
+                (target.channel_id, target.channel_id, target.message_id),
+                request,
+            )
+            .await
+        } else {
+            reaction_lifecycle::try_reaction_raw_with_shared_detailed(
+                http,
+                shared,
+                target.channel_id,
+                target.message_id,
+                request,
+            )
+            .await
+        };
 
         let Err(error) = result else {
             return TurnViewDelivery::Delivered;

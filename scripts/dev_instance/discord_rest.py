@@ -1,4 +1,4 @@
-"""Direct Discord REST with root credentials and authority only over new test threads."""
+"""Direct Discord REST for admitted instance targets."""
 import http.client
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ class Client:
     def __init__(self, admission, deadline, request=None):
         self.admission, self.deadline = admission, deadline
         self._request = request or self._http
-        self.threads = set()
+        self.prompt_targets = set()
 
     def _http(self, role, method, path, body=None):
         try:
@@ -54,23 +54,42 @@ class Client:
         thread = snowflake(result.get('id'))
         if thread in self.admission.manifest['profile']['channels']:
             raise InstanceError('created thread identity mismatch')
-        self.threads.add(thread)
+        self.prompt_targets.add(thread)
         return thread
 
-    def send_prompt(self, thread, text):
-        if thread not in self.threads:raise InstanceError('foreign thread refused')
-        result = self._request('notify','POST',f'/channels/{thread}/messages',
+    def select_parent(self, provider):
+        profile = self.admission.manifest['profile']
+        if profile['name'] != 'tui-live' or provider not in ('claude', 'codex'):
+            raise InstanceError('provider has no direct test parent')
+        parent = snowflake(profile['channels'][('claude', 'codex').index(provider)])
+        self.prompt_targets.add(parent)
+        return parent
+
+    def send_prompt(self, target, text):
+        if target not in self.prompt_targets:raise InstanceError('unselected input target refused')
+        result = self._request('notify','POST',f'/channels/{target}/messages',
                                {'content':text,'allowed_mentions':{'parse':[]}})
-        if (type(result) is not dict or result.get('channel_id') != thread
+        if (type(result) is not dict or result.get('channel_id') != target
                 or result.get('author',{}).get('id') != self.admission.manifest['profile']['bots']['driver']):
             raise InstanceError('input message identity mismatch')
         return snowflake(result.get('id'))
 
-    def messages(self, thread, after):
-        if thread not in self.threads:raise InstanceError('foreign thread refused')
-        result = self._request('announce','GET',f'/channels/{thread}/messages?after={snowflake(after)}&limit=100')
-        if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != thread for row in result):
+    def messages(self, target, after):
+        if target not in self.prompt_targets:raise InstanceError('unselected input target refused')
+        result = self._request('announce','GET',f'/channels/{target}/messages?after={snowflake(after)}&limit=100')
+        if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != target for row in result):
             raise InstanceError('observed message channel mismatch')
+        return result
+
+    def message(self, target, message_id):
+        if target not in self.prompt_targets:
+            raise InstanceError('unselected input target refused')
+        message_id = snowflake(message_id)
+        result = self._request('announce', 'GET', f'/channels/{target}/messages/{message_id}')
+        if (type(result) is not dict or result.get('id') != message_id or result.get('channel_id') != target
+                or type(result.get('author')) is not dict
+                or result['author'].get('id') != self.admission.manifest['profile']['bots']['driver']):
+            raise InstanceError('observed input message identity mismatch')
         return result
 
     def send_announce(self, channel, text):

@@ -239,18 +239,6 @@ fn render_markdown() -> String {
             field.reader
         ));
     }
-    out.push_str(
-        "\n## Files outside `agentdesk.yaml`\n\n\
-         | File | Class | Read or captured by |\n|---|---|---|\n",
-    );
-    for file in FILES {
-        out.push_str(&format!(
-            "| `{}` | {} | {} |\n",
-            file.path,
-            file.class.as_str(),
-            file.reader
-        ));
-    }
     out
 }
 
@@ -265,10 +253,7 @@ fn routines_config_values_preserve_public_contract() {
             additional_dirs: Vec::new(),
             tick_interval_secs: 30,
             max_due_per_tick: 10,
-            max_agent_polls_per_tick: 10,
             default_timezone: "Asia/Seoul".into(),
-            agent_timeout_secs: 30 * 60,
-            headless_fresh_agents: false,
             max_checkpoint_bytes: 256 * 1024,
             hot_reload: true,
             stale_paused_alert_secs: 0,
@@ -298,6 +283,60 @@ fn routines_config_values_preserve_public_contract() {
         definition.ends_with("::config::routines_config::RoutinesConfig"),
         "unexpected RoutinesConfig definition: {definition}"
     );
+}
+
+#[test]
+fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing_subscriber::prelude::*;
+
+    struct Warnings(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if metadata.target().ends_with("::config::discord")
+                && *metadata.level() == tracing::Level::WARN
+                && metadata.fields().field("key").is_some()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let active = "server: {}\ndiscord:\n  owner_id: '91'\n  guild_id: '92'\n";
+        let current: Config = serde_yaml::from_str(active).unwrap();
+        for value in [
+            "former-agent",
+            "null",
+            "42",
+            "[former-agent]",
+            "{agent: former-agent}",
+        ] {
+            let yaml = format!("{active}  dm_default_agent: {value}\n");
+            let loaded: Config = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(loaded.discord.owner_id, Some(91));
+            assert_eq!(loaded.discord, current.discord);
+            assert!(!format!("{:?}", loaded.discord).contains("former-agent"));
+            assert!(
+                serde_yaml::to_value(&loaded.discord)
+                    .unwrap()
+                    .get("dm_default_agent")
+                    .is_none()
+            );
+        }
+    });
+    assert_eq!(warnings.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -363,10 +402,6 @@ fn memory_config_types_preserve_yaml_defaults() {
     );
     assert_eq!(file.sam_path, "memories/shared-agent-memory");
     assert_eq!(file.ltm_root, "memories/long-term");
-    assert_eq!(
-        file.auto_memory_root,
-        "~/.claude/projects/*{workspace}*/memory/"
-    );
     assert_eq!(memory.mcp, mcp);
     assert!(mcp.endpoint.is_empty());
     assert!(mcp.access_key_env.is_empty());

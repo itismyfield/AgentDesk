@@ -1,8 +1,11 @@
-//! Decision requests: what an agent asks its operator to choose. This slice stores the ask and
-//! keeps Decision forum threads out of agent intake; nothing is posted yet.
-
+pub(crate) mod discussion;
+pub(crate) mod followup;
+pub(crate) mod images;
 pub(crate) mod ingress;
+pub(crate) mod publication;
 pub(crate) mod requester;
+pub(crate) mod runtime;
+pub(crate) mod worker;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -31,7 +34,10 @@ struct AskOption {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
-    pub target: Target,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub record_only: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
     #[serde(rename = "ref")]
@@ -41,10 +47,13 @@ pub(crate) struct Ask {
     title: String,
     #[serde(default)]
     context: String,
+    #[serde(default = "images::empty")]
+    images: serde_json::Value,
     options: Vec<AskOption>,
 }
 
 const MAX_OPTIONS: usize = 5;
+const ASKED_LIMIT: usize = 1_400;
 
 /// Whether a label or key reads as a bare option number, which a reply reserves for the ordinal.
 fn reads_as_ordinal(name: &str) -> bool {
@@ -53,6 +62,18 @@ fn reads_as_ordinal(name: &str) -> bool {
 }
 
 impl Ask {
+    fn fits(&self) -> bool {
+        let options = self.options.iter().flat_map(|o| [&o.label, &o.detail]);
+        let text = [
+            &self.title,
+            &self.context,
+            &self.agent_id,
+            &self.request_ref,
+        ];
+        let units = |text: &String| text.encode_utf16().count();
+        options.chain(text).map(units).sum::<usize>() <= ASKED_LIMIT
+    }
+
     /// The options as they are stored, or the first rule the ask breaks.
     fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
@@ -109,11 +130,14 @@ pub(crate) async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
+    if !ask.fits() {
+        return Err(AskError::Invalid("decision_post_too_long"));
+    }
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
     let key = (ask.idempotency_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
         .unwrap_or(request_ref);
-    let payload = serde_json::json!([
+    let mut payload = serde_json::json!([
         ask.agent_id,
         target_channel_id,
         request_ref,
@@ -121,6 +145,15 @@ pub(crate) async fn store(
         ask.context,
         options
     ]);
+    if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
+        items.push(true.into());
+    }
+    let (images, uploads) = images::validate(&ask.images, &options)
+        .await
+        .ok_or(AskError::Invalid(images::RULE))?;
+    if !images.is_empty() {
+        payload.as_array_mut().unwrap().push(ask.images.clone());
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -132,7 +165,10 @@ pub(crate) async fn store(
         capability_sha256,
         title,
         context: &ask.context,
+        images: &images,
+        uploads: &uploads,
         options: &options,
+        record_only: ask.record_only,
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),

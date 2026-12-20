@@ -243,3 +243,20 @@ async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
         assert_eq!(replies, (None, reply), "{case}");
     }
 }
+
+#[tokio::test]
+async fn http_turn_first_body_posts_without_a_discord_reply() {
+    for (id, expected) in [(A, Some(A)), (17_219_935_083_925_223_181, None)] {
+        let f = Fixture::new();
+        f.register("start", "prompt");
+        let range = append(&f, &[user("opener", "prompt"), answer("first")]);
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let (mut writer, anchors) = (harness.writer(), Anchors::default());
+        writer.attach_reply_anchors(anchors.clone());
+        settle(&f, &anchors, &registrations(&f, &[("start", id)]));
+        let body = piece(&f, "first", range);
+        assert_eq!(writer.deliver(&body).await, Step::Done);
+        assert_eq!(*harness.port.reply_to.lock().unwrap(), [expected], "{id}");
+    }
+}

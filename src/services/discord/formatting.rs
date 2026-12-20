@@ -41,8 +41,6 @@ mod rollback_journal;
 
 use self::long_send_rollback::delete_rollback_channel_message;
 pub use self::long_send_rollback::message_ids_from_receipts;
-#[cfg(test)]
-pub(in crate::services::discord) use self::long_send_rollback::send_long_message_raw_with_reference_rollback;
 pub(in crate::services::discord) use self::long_send_rollback::send_long_message_raw_with_reference_rollback_returning_receipts;
 pub use self::long_send_rollback::send_long_message_raw_with_rollback;
 pub use self::long_send_rollback::send_long_message_raw_with_rollback_returning_receipts;
@@ -194,6 +192,14 @@ pub use {
     },
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };
+
+pub(super) fn provider_error_detail(message: &str, stderr: &str) -> String {
+    if stderr.trim().is_empty() {
+        format!("Error: {message}")
+    } else {
+        format!("Error: {message}\nstderr: {}", truncate_str(stderr, 500))
+    }
+}
 
 pub fn owner_error_response(summary: &str, detail: &str) -> String {
     const DETAIL_PREVIEW_CHARS: usize = 1_400;

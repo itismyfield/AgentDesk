@@ -68,15 +68,6 @@ fn reclaim_orphan_inflight_owner(
     let Some(state) = load_inflight_state(provider, channel_id) else {
         return false;
     };
-    // A restarted Herdr row's end belongs to its dedicated owner, not to this fallback.
-    #[cfg(unix)]
-    if crate::services::discord::recovery_engine::herdr_row_end::owner::dedicated_cleanup_owner(
-        provider,
-        &state,
-        crate::services::discord::runtime_store::process_generation(),
-    ) {
-        return false;
-    }
     if !orphan_row_is_reclaimable(&state, require_tmux_session) {
         return false;
     }
@@ -136,10 +127,8 @@ pub(super) fn pending_start_reclaim_orphan_fn() -> ReclaimOrphanFn {
 
 #[cfg(test)]
 mod tests {
-    use super::orphan_row_is_reclaimable;
     use crate::services::discord::inflight::{
         InflightTurnState, RelayOwnerKind, TurnSource, load_inflight_state,
-        session_bound_relay_external_input_orphan_shape,
     };
     use crate::services::discord::tui_direct_pending_start::{
         PendingStartState, ReclaimStaleForeignOutcome, TuiDirectPendingStart,
@@ -231,64 +220,7 @@ mod tests {
         }
     }
 
-    /// #3982 (test plan item 3): the pure reclaimability decision matches ONLY a
-    /// producer-dead `SessionBoundRelay` orphan on the caller session. This tests
-    /// the trigger's DECISION with no I/O; the identity-guarded flock RMW it gates
-    /// (`downgrade_orphaned_session_bound_relay_owner_locked`) is proven in
-    /// `inflight::orphan_relay_reclaim::tests`, and the worker wiring in
-    /// `tui_direct_pending_start::tests::backstop_orphan_reclaim_*`.
-    #[test]
-    fn orphan_row_is_reclaimable_matches_stale_session_bound_orphan_on_caller_session() {
-        let (_root, _env) = isolated_runtime_root();
-        let tmux = "AgentDesk-claude-adk-cc";
-        for (id, caller, stale, reclaimable) in [
-            (4242, tmux, true, true),
-            (4343, tmux, false, false),
-            (4444, "AgentDesk-claude-OTHER", true, false),
-        ] {
-            let row = session_bound_row(id, tmux, stale);
-            assert_eq!(session_bound_relay_external_input_orphan_shape(&row), stale);
-            assert_eq!(orphan_row_is_reclaimable(&row, caller), reclaimable);
-        }
-    }
-
-    /// A prior process's Herdr row the end pass owns is no orphan to downgrade here.
     #[cfg(unix)]
-    #[test]
-    fn pending_start_reclaim_leaves_a_restarted_herdr_row_to_its_end_pass() {
-        let (root, _env) = isolated_runtime_root();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        runtime.block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let channel_id = 7_289_401;
-            let tmux = "AgentDesk-claude-7289-restarted-orphan";
-            let marker = crate::services::session_host::session_temp_path(tmux, "host_kind");
-            std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(&marker, "herdr").unwrap();
-            let mut state = session_bound_row(channel_id, tmux, true);
-            state.turn_nonce = Some("restarted-turn".to_string());
-            state.born_generation = shared.restart.current_generation + 7;
-            state.runtime_kind =
-                Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-            write_inflight_fixture(root.path(), &ProviderKind::Claude, &state);
-            assert!(orphan_row_is_reclaimable(&state, tmux), "orphan-shaped");
-
-            let reclaim = super::pending_start_reclaim_orphan_fn();
-            let outcome = reclaim(&shared, &pending_record(channel_id, tmux)).await;
-
-            assert_eq!(outcome, ReclaimStaleForeignOutcome::None);
-            let reloaded = load_inflight_state(&ProviderKind::Claude, channel_id)
-                .expect("the row stays for its end pass");
-            assert_eq!(
-                reloaded.effective_relay_owner_kind(),
-                RelayOwnerKind::SessionBoundRelay
-            );
-        });
-    }
-
     #[test]
     fn pending_start_reclaim_orphan_fn_uses_real_ordering_for_session_bound_orphan() {
         let (root, _env) = isolated_runtime_root();
@@ -298,23 +230,35 @@ mod tests {
             .expect("test runtime");
         runtime.block_on(async {
             let shared = crate::services::discord::make_shared_data_for_tests();
-            let channel_id = 4_030_401;
             let tmux = "AgentDesk-claude-4030-session-bound-orphan";
-            let state = session_bound_row(channel_id, tmux, true);
-            write_inflight_fixture(root.path(), &ProviderKind::Claude, &state);
-            let record = pending_record(channel_id, tmux);
-
             let reclaim = super::pending_start_reclaim_orphan_fn();
-            let outcome = reclaim(&shared, &record).await;
-
-            assert_eq!(
-                outcome,
-                ReclaimStaleForeignOutcome::SessionBoundOrphanReclaimed,
-                "SessionBoundRelay must bypass stale-foreign demotion and then reclaim via #3982 orphan downgrade"
-            );
-            let reloaded = load_inflight_state(&ProviderKind::Claude, channel_id)
-                .expect("orphan row remains for ownerless recovery");
-            assert_eq!(reloaded.effective_relay_owner_kind(), RelayOwnerKind::None);
+            for (channel_id, caller, stale, expected) in [
+                (
+                    4_030_401,
+                    tmux,
+                    true,
+                    ReclaimStaleForeignOutcome::SessionBoundOrphanReclaimed,
+                ),
+                (4_030_402, tmux, false, ReclaimStaleForeignOutcome::None),
+                (
+                    4_030_403,
+                    "AgentDesk-claude-4030-foreign",
+                    true,
+                    ReclaimStaleForeignOutcome::None,
+                ),
+            ] {
+                let state = session_bound_row(channel_id, tmux, stale);
+                write_inflight_fixture(root.path(), &ProviderKind::Claude, &state);
+                let record = pending_record(channel_id, caller);
+                assert_eq!(reclaim(&shared, &record).await, expected, "{channel_id}");
+                let reloaded = load_inflight_state(&ProviderKind::Claude, channel_id)
+                    .expect("original row must survive");
+                let owner = match expected {
+                    ReclaimStaleForeignOutcome::SessionBoundOrphanReclaimed => RelayOwnerKind::None,
+                    _ => RelayOwnerKind::SessionBoundRelay,
+                };
+                assert_eq!(reloaded.effective_relay_owner_kind(), owner, "{channel_id}");
+            }
         });
     }
 }

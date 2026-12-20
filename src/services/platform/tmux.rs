@@ -458,11 +458,6 @@ pub fn kill_session(session_name: &str, reason: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Kill a tmux session, returning full Output for error inspection.
-pub fn kill_session_output(session_name: &str, reason: &str) -> std::io::Result<Output> {
-    kill_session_output_internal(session_name, reason)
-}
-
 /// Kill a tmux session, enforcing a caller-supplied timeout.
 pub fn kill_session_output_timeout(
     session_name: &str,
@@ -679,40 +674,23 @@ pub struct EnumeratedSession {
 /// nonetheless `splitn(2, '|')` to avoid surprises from operator-created
 /// sessions.
 pub fn list_sessions_with_pane_command() -> Result<Vec<EnumeratedSession>, String> {
-    let out = tmux_output([
-        "list-sessions",
-        "-F",
-        "#{session_name}|#{pane_current_command}|#{pane_pid}",
-    ])
-    .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
+    const FORMAT: &str = "#{session_name}|#{pane_current_command}|#{pane_pid}";
+    let failed = |e| format!("tmux list-sessions failed: {e}");
+    let mut command = tmux_command().map_err(failed)?;
+    command.args(["list-sessions", "-F", FORMAT]);
+    command.env("LC_ALL", "C");
+    instance_scope::validate_command(&command).map_err(failed)?;
+    #[cfg(unix)]
+    let context = session_inventory::Namespace::capture(&command, None);
+    let out = command.output().map_err(failed)?;
+    if out.status.success() {
+        return Ok(session_list::parse_panes(&out.stdout));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut sessions = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(3, '|');
-        let session_name = parts.next().unwrap_or("").trim().to_string();
-        if session_name.is_empty() || validate_target(&session_name).is_err() {
-            continue;
-        }
-        let pane_current_command = parts.next().unwrap_or("").trim().to_string();
-        let pane_pid = parts
-            .next()
-            .unwrap_or("")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
-        sessions.push(EnumeratedSession {
-            session_name,
-            pane_current_command,
-            pane_pid,
-        });
+    #[cfg(unix)]
+    if context.absence(&out).is_some() {
+        return Ok(Vec::new());
     }
-    Ok(sessions)
+    Err("tmux list-sessions returned non-zero".to_string())
 }
 
 /// Read the command line of a live process by PID, used as a fallback
@@ -896,9 +874,6 @@ impl From<bool> for PaneLiveness {
 }
 
 mod liveness;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use liveness::tests as liveness_tests;
 
 /// Probe a session's pane liveness as a three-state answer (see [`PaneLiveness`]).
 pub fn pane_liveness(session_name: &str) -> PaneLiveness {

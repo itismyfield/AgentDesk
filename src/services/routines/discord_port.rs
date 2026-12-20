@@ -3,27 +3,24 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
-use sqlx::PgPool;
 
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::provider::ProviderKind;
-use crate::services::session_host::HostLiveness;
 
 pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
 
-pub trait RoutineBotHttpPort: Send + Sync {
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
+pub struct RoutineInputTarget {
+    pub mention: Option<u64>,
+    pub thread_http: Option<Arc<Http>>,
 }
 
-pub trait RoutineFailureAdmissionPort: Send + Sync {
-    fn admit<'a>(
+pub trait RoutineBotHttpPort: Send + Sync {
+    fn input_target<'a>(
         &'a self,
-        pool: &'a PgPool,
-        provider: &'a ProviderKind,
-        channel_id: Option<u64>,
-        tmux_name: &'a str,
-        observed: HostLiveness,
-    ) -> BoxFuture<'a, bool>;
+        provider: &'a str,
+        parent_channel_id: u64,
+        thread: bool,
+    ) -> BoxFuture<'a, Result<RoutineInputTarget>>;
+    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
 }
 
 pub(super) struct RoutineThreadHttp {

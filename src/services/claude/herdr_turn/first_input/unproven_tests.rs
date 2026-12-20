@@ -1,5 +1,3 @@
-//! A first input whose quiet idle source proves no boundary ends retained with a resend ask; one
-//! that saw the session's own turn waits for its end, as a running turn does.
 use crate::services::claude::herdr_turn::{Attached, composer, write_for_test};
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
@@ -19,10 +17,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
-    /// Resumed and idle, then the daemon restarts and attaches the same transcript again; the
-    /// launch is no older than this run, so only its own Start could admit it.
     Restarted,
-    /// The same, launched before the restart: its last hard terminal admits the input.
     RestartedOld,
     /// A fresh launch whose SessionStart the ledger refused.
     StartRefused,
@@ -32,26 +27,15 @@ enum Case {
     Recorded,
     /// A continuing turn's summary arrives after the restart lost its hook's volatile latch.
     Continuing,
-    /// Restarted like the first; one metadata row lands while the input waits.
-    Moved,
-    /// The same wait, but what lands is a turn the idle-looking screen does not show.
-    MovedRunning,
-    /// The same wait; a continuation fence closes over the metadata row.
-    MovedFenced,
-    /// The same wait and metadata row under a screen that shows a turn.
-    MovedBusy,
-    QuietBusy,
 }
-use Case::{Moved, MovedBusy, MovedFenced, MovedRunning};
 
-// The resumed cases restart without the start record a resume accepted before its build lacks.
 #[test]
-fn an_idle_source_that_proves_nothing_ends_retained_and_a_running_one_waits() {
+fn bound_herdr_accepts_idle_and_running_followups_after_restart() {
     owner_outcome(&[
-        (Case::Restarted, 816_101u64),
+        (Case::Restarted, 816_101),
         (Case::RestartedOld, 816_104),
-        (Case::StartRefused, 816_102),
         (Case::Running, 816_103),
+        (Case::Continuing, 816_107),
     ]);
 }
 
@@ -61,43 +45,12 @@ fn a_restarted_resume_with_its_recorded_start_takes_its_input_once() {
 }
 
 #[test]
-fn a_restarted_idle_source_retains_with_one_resend_notice_pg() {
-    owner_outcome(&[(Case::Restarted, 816_106)]);
-}
-
-#[test]
-fn a_restart_during_a_continuing_turn_holds_the_front_and_delivers_after_it() {
-    owner_outcome(&[(Case::Continuing, 816_107)]);
-}
-
-#[test]
-fn a_wait_whose_transcript_moved_holds_across_a_restart_and_delivers_after_the_turn() {
-    owner_outcome(&[(Moved, 821_711)]);
-}
-
-#[test]
-fn a_moved_transcript_under_a_turn_a_fence_or_a_busy_screen_keeps_the_front_waiting() {
-    owner_outcome(&[
-        (MovedRunning, 821_712),
-        (MovedFenced, 821_713),
-        (MovedBusy, 821_714),
-    ]);
-}
-
-#[test]
-fn a_herdr_unproven_refusal_is_a_timed_hold_not_its_own_turn() {
-    owner_outcome_with_pre_key_hold(&[(Moved, 8_459_211), (Case::QuietBusy, 8_459_212)], true);
+fn unbound_launch_without_session_start_retains_with_one_resend_notice_pg() {
+    owner_outcome(&[(Case::StartRefused, 816_106)]);
 }
 
 fn owner_outcome(cases: &[(Case, u64)]) {
-    owner_outcome_with_pre_key_hold(cases, false);
-}
-
-fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
     for &(case, channel) in cases {
-        let _switch = enabled.then(|| {
-            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel)
-        });
         let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
         // Keep shared binding resets out of this readiness observation.
         let dedupe_guard = tui_prompt_dedupe::TEST_LOCK
@@ -150,7 +103,6 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
                 json!({"type":"system","subtype":"away_summary","content":"recap","timestamp":old}),
             ]);
         }
-        let moves = matches!(case, Moved | MovedRunning | MovedFenced | MovedBusy);
         let resumed = case != Case::StartRefused;
         let context: binding_context::BindingContext = serde_json::from_value(json!({
             "schema":1,"provider":"claude","execution_nonce":NONCE,
@@ -249,26 +201,15 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             "target":{"host":"herdr","owner":logical,"root":socket,"execution_nonce":NONCE},
             "source":{"kind":"pre_source","expected_session_id":null,
                 "expected_transcript":null,"binding_watermark":null}});
-        let queue = crate::config::runtime_root().unwrap();
-        let queue = queue.join(format!(
-            "runtime/discord_pending_queue/moved/{channel}.json"
-        ));
-        let fixture = match case {
-            Moved => runtime.block_on(merged_unit(
-                &mailbox,
-                queue.clone(),
-                attempt.clone(),
-                channel,
-            )),
-            _ => runtime.block_on(v2_cold_fixture(
+        runtime
+            .block_on(v2_cold_fixture(
                 &mailbox,
                 root.path().join("unproven.json"),
-                attempt.clone(),
+                attempt,
                 "one original".into(),
                 channel,
-            )),
-        };
-        fixture.unwrap();
+            ))
+            .unwrap();
         let border = "─".repeat(52);
         rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
             "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
@@ -281,49 +222,13 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
                 "revision":2,"truncated":false}}),
             );
         }
-        if matches!(case, MovedBusy | Case::QuietBusy) {
-            rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
-                "source":"recent_unwrapped","text":format!("✻ Thinking… (3s · esc to interrupt)\n\n{border}\n❯ \n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
-                "revision":2,"truncated":false}}));
-        }
-        // What lands inside the wait, after it kept its Stamp.
-        let moved = moves.then(|| {
-            let (path, native, logical) = (path.clone(), native.clone(), logical.clone());
-            let (context, asked, said) = (context.clone(), asked.clone(), said.clone());
-            readiness::test_support::after_first_look(&logical.clone(), move || {
-                use std::io::Write;
-                if case == MovedFenced {
-                    readiness::note_hook(
-                        "claude",
-                        &HookEventKind::Stop,
-                        &logical,
-                        &json!({"session_id":native,"transcript_path":path}),
-                        Some(&context),
-                        Some(chrono::Utc::now()),
-                        true,
-                    );
-                }
-                let landed = match case {
-                    MovedRunning => vec![asked, said],
-                    _ => vec![json!({"type":"ai-title"})],
-                };
-                let mut file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&path)
-                    .unwrap();
-                for mut row in landed {
-                    row["sessionId"] = json!(native);
-                    writeln!(file, "{row}").unwrap();
-                }
-            })
-        });
         let (_, target) = bound_target(&rig, &logical, 1);
         let attached = Attached::for_test(
             NONCE.into(),
             native.clone(),
             path.clone(),
             target,
-            true,
+            case != Case::StartRefused,
             false,
             None,
         );
@@ -331,7 +236,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
         let leaf = effect::created(
             Box::new(move |frame: String| {
                 // The readiness budget runs out on the leaf's own thread.
-                let budget = Some(Duration::from_millis(if moves { 900 } else { 450 }));
+                let budget = Some(Duration::from_millis(450));
                 composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(budget));
                 let result = guarded_outcome::capture_preparation(|| {
                     let (sender, receiver) = std::sync::mpsc::channel();
@@ -348,18 +253,12 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
         let result = runtime
             .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
             .unwrap();
-        if let Some(moved) = moved {
-            adk_test_support::test_support::wait::join_within(
-                moved,
-                adk_test_support::test_support::wait::WAIT_CAP,
-            );
-        }
         let read = || {
             runtime
                 .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
                 .unwrap()
         };
-        if matches!(case, Case::Recorded | Case::RestartedOld) {
+        if case != Case::StartRefused {
             assert_eq!(result, effect::Completion::Submitted, "{case:?}");
             let sends = rig.sends();
             let pasted = sends
@@ -384,74 +283,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             snapshot["items"].as_array().unwrap(),
             snapshot["retained_inputs"].as_array().unwrap(),
         );
-        if enabled {
-            assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
-            assert!(retained.is_empty());
-            let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
-            assert_eq!(hold_count, 1, "{case:?}");
-            if case == Moved {
-                assert_eq!(
-                    snapshot["readiness_holds"][0]["members"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    2
-                );
-            }
-            tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
-            continue;
-        }
-        if matches!(case, Case::Running | MovedRunning | MovedFenced | MovedBusy)
-            || matches!(case, Case::Continuing | Moved)
         {
-            let unit = if case == Moved { 2 } else { 1 };
-            assert_eq!(items.len(), unit, "{case:?}: the original stays in front");
-            assert!(retained.is_empty(), "{case:?}: nothing is retained");
-            let refused = snapshot["refused_inputs"].as_array().map_or(0, Vec::len);
-            assert_eq!(refused, 0, "{case:?}: nothing is refused");
-            assert!(held_watch::armed(channel), "{case:?}: its watch is left");
-            if matches!(case, Case::Continuing | Moved) {
-                let (_, target) = bound_target(&rig, &logical, 1);
-                let second = Attached::for_test(
-                    NONCE.into(),
-                    native.clone(),
-                    path.clone(),
-                    target,
-                    true,
-                    false,
-                    None,
-                );
-                let (mailbox, _registry) = match case {
-                    Moved => {
-                        drop((mailbox, registry));
-                        runtime.block_on(restarted(queue, channel, unit))
-                    }
-                    _ => (mailbox, registry),
-                };
-                // The own turn ends after the restart's first look: its Stop proves the source.
-                readiness::test_support::daemon_restart(&logical);
-                assert!(readiness::observe(&logical, Some(&path)).is_none());
-                let at = chrono::Utc::now();
-                rows(&[
-                    json!({"type":"assistant","timestamp":at,"message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}}),
-                    json!({"type":"system","subtype":"turn_duration","timestamp":at}),
-                ]);
-                rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
-                    "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
-                    "revision":3,"truncated":false}}));
-                let session = logical.clone();
-                let again = (channel, attempt.clone(), case == Moved);
-                let result = runtime.block_on(delivered(&mailbox, again, move |frame| {
-                    let (sender, _receiver) = std::sync::mpsc::channel();
-                    write_for_test(&session, None, second, &frame, &sender, None).map(drop)
-                }));
-                assert_eq!(result, effect::Completion::Submitted, "{case:?}");
-                assert_eq!(rig.sends().len(), 2, "{case:?}: one paste and one Enter");
-                let left =
-                    runtime.block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()));
-                assert_eq!(left.unwrap()["items"], json!([]), "{case:?}");
-            }
-        } else {
             assert!(items.is_empty(), "{case:?}: the front is released");
             assert_eq!(retained.len(), 1, "{case:?}: {snapshot}");
             let entry = &retained[0];
@@ -530,150 +362,19 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
     }
 }
 
-const MERGED: [(&str, &str); 2] = [("moved-a", "one original"), ("moved-b", "second original")];
-
-fn merged(channel: u64, at: usize) -> crate::services::turn_orchestrator::PendingQueueItem {
-    // Discord-range ids, so the owner fences these sources by identity.
-    let id = 1_490_000_000_200_000_000u64 + channel * 10 + at as u64;
-    serde_json::from_value(json!({"author_id":7,"channel_id":channel,"message_id":id,
-        "source_message_ids":[id],"queued_generation":1,"text":MERGED[at].1}))
-    .unwrap()
-}
-
-/// Two originals admitted under their own tickets and reserved as the one frame carrying both.
-async fn merged_unit(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    queue: std::path::PathBuf,
-    attempt: Value,
-    channel: u64,
-) -> Result<(), String> {
-    mailbox.v2_adopt(queue, "moved".into()).await?;
-    for (at, (ticket, _)) in MERGED.iter().enumerate() {
-        let admitted = mailbox.v2_admit_ticket(merged(channel, at), (*ticket).into());
-        admitted.await.map_err(String::from)?;
-    }
-    mailbox
-        .v2_request(move |slot| {
-            let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-            let body = |item: &crate::services::turn_orchestrator::PendingQueueItem| {
-                Some((String::new(), item.text.clone()))
-            };
-            slot.as_mut()
-                .ok_or("no owner")?
-                .reserve_unit(attempt, body)
-                .map(drop)
-        })
-        .await
-}
-
-/// The owner a restart recovers from the queue file still fronts the held unit, refused nothing.
-async fn restarted(
-    queue: std::path::PathBuf,
-    channel: u64,
-    unit: usize,
-) -> (
-    crate::services::turn_orchestrator::ChannelMailboxHandle,
-    crate::services::turn_orchestrator::ChannelMailboxRegistry,
-) {
-    use crate::services::discord::owner_recovery_for_test::recover;
-    use crate::services::tui_input::human_frame::history::v2::Registry;
-    let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let history = Registry::at(queue.with_extension("history"));
-    let at = ("claude", channel, 20_000);
-    recover(&mailbox, (queue, "moved".into()), history, None, at)
-        .await
-        .unwrap();
-    let snapshot = mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-    let snapshot = snapshot.await.unwrap();
-    assert_eq!(
-        snapshot["items"].as_array().unwrap().len(),
-        unit,
-        "{snapshot}"
-    );
-    assert_eq!(
-        snapshot["refused_inputs"].as_array().map_or(0, Vec::len),
-        0,
-        "{snapshot}"
-    );
-    (mailbox, registry)
-}
-
-/// The held front's next attempt: woken once by its watch, or granted by the boot drive after a
-/// restart (`boot`, a merged unit); it reserves the same unit again and writes through `submit`.
-async fn delivered(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    (channel, attempt, boot): (u64, Value, bool),
-    submit: impl FnOnce(String) -> Result<(), guarded_outcome::SubmissionError> + Send + 'static,
-) -> effect::Completion {
-    use crate::services::discord::owner_drive_for_test as drive;
-    if !boot {
-        let snapshot = mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-        let message = snapshot.await.unwrap()["items"][0]["message_id"]
-            .as_u64()
-            .unwrap();
-        let (woken, wake) = tokio::sync::oneshot::channel();
-        let woken = Arc::new(std::sync::Mutex::new(Some(woken)));
-        let drive = Arc::new(drive::Drive {
-            notice: None,
-            mailbox: mailbox.clone(),
-            channel,
-            handoff: Arc::new(move |_| {
-                woken.lock().unwrap().take().map(|woken| woken.send(()));
-                Box::pin(async { Err("observed the owner wake".into()) })
-            }),
-            settled: None,
-        });
-        let (_, observed) = held_watch::watch_observed(drive, message);
-        assert_eq!(observed.await.unwrap().verdict, held_watch::Verdict::Wake);
-        tokio::time::timeout(Duration::from_secs(5), wake)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-    let writer = format!("{}#{PANE}", attempt["target"]["root"].as_str().unwrap());
-    let mut attempt = attempt;
-    attempt["nonce"] = format!("{}-again", attempt["nonce"].as_str().unwrap()).into();
-    let reserved = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-        if boot {
-            let body = |item: &crate::services::turn_orchestrator::PendingQueueItem| {
-                Some((String::new(), item.text.clone()))
-            };
-            return owner.reserve_unit(attempt, body).map(drop);
-        }
-        let payload = json!({"frame":"one original","digest":"fixture","attribution":{}});
-        let payload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-        owner.reserve(attempt, payload).map(drop)
-    });
-    reserved.await.unwrap();
-    let leaf = effect::created(
-        Box::new(move |frame| guarded_outcome::capture_preparation(|| submit(frame))),
-        Some(writer),
-    );
-    effect::run(mailbox, Arc::new(|| 10_001), leaf)
-        .await
-        .unwrap()
-}
-
-// A launch older than the restart, held by a person's draft, is woken by the
-// restart-aware watch once the draft clears, and submits the original exactly once.
 #[test]
-fn a_restored_front_held_by_a_draft_wakes_once_the_draft_clears() {
-    held_front_wakes_once_cleared(None, true);
+fn a_restored_front_held_by_a_dialog_wakes_once_the_dialog_clears() {
+    held_front_wakes_once_cleared(true);
 }
 
-// With no readiness proof the dialog is not read and the front holds keyless; it wakes once a
-// finished turn proves the source and the dialog is gone.
 #[test]
-fn a_dialog_over_an_unproven_front_holds_and_wakes_once_proven_and_dismissed() {
-    held_front_wakes_once_cleared(Some(DIALOG), false);
+fn a_dialog_over_a_running_turn_wakes_on_dismissal_without_a_terminal() {
+    held_front_wakes_once_cleared(false);
 }
 
 const DIALOG: &str = " Bash command · from the adk-lane agent\n Recapture shots\n │ node capture.mjs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agen…";
 
-fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
+fn held_front_wakes_once_cleared(proven: bool) {
     use crate::services::discord::owner_drive_for_test as drive;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -681,7 +382,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let logical = format!("i8161-draft-{}", uuid::Uuid::new_v4().simple());
-    let channel = 816_110 + u64::from(dialog.is_some()) + u64::from(!proven);
+    let channel = 816_110 + u64::from(!proven);
     let native = uuid::Uuid::new_v4().to_string();
     let projects = root.path().join("projects");
     let path = projects.join("workspace").join(format!("{native}.jsonl"));
@@ -766,11 +467,8 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
         "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ {draft}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
         "revision":1,"truncated":false}})
     };
-    let held_screen = match dialog {
-        Some(text) => json!({"type":"pane_read","read":{"pane_id":PANE,
-            "source":"recent_unwrapped","text":text,"revision":1,"truncated":false}}),
-        None => screen("a person's draft"),
-    };
+    let held_screen = json!({"type":"pane_read","read":{"pane_id":PANE,
+        "source":"recent_unwrapped","text":DIALOG,"revision":1,"truncated":false}});
     rig.answer("pane.read", held_screen);
     let attached = |target: HerdrTarget| {
         Attached::for_test(
@@ -800,14 +498,6 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
         .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
         .unwrap();
     assert!(matches!(held, effect::Completion::NotSent(_)), "{held:?}");
-    if dialog.is_some() {
-        // No proof means no screen read, so the hold does not name the dialog; it takes no key.
-        let refusal = format!("{held:?}");
-        assert!(
-            refusal.contains("herdr_composer_not_ready") && refusal.contains("modal: false"),
-            "{refusal}"
-        );
-    }
     assert!(rig.sends().is_empty(), "the hold takes no key");
     let snapshot = runtime
         .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
@@ -819,14 +509,6 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     );
     assert!(snapshot["retained_inputs"].as_array().unwrap().is_empty());
     let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
-    if !proven {
-        assert!(readiness::observe_restored(&logical, Some(&path)).is_none());
-        let at = chrono::Utc::now();
-        append(&[
-            json!({"type":"assistant","timestamp":at,"message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}}),
-            json!({"type":"system","subtype":"turn_duration","timestamp":at}),
-        ]);
-    }
     rig.answer("pane.read", screen(""));
     let (completed, completion) = tokio::sync::oneshot::channel();
     let completed = Arc::new(std::sync::Mutex::new(Some(completed)));
@@ -888,7 +570,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     assert_eq!(
         observed.verdict,
         held_watch::Verdict::Wake,
-        "the restart-aware watch wakes the front once the draft clears"
+        "the restart-aware watch wakes the front once the dialog clears"
     );
     let result = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), completion)

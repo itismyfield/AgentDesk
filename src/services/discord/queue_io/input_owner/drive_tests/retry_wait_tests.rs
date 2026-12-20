@@ -2,7 +2,7 @@
 //! the deadline that pass arms is the wake that hands the front on.
 use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
-use crate::services::discord::queue_io::input_owner::held_watch;
+use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use poise::serenity_prelude::MessageId;
@@ -51,15 +51,15 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
 
     use crate::services::claude_tui::busy_inject::Screen;
     let holds = [
-        (0, "Modal: /tmp/pane-a nonce 1"),
-        (0, "Modal: /tmp/pane-b nonce 2"),
-        (0, "Modal: /tmp/pane-c nonce 3"),
-        (0, "Modal: /tmp/pane-d nonce 4"),
-        (0, "Modal: /tmp/pane-e nonce 5"),
-        (0, "Modal: /tmp/pane-f nonce 6"),
-        (0, "CopyMode"),
-        (0, MODAL),
-        (1, MODAL),
+        (0, Cause::Modal, "Modal: /tmp/pane-a nonce 1"),
+        (0, Cause::Modal, "Modal: /tmp/pane-b nonce 2"),
+        (0, Cause::Modal, "Modal: /tmp/pane-c nonce 3"),
+        (0, Cause::Modal, "Modal: /tmp/pane-d nonce 4"),
+        (0, Cause::Modal, "Modal: /tmp/pane-e nonce 5"),
+        (0, Cause::Modal, "Modal: /tmp/pane-f nonce 6"),
+        (0, Cause::CopyMode, "CopyMode"),
+        (0, Cause::Modal, MODAL),
+        (1, Cause::Modal, MODAL),
     ];
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
@@ -68,7 +68,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
         let probe = scripted.load(Ordering::Relaxed);
-        let (index, reason) = holds[probe];
+        let (index, cause, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
         // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
         if last_armed.swap(probe, Ordering::Relaxed) != probe {
@@ -84,7 +84,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
             await_within(held, WAIT_CAP).await.unwrap();
-            Err(format!("NotSent({reason:?})"))
+            Err(Failure::veto(NoKey::new(cause, reason)))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -146,6 +146,125 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
         }
     }
     assert_eq!(after_each_wake, [1, 1, 1, 1, 1, 1, 2, 3, 4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use held_watch::Verdict;
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_830;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let message = original(channel, 0).message_id;
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let submit = handoff(
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            sent.send(frame.to_owned()).unwrap();
+            Completion::Submitted
+        },
+    );
+    let actor = mailbox.clone();
+    let attempts = AtomicUsize::new(0);
+    let drive = Arc::new(Drive {
+        mailbox,
+        channel,
+        settled: None,
+        notice: None,
+        handoff: Arc::new(move |front| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            if attempt >= 2 {
+                return submit(front);
+            }
+            let actor = actor.clone();
+            Box::pin(async move {
+                assert_eq!(front.1.message_id, message);
+                if attempt == 0 {
+                    actor
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    held_watch::arm(channel, Box::new(|| Screen::Blocked));
+                    return Err(Failure::veto(NoKey::new(
+                        Cause::OutputNotReady,
+                        "output_not_ready",
+                    )));
+                }
+                let claim = claim_turn(&actor, message, &front)
+                    .await?
+                    .expect("the same front is claimed");
+                let number = claim.number();
+                let pending = RetryWaitCause::PendingUnproven {
+                    nonce: "pending".into(),
+                };
+                let cause = Cause::from(&pending);
+                let wire = pending.refusal("new execution still needs evidence");
+                let now = wall_ms(channel);
+                let seq = actor
+                    .v2_request(move |slot| {
+                        slot.as_mut().unwrap().enter_retry_wait_claimed(
+                            (&front, number),
+                            pending,
+                            now,
+                        )
+                    })
+                    .await?
+                    .expect("the exact wait is armed");
+                held_watch::arm(
+                    channel,
+                    Box::new(move || {
+                        let released = actor.v2_request(move |slot| {
+                            slot.as_mut().unwrap().release_retry_wait(message, seq)
+                        });
+                        assert!(
+                            tokio::runtime::Handle::current()
+                                .block_on(released)
+                                .unwrap()
+                        );
+                        Screen::Ready
+                    }),
+                );
+                let failure = Failure::before_key(NoKey::new(cause, wire.clone()));
+                assert_eq!(failure.proof(), Refusal::BeforeKey(cause));
+                assert_eq!(failure.as_str(), wire.as_str());
+                assert_eq!(Hold::from_refusal(failure.proof()), None);
+                Err(failure)
+            })
+        }),
+    });
+
+    assert!(
+        await_within(run_pass(drive.clone(), Pass::Wake), WAIT_CAP)
+            .await
+            .is_some()
+    );
+    let old = held_watch::advance_to_next_look(channel).await;
+    assert_eq!(
+        (old.message, old.read, old.verdict),
+        (message, Some(Screen::Blocked), Verdict::Keep)
+    );
+
+    assert!(
+        await_within(run_pass(drive, Pass::Wake), WAIT_CAP)
+            .await
+            .is_some()
+    );
+    let new = held_watch::advance_to_next_look(channel).await;
+    assert_ne!(
+        new.generation, old.generation,
+        "the new cause replaced the live screen probe"
+    );
+    assert_eq!(
+        (new.message, new.read, new.verdict),
+        (message, Some(Screen::Ready), Verdict::Wake)
+    );
+    assert_eq!(
+        await_within(sends.recv(), WAIT_CAP).await.as_deref(),
+        Some("input 0")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -248,7 +367,10 @@ async fn held_front_rechecks_without_wake_or_arm() {
             actor
                 .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                 .await?;
-            Err("NotSent(\"writer_boot_held\")".into())
+            Err(Failure::veto(NoKey::new(
+                Cause::WriterBoot,
+                "writer_boot_held",
+            )))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -314,7 +436,10 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
             if message == original(channel, 0).message_id {
                 let claim = claim_turn(&mailbox, message, &front);
                 assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                return Err("NotSent(\"idle_unobserved\")".into());
+                return Err(Failure::veto(NoKey::new(
+                    Cause::IdleUnobserved,
+                    "idle_unobserved",
+                )));
             }
             Ok(())
         })
@@ -366,9 +491,9 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         };
         held_watch::arm(channel, Box::new(probe));
         if unavailable {
-            Completion::ReadinessHeld("ScreenUnread".into())
+            Completion::ReadinessHeld(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         } else {
-            Completion::Held(MODAL.into())
+            Completion::Held(NoKey::new(Cause::Modal, MODAL))
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -432,7 +557,7 @@ async fn waiting_drive(
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
         channel,
-        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), String>>())),
+        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), Failure>>())),
         settled: None,
         notice: Some(notice),
     });
@@ -515,7 +640,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         wake(drive.clone());
     }
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
+    assert_eq!(posts(&calls), [format!("{episode}:1")]);
+    assert_eq!(patches(&calls), [900]);
 
     // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;
@@ -532,7 +658,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 30_100).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 125_000).await;
     let first = format!("{start}:1");
     assert_eq!(
@@ -552,7 +678,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         "edited right after the first answer"
     );
     at(channel, start, 1_200_000).await;
-    assert_eq!((posts(&calls).len(), patches(&calls).len()), (5, 1));
+    assert_eq!(posts(&calls), vec![first; 5]);
+    assert_eq!(patches(&calls), [901]);
 
     // A failed post and a failed edit are each sent again, the same request, at their retry due.
     let channel = 7_272_793;
@@ -564,7 +691,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 44_900).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 45_100).await;
     assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
     at(channel, start, 134_900).await;
@@ -572,7 +699,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     at(channel, start, 135_100).await;
     assert_eq!(patches(&calls), [902, 902]);
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
+    assert_eq!(patches(&calls), [902, 902]);
 
     // A tick whose commit fails is tried again 5 s later, not at once for its past due.
     let channel = 7_272_794;
@@ -595,4 +723,137 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert!(calls.lock().unwrap().is_empty(), "no retry before 5 s");
     at(channel, start, 35_100).await;
     assert_eq!(posts(&calls), [format!("{start}:1")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_291_101;
+    let mailbox = owner(&registry, channel, 1).await;
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    let drive = Arc::new(Drive {
+        mailbox,
+        channel,
+        handoff: Arc::new(|_| unreachable!()),
+        settled: None,
+        notice: None,
+    });
+    let arm = |failure, screen| {
+        let episode = hold_once::Episode::of(&drive.mailbox, channel, &front, &failure);
+        let change = hold_once::record(channel, Some(episode));
+        held_watch::arm(channel, Box::new(move || screen));
+        held_watch::rewatch(
+            drive.clone(),
+            (front.1.message_id, front.1.queued_generation),
+            change == Change::Repeated,
+        );
+        change
+    };
+    let first = arm(Failure::output_not_ready(), Screen::Blocked);
+    let next = arm(
+        Failure::dead_bound_recovery("session transition busy"),
+        Screen::Unknown,
+    );
+    tokio::task::yield_now().await;
+    let look = held_watch::advance_to_next_look(channel).await;
+    held_watch::discard_for_test(&drive);
+    hold_once::record(channel, None);
+    assert_eq!(
+        (first, next, look.read),
+        (Change::First, Change::Changed, Some(Screen::Unknown))
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_watched_modal_explains_one_held_message_at_sixty_seconds() {
+    watched_modal_notice(7_279_472, false).await;
+    watched_modal_notice(7_279_473, true).await;
+}
+
+async fn watched_modal_notice(channel: u64, interrupted: bool) {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let mailbox = owner(&registry, channel, 1).await;
+    test_clock::pin(channel, NOTICE_START);
+    let (release, slow) = tokio::sync::oneshot::channel::<()>();
+    let pending = Mutex::new(interrupted.then_some(slow));
+    let (notice, calls) = recorded(move |_| match pending.lock().unwrap().take() {
+        Some(slow) => Box::pin(async move {
+            let _ = slow.await;
+            Ok(Some(MessageId::new(9472)))
+        }) as Answer,
+        None => answered(Ok(Some(9472))),
+    });
+    let unread = Arc::new(AtomicBool::new(false));
+    let probe = unread.clone();
+    let answer = move |_: &str| {
+        let probe = probe.clone();
+        held_watch::arm(
+            channel,
+            Box::new(move || {
+                if probe.swap(false, Ordering::SeqCst) {
+                    Screen::Unknown
+                } else {
+                    Screen::Modal {
+                        branch: "measured_controls",
+                        matched_line: "Effort",
+                    }
+                }
+            }),
+        );
+        Completion::Held(NoKey::new(Cause::Dialog, MODAL))
+    };
+    let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let drive = Arc::new(Drive {
+        notice: Some(notice),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+    });
+    wake(drive.clone());
+    at(channel, NOTICE_START, 59_900).await;
+    assert!(calls.lock().unwrap().is_empty());
+    at(channel, NOTICE_START, 60_100).await;
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    if interrupted {
+        unread.store(true, Ordering::SeqCst);
+        held_watch::advance_to_next_look(channel).await;
+        release.send(()).unwrap();
+        at(channel, NOTICE_START, 63_000).await;
+        let saved = snapshot(&mailbox).await;
+        let posted = &saved["hold_notices"][0];
+        assert_eq!(posted["message_id"], 9472);
+        assert!(posted["pending"].is_null() && posted["next_try_ms"].is_null());
+        assert!(posted["started_at_ms"].is_null());
+        at(channel, NOTICE_START, 120_100).await;
+        assert!(patches(&calls).is_empty());
+        at(channel, NOTICE_START, 185_000).await;
+    } else {
+        at(channel, NOTICE_START, 120_100).await;
+    }
+    assert_eq!(patches(&calls), [9472]);
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    assert!(snapshot(&mailbox).await["readiness_holds"].is_null());
+    held_watch::discard_for_test(&drive);
+    for notice in calls.lock().unwrap().iter() {
+        let content = match notice {
+            Request::Post { content, .. } | Request::Patch { content, .. } => content,
+        };
+        assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
+        assert!(content.contains("measured_controls") && content.contains("Effort"));
+        assert!(!content.contains("세션 시작 상태를 확인하지 못함"));
+    }
 }

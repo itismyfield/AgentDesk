@@ -53,12 +53,6 @@ pub enum Phase {
 }
 
 pub struct LedgerEntry {
-    #[cfg(unix)]
-    pub native_inputs: HashMap<String, Arc<super::terminal_handler::NativePrepared>>,
-    #[cfg(unix)]
-    pub(super) native_control: Option<tokio::task::JoinHandle<Option<bool>>>,
-    #[cfg(unix)]
-    pub(super) native_boot_inputs: HashMap<String, Arc<super::native_prepare::RestoredInput>>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
     pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,
@@ -76,19 +70,9 @@ pub struct LedgerEntry {
     /// Set only when this episode's own token was released by its exact nonce: a normal terminal
     /// that removed it, or this key's policy close whose tail finished.
     pub(super) exact_release_confirmed: bool,
-    /// The generic backstop already warned that native custody keeps it from ending this turn.
-    pub(super) native_backstop_warned: bool,
 }
 
 impl LedgerEntry {
-    pub(super) fn native_debt_pending(&self) -> bool {
-        #[cfg(unix)]
-        return self.completion_admission.native_input == Some(false)
-            || super::native_prepare::boot_pending(self);
-        #[cfg(not(unix))]
-        false
-    }
-
     /// A fresh `Pending` entry, from `register_start` or a terminal that arrived first.
     pub fn registered(
         key: TurnKey,
@@ -99,12 +83,6 @@ impl LedgerEntry {
         watcher_backstop_deadline: Option<Instant>,
     ) -> Self {
         Self {
-            #[cfg(unix)]
-            native_inputs: HashMap::new(),
-            #[cfg(unix)]
-            native_control: None,
-            #[cfg(unix)]
-            native_boot_inputs: HashMap::new(),
             recovery_lease,
             phase: Phase::Pending,
             relay_owner,
@@ -119,7 +97,6 @@ impl LedgerEntry {
             finalized_at: None,
             pending_policy_commit: None,
             exact_release_confirmed: false,
-            native_backstop_warned: false,
         }
     }
 }
@@ -130,66 +107,6 @@ pub struct PendingCompletionAdmission {
 }
 
 pub enum FinalizeMsg {
-    #[cfg(unix)]
-    NativeBoot {
-        inputs: Vec<super::native_prepare::RestoredInput>,
-        step: super::native_prepare::RestoreStep,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<Result<(), String>>,
-    },
-    #[cfg(unix)]
-    NativeBootReady {
-        channel: ChannelId,
-        ack: oneshot::Sender<bool>,
-    },
-    #[cfg(unix)]
-    NativeRegister {
-        key: TurnKey,
-        actor: Option<Arc<CancelToken>>,
-        history: crate::services::tui_input::human_frame::history::v2::Registry,
-        namespace: String,
-        ticket: Box<crate::services::tui_input::human_frame::history::v2::native::Ticket>,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<Result<String, String>>,
-    },
-    #[cfg(unix)]
-    NativeKeyed {
-        key: TurnKey,
-        input: String,
-        keyed: bool,
-        history: crate::services::tui_input::human_frame::history::v2::Registry,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<Result<(), String>>,
-    },
-    #[cfg(unix)]
-    NativeRemember {
-        work: Box<super::terminal_handler::NativeCleanup>,
-        ack: oneshot::Sender<Result<(), String>>,
-    },
-    #[cfg(unix)]
-    NativeAbstain {
-        input: Box<super::terminal_handler::NativePrepared>,
-        finish: Option<bool>,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<Result<bool, String>>,
-    },
-    #[cfg(unix)]
-    NativeInputs {
-        channel: ChannelId,
-        ack: oneshot::Sender<super::terminal_handler::native_supply::Custody>,
-    },
-    #[cfg(unix)]
-    NativeScope {
-        key: TurnKey,
-        actor: Option<usize>,
-        ack: oneshot::Sender<bool>,
-    },
-    #[cfg(unix)]
-    NativeSettled {
-        key: TurnKey,
-        actor: usize,
-        ack: oneshot::Sender<bool>,
-    },
     Start {
         key: TurnKey,
         recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
@@ -197,13 +114,6 @@ pub enum FinalizeMsg {
         relay_owner: RelayOwnerKind,
         completion_admission_plan: CompletionAdmissionPlan,
         shared: std::sync::Weak<SharedData>,
-    },
-    #[cfg(unix)]
-    Native {
-        work: Box<super::terminal_handler::NativeCleanup>,
-        history: crate::services::tui_input::human_frame::history::v2::Registry,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<Result<bool, String>>,
     },
     MailboxReleased {
         key: TurnKey,
@@ -224,7 +134,7 @@ pub enum FinalizeMsg {
         provider: ProviderKind,
         event: TerminalEvent,
         ctx: FinalizeContext,
-        evidence: TerminalEvidence,
+        evidence: Box<TerminalEvidence>,
         shared: Arc<SharedData>,
         ack: oneshot::Sender<FinalizeOutcome>,
     },
@@ -233,6 +143,8 @@ pub enum FinalizeMsg {
         shared: Arc<SharedData>,
         ack: oneshot::Sender<PolicyCloseOutcome>,
     },
+    #[cfg(unix)]
+    QueryHealthPending(oneshot::Sender<std::collections::HashSet<ChannelId>>),
     QueryWatcherPending {
         channel_id: ChannelId,
         generation: u64,
@@ -306,87 +218,6 @@ pub fn handle_start(
             publish_claimed_queue_eligible(&shared, entry);
         }
     }
-}
-
-#[cfg(unix)]
-impl TurnFinalizer {
-    pub async fn submit_native(
-        &self,
-        work: super::terminal_handler::NativeCleanup,
-        history: crate::services::tui_input::human_frame::history::v2::Registry,
-        shared: Arc<SharedData>,
-    ) -> Result<bool, String> {
-        let started = Instant::now();
-        let key = work.primary_key();
-        let settlement = contain_panic(work.prepare_notice(&history, &shared)).await??;
-        let prepared = Instant::now();
-        super::terminal_handler::native_supply::native_completion::record_live(
-            &shared,
-            &settlement,
-            &work,
-        )
-        .await;
-        let recorded = Instant::now();
-        let (ack, result) = oneshot::channel();
-        self.tx
-            .send(FinalizeMsg::Native {
-                work: Box::new(work),
-                history,
-                shared,
-                ack,
-            })
-            .map_err(|_| "native finalizer unavailable")?;
-        let result = result
-            .await
-            .map_err(|_| "native finalizer reply unavailable")?;
-        if let Some(key) = key
-            && started.elapsed() >= std::time::Duration::from_secs(5)
-        {
-            tracing::info!(
-                channel_id = key.channel_id.get(),
-                user_msg_id = key.user_msg_id,
-                prepare_ms = (prepared - started).as_millis() as u64,
-                records_ms = (recorded - prepared).as_millis() as u64,
-                cleanup_ms = recorded.elapsed().as_millis() as u64,
-                "[native] turn completion delayed"
-            );
-        }
-        result
-    }
-}
-
-#[cfg(unix)]
-pub(super) async fn handle_native(
-    work: super::terminal_handler::NativeCleanup,
-    history: crate::services::tui_input::human_frame::history::v2::Registry,
-    shared: Arc<SharedData>,
-    ack: oneshot::Sender<Result<bool, String>>,
-    ledger: &mut HashMap<LedgerKey, LedgerEntry>,
-) {
-    let key = work.primary_key();
-    if key
-        .and_then(|key| ledger.get(&key.exact_key()))
-        .is_some_and(|entry| entry.native_control.is_some())
-    {
-        let _ = ack.send(Ok(false));
-        return;
-    }
-    let result = contain_panic(work.drive(&history, &shared))
-        .await
-        .and_then(|result| result);
-    if result.as_ref() == Ok(&true)
-        && let Some(entry) = key.and_then(|key| ledger.get_mut(&key.exact_key()))
-    {
-        entry.phase = Phase::Finalized;
-        entry.finalized_at = Some(Instant::now());
-        entry.completion_admission.native_input = Some(true);
-        entry.completion_admission.note_mailbox_released();
-        entry.completion_admission.queue_eligible_published = true;
-    }
-    if result.as_ref() == Ok(&true) {
-        super::terminal_handler::native_supply::finish_follower(ledger, &work);
-    }
-    let _ = ack.send(result);
 }
 
 pub(super) use crate::utils::observed_task::panic_payload_summary;

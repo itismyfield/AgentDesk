@@ -1,6 +1,6 @@
+pub use super::test_support::daemon_restart;
 #[cfg(all(test, unix))]
 use super::test_support::forget_session;
-pub use super::test_support::{after_first_look, daemon_restart};
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 #[cfg(test)]
@@ -213,8 +213,29 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 
 #[cfg(unix)]
 #[test]
+fn idle_followup_without_current_terminal_is_delivered_once() {
+    use super::super::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("previous answer");
+    r.terminal();
+    r.append(json!({"type":"system","subtype":"init","timestamp":Utc::now()}));
+    assert_eq!(observe_claude_jsonl_turn_state(&r.path), TuiTurnState::Idle);
+    let tmux = ScriptedTmux::new(&view("", false));
+    tmux.set_dead(false);
+    let previous = super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.replace(Some(Duration::ZERO));
+    let result = r.send();
+    super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.set(previous);
+    assert_eq!(result, Ok(()), "idle follow-up held before payload");
+    assert_eq!(tmux.body(), "one original");
+    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
-    use super::super::guarded_outcome::SubmissionError;
     use super::super::host_input::{InputRefusal, InputRun, SpyGuard, SpyState};
     use super::super::input::PromptReadinessKind;
     use super::super::input::submission::tests::{ScriptedTmux, view};
@@ -226,16 +247,6 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     daemon_restart(&r.session);
     let tmux = ScriptedTmux::new(&view("", false));
     tmux.set_dead(false);
-    super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|budget| budget.set(Some(Duration::ZERO)));
-    let unproven = || match r.send() {
-        Err(SubmissionError::Held(hold)) => hold.unproven,
-        other => panic!("the wait must hold: {other:?}"),
-    };
-    assert_eq!(
-        unproven(),
-        Some(Unproven::Retained),
-        "nothing in flight can supply the evidence"
-    );
     let mut seen = watched(&r.session, None);
     for window in 0..3 {
         r.append(json!({"type":"ai-title"}));
@@ -298,8 +309,7 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(), Expiry::Requiet);
     r.assistant("still Running");
-    assert!(matches!(seen.expired(), Expiry::ConfirmedTurn(_)));
-    assert_eq!(unproven(), None, "a running turn ends by itself");
+    assert_eq!(seen.expired(), Expiry::Waits(WaitCause::Running));
     r.terminal();
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -312,82 +322,6 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         "a relaunched source waits"
     );
     assert!(tmux.sends().is_empty());
-    super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));
-}
-
-// Evidence inside a window delivers the waiting input; Cancel ends the wait even when no
-// SessionStart follows, before submission can recheck the token.
-#[cfg(unix)]
-#[test]
-fn evidence_that_lands_inside_a_window_delivers_the_waiting_input() {
-    use super::super::input::submission::tests::{ScriptedTmux, view};
-    for (cancels, evidence_arrives) in [(false, true), (true, true), (true, false)] {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let r = Rig::new();
-        r.assistant("old answer");
-        r.terminal();
-        daemon_restart(&r.session);
-        let tmux = ScriptedTmux::new(&view("", false));
-        tmux.set_dead(false);
-        let budget = Duration::from_millis(1200);
-        let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
-        let (session, path, ctx, stop) = (
-            r.session.clone(),
-            r.path.clone(),
-            r.ctx.clone(),
-            token.clone(),
-        );
-        let moved = after_first_look(&r.session, move || {
-            let native = &ctx.expected_native_session_id;
-            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
-            writeln!(file, "{}", json!({"type":"ai-title","sessionId":native})).unwrap();
-            // Past the budget, half way into its first window.
-            std::thread::sleep(budget * 3 / 2);
-            if cancels {
-                stop.cancelled
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                std::thread::sleep(budget / 4);
-            }
-            if !evidence_arrives {
-                return;
-            }
-            let start = json!({"session_id":native,"transcript_path":path,"source":"startup"});
-            let at = Some(Utc::now());
-            note_hook(
-                "claude",
-                &HookEventKind::SessionStart,
-                &session,
-                &start,
-                Some(&ctx),
-                at,
-                false,
-            );
-        });
-        super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| slot.set(Some(budget)));
-        let send = super::super::input::send_warm_followup_owned;
-        let sent = send(&r.session, "one original", Some(token.as_ref()));
-        super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| slot.set(None));
-        crate::test_support::wait::join_within(moved, crate::test_support::wait::WAIT_CAP);
-        match cancels {
-            true => {
-                assert!(sent.is_err(), "the Cancel ends the wait: {sent:?}");
-                if !evidence_arrives {
-                    assert_eq!(
-                        sent,
-                        Err(super::super::guarded_outcome::SubmissionError::Legacy(
-                            super::super::input::PROMPT_READY_CANCELLED_ERROR.into()
-                        )),
-                        "Cancel without later evidence must end as cancellation"
-                    );
-                }
-                assert!(tmux.sends().is_empty(), "no key after the Cancel");
-            }
-            false => {
-                assert_eq!(sent, Ok(()));
-                assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -545,6 +479,59 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let duration = json!({"type":"system","subtype":"turn_duration","durationMs":2000});
+    let tool = json!({"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"pending-read","name":"Read","input":{}}]}});
+    let marker = Some("permission-mode/-");
+    let unmeasured = json!({"type":"system","subtype":"turn_duration"});
+    let mut unidentified = duration.clone();
+    unidentified["sessionId"] = json!(false);
+    let cases = [
+        ("measured close", vec![duration.clone()], None),
+        (
+            "unsettled tool",
+            vec![duration.clone(), tool],
+            Some("assistant/-"),
+        ),
+        (
+            "unproven suffix",
+            vec![duration, json!({"type":"unknown-record"})],
+            marker,
+        ),
+        ("old result", vec![json!({"type":"result"})], marker),
+        ("unmeasured close", vec![unmeasured], marker),
+        ("missing identity", vec![unidentified], marker),
+    ];
+    for (case, records, cleared) in cases {
+        let r = Rig::new();
+        typed(&r);
+        r.assistant("the prior turn's response");
+        for record in records {
+            r.append(record);
+        }
+        r.append(json!({"type":"permission-mode","permissionMode":"default"}));
+        let tail = evidence::read(&r.path).unwrap();
+        assert_eq!(tail.cleared_by.as_deref(), cleared, "{case}");
+        let ready = cleared.is_none();
+        assert_eq!(r.ready(), ready, "{case}");
+        let proof = observe_restored(&r.session, Some(&r.path));
+        assert_eq!(proof.is_some(), ready, "{case}");
+        if let Some(proof) = proof {
+            assert_eq!(tail.end, End::Hard);
+            let reservation = reserve(proof).unwrap();
+            assert!(reservation.current());
+            assert!(!r.ready());
+            reservation.sent();
+            assert!(!r.ready());
+        }
+    }
+    drop(root);
 }
 
 #[test]

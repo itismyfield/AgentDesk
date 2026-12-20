@@ -3,11 +3,11 @@ use super::*;
 pub(super) async fn register_restored_core(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    owned_sessions: std::collections::HashMap<ChannelId, String>,
+    owned_sessions: std::collections::HashMap<ChannelId, (String, String)>,
 ) {
     if !owned_sessions.is_empty() {
         let mut data = shared.core.lock().await;
-        for (channel_id, channel_name) in &owned_sessions {
+        for (channel_id, (channel_name, tmux_name)) in &owned_sessions {
             let persisted_path = load_last_session_path_async(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
@@ -19,12 +19,11 @@ pub(super) async fn register_restored_core(
                 *channel_id,
                 Some(channel_name.as_str()),
             );
-            let tmux_name = provider.build_tmux_session_name(channel_name);
             let Ok(session_keys) = crate::services::discord::session_locator::candidates(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
                 provider,
-                &tmux_name,
+                tmux_name,
                 Some(channel_id.get()),
             )
             .await
@@ -38,31 +37,10 @@ pub(super) async fn register_restored_core(
                 load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get())
                     .await;
 
-            let session = data.sessions.entry(*channel_id).or_insert_with(|| {
-                crate::services::discord::DiscordSession {
-                    session_id: persisted_session_id.clone(),
-                    memento_context_loaded:
-                        crate::services::discord::health::state::session::EngineSession::restored_memento_context_loaded(
-                            false,
-                            None,
-                            persisted_session_id.as_deref(),
-                        ),
-                    memento_reflected: false,
-                    current_path: None,
-                    history: Vec::new(),
-                    pending_uploads: Vec::new(),
-                    cleared: false,
-                    channel_name: Some(channel_name.clone()),
-                    category_name: None,
-                    channel_id: Some(channel_id.get()),
-
-                    last_active: tokio::time::Instant::now(),
-                    worktree: None,
-
-                    born_generation: crate::services::discord::runtime_store::process_generation(),
-                }
-            });
-
+            let session = data.session_entry(*channel_id);
+            session
+                .channel_name
+                .get_or_insert_with(|| channel_name.clone());
             if session.session_id.is_none() && persisted_session_id.is_some() {
                 session.restore_provider_session(persisted_session_id.clone());
             }

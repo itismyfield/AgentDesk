@@ -1,4 +1,6 @@
 # Recovery Paths Contract
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
 
 Source-of-truth for the three recovery paths that resurrect an inflight turn
 after tmux, watcher, or dcserver disruption. Tracks issue **#1074** (905-5)
@@ -35,7 +37,13 @@ Current split layout:
 - DB is reachable; `ChannelMailboxRegistry::global()` is initialised.
 - For each persisted inflight file under `$RUNTIME_ROOT/runtime/discord_inflight/<provider>/*.json`:
   - Provider binary is resolvable via `binary_resolver`.
-  - Restart report flush has completed (see `restart_report::flush_restart_reports`).
+  - Recovery reads restart proofs before `restart_report::flush_restart_reports`
+    logs and retires terminal reports without posting a channel message.
+- Successful reconnection, completed delivery, and a confirmed end with no
+  response text do not produce recovery banners. Existing output owners still
+  deliver answers and retain their receipts and deduplication. A response that
+  could not be delivered keeps the existing guarded failure notice and asks the
+  user to resend only if they did not receive an answer.
 
 ### runtime
 - A turn is already running (watcher registry has a slot), **and**

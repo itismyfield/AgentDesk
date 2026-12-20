@@ -13,18 +13,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import uuid
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from scripts.dev_instance import discord_rest, lease as pool_lease  # noqa: E402
+from scripts.dev_instance import discord_rest, manifest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from scripts.e2e.agy_cell import __main__ as cell_cli, driver, instance, judge, scenario  # noqa: E402
 from scripts.e2e.continuous import __main__ as continuous_cli, budget, channel_lock, publication, release_host, runner, summary  # noqa: E402
 from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 
-BOT, ANNOUNCE, CHANNEL, HEAD = "1573471163663785994", "900006", "900004", "a" * 40
+BOT, ANNOUNCE, CHANNEL, HEAD = TEST_ANTIGRAVITY_APP_ID, "900006", "900004", "a" * 40
 FOOTER = "-# ⏱️ 3s"
 MANIFEST = {"instance_id": "inst", "head": HEAD, "root": "/nonexistent-agy-root",
             "api": {"self_url": "http://127.0.0.1:18791"},
@@ -57,7 +60,7 @@ class Cell:
 
     def channel_messages(self, channel, after):
         index = next(i for i, row in enumerate(self.inputs) if row[0] == after)
-        sent, run = self.inputs[index][1], self.inputs[index][2].split("-")[1] if "AGY-" in self.inputs[index][2] else None
+        sent = self.inputs[index][1]
         rows = []
         for delay, offset, content in self.replies(index, self.inputs[index][2]):
             if self.now >= sent + delay:
@@ -67,15 +70,21 @@ class Cell:
     def local(self, url, deadline):
         if url.endswith("/api/health"):
             return {"test_instance": {"nonce": self.nonce_after}}
-        if not self.inputs:
-            return None
-        input_id, sent, _ = self.inputs[-1]
-        return {"user_message_id": int(input_id), "turn_nonce": f"t{input_id}"} if self.now < sent + self.busy else None
+        if url.endswith("/session-evidence"):
+            return dict(channel_id=CHANNEL, provider="antigravity", agent_id="agy", session_key="agy-key",
+                        raw_provider_session_id=self.session(len(self.inputs) - 1))
+        if url.endswith("/agy/transcripts?limit=2"):
+            return dict(agent_id="agy", transcripts=[
+                dict(channel_id=CHANNEL, provider="antigravity", session_key="agy-key", id=int(item[0]),
+                     turn_id=f"discord:{CHANNEL}:{item[0]}") for item in self.inputs[-2:]
+            ])
+        busy = bool(self.inputs) and self.now < self.inputs[-1][1] + self.busy
+        return {"mailboxes": [{"provider": "antigravity", "channel_id": CHANNEL, "has_cancel_token": busy,
+                               "active_user_message_id": int(self.inputs[-1][0]) if busy else None,
+                               "queue_depth": 0, "queue_holds_input": False, "agent_turn_status": "active" if busy else "idle"}]}
 
     def run(self, **patches):
-        with mock.patch.object(scenario, "inflight_session",
-                               lambda root, channel, input_id: self.session(int(input_id) // 1000 - 1)):
-            return scenario.run_e65(ADMITTED, self, scenario.load_spec(), local=self.local, clock=self.clock,
+        return scenario.run_e65(ADMITTED, self, scenario.load_spec(), local=self.local, clock=self.clock,
                                     sleep=self.sleep, run_id="r1", **patches)
 
 
@@ -102,7 +111,7 @@ class E65Verdict(unittest.TestCase):
         cases = [(Cell(lost), "L", "reassembly_mismatch"), (Cell(duplicated), "L", "duplicate_body"),
                  (Cell(two), "L", "not_split_into_three"), (Cell(late), "T2", "late_body"),
                  (Cell(unfixed, busy=6), "L", "early_fragments_not_fixed"), (Cell(no_footer), "T1", "timeout"),
-                 (Cell(good, busy=99), "T1", "lease_not_released"),
+                 (Cell(good, busy=99), "T1", "mailbox_not_idle"),
                  (Cell(good, session=lambda i: f"s{i}"), "scenario", "conversation_not_continued"),
                  (Cell(good, session=lambda i: None), "scenario", "conversation_not_continued"),
                  (Cell(good, nonce_after="n2"), "scenario", "instance_restarted_or_unobserved")]
@@ -124,18 +133,25 @@ class E65Verdict(unittest.TestCase):
 
     def test_last_turn_needs_its_late_duplicate_window(self):
         turn = judge.Turn("short", "AGY-r1-T2", "3000", "-# ⏱️", done_at=10.0, idle_at=11.0, session="s1",
-                          lease_turn={"user_message_id": 3000, "turn_nonce": "x"}, observed_until=14.0)
+                          identity={"user_message_id": 3000, "turn_nonce": "x"}, observed_until=14.0)
         turn.observe({"id": "3001", "content": "AGY-r1-T2"}, 9.0)
         self.assertIn("late_window_unobserved", judge.judge_turn(turn, last=True))
         self.assertNotIn("late_window_unobserved", judge.judge_turn(turn, last=False))
 
-    def test_busy_or_unreadable_lease_at_start_sends_nothing(self):
+    def test_busy_or_unreadable_mailbox_at_start_sends_nothing(self):
         cell = Cell(good)
         cell.inputs = [("1", 0.0, "foreign")]
         self.assertEqual((cell.run()["status"], len(cell.inputs)), ("UNEVALUABLE(precondition)", 1))
         broken = Cell(good)
         broken.local = mock.Mock(side_effect=InstanceError("down"))
         self.assertEqual((broken.run()["transmissions"], broken.inputs), (0, []))
+
+    def test_conflict_is_not_idle_evidence(self):
+        url = MANIFEST["api"]["self_url"] + "/api/health/detail"
+        error = urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(b"{}"))
+        opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=error)))
+        with mock.patch.object(scenario.identity, "_transport", return_value=opener):
+            self.assertRaises(InstanceError, scenario.local_json, url, float("inf"))
 
     def test_refused_driver_admission_never_builds_the_rest_client(self):
         factory = mock.Mock()
@@ -157,6 +173,10 @@ class E65Verdict(unittest.TestCase):
         self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
 
 
+def fixture_credential_ref(field):
+    return "op://" + "/".join(("fixture-vault", "fixture-item", field))
+
+
 class CellFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -172,7 +192,7 @@ class CellFixture(unittest.TestCase):
             "schema_version": 1, "enabled": enabled, "state_dir": paths["state"], "worktree": paths["worktree"],
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
-            "credentials": {name: f"op://AgentDesk/Test/{name}" for name in
+            "credentials": {name: fixture_credential_ref(name) for name in
                             ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
@@ -223,7 +243,7 @@ class DeployRequests(CellFixture):
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
         self.assertEqual([source for source, _, _ in pipes],
-                         [["agent-op", "read", f"op://AgentDesk/Test/{name}"]
+                         [["agent-op", "read", fixture_credential_ref(name)]
                           for name in ("announce_bot_token", "antigravity_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
@@ -231,7 +251,7 @@ class DeployRequests(CellFixture):
         prepares = lambda: sum("prepare" in call for call in calls)
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 1)
-        for refs in ({**config["credentials"], "gemini_api_key": "op://AgentDesk/Other/credential"},
+        for refs in ({**config["credentials"], "gemini_api_key": fixture_credential_ref("replacement-field")},
                      {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
             instance.ensure({**config, "credentials": refs}, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 3)
@@ -247,7 +267,8 @@ class DeployRequests(CellFixture):
     def test_instance_env_prioritizes_its_python_and_keeps_an_environment_allowlist(self):
         python_bin = Path("/usr/local/bin")
         homebrew_bins = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"))
-        existing_dirs = (*homebrew_bins, python_bin)
+        operator_bin = self.root / "bin"
+        existing_dirs = (*homebrew_bins, python_bin, operator_bin)
         debug_bin = self.root / "worktree/target/debug"
         with (
             mock.patch.object(sys, "executable", str(python_bin / "python3")),
@@ -256,8 +277,18 @@ class DeployRequests(CellFixture):
                                          "GEMINI_API_KEY": "fixture-value", "UNRELATED": "fixture-value"}, clear=True),
         ):
             env = instance.instance_env({"worktree": self.root / "worktree"})
-        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, "/usr/bin", "/bin")))
+        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, operator_bin, "/usr/bin", "/bin")))
         self.assertEqual(env, {"PATH": expected_path, "HOME": str(self.root), "LC_ALL": "C"})
+
+    def test_pipe_finds_agent_op_in_home_bin_without_inheriting_credentials(self):
+        agent_op = self.root / "bin/agent-op"
+        agent_op.parent.mkdir()
+        agent_op.write_text('#!/bin/sh\ntest -z "$GEMINI_API_KEY" && echo fixture\n')
+        agent_op.chmod(0o700)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "HOME": str(self.root),
+                                          "GEMINI_API_KEY": "fixture-value"}, clear=True):
+            instance._pipe(["agent-op", "read", "fixture"], ["/bin/sh", "-c", 'read value && test "$value" = fixture'],
+                           instance.instance_env({"worktree": self.root}))
 
     def hook(self, agy_config, *, launchctl_print_rc=0):
         tools = self.root / "tools"
@@ -314,15 +345,16 @@ print(json.dumps(reply))
 """
 
 
-def acp_spool(root, run, name, ingress="imessage_http"):
-    """The relay spool an ACP child writes for one `/turn/deliver` input (fixture of the server's on-disk contract)."""
-    guid = f"agy-e2e-{run}-{name}"
-    digest = hashlib.sha256(b"agentdesk:agy:imessage-http:v1\0" + guid.encode()).hexdigest()
-    path = Path(root) / "o_store" / CHANNEL / "agy/v1" / f"imsg-{digest}" / "0000.jsonl"
+def acp_delivery(root, run, name, *, stage="Complete", terminal=None, destination=int(CHANNEL)):
+    message = imessage_message_id(CHANNEL, f"agy-e2e-{run}-{name}")
+    path = Path(root) / "o_store" / CHANNEL / "agy-delivery" / f"{message}.json"
+    if terminal is None:
+        body = "\n".join(judge.long_lines(run)) if name == "L" else f"AGY-{run}-{name}"
+        terminal = {"Done": {"conversation": "00000000-0000-4000-8000-000000000001", "body": body}}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(json.dumps(row) for row in (
-        {"kind": "open", "data": {"ingress": ingress}}, {"kind": "init", "data": {"conversation_id": "c1"}},
-        {"kind": "done", "data": {}})) + "\n")
+    path.write_text(json.dumps({"version": 5, "key": {"destination": destination, "id": int(message),
+                                                      "nonce": str(uuid.UUID(int=int(message)))},
+                                "ended": stage, "recorded": {"terminal": terminal}}))
 
 
 def imessage_message_id(channel, guid):
@@ -352,16 +384,17 @@ class AcpServer(Cell):
 
     def channel_messages(self, channel, after):
         # Listing starts at the pre-send anchor; the replies belong to the latest input.
-        index, (input_id, sent, prompt) = len(self.inputs) - 1, self.inputs[-1]
+        index, (_, sent, prompt) = len(self.inputs) - 1, self.inputs[-1]
         return [{"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content}
                 for delay, offset, content in self.replies(index, prompt) if self.now >= sent + delay]
 
     def local(self, url, deadline):
-        return self.detail if url.endswith("/api/health/detail") else super().local(url, deadline)
+        row = super().local(url, deadline)
+        return {**row, **self.detail} if url.endswith("/api/health/detail") else row
 
 
 class AcpCell(unittest.TestCase):
-    """agy-acp inputs: readiness-gated human `/turn/deliver` only, judged on the ACP spool, bounded by the granted time."""
+    """agy-acp inputs: readiness-gated human `/turn/deliver` only, judged on recorded ACP delivery, bounded by the granted time."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -375,7 +408,7 @@ class AcpCell(unittest.TestCase):
                                 sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
                                 send=server.deliver, **options)
 
-    def test_acp_inputs_wait_for_a_ready_writer_use_server_turn_ids_and_need_the_acp_spool(self):
+    def test_acp_inputs_wait_for_a_ready_writer_use_server_turn_ids_and_need_the_recorded_delivery(self):
         today = AcpServer(TODAY_DETAIL)
         unready = self.run_acp(today)
         self.assertEqual((unready["status"], unready["transmissions"], today.delivered),
@@ -383,13 +416,13 @@ class AcpCell(unittest.TestCase):
         self.assertEqual(unready["reasons"], {"preflight": ["acp_writer_unready"]})
         missing = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertIn("acp_evidence_missing", missing["reasons"]["T1"])
-        self.assertNotIn("turn_identity_unobserved", missing["reasons"]["T1"])
+        self.assertIn("turn_identity_unobserved", missing["reasons"]["T1"])
         self.assertEqual(server.delivered[0], ("antigravity", "42", "agy-e2e-r1-T1"))
         for name in ("T1", "L", "T2"):
-            acp_spool(self.root, "r1", name, ingress="discord_foreground")
-        self.assertIn("acp_evidence_missing", self.run_acp(AcpServer(READY_DETAIL))["reasons"]["T1"])
+            acp_delivery(self.root, "r1", name, destination=int(CHANNEL) + 1)
+        self.assertIn("observation_failed", self.run_acp(AcpServer(READY_DETAIL))["reasons"]["T1"])
         for name in ("T1", "L", "T2"):
-            acp_spool(self.root, "r1", name)
+            acp_delivery(self.root, "r1", name)
         passed = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertEqual((passed["status"], passed["output_path"], passed["transmissions"]), ("PASS", "acp", 3))
         self.assertEqual(passed["inputs"]["T1"], imessage_message_id(CHANNEL, "agy-e2e-r1-T1"))
@@ -403,12 +436,57 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((refused["status"], refused["transmissions"]), ("UNEVALUABLE(precondition)", 0))
         factory.assert_not_called()
 
+    def test_early_footer_does_not_admit_the_next_input(self):
+        acp_delivery(self.root, "r1", "T1", stage="Footer")
+        server = AcpServer(READY_DETAIL)
+        original_sleep = server.sleep
+        sent = []
+        original_deliver = server.deliver
+
+        def sleep(seconds):
+            original_sleep(seconds)
+            if server.now == 8:
+                for name in ("T1", "L", "T2"):
+                    acp_delivery(self.root, "r1", name)
+
+        def deliver(*args):
+            sent.append(server.now)
+            return original_deliver(*args)
+
+        server.sleep, server.deliver = sleep, deliver
+        self.assertEqual(self.run_acp(server)["status"], "PASS")
+        self.assertEqual(sent, [0, 8, 12])
+
+    def test_failed_record_stops_sequence_without_waiting_for_footer_or_timeout(self):
+        acp_delivery(self.root, "r1", "T1", stage="Footer", terminal="Failed")
+        server = AcpServer(READY_DETAIL, replies=lambda *_: [])
+        result = self.run_acp(server)
+        self.assertEqual((result["status"], result["transmissions"], server.now), ("FAIL", 1, 0))
+        self.assertIn("acp_terminal_failed", result["reasons"]["T1"])
+
+    def test_swapped_delivery_nonce_cannot_complete_the_same_input(self):
+        acp_delivery(self.root, "r1", "T1")
+        server = AcpServer(READY_DETAIL)
+        read = scenario.agy_acp_evidence.delivery_state
+        state = read(self.root, int(CHANNEL), int(imessage_message_id(CHANNEL, "agy-e2e-r1-T1")))
+        changed = {**state, "key": {**state["key"], "nonce": str(uuid.UUID(int=1))}}
+        with mock.patch.object(scenario.agy_acp_evidence, "delivery_state", side_effect=[state, changed]):
+            result = self.run_acp(server)
+        self.assertEqual((result["status"], result["transmissions"]), ("FAIL", 1))
+        self.assertIn("observation_failed", result["reasons"]["T1"])
+
+    def test_marker_must_be_in_the_recorded_body(self):
+        acp_delivery(self.root, "r1", "T1", terminal={"Done": {
+            "conversation": "00000000-0000-4000-8000-000000000001", "body": "different answer"}})
+        result = self.run_acp(AcpServer(READY_DETAIL))
+        self.assertIn("acp_body_mismatch", result["reasons"]["T1"])
+
     def test_the_instance_config_admits_the_profile_human_as_a_deliver_author(self):
         from scripts.dev_instance.config import build_config
         profile = {"schema_version": 1, "name": "agy-acp", "human_user": "900042", "channels": [CHANNEL],
                    "bots": {"antigravity": BOT, "driver": "900003"},
                    "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
-                                        "ADK_BUSY_INJECT_STASH_CHANNELS": [], "ADK_QUEUED_HEAD_INJECT": "0",
+                                        "ADK_QUEUED_HEAD_INJECT": "0",
                                         "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
                                         "ADK_IMSG_OBLIGATIONS": "0"},
                                 "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}
@@ -421,7 +499,7 @@ class AcpCell(unittest.TestCase):
 
     def test_no_input_is_posted_once_the_granted_time_is_spent(self):
         for name in ("T1", "L", "T2"):
-            acp_spool(self.root, "r1", name)
+            acp_delivery(self.root, "r1", name)
         result = self.run_acp(server := AcpServer(READY_DETAIL), budget_until=3.0)
         self.assertEqual((result["status"], result["transmissions"], len(server.delivered)), ("FAIL", 1, 1))
         self.assertIn("budget_exhausted", result["reasons"]["scenario"])
@@ -519,18 +597,61 @@ class AgyRotation(CellFixture):
                 row = self.latest()["occurrences"][0]
                 self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
 
-    def test_e66_start_deadline_reason_survives_in_the_occurrence(self):
+    def cell_up(self, launch=None):
         config = instance.load_config(self.config)
         binary = config["worktree"] / "target/debug/agentdesk"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"bin")
         config["admission"].write_text('{"kind": "admission"}')
-        child = mock.Mock(stdin=io.StringIO())
-        child.poll.return_value = None
+        binary.chmod(0o700)
+        config["resources"].write_text(json.dumps(dict(postgres_bin=str(binary), initdb_bin=str(binary),
+            psql_bin=str(binary), herdr_bin=str(binary), startup_timeout=60, stop_grace=instance.STOP_GRACE_S,
+            max_aux=2, pg_pool=4, pg_reserve=1)))
+
+        def up(argv, *, stdout, **kwargs):
+            self.assertNotIn("--agy-acp-restart-once", argv)
+            child = mock.Mock(stdin=io.StringIO())
+            try:
+                spec = manifest.read_json(Path(argv[argv.index("--resources") + 1]))
+                manifest.resource_spec(spec, {"PATH": str(binary.parent)})
+                if launch:
+                    return launch(stdout=stdout, **kwargs)
+                child.poll.return_value = None
+            except InstanceError as error:
+                stdout.write(b'{"status":"HOLD"}\n')
+                stdout.write(json.dumps({"status": "REJECTED", "reason": str(error)}).encode() + b"\nexit 2\n")
+                child.poll.return_value = 2
+            return contextlib.nullcontext(child)
+
+        return config, up
+
+    def test_up_rejection_survives_in_deploy_result_and_e66_occurrence(self):
+        config, up = self.cell_up()
+        (config["worktree"] / "target/debug/tmux").touch(mode=0o700)
+        detail = "resource capacity differs from its declared bound"
+        with mock.patch.object(Path, "home", return_value=self.root):
+            result = instance.live_run(config, "u1", HEAD, mock.Mock(), popen=up,
+                                       clock=mock.Mock(side_effect=(0, instance.LIVE_WAIT_S)))
+        self.deploys.return_value = result
+        self.reply(driver.report(result, config, "r1"))
+        with mock.patch("time.time", return_value=100):
+            instance.enqueue(self.config, "deploy-rejected", HEAD)
+        self.tick(100)
+
+        deploy = read_json(config["state_dir"] / "results/deploy-rejected.json", {})
+        row = self.latest()["occurrences"][0]
+        expected = f"up_exited:REJECTED:{detail}"
+        self.assertEqual((deploy["reasons"]["instance"], row["reason"]), ([expected], expected))
+        self.assertEqual(read_json(Path(row["driver_report_path"]), {})["reason"], expected)
+        self.assertEqual((deploy["status"], deploy["transmissions"]), ("FAIL", 0))
+        self.assertEqual((row["status"], row["transmissions"], row["request_time"]["requests"]), ("UNEVALUABLE", 0, 0))
+
+    def test_e66_start_deadline_reason_survives_in_the_occurrence(self):
+        config, up = self.cell_up()
         scenario_run = mock.Mock()
         with mock.patch.object(Path, "home", return_value=self.root):
             result = instance.live_run(config, "u1", HEAD, scenario_run,
-                                       popen=lambda *_args, **_kwargs: contextlib.nullcontext(child),
+                                       popen=up,
                                        clock=mock.Mock(side_effect=(0, instance.LIVE_WAIT_S)))
         scenario_run.assert_not_called()
         self.reply(driver.report(result, config, "r1"))
@@ -545,13 +666,16 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
+        extra = [{"key": f"E-66/{name}", "complete": True, "status": "PASS"}
+                 for name in ("stop_command", "input_while_busy", "restart_resume")]
+        self.reply({**REPORT, "transmissions": 8, "assertions": [*REPORT["assertions"], *extra]})
         self.tick(100)
         call = self.calls()[0]
         self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
         value = self.latest()
         row = value["occurrences"][0]
-        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 3, 1))
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 8, 1))
         self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
         agy = read_json(self.state / "status.json", {})["agy"]
         self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
@@ -567,6 +691,11 @@ class AgyRotation(CellFixture):
             self.runner_path.write_text(json.dumps(self.runner))
             self.tick(100 + 43200 * (index + 1))
             self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
+        for index, failed in enumerate(extra, 4):
+            assertions = [{**item, "status": "FAIL"} if item == failed else item for item in extra]
+            self.reply({**REPORT, "status": "FAIL", "transmissions": 8, "assertions": [*REPORT["assertions"], *assertions]})
+            self.tick(100 + 43200 * index)
+            self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
 
     def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
         single = self.runner["resource"]
@@ -634,9 +763,9 @@ class AgyRotation(CellFixture):
         self.assertIn('"status": "SUBMITTED"', done.stdout)
         plist = (self.root / "Library/LaunchAgents/com.agentdesk.e2e-continuous-agy.plist").read_text()
         self.assertIn(f"<string>{self.config}</string>", plist)
-        # `ensure` builds with cargo from this PATH, and launchd gives no login shell to find it.
-        self.assertEqual(plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")[0],
-                         f"{self.root}/.cargo/bin")
+        paths = plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")
+        self.assertEqual(paths[0], f"{self.root}/.cargo/bin")
+        self.assertIn(str(self.root / "bin"), paths)
         self.assertIn("bootstrap", (self.root / "launchctl.log").read_text())
         ticked = driver.tick(self.config, 100, run_request=self.deploys, clock=lambda: 100)
         self.assertEqual((ticked["deploy"]["status"], ticked["scheduled"]["status"]), ("PASS", "UNEVALUABLE"))
@@ -651,17 +780,18 @@ class AgyRotation(CellFixture):
             clock[0] += 200  # Building or checking the instance for this head.
             return "u1"
 
-        def live(_config, uuid, _head, scenario_run):
+        def live(_config, uuid, _head, scenario_run, *, agy_acp_restart_once):
+            self.assertTrue(agy_acp_restart_once)
             clock[0] += 100  # `up` until the verified run is live.
-            return scenario_run(uuid)
+            return scenario_run(uuid, restart=mock.Mock(side_effect=AssertionError("no budget")))
 
-        def execute(_base, _uuid, _spec, profiles, budget_until, **_older):
+        def execute(_base, _uuid, spec, profiles, budget_until, restart):
             granted["until"] = budget_until
             server = AcpServer(READY_DETAIL)
             server.now = clock[0]
             admitted = Admission({**MANIFEST, "root": str(self.root), "profile": {**MANIFEST["profile"], "name": "agy-acp"}},
                                  ADMITTED.run, ADMITTED.observed)
-            result = scenario.run_e65(admitted, server, scenario.load_spec(), local=server.local, clock=server.clock,
+            result = scenario.run_e65(admitted, server, spec, restart=restart, local=server.local, clock=server.clock,
                                       sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
                                       send=server.deliver, budget_until=budget_until)
             granted["delivered"] = server.delivered
@@ -757,10 +887,6 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.root / "state/requests.json", {}), {"deploy-1": "FAIL(FAIL)"})
 
     def test_a_live_record_left_by_an_earlier_run_is_not_this_runs_start(self):
-        binary = self.root / "worktree/target/debug/agentdesk"
-        binary.parent.mkdir(parents=True)
-        binary.write_bytes(b"bin")
-        (self.root / "admission").write_text('{"kind": "admission"}')
         record = self.root / ".adk/dev/instances/u1/runtime/instance-run.json"
         # What `up` leaves after a clean stop: verified, no longer live, the old nonce.
         write_json(record, {"verified": True, "live_ready": False, "nonce": "old", "pid": 4242})
@@ -769,13 +895,15 @@ class AgyRotation(CellFixture):
                  "with open(path, 'w') as out:\n"
                  " json.dump({'verified': True, 'live_ready': True, 'nonce': 'new', 'pid': 7}, out)\n"
                  "time.sleep(30)")
-        config = instance.load_config(self.config)
+        def launch(**kwargs):
+            return subprocess.Popen([sys.executable, "-c", child, mode, str(record)], **kwargs)
+
+        config, up = self.cell_up(launch)
         for mode, expected in (("busy", {"status": "DEFERRED_BUSY", "transmissions": 0}), ("live", {"status": "PASS"})):
             scenario_run = mock.Mock(return_value={"status": "PASS"})
             with self.subTest(mode=mode), mock.patch.object(Path, "home", return_value=self.root):
                 result = instance.live_run(config, "u1", HEAD, scenario_run, sleep=lambda _s: threading.Event().wait(0.05),
-                                           popen=lambda _argv, **kw: subprocess.Popen(
-                                               [sys.executable, "-c", child, mode, str(record)], **kw))
+                                           popen=up)
                 self.assertEqual(result, expected)
                 self.assertEqual(scenario_run.call_count, mode == "live")
 

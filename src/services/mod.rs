@@ -1,8 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
-pub use adk_engine::services::campaign_execution;
-pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
 pub use adk_runtime::services::agent_protocol;
 pub use adk_runtime::services::agent_recovery;
@@ -22,7 +20,6 @@ pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
 pub use adk_engine::services::discord_config_audit;
-pub use adk_engine::services::discord_dm_reply_store;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
@@ -52,8 +49,9 @@ pub mod observability {
         emit_intake_placeholder_post_failed, emit_recovery_fired, emit_relay_delete,
         emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
         emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced, events,
-        init_observability, metrics, record_cluster_event, record_idle_cleanup_preserved,
-        record_invariant_check, record_invariant_check_with_severity, recovery_audit,
+        init_observability, metrics, record_campaign_node_limit_near, record_cluster_event,
+        record_idle_cleanup_preserved, record_invariant_check,
+        record_invariant_check_with_severity, recovery_audit,
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
         watcher_latency,
     };
@@ -73,7 +71,6 @@ pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
-pub(crate) use adk_runtime::services::legacy_body_census;
 pub use adk_runtime::services::platform;
 pub use adk_runtime::services::process;
 pub(crate) use adk_runtime::services::process_boot;
@@ -98,7 +95,6 @@ pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]
 pub(crate) use adk_engine::services::tmux_turn_liveness;
-pub use adk_engine::services::tmux_wrapper;
 pub(crate) use adk_runtime::services::release_source;
 pub(crate) use adk_runtime::services::resident_loops;
 pub use adk_runtime::services::session_backend;
@@ -139,14 +135,6 @@ pub mod tui_o {
                     "task_notification_context::tests::o_delegated_task_response_leaves_no_legacy_claim",
                 );
             }
-
-            #[test]
-            fn child_w33_stale_leak_recovery_resends_nothing() {
-                run(
-                    "services::discord::health::recovery::",
-                    "o_stale_leak_cut_tests::o_delegated_stale_leak_recovery_resends_nothing",
-                );
-            }
         }
     }
     pub use adk_runtime::services::tui_o::{
@@ -167,8 +155,6 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
-#[cfg(test)]
-pub(crate) mod krx_db_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

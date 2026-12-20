@@ -38,28 +38,22 @@ fn standard_tier_and_banner_fixtures_use_synthetic_author_id() {
 #[test]
 fn standard_tier_status_row_under_dim_composer_is_input_ready() {
     for pane in [DELETES_TAIL, WORKED_TAIL] {
-        let (ready, draft, _) = prompt_readiness_from_ansi_pane(pane);
-        assert!(ready && !draft, "ready={ready} draft={draft}\n{pane}");
+        let (ready, _) = prompt_readiness_from_ansi_pane(pane);
+        assert!(ready, "{pane}");
         assert!(submission_readiness_from_ansi_pane(pane).0, "{pane}");
     }
 }
 
 #[test]
 fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
-    use crate::services::codex_tui::busy_inject::{owned_veto, screen};
+    use crate::services::codex_tui::busy_inject::owned_veto;
 
     assert!(submission_readiness_from_ansi_pane("› \n\n  Fast off · Standard · Con…").0);
     let footer = "\n\n  gpt-5.4 · Fast off · Context 100% left";
     let draft = format!("\n› sign in to see this plain draft{footer}");
-    let shallow = prompt_readiness_from_ansi_pane(&draft);
-    assert!(shallow.1);
     assert!(pane_shows_codex_interactive_modal(&draft));
     assert!(!submission_modal_in_pane(&draft));
     assert_eq!(owned_veto(&draft), Ok(()));
-    assert_eq!(
-        active_composer_content_in_pane(&draft),
-        ComposerContent::Draft
-    );
 
     let menu = format!("Approval required\n› 1. Yes{footer}");
     assert!(submission_modal_in_pane(&menu));
@@ -67,22 +61,150 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
         owned_veto(&menu),
         Err(crate::services::codex_tui::busy_inject::Veto::Modal)
     );
+}
 
-    let dim = format!("\n› \x1b[2mAsk Codex to do anything\x1b[22m{footer}");
-    let tint = format!("\n› \x1b[38;2;2;10;20mAsk Codex to do anything\x1b[0m{footer}");
-    for (pane, draft) in [(&dim, false), (&tint, true)] {
-        let legacy = prompt_readiness_from_ansi_pane(pane);
-        let guarded = submission_readiness_from_ansi_pane(pane);
-        assert_eq!((legacy.0, legacy.1), (!draft, draft));
-        assert_eq!((guarded.0, guarded.1), (!draft, draft));
-        assert_eq!(screen::draft_may_be_present(pane), draft);
+#[test]
+fn codex_history_cannot_authorize_delivery_through_an_approval() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let status = "  gpt-5.4 · Fast off · Context 100% left";
+    for (body, verdict, veto) in [
+        (
+            "› earlier request\n\nApproval required\n1. Yes\n2. No\nEnter to confirm · Esc to cancel",
+            PaneVerdict::Modal,
+            Some(Veto::Modal),
+        ),
+        (
+            "› earlier request\n\n• Working (esc to interrupt)",
+            PaneVerdict::NotReady,
+            None,
+        ),
+        (
+            "› earlier request\n output\n  wrapped",
+            PaneVerdict::NotReady,
+            None,
+        ),
+        (
+            "──────────\n› notes\n\n  Approval required\n  • Working (esc to interrupt)\n──────────",
+            PaneVerdict::Ready,
+            None,
+        ),
+    ] {
+        let pane = format!("{body}\n\n{status}\n  ← for agents");
         assert_eq!(
-            matches!(screen::read(pane).composer, screen::Composer::Text(_)),
-            draft
+            (
+                judge_pane(ShadowProvider::Codex, &pane),
+                screen::delivery_veto(&pane)
+            ),
+            (verdict, veto),
+            "{body}"
         );
     }
+}
 
-    let wrapped = format!("\n› \x1b[2mfirst line\n  last line\x1b[22m{footer}");
-    assert!(submission_readiness_from_ansi_pane(&wrapped).1);
-    assert!(!screen::draft_may_be_present(&wrapped));
+#[test]
+fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let observed = [
+        "Run command?\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel",
+        "  Update available · 0.160.0 → 9.9.9\n  Release notes: https://example.test\n› 1. Update now (runs `npm install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\n  enter continue · esc skip",
+        "Select an option\n› 1) Continue\n  2) Cancel\n  Press enter to continue\n",
+        "Welcome to Codex\n› 1. Sign in with ChatGPT\n  2. Use an API key",
+        "› 1. write notes\n  2. send feedback",
+    ]
+    .map(|body| {
+        let pane = format!("{body}\n\n  gpt-5.4 · Fast off · Context 100% left");
+        (
+            judge_pane(ShadowProvider::Codex, &pane),
+            screen::delivery_veto(&pane),
+        )
+    });
+    let modal = (PaneVerdict::Modal, Some(Veto::Modal));
+    assert_eq!(
+        observed,
+        [modal, modal, modal, modal, (PaneVerdict::Ready, None)]
+    );
+}
+
+#[test]
+fn boxed_composer_keeps_active_and_modal_vetoes() {
+    let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
+    let ready = boxed_composer_evidence(empty);
+    assert!(ready.boxed && ready.ready);
+    assert!(!ready.active && !ready.modal);
+
+    let draft = boxed_composer_evidence(&empty.replace("▌      ", "text▌  "));
+    assert!(draft.boxed && draft.ready);
+    let active = boxed_composer_evidence(&format!("• Working (esc to interrupt)\n{empty}"));
+    assert!(active.boxed && active.active && !active.ready);
+    let interrupt_only =
+        boxed_composer_evidence(&empty.replace("Ctrl+J newline", "Esc to interrupt"));
+    assert!(interrupt_only.boxed && !interrupt_only.ready);
+    let modal = boxed_composer_evidence(&format!("{empty} · enter select · esc back"));
+    assert!(modal.boxed && modal.modal && !modal.ready);
+}
+
+#[test]
+fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+
+    let status = "  gpt-5.4 · Fast off · Context 100% left";
+    for suffix in [
+        " · ← for agents",
+        " · ← for agents · ? for shortcuts  ⚠ 2 warnings · f2 to view",
+        "\n  ← for agents · ? for shortcuts",
+        "\n  ← for agents · ? for shortcuts · ⚠ 1 warning · f2 to view",
+    ] {
+        let footer = format!("{status}{suffix}");
+        let idle = format!("\n› \n\n{footer}");
+        assert_eq!(screen::delivery_veto(&idle), None, "{suffix}");
+        assert!(submission_readiness_from_ansi_pane(&idle).0, "{suffix}");
+
+        let select = format!("Select an option\n1. Continue\nenter to confirm\n› \n\n{footer}");
+        assert!(submission_modal_in_pane(&select), "{suffix}");
+        assert_eq!(
+            screen::delivery_veto(&select),
+            Some(Veto::Modal),
+            "{suffix}"
+        );
+        let action = format!("Press enter to confirm or esc to cancel\n\n› \n\n{footer}");
+        assert_eq!(
+            screen::delivery_veto(&action),
+            Some(Veto::Modal),
+            "{suffix}"
+        );
+
+        let draft = format!("\n› a real draft\n\n{footer}");
+        assert_eq!(screen::delivery_veto(&draft), None);
+    }
+}
+
+#[test]
+fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    let idle = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    let rule = "─".repeat(59);
+    let framed =
+        format!("{rule}\n› \n{rule}\n  gpt-5.4 · Fast off · Context 100% left\n  ← for agents");
+    for menu in [
+        "Select an option\n› 1. Continue\n  2. Cancel\nEnter to confirm · Esc to cancel\n",
+        "Run command?\n› 1. Yes\n  2. No\n",
+        "Press enter to confirm or esc to cancel\n",
+    ] {
+        let pane = format!("{menu}{idle}");
+        assert!(submission_modal_in_pane(&pane), "{menu}");
+        assert!(!submission_readiness_from_ansi_pane(&pane).0, "{menu}");
+        assert_eq!(screen::delivery_veto(&pane), Some(Veto::Modal), "{menu}");
+        assert!(submission_modal_in_pane(&format!("{menu}\n{framed}")));
+    }
+    let padded = "Run command?\n› 1. Yes\n  2. No\nEnter to confirm · Esc to cancel\n\n\n  gpt-5.4 · Fast off · Context 100% left";
+    assert_eq!(screen::delivery_veto(padded), Some(Veto::Modal));
+    assert!(!submission_modal_in_pane(&format!(
+        "Enter to confirm\n\n{idle}"
+    )));
 }

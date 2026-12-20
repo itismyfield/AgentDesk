@@ -104,6 +104,21 @@ pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
     Ok(SnapshotRead::Legacy(items, meta.map(Box::new)))
 }
 
+pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
+    !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(provider)
+}
+
+pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) -> bool {
+    ownerless(provider) && v2.head_injection.is_none()
+}
+
+pub(crate) fn ownerless_v2(provider: &ProviderKind, content: &str) -> Option<SnapshotV2> {
+    match inspect(content) {
+        Ok(SnapshotRead::ReadOnlyV2(v2)) if ownerless_v2_writable(provider, &v2) => Some(*v2),
+        _ => None,
+    }
+}
+
 /// The legacy save's guard: a missing file or a legacy one saves, but a file it cannot read is
 /// kept, so the save never replaces a snapshot nobody read.
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {

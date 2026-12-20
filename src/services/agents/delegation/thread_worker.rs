@@ -116,7 +116,12 @@ pub async fn claim(
 }
 
 impl Admission {
-    pub async fn bind_child(&self, pool: &PgPool, channel: ChannelId) -> Result<(), String> {
+    pub async fn bind_child(
+        &self,
+        pool: &PgPool,
+        channel: ChannelId,
+        parent_turn_id: Option<&str>,
+    ) -> Result<(), String> {
         let parent = self.delegation.origin.requester_channel;
         if channel.get() == 0 || channel.get() == parent {
             return Err("thread_worker_target_unverified".into());
@@ -134,7 +139,14 @@ impl Admission {
         if updated.rows_affected() != 1 {
             return Err("thread_worker_target_already_bound".into());
         }
-        record_target(pool, Some(&self.metadata), channel.get(), Some(&mut tx)).await?;
+        record_target(
+            pool,
+            Some(&self.metadata),
+            channel.get(),
+            parent_turn_id,
+            Some(&mut tx),
+        )
+        .await?;
         tx.commit().await.map_err(|error| error.to_string())
     }
 

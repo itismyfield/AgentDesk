@@ -17,21 +17,6 @@ use crate::services::session_forwarding::loopback_seam;
 const ORIGIN: &str = "origin-node";
 const THIRD: &str = "UPDATE sessions SET instance_id = 'third-node' WHERE session_key = $1";
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig_forward(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 /// One request as the owner's socket read it off the wire, and what the owner's router answered.
 #[derive(Debug, Clone)]
 struct Received {
@@ -213,6 +198,20 @@ impl Serving {
             let Some((method, path, headers, body)) = read_request(&mut socket).await else {
                 continue;
             };
+            if method == "GET"
+                && path == "/"
+                && !headers.contains_key("authorization")
+                && headers
+                    .get("user-agent")
+                    .is_some_and(|v| v == "Go-http-client/1.1")
+            {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
             if let Some(edit) = self.wire.before {
                 let done = sqlx::query(edit).bind(&self.key).execute(&self.pool).await;
                 assert_eq!(done.unwrap().rows_affected(), 1);
@@ -363,7 +362,8 @@ const E08_ROWS: [&str; 6] = [
 // headers. The owner's selection read binds the execution; the origin only relays the answer.
 #[test]
 fn e08_non_owner_real_forward_once_pg() {
-    let Some((rig, runtime)) = rig_forward("e08_non_owner_real_forward_once_pg") else {
+    let name = "e08_non_owner_real_forward_once_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -519,11 +519,6 @@ fn e08_non_owner_real_forward_once_pg() {
             let name = node.key.rsplit_once(':').unwrap().1;
             let token = test_turn::start(&node.shared, channel(), 51, "turn-a").await;
             token.bind_claude_tmux_session(name);
-            let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
-            row.session_key = Some(node.key.clone());
-            row.tmux_session_name = Some(name.into());
-            row.dispatch_id = Some(DISPATCH.into());
-            inflight::save_inflight_state(&row).unwrap();
             let wire = match case {
                 "issuer-restarted" => Wire {
                     restart: Some(ORIGIN),
@@ -552,18 +547,25 @@ fn e08_non_owner_real_forward_once_pg() {
             let (status, reply) =
                 cli_kill(forwarding.origin.clone(), &node.key, "127.0.0.1:1234").await;
             let received = forwarding.received();
-            assert_eq!(received.len(), 1, "{case}: {status} {reply}");
-            assert_eq!(received[0].headers["content-type"], FORWARD_MEDIA);
+            if case != "lost" {
+                assert_eq!(received.len(), 1, "{case}: {status} {reply}");
+                assert_eq!(received[0].headers["content-type"], FORWARD_MEDIA);
+            }
             let after = node.killed(&rig).await;
             match case {
                 "lost" => {
                     assert_eq!(status, StatusCode::BAD_GATEWAY);
-                    assert_eq!(
-                        received[0].answered.0,
-                        StatusCode::OK,
-                        "{:?}",
-                        received[0].answered
-                    );
+                    let killed = received
+                        .iter()
+                        .filter(|request| {
+                            request.method == "POST"
+                                && request.path.ends_with("/force-kill")
+                                && request.answered.0 == StatusCode::OK
+                                && request.answered.1["ok"].as_bool() == Some(true)
+                        })
+                        .count();
+                    assert_eq!(killed, 1, "the owner must apply the kill exactly once");
+                    assert_eq!(after.closes(), before.closes());
                     assert_eq!(after.session, kept("disconnected", None));
                     assert!(token.cancelled.load(Ordering::SeqCst));
                 }

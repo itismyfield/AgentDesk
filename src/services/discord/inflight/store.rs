@@ -591,7 +591,10 @@ fn persist_under_lock_inner(
 /// Publishes an inflight row durably: a pre-rename failure is the `atomic_write` error, and a
 /// directory flush failure after the rename is only logged, so callers keep their saved state.
 pub(super) fn publish_row(path: &Path, json: &str) -> Result<(), String> {
-    crate::services::discord::runtime_store::durable_publish::publish_store_row(path, json)
+    crate::services::discord::runtime_store::durable_publish::publish_store_row(path, json)?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::ROW_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// Whether a general write leaves the durable coordinate group as it is: it may not add, drop
@@ -783,41 +786,31 @@ pub(super) mod population_tests {
     #[cfg(unix)]
     #[test]
     fn inflight_lock_reopens_replaced_sidecar() {
-        use super::super::removal::nondestructive_loader_tests::reap_orphan_sidecars;
-        use crate::services::discord::test_fixtures::age_file;
-
-        for boot_reap in [false, true] {
-            let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
-                let root = tempfile::tempdir().unwrap();
-                let provider = ProviderKind::Claude;
-                let path = inflight_state_path(root.path(), &provider, 42);
-                let mut first_open = true;
-                let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
-                    if std::mem::take(&mut first_open) {
-                        if boot_reap {
-                            age_file(lock_path, 8 * 24 * 60 * 60);
-                            assert_eq!(reap_orphan_sidecars(root.path(), &provider), 1);
-                        } else {
-                            fs::remove_file(lock_path).unwrap();
-                            fs::File::create(lock_path).unwrap();
-                        }
-                    }
-                })
-                .map_err(TryLockRefusal::detail)
-                .unwrap();
-                second_handle_try_lock(&path)
-            });
-            assert!(
-                matches!(
-                    results,
-                    [
-                        Err(fs::TryLockError::WouldBlock),
-                        Err(fs::TryLockError::WouldBlock)
-                    ]
-                ),
-                "boot_reap={boot_reap}: blocking and non-blocking second-handle results: {results:?}"
-            );
-        }
+        let results = [InflightLockMode::Blocking, InflightLockMode::NonBlocking].map(|mode| {
+            let root = tempfile::tempdir().unwrap();
+            let provider = ProviderKind::Claude;
+            let path = inflight_state_path(root.path(), &provider, 42);
+            let mut first_open = true;
+            let _guard = acquire_inflight_lock(&path, mode, |lock_path| {
+                if std::mem::take(&mut first_open) {
+                    fs::remove_file(lock_path).unwrap();
+                    fs::File::create(lock_path).unwrap();
+                }
+            })
+            .map_err(TryLockRefusal::detail)
+            .unwrap();
+            second_handle_try_lock(&path)
+        });
+        assert!(
+            matches!(
+                results,
+                [
+                    Err(fs::TryLockError::WouldBlock),
+                    Err(fs::TryLockError::WouldBlock)
+                ]
+            ),
+            "blocking and non-blocking second-handle results: {results:?}"
+        );
     }
 
     #[test]

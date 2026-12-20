@@ -310,21 +310,20 @@ class E36EvidenceContract(unittest.TestCase):
         if re.search(r"(?<![0-9])[0-9]{17,20}(?![0-9])", docstring):
             self.fail("The drained docstring contains a channel snowflake.")
 
-    def test_rowless_idle_reads_null_unread_bytes_as_drained_but_a_row_as_unmeasured(self):
+    def test_unmeasured_tail_does_not_count_as_drained(self):
         from types import SimpleNamespace
-        rowless = {"unread_bytes": None, "inflight_state_present": False, "has_pending_queue": False}
-        self.assertTrue(e36.drained(rowless))
-        self.assertFalse(e36.drained({**rowless, "has_pending_queue": True}))
-        self.assertFalse(e36.drained({"unread_bytes": 12, "inflight_state_present": True, "has_pending_queue": False}))
-        for state in ({**rowless, "inflight_state_present": True}, {"unread_bytes": None, "has_pending_queue": False}):
-            with self.assertRaisesRegex(ValueError, "unmeasured"):
-                e36.drained(state)
+        idle = {"unread_bytes": 0, "has_pending_queue": False}
+        self.assertTrue(e36.drained(idle))
+        self.assertFalse(e36.drained({**idle, "has_pending_queue": True}))
+        self.assertFalse(e36.drained({**idle, "unread_bytes": 12}))
+        with self.assertRaisesRegex(ValueError, "unmeasured"):
+            e36.drained({**idle, "unread_bytes": None})
         reader = object.__new__(e36.Evidence)
         reader.args, reader.channel, reader.root = Namespace(base_url="http://offline.invalid", cell="claude-tui"), "42", Path("/offline")
         reader.d = SimpleNamespace(assert_cell_idle=lambda **kwargs: {"status": "idle"})
-        reader.watcher = lambda: rowless
-        self.assertEqual(reader.idle(), {"status": "idle", "watcher": rowless})
-        reader.watcher = lambda: {**rowless, "has_pending_queue": True}
+        reader.watcher = lambda: idle
+        self.assertEqual(reader.idle(), {"status": "idle", "watcher": idle})
+        reader.watcher = lambda: {**idle, "has_pending_queue": True}
         with self.assertRaises(assertions.AssertionError):
             reader.idle()
 
@@ -471,7 +470,7 @@ class OrderedTextPresent(unittest.TestCase):
 
 
 class E4ProviderBodyWait(unittest.TestCase):
-    NOTICE_BOT = "1481522187197218816"
+    NOTICE_BOT = "1481946848290000000"
 
     def run_e4(self, cell, bodies, *, delete_bodies_after_first_fetch=False):
         scenario = driver.yaml.safe_load(
@@ -1659,12 +1658,12 @@ class TargetHealthContract(unittest.TestCase):
         mutations = [
             ("agent_turn_status", value) for value in ("active", "residual", "residual_held")
         ] + [(key, True) for key in (
-            "has_cancel_token", "inflight_state_present", "recovery_started", "active_dispatch_present",
+            "has_cancel_token", "recovery_started", "active_dispatch_present",
         )] + [("queue_depth", 1), ("queue_holds_input", True), ("active_user_message_id", 7),
               ("relay_stall_state", "tmux_alive_relay_dead")]
         relay_mutations = [("active_turn", "foreground"), ("active_turn", "explicit_background")]
         relay_mutations += [(key, True) for key in (
-            "bridge_inflight_present", "mailbox_has_cancel_token", "pending_thread_proof", "stale_thread_proof", "desynced",
+            "delivery_active", "mailbox_has_cancel_token", "pending_thread_proof", "stale_thread_proof", "desynced",
         )] + [("queue_depth", 1), ("mailbox_active_user_msg_id", 7), ("pending_discord_callback_msg_id", 7)]
         for nested, changes in ((False, mutations), (True, relay_mutations)):
             for key, value in changes:

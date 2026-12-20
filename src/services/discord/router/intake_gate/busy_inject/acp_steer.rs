@@ -5,43 +5,28 @@ use crate::services::provider::ProviderKind;
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAttempt> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     let shared = &data.shared;
-    if !steers_person(
-        &data.provider,
-        live.message.author.bot,
-        live.author_is_allowed_automation,
-    ) || !offerable(live, shared)
+    if data.provider != ProviderKind::Antigravity
+        || !offerable(live, shared)
         || readiness(live).is_some()
     {
         return None;
     }
-    let channel = live.channel_id.get();
-    crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Antigravity,
-        channel,
-    )
-    .filter(|state| state.agy_recorded_output)?;
-    let pool = shared.pg_pool.as_ref()?;
-    let message = live.message.id.get();
-    let result = if let Some(seat) = recorded_steering::active(channel) {
-        let uploads = super::super::super::input_payload::prepare_busy_uploads(
-            live.channel_id,
-            live.uploads,
-            Some(pool),
-        )
-        .await
-        .ok()?;
-        if !offerable(live, shared) {
-            return None;
-        }
-        seat.offer(pool, &shared.token_hash, message, body(live, &uploads))
+    let result = offer_body(
+        shared,
+        live.channel_id.get(),
+        live.message.id.get(),
+        async {
+            let uploads = super::super::super::input_payload::prepare_busy_uploads(
+                live.channel_id,
+                live.uploads,
+                shared.pg_pool.as_ref(),
+            )
             .await
-    } else {
-        match owns_message(pool, channel, message).await {
-            Ok(true) => Joined,
-            Ok(false) => Queue,
-            Err(_) => Held,
-        }
-    };
+            .ok()?;
+            offerable(live, shared).then(|| body(live, &uploads))
+        },
+    )
+    .await?;
     match result {
         Queue => None,
         Joined => Some(InjectAttempt::Injected { turn_id: None }),
@@ -49,14 +34,36 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
     }
 }
 
-fn steers_person(provider: &ProviderKind, bot: bool, automation: bool) -> bool {
-    crate::services::agy_acp::plan::allows_input(true, provider, !bot && !automation, false)
+pub(in crate::services::discord::router) fn steerable(
+    shared: &super::SharedData,
+    channel: u64,
+) -> bool {
+    shared.provider == ProviderKind::Antigravity
+        && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 
-#[test]
-fn only_person_written_discord_input_can_offer_steering() {
-    assert!(steers_person(&ProviderKind::Antigravity, false, false));
-    assert!(!steers_person(&ProviderKind::Antigravity, true, false));
-    assert!(!steers_person(&ProviderKind::Antigravity, false, true));
-    assert!(!steers_person(&ProviderKind::Claude, false, false));
+pub(in crate::services::discord::router) async fn offer_body(
+    shared: &super::SharedData,
+    channel: u64,
+    message: u64,
+    content: impl Future<Output = Option<String>>,
+) -> Option<recorded_steering::SteeringOffer> {
+    use recorded_steering::SteeringOffer::{Held, Joined, Queue};
+    if !steerable(shared, channel) {
+        return None;
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Some(Held);
+    };
+    if let Some(seat) = recorded_steering::active(channel) {
+        return Some(
+            seat.offer(pool, &shared.token_hash, message, content.await?)
+                .await,
+        );
+    }
+    Some(match owns_message(pool, channel, message).await {
+        Ok(true) => Joined,
+        Ok(false) => Queue,
+        Err(_) => Held,
+    })
 }

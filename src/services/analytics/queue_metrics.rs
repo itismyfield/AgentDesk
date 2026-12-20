@@ -1,4 +1,5 @@
 use super::dto::{AuditLogDailyCount, AuditLogsParams, AuditLogsResponse};
+use super::routing_audit;
 use serde_json::json;
 use sqlx::{PgPool, QueryBuilder, Row};
 
@@ -7,20 +8,31 @@ pub async fn audit_logs_pg(
     params: AuditLogsParams<'_>,
 ) -> Result<AuditLogsResponse, sqlx::Error> {
     let session_logs = params.entity_type == Some("session");
+    let route_logs = params.entity_type == Some(routing_audit::ENTITY);
     let mut response = AuditLogsResponse::default();
     let limit = params.limit.max(0);
     response.logs = if session_logs
-        || sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM audit_logs)")
-            .fetch_one(pool)
-            .await?
+        || route_logs
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM audit_logs
+             WHERE (entity_type, action, actor) IS DISTINCT FROM ($1, $2, $3))",
+        )
+        .bind(routing_audit::ENTITY)
+        .bind(routing_audit::ACTION)
+        .bind(routing_audit::ACTOR)
+        .fetch_one(pool)
+        .await?
     {
         let mut query = QueryBuilder::new("");
         if session_logs {
             query.push("WITH filtered AS (");
         }
+        query.push("SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor, ");
+        if route_logs {
+            query.push("a.detail AS route_detail, ");
+        }
         query.push(
-            "SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor,
-                    c.title AS card_title,
+            "c.title AS card_title,
                     c.github_issue_number AS card_issue_number,
                     c.github_issue_url AS card_issue_url,
                     c.assigned_agent_id AS card_assigned_agent_id
@@ -31,6 +43,15 @@ pub async fn audit_logs_pg(
         );
         if let Some(entity_type) = params.entity_type {
             query.push(" AND a.entity_type = ").push_bind(entity_type);
+        } else {
+            query
+                .push(" AND (a.entity_type, a.action, a.actor) IS DISTINCT FROM (")
+                .push_bind(routing_audit::ENTITY)
+                .push(", ")
+                .push_bind(routing_audit::ACTION)
+                .push(", ")
+                .push_bind(routing_audit::ACTOR)
+                .push(")");
         }
         if let Some(entity_id) = params.entity_id {
             query.push(" AND a.entity_id = ").push_bind(entity_id);
@@ -132,7 +153,7 @@ pub async fn audit_logs_pg(
                     card_title.as_deref(),
                     card_issue_number,
                 );
-                json!({
+                let mut log = json!({
                     "id": row.try_get::<i64, _>("id").unwrap_or(0).to_string(),
                     "actor": actor,
                     "action": action,
@@ -144,7 +165,18 @@ pub async fn audit_logs_pg(
                     "card_issue_number": card_issue_number,
                     "card_issue_url": card_issue_url,
                     "card_assigned_agent_id": card_assigned_agent_id,
-                })
+                });
+                if route_logs
+                    && actor == routing_audit::ACTOR
+                    && action == routing_audit::ACTION
+                    && let Some(trace) = row
+                        .try_get("route_detail")
+                        .ok()
+                        .and_then(routing_audit::decision_trace)
+                {
+                    log["decision_trace"] = trace;
+                }
+                log
             })
             .collect::<Vec<_>>()
     } else {

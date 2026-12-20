@@ -1,10 +1,12 @@
 //! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
-use super::{Completion, DraftNotice, Leaf, refused};
+use super::{Cause, Completion, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
-use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome};
+use crate::services::claude_tui::host_input::busy::BusyRefusal;
+use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
 use crate::services::claude_tui::owner_input;
+use crate::services::claude_tui::readiness::WaitCause;
 
 pub type ProbeGuard = Box<
     dyn FnOnce(
@@ -24,7 +26,6 @@ pub struct BusyClaude {
     pub name: String,
     pub nonce: String,
     pub text: String,
-    pub draft_notice: Option<DraftNotice>,
 }
 
 impl BusyClaude {
@@ -41,12 +42,14 @@ impl BusyClaude {
                 name,
                 nonce,
                 text,
-                draft_notice,
             } = self;
             let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
-                return Ok(Completion::NotSent("frame_mismatch".into()));
+                return Ok(Completion::NotSent(NoKey::new(
+                    Cause::FrameMismatch,
+                    "frame_mismatch",
+                )));
             }
             let request = busy_inject::Request {
                 session: &session,
@@ -84,15 +87,9 @@ impl BusyClaude {
                 Ok(report) => report,
                 Err(_) => return Ok(Completion::WriteUncertain(alert("executor_failed"))),
             };
-            if report.draft_unproven
-                && let Some(notice) = draft_notice
-            {
-                tracing::info!(channel_id = channel, %nonce, "owned paste met an unparked draft");
-                notice();
-            }
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
-                    reason,
+                    refusal,
                     wait,
                     probe,
                 } => {
@@ -103,10 +100,26 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
-                    refused(reason, wait, pre_key_hold)
+                    use busy_inject::Veto;
+                    let cause = match &refusal {
+                        BusyRefusal::Veto(veto) => match veto {
+                            Veto::InvalidInput => Cause::Other,
+                            Veto::LockContended => Cause::WriterBusy,
+                            Veto::PaneUnavailable => Cause::PaneUnavailable,
+                            Veto::Modal => Cause::Modal,
+                            Veto::NotBusy => Cause::NotBusy,
+                            Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
+                            Veto::LoadFailed => Cause::BufferUnavailable,
+                            Veto::CopyMode => Cause::CopyMode,
+                        },
+                        BusyRefusal::Target(InputRefusal::Waits(WaitCause::Modal)) => Cause::Dialog,
+                        BusyRefusal::Owner => Cause::OwnerRefused,
+                        BusyRefusal::TargetChanged => Cause::TargetChanged,
+                        BusyRefusal::Target(_) | BusyRefusal::Other(_) => Cause::Other,
+                    };
+                    refused(NoKey::new(cause, refusal.detail()), wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
-                BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
                 BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),
                 BusyOutcome::Stopped => {
                     owner_input::stop_took_gate();

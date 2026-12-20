@@ -128,8 +128,8 @@ use task_panel::{TaskPanelSnapshot, clean_task_panel_value};
 
 pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
 pub use status_events::{
-    status_events_from_task_notification_with_tool_use_id, status_events_from_tool_result_with_id,
-    status_events_from_tool_use_with_id,
+    status_events_from_result, status_events_from_task_notification_with_tool_use_id,
+    status_events_from_tool_result_with_id, status_events_from_tool_use_with_id,
 };
 // #3034: the bare (no-id) variants are consumed only by the `tests` submodule
 // (the prod path uses the `_with_id` variants above); a `#[cfg(test)]` re-export

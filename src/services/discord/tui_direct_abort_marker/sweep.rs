@@ -1,67 +1,12 @@
 //! TTL sweep reconciler for durable TUI-direct abort markers.
 
-use std::sync::Arc;
-
-use super::super::ProviderKind;
 use super::deferred_claim;
 use super::deferred_claim::LiveInflightProbe;
 use super::{
     ABORT_MARKER_TTL, AbortedAnchorMarker, MarkerDisposition, MarkerOrigin, ReactionApplierFn,
-    ReactionDelivery, ReactionOp, SharedData, decide_marker_disposition,
-    deferred_claim_live_inflight_is_pinned, delete, gc_expired_commit_tombstones,
-    inflight_defers_sweep, load_all, now_ms, post_abort_commit_tombstone, record, reload,
-    shared_reaction_applier, try_claim_marker,
+    ReactionDelivery, ReactionOp, decide_marker_disposition, delete, gc_expired_commit_tombstones,
+    load_all, post_abort_commit_tombstone, record, reload, try_claim_marker,
 };
-/// Placeholder-sweeper pass: retry `✅` for covered markers; apply the TTL'd
-/// `⏳ → ⚠` fallback for anchors no commit ever covered (held while a live
-/// inflight may still cover them, up to the hard cap). Returns resolved.
-pub(in crate::services::discord) async fn sweep_expired(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) -> usize {
-    let http_available = shared.serenity_http_or_token_fallback().is_some();
-    let applier = shared_reaction_applier(shared.clone());
-    // ONE inflight read feeds both kind predicates (#3303): `defers` is the
-    // Abort-kind hold; `is_pinned_turn` is the DeferredClaim-kind hold (the
-    // live row IS the marker's pinned own turn — user_msg_id / started_at /
-    // tmux session name all match).
-    let live_inflight = |marker: &AbortedAnchorMarker| -> LiveInflightProbe {
-        match super::super::inflight::load_inflight_state(provider, marker.channel_id) {
-            None => LiveInflightProbe {
-                defers: false,
-                is_pinned_turn: false,
-            },
-            Some(state) => LiveInflightProbe {
-                defers: inflight_defers_sweep(
-                    marker,
-                    state.tmux_session_name.as_deref(),
-                    state.user_msg_id,
-                    &state.started_at,
-                ),
-                is_pinned_turn: deferred_claim_live_inflight_is_pinned(
-                    marker,
-                    state.tmux_session_name.as_deref(),
-                    state.user_msg_id,
-                    &state.started_at,
-                    state.turn_start_offset,
-                ),
-            },
-        }
-    };
-    sweep_expired_with_applier(
-        provider.as_str(),
-        now_ms(),
-        http_available,
-        &live_inflight,
-        &applier,
-    )
-    .await
-}
-
-/// Generic over the probe return (`Into<LiveInflightProbe>`) so the existing
-/// Abort-kind test closures keep their bare-bool form (`From<bool>` maps to a
-/// never-pinned probe) while the production sweep supplies the full #3303
-/// probe.
 pub async fn sweep_expired_with_applier<P: Into<LiveInflightProbe>>(
     provider: &str,
     now_ms: u64,

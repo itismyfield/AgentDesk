@@ -9,9 +9,9 @@ pub mod restore_cwd;
 #[path = "session_runtime/worktree.rs"]
 mod worktree;
 
+use self::channel_routing::choose_restore_channel_name;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
-pub(in crate::services::discord) use self::channel_routing::resolve_rebind_thread_parent;
 pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
 };
@@ -20,24 +20,24 @@ pub use self::channel_routing::{
     provider_handles_channel, resolve_channel_category, resolve_channel_name,
     resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,
-    resolve_thread_parent_and_record, synthetic_thread_channel_name, validate_live_channel_routing,
-    validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
-    validate_rest_channel_routing_with_parent,
+    resolve_thread_parent_and_record, scope_intake_reads, synthetic_thread_channel_name,
+    validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
+    validate_rest_channel_routing, validate_rest_channel_routing_with_parent,
 };
-use self::channel_routing::{choose_restore_channel_name, timed_channel_read};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{
-    correct_session_cwd_to_tmux, reconcile_recovery_cwd, restore_session_cwd_from_db,
+    correct_session_cwd_to_tmux, persist_session_cwd_to_db, reconcile_recovery_cwd,
+    restore_hosted_cwd, restore_session_cwd_from_db,
 };
 pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
 };
+use self::worktree::is_managed_worktree_path;
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
-use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
 
 use crate::logging::intake_stage::{self, Span};
 use crate::services::discord::health::state::session::EngineSession;
@@ -74,7 +74,6 @@ pub fn validated_path(
 /// Returns the previously-bound `(current_path, session_id)` for logging.
 pub async fn rebind_channel_session(
     shared: &SharedData,
-    provider: &ProviderKind,
     channel_id: ChannelId,
     cwd: &str,
     session_id: &str,
@@ -86,6 +85,7 @@ pub async fn rebind_channel_session(
         .or_insert_with(|| DiscordSession {
             session_id: None,
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),
@@ -107,7 +107,7 @@ pub async fn rebind_channel_session(
     // (which no-ops when `worktree.is_some()`) re-derives it for the target path.
     session.worktree = None;
     session.restore_provider_session(Some(session_id.to_string()));
-    reconstruct_managed_worktree_metadata(session, provider, channel_id, cwd);
+    reconstruct_managed_worktree_metadata(session, cwd);
     (previous_path, previous_session_id)
 }
 
@@ -127,15 +127,6 @@ pub async fn auto_restore_session(
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
 ) {
-    auto_restore_session_with_dm_hint(shared, channel_id, serenity_ctx, None).await;
-}
-
-pub async fn auto_restore_session_with_dm_hint(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    serenity_ctx: &serenity::prelude::Context,
-    dm_hint: Option<bool>,
-) {
     let binding = Span::current("restore_binding");
     let status =
         resolve_runtime_channel_binding_status(&serenity_ctx.http, &shared.provider, channel_id)
@@ -149,23 +140,13 @@ pub async fn auto_restore_session_with_dm_hint(
         return;
     }
 
-    auto_restore_session_force(shared, channel_id, serenity_ctx, dm_hint).await;
+    auto_restore_session_force(shared, channel_id, serenity_ctx).await;
 }
 
-/// Same as [`auto_restore_session_with_dm_hint`] but skips the
-/// `RuntimeChannelBindingStatus::Unowned` early-return. Intended for callers
-/// that have already decided an unbound channel deserves restoration —
-/// e.g. the BINDING-GUARD's `can_route_unbound_direct_session` path which
-/// only proceeds when persistent state already names a workspace for that
-/// channel. Without this escape hatch the BINDING-GUARD's restoration step
-/// silently no-ops on unowned channels and the channel stops responding
-/// after a dcserver restart drops the in-memory session map (#1190 followup,
-/// agentless direct sessions regression observed 2026-04-26).
 pub async fn auto_restore_session_force(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
-    dm_hint: Option<bool>,
 ) {
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
@@ -173,39 +154,30 @@ pub async fn auto_restore_session_force(
     // Resolve channel/category before taking the lock for mutation
     let (live_ch_name, cat_name) =
         resolve_channel_category(&serenity_ctx.http, Some(&serenity_ctx.cache), channel_id).await;
-    let (existing_channel_name, has_path) = {
+    let (existing_channel_name, current_path, snapshot) = {
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
             .get(&channel_id)
-            .map(|session| (session.channel_name.clone(), session.current_path.is_some()))
+            .map(|session| {
+                (
+                    session.channel_name.clone(),
+                    session.current_path.clone(),
+                    Some((session.born_generation, session.selector_generation)),
+                )
+            })
             .unwrap_or_default()
     };
+    let has_path = current_path.is_some();
     let restore_ch_name = choose_restore_channel_name(
         existing_channel_name.as_deref(),
         live_ch_name.as_deref(),
         resolve_thread_parent(&serenity_ctx.http, channel_id).await,
         channel_id,
     );
-    let is_dm = match dm_hint {
-        Some(is_dm) => is_dm,
-        None => matches!(
-            timed_channel_read(&serenity_ctx.http, channel_id, "restore_http_dm").await,
-            Ok(serenity::Channel::Private(_))
-        ),
-    };
-
     // Read settings first to get provider and runtime restore metadata.
-    let (last_path, provider) = {
+    let (last_path, provider, hosted_reconciled) = {
         let provider = shared.settings.read().await.provider.clone();
-        let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref())
-            .or_else(|| {
-                if is_dm {
-                    super::agentdesk_config::resolve_dm_default_agent(&provider)
-                        .map(|resolved| resolved.workspace)
-                } else {
-                    None
-                }
-            });
+        let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
         // Use the effective tmux channel name here so restart recovery keeps
         // looking up the same session key for thread sessions that intentionally
         // use a synthetic "{parent}-t{thread_id}" channel name.
@@ -231,88 +203,62 @@ pub async fn auto_restore_session_force(
         } else {
             None
         };
-        // #3219: capture ownership from the resolver's exact `channel_id = $2`
-        // match BEFORE the path-usability filter — a stale/unusable persisted cwd
-        // does not change WHO owns the row. Only a channel-scoped cwd may outrank
-        // the configured base; a NULL-channel_id legacy fallback returns false and
-        // is never elevated. This flag is preserved across the tmux reconcile
-        // below (reconcile changes a row's cwd value, not its ownership), so an
-        // owned channel whose persisted cwd went stale can still elevate the valid
-        // live worktree the reconcile supplies (the #3216 GAP2 phantom-rotation
-        // case). The final db_cwd is still re-validated by `db_cwd_is_reusable
-        // _worktree` before it can win.
-        let db_cwd_channel_scoped = restored_cwd
-            .as_ref()
-            .map(|r| r.channel_scoped)
-            .unwrap_or(false);
-        // Only a usable path is honored for install into `session.current_path`.
-        let mut db_cwd: Option<String> = restored_cwd.map(|r| r.path).filter(|path| {
+        let db_cwd_channel_scoped = restored_cwd.as_ref().is_some_and(|r| r.channel_scoped);
+        let mut db_cwd = restored_cwd.map(|restored| restored.path).filter(|path| {
             let timing = Span::current("restore_path_probe");
             let usable = !path.is_empty() && session_path_is_usable(path);
             timing.finish(if usable { "usable" } else { "not_usable" });
             usable
         });
 
-        // #3216 GAP 2: reconcile the DB cwd against the live tmux pane. The live
-        // pane is the source of truth for where the session actually runs; if the
-        // DB cwd diverged (e.g. a phantom worktree rotation), adopting it would
-        // relaunch `--resume` against a transcript-less path. When a live tmux
-        // session exists and its pane cwd is a real managed/usable worktree that
-        // DIFFERS from the DB cwd, adopt the tmux cwd AND correct the DB row.
-        if let Some(ch) = restore_ch_name.as_ref() {
-            let tmux_name = provider.build_tmux_session_name(ch);
-            let timing = Span::current("restore_pane_probe");
-            let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
-            timing.finish(if tmux_cwd.is_some() {
-                "found"
-            } else {
-                "unavailable_or_missing"
-            });
-            let tmux_cwd_is_managed = tmux_cwd
-                .as_deref()
-                .map(is_managed_worktree_path)
-                .unwrap_or(false);
-            let tmux_cwd_is_usable = tmux_cwd
-                .as_deref()
-                .map(session_path_is_usable)
-                .unwrap_or(false);
-            if let Some(reconciled) = reconcile_recovery_cwd(
-                db_cwd.as_deref(),
-                tmux_cwd.as_deref(),
-                tmux_cwd_is_managed,
-                tmux_cwd_is_usable,
-            ) {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ↻ #3216 reconciling recovery cwd for channel {}: DB {:?} → live tmux {}",
-                    channel_id,
-                    db_cwd.as_deref(),
-                    reconciled
-                );
-                let correction = Span::current("restore_pg_reconcile");
-                correct_session_cwd_to_tmux(
-                    shared.pg_pool.as_ref(),
-                    &shared.token_hash,
-                    &provider,
-                    ch,
-                    channel_id.get(),
-                    &reconciled,
-                    deadline,
-                )
-                .await;
-                correction.finish("completed");
-                db_cwd = Some(reconciled);
-                // #3219: do NOT recompute channel-ownership here. Reconcile only
-                // changes a row's cwd VALUE, not WHO owns the row, so we preserve
-                // `db_cwd_channel_scoped` from the resolver's bulletproof exact
-                // `channel_id = $2` match. `session_key` is globally unique, so
-                // under a tmux-name collision only the TRUE owner ever gets
-                // `channel_scoped = true` from the resolver; the intruder gets
-                // false and is never elevated into the owner's worktree. (A row
-                // freshly stamped from a NULL legacy row stays non-scoped — its
-                // ownership is ambiguous under collision — so it is not elevated;
-                // it self-heals to an exact match on the next heartbeat.)
+        let hosted = restore_hosted_cwd(
+            shared,
+            &provider,
+            channel_id,
+            db_cwd.as_deref(),
+            current_path.as_deref(),
+            configured_path.as_deref(),
+            deadline,
+        )
+        .await;
+        let hosted_reconciled = matches!(&hosted, Ok(Some(_)));
+        match hosted {
+            Ok(Some(path)) => db_cwd = Some(path),
+            Ok(None) => {
+                if let Some(ch) = restore_ch_name.as_ref() {
+                    let tmux_name = provider.build_tmux_session_name(ch);
+                    let timing = Span::current("restore_pane_probe");
+                    let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
+                    timing.finish(if tmux_cwd.is_some() {
+                        "found"
+                    } else {
+                        "unavailable_or_missing"
+                    });
+                    if let Some(path) = reconcile_recovery_cwd(
+                        db_cwd.as_deref(),
+                        tmux_cwd.as_deref(),
+                        tmux_cwd.as_deref().is_some_and(is_managed_worktree_path),
+                        tmux_cwd.as_deref().is_some_and(session_path_is_usable),
+                    ) {
+                        let correction = Span::current("restore_pg_reconcile");
+                        let stored = correct_session_cwd_to_tmux(
+                            shared.pg_pool.as_ref(),
+                            &shared.token_hash,
+                            &provider,
+                            ch,
+                            channel_id.get(),
+                            &path,
+                            deadline,
+                        )
+                        .await;
+                        correction.finish(if stored { "completed" } else { "not_applied" });
+                        if stored {
+                            db_cwd = Some(path);
+                        }
+                    }
+                }
             }
+            Err(()) => {}
         }
         let persisted_path = if has_path {
             None
@@ -359,19 +305,29 @@ pub async fn auto_restore_session_force(
             );
         }
 
-        let last_path = select_restored_session_path(
-            configured_path,
-            db_cwd,
-            persisted_path,
-            reusable_worktree,
-        );
-
-        (last_path, provider)
+        let last_path = if hosted_reconciled {
+            db_cwd
+        } else {
+            select_restored_session_path(configured_path, db_cwd, persisted_path, reusable_worktree)
+        };
+        (last_path, provider, hosted_reconciled)
     };
 
     let lock = shared.core.lock();
     let mut data = intake_stage::lock_wait("restore_lock_apply", lock).await;
     if let Some(session) = data.sessions.get_mut(&channel_id) {
+        if hosted_reconciled {
+            if snapshot != Some((session.born_generation, session.selector_generation))
+                || session.current_path != current_path
+            {
+                restore.finish("restore_superseded");
+                return;
+            }
+            if session.current_path != last_path {
+                session.current_path.clone_from(&last_path);
+                session.worktree = None;
+            }
+        }
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
         session.channel_name = restore_ch_name.clone();
@@ -389,12 +345,7 @@ pub async fn auto_restore_session_force(
             // restarted thread sessions regain `WorktreeInfo` / inflight worktree
             // context and a correct cleanup root (#3011).
             if let Some(current_path) = session.current_path.clone() {
-                reconstruct_managed_worktree_metadata(
-                    session,
-                    &provider,
-                    channel_id,
-                    &current_path,
-                );
+                reconstruct_managed_worktree_metadata(session, &current_path);
             }
             intake_stage::after(async {
                 restore.defer(result);
@@ -410,13 +361,13 @@ pub async fn auto_restore_session_force(
     {
         // Session ID is restored from DB (sessions.claude_session_id column)
         // which is already loaded into DiscordSession.session_id at startup.
-        let session = restore_cwd::session_entry(&mut data.sessions, channel_id);
+        let session = data.session_entry(channel_id);
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
         session.channel_name = restore_ch_name.clone();
         session.category_name = cat_name.clone();
         session.current_path = Some(last_path.clone());
-        reconstruct_managed_worktree_metadata(session, &provider, channel_id, &last_path);
+        reconstruct_managed_worktree_metadata(session, &last_path);
         intake_stage::after(async {
             restore.defer("restored");
             drop(data);
@@ -535,33 +486,19 @@ async fn apply_thread_bootstrap(
         return false;
     }
 
-    let session = restore_cwd::session_entry(&mut data.sessions, thread_channel_id);
+    let session = data.session_entry(thread_channel_id);
     session.channel_name = ch_name;
     session.category_name = cat_name;
     // Only honor the restore when a branch is recoverable. A detached / unknown
     // branch would yield no `WorktreeInfo`, so in that case fall through to
     // create a fresh, well-formed worktree instead.
     if let Some(wt_info) = restored_worktree {
-        let git = Span::current("restore_git_head");
-        let base_commit = crate::services::platform::git_head_commit(&wt_info.original_path);
-        git.defer(if base_commit.is_some() {
-            "found"
-        } else {
-            "unavailable_or_missing"
-        });
         let restored_path = wt_info.worktree_path.clone();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] ↻ Restored thread worktree: {} (branch: {})",
             wt_info.worktree_path,
             wt_info.branch_name
-        );
-        sync_inflight_worktree_context(
-            &provider_kind,
-            thread_channel_id.get(),
-            Some(wt_info.worktree_path.clone()),
-            Some(wt_info.branch_name.clone()),
-            base_commit,
         );
         session.worktree = Some(wt_info);
         session.current_path = Some(restored_path.clone());
@@ -579,15 +516,13 @@ async fn apply_thread_bootstrap(
         let (repo, channel) = (parent_path.to_string(), ch.clone());
         let git = Span::current("restore_git_worktree");
         let created = tokio::task::spawn_blocking(move || {
-            let (wt_path, branch) = create_git_worktree(&repo, &channel, &provider_str)?;
-            let base_commit = crate::services::platform::git_head_commit(&repo);
-            Ok::<_, String>((wt_path, branch, base_commit))
+            create_git_worktree(&repo, &channel, &provider_str)
         })
         .await
         .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));
         git.defer(if created.is_ok() { "created" } else { "failed" });
         match created {
-            Ok((wt_path, branch, base_commit)) => {
+            Ok((wt_path, branch)) => {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] 🌿 Thread worktree created: {} (branch: {})",
@@ -597,15 +532,8 @@ async fn apply_thread_bootstrap(
                 session.worktree = Some(WorktreeInfo {
                     original_path: parent_path.to_string(),
                     worktree_path: wt_path.clone(),
-                    branch_name: branch.clone(),
+                    branch_name: branch,
                 });
-                sync_inflight_worktree_context(
-                    &provider_kind,
-                    thread_channel_id.get(),
-                    Some(wt_path.clone()),
-                    Some(branch),
-                    base_commit,
-                );
                 wt_path
             }
             Err(e) => {
@@ -618,9 +546,40 @@ async fn apply_thread_bootstrap(
         }
     };
     session.current_path = Some(effective_path.clone());
+    let created_worktree = session.worktree.is_some();
+    drop(data);
+    if created_worktree {
+        let deadline = crate::utils::bridge_deadline::current();
+        if let Some(pool) = shared.pg_pool.as_ref()
+            && let Some(keys) = restore_cwd::cwd_keys(
+                pool,
+                &shared.token_hash,
+                &provider_kind,
+                &ch,
+                thread_channel_id.get(),
+                deadline,
+            )
+            .await
+        {
+            for key in keys {
+                if persist_session_cwd_to_db(
+                    shared,
+                    &provider_kind,
+                    &key,
+                    thread_channel_id,
+                    &effective_path,
+                    deadline,
+                )
+                .await
+                {
+                    break;
+                }
+            }
+        }
+    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!("  [{ts}] ↻ Bootstrapped thread session: {effective_path}");
-    restore.defer(if session.worktree.is_some() {
+    restore.defer(if created_worktree {
         "created_worktree"
     } else {
         "parent_fallback"
@@ -1138,7 +1097,57 @@ mod worktree_reuse_channel_isolation_tests {
         let phantom = "/home/u/.adk/release/worktrees/claude-reconcile-PHANTOM";
         let live = "/home/u/.adk/release/worktrees/claude-reconcile-LIVE";
 
-        // Legacy NULL-channel_id row pointing at the phantom (transcript-less) cwd.
+        let scoped_key = build_namespaced_session_key(
+            token_hash,
+            &provider,
+            &provider.build_tmux_session_name("scoped-reconcile-chan"),
+        );
+        seed_session(&pool, &scoped_key, Some(&channel_id.to_string()), phantom).await;
+        use poise::serenity_prelude::ChannelId;
+        let selector = uuid::Uuid::new_v4().to_string();
+        sqlx::query("UPDATE sessions SET claude_session_id = $1 WHERE session_key = $2")
+            .bind(&selector)
+            .bind(&scoped_key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let persist = |channel| {
+            super::restore_cwd::persist_session_cwd_to_db(
+                &shared,
+                &provider,
+                &scoped_key,
+                ChannelId::new(channel),
+                live,
+                None,
+            )
+        };
+        assert!(!persist(channel_id - 1).await);
+        assert!(persist(channel_id).await);
+        assert_eq!(
+            super::restore_cwd::prior_selector_cwd(
+                &shared,
+                ChannelId::new(channel_id),
+                &provider,
+                &scoped_key,
+                &selector
+            )
+            .await
+            .as_deref(),
+            Some(phantom),
+        );
+        assert_eq!(
+            super::restore_cwd::prior_selector_cwd(
+                &shared,
+                ChannelId::new(channel_id),
+                &provider,
+                &scoped_key,
+                "different-selector"
+            )
+            .await,
+            None,
+        );
         seed_session(&pool, &session_key, None, phantom).await;
 
         super::correct_session_cwd_to_tmux(
@@ -1186,6 +1195,7 @@ mod engine_session_value_tests {
         DiscordSession {
             session_id: Some("session-a".into()),
             memento_context_loaded: true,
+            selector_generation: 0,
             memento_reflected: true,
             current_path: Some("worktree".into()),
             history: vec![HistoryItem {

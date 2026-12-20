@@ -203,6 +203,7 @@ mod background_memory_task_tests {
         DiscordSession {
             session_id: Some("provider-session-1".to_string()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: vec![

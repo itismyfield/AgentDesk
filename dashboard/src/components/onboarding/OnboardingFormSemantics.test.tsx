@@ -32,19 +32,19 @@ function renderStep1(tr = english): HTMLDivElement {
       btnPrimary=""
       btnSecondary=""
       btnSmall=""
-      commandBots={[
+      providerBots={[
         { provider: "claude", token: "", botInfo: null },
         { provider: "codex", token: "", botInfo: null },
       ]}
-      commandBotsReady={false}
+      providerBotsReady={false}
       goToStep={noop}
       inputStyle=""
       makeInviteUrl={() => ""}
       notifyBotInfo={null}
       notifyToken=""
-      permissions={{ announce: "", command: "", notify: "" }}
+      permissions={{ announce: "", provider: "", notify: "" }}
       setAnnounceToken={noop}
-      setCommandBots={noop}
+      setProviderBots={noop}
       setNotifyToken={noop}
       step1Checklist={[]}
       stepBox=""
@@ -57,7 +57,11 @@ function renderStep1(tr = english): HTMLDivElement {
 }
 
 describe("onboarding form semantics", () => {
-  it("offers only registered command providers, never the retired Gemini", () => {
+  it("names the required provider and communication bots in the English introduction", () => {
+    expect(renderStep1().querySelector("h2 + p")?.textContent).toContain("(Provider + Communication)");
+  });
+
+  it("offers only registered providers, never the retired Gemini", () => {
     for (const tr of [english, korean]) {
       const step = renderStep1(tr);
       const labels = Array.from(step.querySelectorAll("button"), (button) => button.textContent?.trim());
@@ -84,8 +88,8 @@ describe("onboarding form semantics", () => {
     );
 
     expect(tokenInputs.map((input) => input.getAttribute("aria-label"))).toEqual([
-      "Command bot 1 token",
-      "Command bot 2 token",
+      "Provider bot 1 token",
+      "Provider bot 2 token",
       "Communication bot token",
       "Notification bot token (optional)",
     ]);
@@ -102,8 +106,8 @@ describe("onboarding form semantics", () => {
       (input) => input.getAttribute("aria-label"),
     );
     expect(koreanLabels).toEqual([
-      "실행 봇 1 토큰",
-      "실행 봇 2 토큰",
+      "프로바이더 봇 1 토큰",
+      "프로바이더 봇 2 토큰",
       "통신 봇 토큰",
       "알림 봇 토큰 (선택)",
     ]);
@@ -205,7 +209,7 @@ describe("onboarding form semantics", () => {
     const selectedGuild = {
       id: "guild-1",
       name: "Primary",
-      channels: [{ id: "channel-1", name: "existing" }],
+      channels: [{ id: "channel-1", name: "existing", category_id: null }],
     };
 
     const selectMode = render(
@@ -238,7 +242,7 @@ describe("onboarding form semantics", () => {
         btnPrimary=""
         btnSecondary=""
         channelAssignments={[]}
-        commandBots={[]}
+        providerBots={[]}
         completing={false}
         completionChecklist={null}
         completionReady={false}
