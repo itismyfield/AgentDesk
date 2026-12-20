@@ -1,4 +1,4 @@
-use crate::services::agents::serialization::AgentSkillView;
+use crate::services::agents::serialization::{AgentSkillView, DispatchedSessionView};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -12,9 +12,10 @@ pub struct AgentSkillsResponse {
     pub total_count: usize,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentDispatchedSessionsResponse {
-    pub sessions: Vec<Value>,
+    pub sessions: Vec<DispatchedSessionView>,
 }
 
 #[derive(Debug, Serialize)]

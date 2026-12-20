@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Agent, DispatchedSession } from "../../types";
 import { classifyAgents } from "../home/homeModel";
-import { agentSkillCalls, isTurnSession, splitLinkedSessions } from "./AgentInfoCardModel";
+import { agentSkillCalls, inferBindingSource, isTurnSession, splitLinkedSessions } from "./AgentInfoCardModel";
 
 const session = (id: string, status: DispatchedSession["status"]) => ({ id, status }) as DispatchedSession;
 
@@ -33,4 +33,9 @@ describe("agentSkillCalls", () => {
     expect(agentSkillCalls(rows, "ada")).toEqual([{ id: "d", label: "d", value: 3 }, { id: "a", label: "a", value: 1 }]);
     expect(agentSkillCalls(rows, "nova")).toEqual([]);
   });
+});
+
+it("shows the source of a config binding whose primary channel is null", () => {
+  const response = JSON.parse('{"bindings":[{"agentId":"alternate","channelId":null,"counterModelChannelId":null,"provider":null,"discord_channel_id":null,"discord_channel_alt":" ","discord_channel_cc":null,"discord_channel_cdx":null,"source":"config"}]}');
+  expect(inferBindingSource(response.bindings[0])).toBe("config");
 });

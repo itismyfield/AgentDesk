@@ -7,6 +7,7 @@ import { z } from "zod";
 import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
 import {
+  getAgentDispatchedSessions,
   getAgentTimeline,
   getAgentTranscripts,
   getAuditLogs,
@@ -674,4 +675,19 @@ describe("global API error reporting", () => {
 
     expect(listener).not.toHaveBeenCalled();
   });
+});
+
+it("adapts the per-agent session row ID and heartbeat for the dashboard session model", async () => {
+  const heartbeat = "2026-05-06T01:00:00+00:00";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockJsonResponse({
+    sessions: [{
+      id: 7, session_key: null, agent_id: "agent-1", provider: "claude", status: "working",
+      active_dispatch_id: null, model: null, tokens: 0, cwd: null, last_heartbeat: heartbeat,
+      thread_channel_id: null, channel_id: null, thread_id: null, guild_id: null,
+      channel_web_url: null, channel_deeplink_url: null, deeplink_url: null,
+      thread_deeplink_url: null, kanban_card_id: null,
+    }],
+  })));
+  expect(await getAgentDispatchedSessions("agent-1", { shareInflight: false }))
+    .toMatchObject([{ id: "7", last_seen_at: Date.parse(heartbeat), status: "working" }]);
 });
