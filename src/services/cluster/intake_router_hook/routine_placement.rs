@@ -23,52 +23,47 @@ pub async fn routine_execution_target(
     if mode != IntakeRoutingMode::Enforce {
         return Ok(Some(gateway.to_owned()));
     }
-    let ctx = IntakeRouterContext {
-        mode,
-        leader_instance_id: gateway,
+    resolve_channel(pool, provider, channel, gateway, new_thread).await
+}
+pub(super) async fn resolve_channel(
+    pool: &PgPool,
+    provider: &str,
+    channel: &str,
+    gateway: &str,
+    new_thread: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let home = if new_thread {
+        None
+    } else {
+        crate::db::channel_home_preferences::read(
+            pool,
+            &owner_record::OwnerIdentity::new(provider, channel),
+        )
+        .await?
+        .and_then(|p| p.home_instance_id)
+    };
+    let ctx = Placement {
+        mode: IntakeRoutingMode::Enforce,
         provider,
         channel_id: channel,
         policy_channel_id: channel,
-        user_msg_id: "",
-        replay_source_message_ids: None,
-        request_owner_id: "",
-        request_owner_name: None,
-        user_text: "",
-        reply_context: None,
-        has_reply_boundary: false,
-        dm_hint: None,
-        turn_kind: "",
-        merge_consecutive: false,
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
+        leader_instance_id: gateway,
+        node_override_instance_id: home.as_deref(),
         preserve_on_cancel: true,
-        node_override_instance_id: None,
         has_nonportable_uploads: false,
-        attachment_refs: &[],
+        attachments: false,
+        message: None,
     };
-    use ObservedIntakeOutcome::WouldAssignNoOwnerToTarget;
-    Ok(
-        match route_intake(
-            pool,
-            &ctx,
-            if new_thread {
-                PlacementPurpose::RoutineThread
-            } else {
-                PlacementPurpose::RoutineChannel
-            },
-        )
-        .await
+    Ok(match resolve_target(pool, &ctx, !new_thread, &[]).await {
+        Ok((_, Destination::Remote(target, ..)))
+            if intake_route::route_text(provider, channel) == IntakeRoute::Unselected =>
         {
-            IntakeRouterDecision::RanLocal {
-                reason:
-                    RanLocalReason::DbErrorFellBackToLocal { .. } | RanLocalReason::NoAgentForChannel,
-            } => None,
-            IntakeRouterDecision::RanLocal { .. } => Some(gateway.to_owned()),
-            IntakeRouterDecision::Observed {
-                outcome: WouldAssignNoOwnerToTarget { target_instance_id },
-            } => Some(target_instance_id),
-            _ => None,
-        },
-    )
+            Some(target)
+        }
+        Ok((_, Destination::Local(_)))
+        | Err(IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::AgentHasNoPreference,
+        }) => Some(gateway.into()),
+        _ => None,
+    })
 }

@@ -404,28 +404,26 @@ impl SupervisedWorkerRegistry {
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
                 let cluster = self.cluster_runtime.clone();
-                let upkeep = spec.id == ServerWorkerId::RoutineRuntime;
-                let run = move || {
-                    let routine_pg_pool = routine_pg_pool.clone();
-                    let routine_health_registry = routine_health_registry.clone();
-                    let routines_config = routines_config.clone();
-                    let cluster = cluster.clone();
-                    async move {
-                        super::super::routine_runtime::routine_runtime_loop(
-                            routine_pg_pool,
-                            routine_health_registry,
-                            routines_config,
+                use super::super::routine_runtime::{routine_execution_loop, routine_upkeep_loop};
+                if spec.id == ServerWorkerId::RoutineRuntime {
+                    self.register_leader_tokio(spec, move || {
+                        routine_upkeep_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
                             tick_secs,
-                            cluster,
-                            upkeep,
                         )
-                        .await;
-                    }
-                };
-                if upkeep {
-                    self.register_leader_tokio(spec, run);
+                    });
                 } else {
-                    self.register_tokio(spec, run);
+                    self.register_tokio(spec, move || {
+                        routine_execution_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
+                            tick_secs,
+                            cluster.clone(),
+                        )
+                    });
                 }
                 Ok(None)
             }

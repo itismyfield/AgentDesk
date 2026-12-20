@@ -33,7 +33,7 @@ impl RoutineStore {
         limit: u32,
         mut is_local: impl FnMut(PlacementCandidate) -> Fut,
     ) -> Result<Vec<ClaimedRoutineRun>> {
-        let mut ids = Vec::new();
+        let (mut ids, mut agents, mut modes) = (Vec::new(), Vec::new(), Vec::new());
         let mut cursor: Option<(DateTime<Utc>, DateTime<Utc>, String)> = None;
         while ids.len() < limit as usize {
             let page: Vec<(String, Option<String>, Option<String>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
@@ -51,8 +51,10 @@ impl RoutineStore {
             let size = page.len();
             for (id, agent, mode, due, created) in page {
                 cursor = Some((due, created, id.clone()));
-                if is_local((id.clone(), agent, mode)).await? {
+                if is_local((id.clone(), agent.clone(), mode.clone())).await? {
                     ids.push(id);
+                    agents.push(agent);
+                    modes.push(mode);
                     if ids.len() >= limit as usize {
                         break;
                     }
@@ -77,7 +79,9 @@ impl RoutineStore {
               AND next_due_at <= NOW()
               AND in_flight_run_id IS NULL
               AND (expires_at IS NULL OR expires_at > clock_timestamp())
-              AND id = ANY($2)
+              AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS placed(rid, agent, mode)
+                          WHERE rid = routines.id AND agent IS NOT DISTINCT FROM routines.agent_id
+                            AND mode IS NOT DISTINCT FROM routines.execution_mode)
             ORDER BY next_due_at ASC, created_at ASC, id ASC
             LIMIT $1
             FOR UPDATE SKIP LOCKED
@@ -85,35 +89,16 @@ impl RoutineStore {
         )
         .bind(i64::from(limit))
         .bind(ids)
+        .bind(agents)
+        .bind(modes)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim due routines: select candidates: {e}"))?;
 
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let Some(definition): Option<Option<String>> = sqlx::query_scalar(
-                "SELECT execution_mode FROM routines WHERE id = $1
-                 AND (expires_at IS NULL OR expires_at > clock_timestamp())",
-            )
-            .bind(&candidate.id)
-            .fetch_optional(&mut *tx)
-            .await?
-            else {
-                continue;
-            };
-            if is_local((candidate.id.clone(), candidate.agent_id.clone(), definition)).await? {
-                let still_eligible: bool = sqlx::query_scalar(
-                    "SELECT expires_at IS NULL OR expires_at > clock_timestamp() FROM routines WHERE id = $1",
-                )
-                .bind(&candidate.id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if still_eligible {
-                    claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
-                }
-            }
+            claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
-
         tx.commit().await?;
         Ok(claimed)
     }

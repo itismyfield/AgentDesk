@@ -89,7 +89,7 @@ pub(crate) async fn routine_target(
         "SELECT EXISTS (SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2
          AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted'))",
     ).bind(provider).bind(channel).fetch_one(&mut *tx).await? {
-        return Ok(Some(None));
+        return Ok(fixed.then_some(None));
     }
     Ok(Some(match shared.target() {
         Target::Selected(node) => Some(node.to_owned()),

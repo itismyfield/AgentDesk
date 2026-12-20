@@ -13,9 +13,9 @@ pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> Intak
         Err(reason) => IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::Transient(reason),
         },
-        Ok(IntakeRoute::Unselected) => route_intake(pool, ctx, PlacementPurpose::Input).await,
+        Ok(IntakeRoute::Unselected) => route_intake(pool, ctx).await,
         Ok(IntakeRoute::Hold(detail)) => required_block(detail),
-        Ok(IntakeRoute::Gateway) => match route_intake(pool, ctx, PlacementPurpose::Input).await {
+        Ok(IntakeRoute::Gateway) => match route_intake(pool, ctx).await {
             IntakeRouterDecision::DeferredOpenRoute {
                 target_instance_id, ..
             } if target_instance_id != ctx.leader_instance_id => required_block(format!(

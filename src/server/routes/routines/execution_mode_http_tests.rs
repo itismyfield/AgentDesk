@@ -809,13 +809,13 @@ async fn command_registration_is_refused_without_storing_the_runner_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
-    use crate::server::routine_runtime::scheduler_deadlines;
+    use crate::server::routine_runtime::execution_deadline;
     use crate::services::discord::pg_wakeup::{Topic, subscribe};
     use chrono::Utc;
     use std::time::Duration as Wait;
 
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_cc)
          VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
@@ -832,13 +832,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     tokio::time::timeout(Wait::from_secs(5), wakeup.changed())
         .await
         .unwrap();
-    assert!(
-        scheduler_deadlines(store.pool(), None, None)
-            .await
-            .unwrap()
-            .due
-            .is_none()
-    );
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
 
     let due = Utc::now() + chrono::Duration::minutes(10);
     let scheduled = NewRoutine {
@@ -859,11 +853,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
         .await
         .unwrap();
-    let observed = scheduler_deadlines(store.pool(), None, None)
-        .await
-        .unwrap()
-        .due
-        .unwrap();
+    let observed = execution_deadline(store.pool()).await.unwrap().1.unwrap();
     assert_eq!(observed.timestamp_millis(), due.timestamp_millis());
     assert!(store.claim_due_runs(1).await.unwrap().is_empty());
 
@@ -883,9 +873,15 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let local = &row.id;
+    let placement_store = &store;
     let claimed = store
-        .claim_placed_due_runs(1, |(id, _, _)| async move { Ok(&id == local) })
+        .claim_placed_due_runs(1, |(id, agent, _)| async move {
+            Ok(agent.is_some()
+                && placement_store
+                    .get_routine(&id)
+                    .await?
+                    .is_some_and(|r| r.agent_id.as_deref() == Some("boot-agent")))
+        })
         .await
         .unwrap();
     assert_eq!(claimed.len(), 1);
@@ -894,13 +890,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        scheduler_deadlines(store.pool(), None, None)
-            .await
-            .unwrap()
-            .due
-            .is_none()
-    );
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
     drop(wakeup);
     pool.close().await;
     db.drop().await;

@@ -19,7 +19,7 @@ impl RoutineStore {
         let row = sqlx::query(
             "SELECT id, agent_id, fallback_agent_id, max_retries,
                     COALESCE(script_ref, '') AS script_ref, name,
-                    execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id, expires_at
+                    execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
              FROM routines WHERE id = $1 AND status = 'enabled' AND NOT wake_on_check
              AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE",
         )
@@ -27,14 +27,6 @@ impl RoutineStore {
         let Some(row) = row else {
             return Ok(HookClaim::NotFound);
         };
-        if let Some(deadline) = row.try_get::<Option<DateTime<Utc>>, _>("expires_at")?
-            && sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() >= $1")
-                .bind(deadline)
-                .fetch_one(&mut *tx)
-                .await?
-        {
-            return Ok(HookClaim::NotFound);
-        }
         let mut runner: Value = row
             .try_get::<Option<Value>, _>("runner")?
             .unwrap_or_default();

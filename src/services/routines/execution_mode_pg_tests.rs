@@ -1030,6 +1030,27 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
         .await
         .unwrap()
         .unwrap();
+    let hidden = dir.path().join("missing");
+    std::fs::rename(&probe, &hidden).unwrap();
+    let (_, missing) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(missing[0].status, "failed");
+    assert!(
+        store
+            .get_routine(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .in_flight_run_id
+            .is_none()
+    );
+    std::fs::rename(hidden, &probe).unwrap();
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
     sqlx::query(
         "ALTER TABLE message_outbox ADD CONSTRAINT reject_test_wake CHECK (source <> 'routine-runtime')",
     )

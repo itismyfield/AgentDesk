@@ -604,7 +604,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-3 py-2.5">
         <Cap className="[word-break:keep-all]">{selectedRoutine.status === "enabled" ? m("예약 시각 전이라도 지금 바로 1회 실행할 수 있어요.", "Run this routine immediately outside its schedule.") : m("활성 상태인 루틴만 즉시 실행할 수 있어요.", "Enable this routine before running it now.")}</Cap>
-        <Button size="sm" variant="primary" icon={<Play size={14} />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id)} data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
+        <Button size="sm" variant="primary" icon={<Play size={14} />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
           {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
         </Button>
       </div>

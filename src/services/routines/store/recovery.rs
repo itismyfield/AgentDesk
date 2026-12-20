@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx};
 use crate::services::routines::action::checkpoint;
-use sqlx::Acquire;
 
 #[derive(sqlx::FromRow)]
 struct ClosingRun {
@@ -12,7 +11,7 @@ struct ClosingRun {
     checkpoint: Option<Value>,
     from_hook: bool,
     one_shot: bool,
-    expires_at: Option<DateTime<Utc>>,
+    expired: bool,
 }
 
 impl RoutineStore {
@@ -56,7 +55,7 @@ impl RoutineStore {
 
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
-            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
+            WITH locked AS (SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
                    r.checkpoint, r.one_shot, r.expires_at,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
@@ -65,8 +64,9 @@ impl RoutineStore {
               AND rr.status = 'running'
               AND r.in_flight_run_id = rr.id
               AND (NOT $2 OR (rr.action = 'agent' AND rr.lease_expires_at > clock_timestamp()))
-              AND (NOT $3 OR (r.expires_at <= clock_timestamp() AND rr.lease_expires_at > clock_timestamp()))
-            FOR UPDATE OF rr, r
+              AND (NOT $3 OR rr.lease_expires_at > clock_timestamp())
+            FOR UPDATE OF rr, r)
+            SELECT locked.*, COALESCE(expires_at <= clock_timestamp(), FALSE) AS expired FROM locked
             "#,
         )
         .bind(run_id)
@@ -84,42 +84,18 @@ impl RoutineStore {
             checkpoint: previous_checkpoint,
             from_hook,
             one_shot,
-            expires_at,
+            expired,
         }) = target
         else {
             tx.commit().await?;
             return Ok(CloseOutcome::Unchanged);
-        };
-        let mut expired = if let Some(deadline) = expires_at
-            && (input.is_some() || only_if_expired)
-        {
-            sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() >= $1")
-                .bind(deadline)
-                .fetch_one(&mut *tx)
-                .await?
-        } else {
-            false
         };
         if only_if_expired && !expired {
             return Ok(CloseOutcome::Unchanged);
         }
         let accepting_input = !expired && run_status == "succeeded" && input.is_some();
         if accepting_input && let Some(input) = input {
-            if let Some(deadline) = expires_at {
-                let mut pending = tx.begin().await?;
-                enqueue_outbox_pg_on_tx(&mut pending, input).await?;
-                expired = sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() >= $1")
-                    .bind(deadline)
-                    .fetch_one(&mut *pending)
-                    .await?;
-                if expired {
-                    pending.rollback().await?;
-                } else {
-                    pending.commit().await?;
-                }
-            } else {
-                enqueue_outbox_pg_on_tx(&mut tx, input).await?;
-            }
+            enqueue_outbox_pg_on_tx(&mut tx, input).await?;
         }
         let terminal = if expired {
             result_json = Some(json!({"reason": "expired"}));
@@ -256,16 +232,6 @@ impl RoutineStore {
         .execute(self.pool())
         .await?
         .rows_affected())
-    }
-
-    pub async fn next_routine_expiry(&self) -> Result<Option<DateTime<Utc>>> {
-        Ok(sqlx::query_scalar(
-            "SELECT MIN(expires_at) FROM routines
-             WHERE in_flight_run_id IS NULL AND status IN ('enabled', 'paused')
-               AND COALESCE(pause_reason, '') NOT IN ('expired', 'completed')",
-        )
-        .fetch_one(self.pool())
-        .await?)
     }
 }
 

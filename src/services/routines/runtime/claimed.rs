@@ -33,22 +33,26 @@ pub async fn execute_claimed_script_run(
             "wake check declaration and routine definition do not match"
         ));
     }
-    if wake && let Ok(loaded) = &script {
+    if wake {
         if !store.heartbeat_run(&claimed.run_id).await? {
             return Ok(None);
         }
-        let loaded = loaded.clone();
-        let action = tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?;
-        if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
-            return Ok(Some(expired_outcome(claimed)));
-        }
-        match action {
-            Ok(action) => {
-                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
-                    .await;
+        let action = match script {
+            Ok(loaded) => {
+                tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?
             }
-            Err(error) => script = Err(error),
-        }
+            Err(error) => Err(error),
+        };
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
     }
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
@@ -188,6 +192,29 @@ pub async fn execute_claimed_script_run(
         }
         loader.execute_loaded_tick(&script, context)
     });
+    finish_tick(
+        store,
+        bot_http,
+        claimed,
+        pause_on_terminal_failure,
+        has_deadline,
+        action,
+        quiet_until,
+    )
+    .await
+}
+async fn finish_tick(
+    store: &RoutineStore,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
+    claimed: ClaimedRoutineRun,
+    pause_on_terminal_failure: bool,
+    has_deadline: bool,
+    action: Result<RoutineAction>,
+    quiet_until: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<RoutineRunOutcome>> {
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
     let mut action = match action {
         Ok(action) => action,
         Err(error) => {
@@ -227,9 +254,6 @@ pub async fn execute_claimed_script_run(
             }));
         }
     };
-    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
-        return Ok(Some(expired_outcome(claimed)));
-    }
     run_diagnostics::action(
         store,
         &claimed,

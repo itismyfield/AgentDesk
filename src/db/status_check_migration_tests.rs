@@ -886,6 +886,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "function:rate_limit_cache_at",
             ],
         ),
+        (
+            248,
+            &[
+                "column:routines.wake_on_check",
+                "column:routines.one_shot",
+                "column:routines.expires_at",
+                "constraint:routines_wake_lifecycle_check",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
