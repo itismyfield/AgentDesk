@@ -1128,6 +1128,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
         (0, hex::encode(Sha256::digest(b""))),
         actual_source.file[0],
         (logical, execution),
+        |event| vec![event],
     );
     native_poll(&mut actual, &shared).await;
     retired(&owner, &c_id, ResultKind::Executed).await;
