@@ -1,10 +1,3 @@
-use std::sync::mpsc::Sender;
-
-use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude::debug_log;
-
-#[cfg(unix)]
-const CLAUDE_TUI_BUSY_FOLLOWUP_NOTICE: &str = "⚠ Claude TUI가 아직 이전 터미널 턴을 처리 중이라 이 메시지를 주입하지 않았습니다. 현재 응답이 끝난 뒤 다시 보내 주세요.";
 #[cfg(unix)]
 pub(crate) fn emit_claude_tui_zero_harvest(
     kind: &str,
@@ -35,62 +28,6 @@ pub(crate) fn emit_claude_tui_zero_harvest(
             "transcript_len": transcript_len,
         }),
     );
-}
-
-#[cfg(unix)]
-pub(super) fn emit_claude_tui_busy_followup_notice(
-    sender: &Sender<StreamMessage>,
-    tmux_session_name: &str,
-    snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
-    requeue_for_retry: bool,
-) {
-    tracing::warn!(
-        tmux_session_name,
-        prompt_marker_detected = snapshot.prompt_marker_detected,
-        tmux_pane_alive = snapshot.tmux_pane_alive,
-        capture_available = snapshot.capture_available,
-        pane_tail = %snapshot.pane_tail,
-        "claude_tui follow-up blocked before prompt submission because hosted TUI is busy"
-    );
-    debug_log(&format!(
-        "Claude TUI follow-up blocked before prompt submission: session={} prompt_marker_detected={} tmux_pane_alive={} capture_available={} pane_tail:\n{}",
-        tmux_session_name,
-        snapshot.prompt_marker_detected,
-        snapshot.tmux_pane_alive,
-        snapshot.capture_available,
-        snapshot.pane_tail
-    ));
-    if requeue_for_retry {
-        return;
-    }
-    let _ = sender.send(StreamMessage::Text {
-        content: CLAUDE_TUI_BUSY_FOLLOWUP_NOTICE.to_string(),
-    });
-    let _ = sender.send(StreamMessage::Done {
-        result: String::new(),
-        session_id: None,
-    });
-}
-
-#[cfg(unix)]
-pub(super) fn claude_tui_followup_busy_before_submit(
-    tmux_session_name: &str,
-    transcript_path: Option<&std::path::Path>,
-) -> Option<crate::services::claude_tui::input::PromptReadinessSnapshot> {
-    let snapshot = crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name);
-    let transcript_turn_state = transcript_path.map(|transcript_path| {
-        crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(transcript_path)
-    });
-    claude_tui_followup_busy_before_submit_from_snapshot(snapshot, transcript_turn_state)
-}
-
-#[cfg(unix)]
-pub(crate) fn claude_tui_followup_busy_before_submit_from_snapshot(
-    snapshot: crate::services::claude_tui::input::PromptReadinessSnapshot,
-    transcript_turn_state: Option<crate::services::tui_turn_state::TuiTurnState>,
-) -> Option<crate::services::claude_tui::input::PromptReadinessSnapshot> {
-    (snapshot.tmux_pane_alive && transcript_turn_state.is_some_and(|s| s.is_busy()))
-        .then_some(snapshot)
 }
 
 #[cfg(unix)]

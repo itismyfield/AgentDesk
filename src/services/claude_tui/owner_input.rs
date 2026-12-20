@@ -25,7 +25,6 @@ struct Scope {
     channel: u64,
     commit: Commit,
     approve: Approve,
-    readiness_deadline: Option<std::time::Instant>,
     pin: Pin,
     hold: Hold,
     allowed: AtomicBool,
@@ -67,10 +66,6 @@ pub(crate) fn herdr_input_closed() {
 }
 pub fn key_attempted() -> Option<bool> {
     Some(current()?.keyed.load(Ordering::SeqCst))
-}
-
-pub(crate) fn readiness_deadline() -> Option<std::time::Instant> {
-    current()?.readiness_deadline
 }
 
 pub fn active() -> bool {
@@ -523,15 +518,7 @@ pub fn capture_scope<R>(
     run: impl FnOnce() -> R,
 ) -> (R, Option<NotSentProof>) {
     let approve: Approve = Arc::new(|| Ok(()));
-    capture_owner_scope(
-        provider,
-        target,
-        channel,
-        (commit, approve, None),
-        pin,
-        hold,
-        run,
-    )
+    capture_owner_scope(provider, target, channel, (commit, approve), pin, hold, run)
 }
 
 #[cfg(unix)]
@@ -539,7 +526,7 @@ pub fn capture_owner_scope<R>(
     provider: String,
     target: serde_json::Value,
     channel: u64,
-    (commit, approve, readiness_deadline): (Commit, Approve, Option<std::time::Instant>),
+    (commit, approve): (Commit, Approve),
     pin: Pin,
     hold: Hold,
     run: impl FnOnce() -> R,
@@ -556,7 +543,6 @@ pub fn capture_owner_scope<R>(
         channel,
         commit,
         approve,
-        readiness_deadline,
         pin,
         hold,
         allowed: AtomicBool::new(false),

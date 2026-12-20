@@ -559,17 +559,7 @@ mod scenario {
             assert_eq!(self.mock.ready.load(Ordering::SeqCst), 0);
         }
 
-        pub(crate) async fn until(&self, what: &str, condition: impl FnMut() -> bool) {
-            self.until_with_expected_delay(what, Duration::ZERO, condition)
-                .await;
-        }
-
-        pub(crate) async fn until_with_expected_delay(
-            &self,
-            what: &str,
-            expected_delay: Duration,
-            mut condition: impl FnMut() -> bool,
-        ) {
+        pub(crate) async fn until(&self, what: &str, mut condition: impl FnMut() -> bool) {
             poll_within(
                 async || {
                     self.assert_handled();
@@ -577,7 +567,7 @@ mod scenario {
                         .then_some(())
                         .ok_or_else(|| format!("pending {what}"))
                 },
-                expected_delay + Duration::from_secs(12),
+                Duration::from_secs(12),
                 what,
             )
             .await
@@ -884,9 +874,12 @@ mod scenario {
             pool.close().await;
         }
 
-        async fn http_start_and_post(&self, answer: &str) -> String {
+        async fn http_start_and_post(&self, answer: &str, new_session: bool) -> String {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
-            let request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let mut request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            if new_session {
+                request["new_session"] = json!(true);
+            }
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let (status, body) = poll_within(
                 async || {
@@ -919,6 +912,9 @@ mod scenario {
             assert_eq!(status, reqwest::StatusCode::OK, "{body}");
             assert_eq!(body["ok"], true);
             assert_eq!(body["channel_id"], request["channel_id"]);
+            if new_session {
+                assert_eq!(body["session_cleared"], true, "{body}");
+            }
             let turn = body["turn_id"].as_str().unwrap();
             assert!(
                 turn.starts_with(&format!("discord:{}:", self.channel)),
@@ -945,6 +941,52 @@ mod scenario {
             turn.to_owned()
         }
 
+        pub(crate) async fn discord_after_idle_new_session(name: &str) {
+            let t = Self::start(
+                name,
+                json!({
+                    "cold9747":{"answer":"started9284","idle_init":true},
+                    "followup9284":{"answer":"delivered9284"}
+                }),
+            )
+            .await;
+            t.http_start_and_post("started9284", true).await;
+            t.until("HTTP turn closed", || {
+                t.summaries() == 1 && !t.inflight_path().exists()
+            })
+            .await;
+            t.release();
+            t.until("idle provider", || t.evidence.join("idle.json").is_file())
+                .await;
+            let event = t.send("followup9284");
+            t.visible("delivered9284").await;
+            t.until("Discord turn closed", || t.summaries() == 2).await;
+            t.assert_inputs(&["cold9747", "followup9284"]);
+            t.assert_injection_delay(&event, "followup9284");
+            let inputs = t.receipts("inputs");
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+            assert_eq!(t.count("delivered9284"), 1);
+            let events = fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
+            let mut replies = 0;
+            for line in events.lines() {
+                let row: Value = serde_json::from_str(line).unwrap();
+                let event = &row["event"];
+                if event["channel"] == t.channel
+                    && let Some(text) = event["post"]["content"].as_str()
+                {
+                    if text.contains("delivered9284") {
+                        replies += 1;
+                    }
+                    assert!(
+                        !text.contains("이 입력은") && !text.contains("큐에 들어갔습니다"),
+                        "{text}"
+                    );
+                }
+            }
+            assert_eq!(replies, 1);
+        }
+
         pub(crate) async fn idle_channel_http_start() {
             let t = Self::start(
                 "idle-http",
@@ -954,7 +996,7 @@ mod scenario {
                 }),
             )
             .await;
-            t.http_start_and_post("channel-ok9747").await;
+            t.http_start_and_post("channel-ok9747", false).await;
             t.send("next9747");
             t.visible("followup-ok9747").await;
             t.assert_inputs(&["cold9747", "next9747"]);
@@ -976,7 +1018,7 @@ mod scenario {
             );
             assert!(t.receipts("inputs").is_empty());
 
-            let turn = t.http_start_and_post("thread-ok9747").await;
+            let turn = t.http_start_and_post("thread-ok9747", false).await;
             let (input, answer) = poll_within(
                 async || {
                     t.assert_handled();

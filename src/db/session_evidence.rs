@@ -18,13 +18,7 @@ pub struct SessionEvidenceRow(PgRow);
 impl SessionEvidenceRow {
     pub fn decode_binding(&self) -> Result<(String, AgentChannelBindings), sqlx::Error> {
         let agent_id = self.0.try_get("agent_id")?;
-        let bindings = AgentChannelBindings {
-            provider: self.0.try_get("agent_provider")?,
-            discord_channel_id: self.0.try_get("discord_channel_id")?,
-            discord_channel_alt: self.0.try_get("discord_channel_alt")?,
-            discord_channel_cc: self.0.try_get("discord_channel_cc")?,
-            discord_channel_cdx: self.0.try_get("discord_channel_cdx")?,
-        };
+        let bindings = AgentChannelBindings::from_row(&self.0)?;
         Ok((agent_id, bindings))
     }
 
@@ -35,7 +29,7 @@ impl SessionEvidenceRow {
     ) -> Result<bool, sqlx::Error> {
         Ok(
             self.0.try_get::<Option<String>, _>("channel_id")? == *channel_id
-                && self.0.try_get::<Option<String>, _>("provider")? == *provider
+                && self.0.try_get::<Option<String>, _>("session_provider")? == *provider
                 && provider.is_some(),
         )
     }
@@ -66,10 +60,10 @@ pub async fn load_session_evidence_rows_pg(
 ) -> Result<Vec<SessionEvidenceRow>, sqlx::Error> {
     // Only stored fixed-channel identities count; channel-less free slots are not evidence.
     let rows = sqlx::query(
-        "SELECT a.id AS agent_id, a.provider AS agent_provider,
+        "SELECT a.id AS agent_id, a.provider, a.provider_channels,
                 a.discord_channel_id, a.discord_channel_alt,
                 a.discord_channel_cc, a.discord_channel_cdx,
-                s.provider, s.channel_id, s.session_key, s.raw_provider_session_id, s.status
+                s.provider AS session_provider, s.channel_id, s.session_key, s.raw_provider_session_id, s.status
          FROM agents a
          LEFT JOIN sessions s ON (s.agent_id = a.id OR s.agent_id IS NULL)
              AND s.thread_channel_id IS NULL
