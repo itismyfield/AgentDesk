@@ -551,7 +551,17 @@ mod scenario {
             assert_eq!(self.mock.ready.load(Ordering::SeqCst), 0);
         }
 
-        pub(crate) async fn until(&self, what: &str, mut condition: impl FnMut() -> bool) {
+        pub(crate) async fn until(&self, what: &str, condition: impl FnMut() -> bool) {
+            self.until_with_expected_delay(what, Duration::ZERO, condition)
+                .await;
+        }
+
+        pub(crate) async fn until_with_expected_delay(
+            &self,
+            what: &str,
+            expected_delay: Duration,
+            mut condition: impl FnMut() -> bool,
+        ) {
             poll_within(
                 async || {
                     self.assert_handled();
@@ -559,7 +569,7 @@ mod scenario {
                         .then_some(())
                         .ok_or_else(|| format!("pending {what}"))
                 },
-                Duration::from_secs(12),
+                expected_delay + Duration::from_secs(12),
                 what,
             )
             .await
