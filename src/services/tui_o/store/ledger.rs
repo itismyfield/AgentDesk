@@ -401,7 +401,7 @@ impl LedgerState {
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key)
+        self.excluded.get(unit_key.into())
     }
 
     pub fn approval(&self, rejected_serial: u64) -> Option<&ResumeApproval> {
@@ -696,8 +696,7 @@ impl LedgerState {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);
                 }
-                if reason == exclusion_reason::TOOL_CALL_CARD
-                    && self.excluded.get(&unit_key).is_none()
+                if reason == exclusion_reason::TOOL_CALL_CARD && self.excluded(&unit_key).is_none()
                 {
                     self.tool_cards.observe_member(&unit_key);
                 }
