@@ -412,29 +412,44 @@ async fn codex_fresh_thread_uses_tmux_and_own_pending_stays_on_herdr_pg() {
         thread_host::Execution::Tmux
     );
     assert!(matches!(
-        fresh, ThreadLaunch::Herdr { kind: HerdrLaunchKind::ChildFresh, .. }
+        fresh,
+        ThreadLaunch::Herdr {
+            kind: HerdrLaunchKind::ChildFresh,
+            ..
+        }
     ));
-    assert!(super::super::thread_launch::turn_tmux_create_permit(
-        Some(&pool), &provider, child, Some(key)
-    ).await.is_none());
+    assert!(
+        super::super::thread_launch::turn_tmux_create_permit(
+            Some(&pool),
+            &provider,
+            child,
+            Some(key)
+        )
+        .await
+        .is_none()
+    );
     sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id) VALUES ($1,'codex','idle','discord_channel',$2,$3,'saved-codex-id')")
         .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).execute(&pool).await.unwrap();
     assert_eq!(decide().await, ThreadLaunch::Tmux);
     let pending = test_support::pending(&owner, "pending-child");
     sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
-        .bind(key).bind(test_support::wire(&pending)).execute(&pool).await.unwrap();
+        .bind(key)
+        .bind(test_support::wire(&pending))
+        .execute(&pool)
+        .await
+        .unwrap();
     let resume = decide().await;
     let listed = list_local_unplaced_pending_pg(&pool, "test-node")
         .await
         .unwrap();
     assert!(
         matches!(
-                resume,
-                ThreadLaunch::Herdr {
-                    kind: HerdrLaunchKind::Fresh,
-                    ..
-                }
-            ),
+            resume,
+            ThreadLaunch::Herdr {
+                kind: HerdrLaunchKind::Fresh,
+                ..
+            }
+        ),
         "{fresh:?} {resume:?}"
     );
     assert_eq!(listed[0].session_key(), Some(key));

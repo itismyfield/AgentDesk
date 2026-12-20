@@ -403,10 +403,15 @@ impl HostedLookup {
             raw,
             record,
             status: row.try_get("status")?,
-            has_tmux_selector: Some([
-                row.try_get::<Option<&str>, _>("claude_session_id")?,
-                row.try_get::<Option<&str>, _>("raw_provider_session_id")?,
-            ].into_iter().flatten().any(|id| !id.trim().is_empty())),
+            has_tmux_selector: Some(
+                [
+                    row.try_get::<Option<&str>, _>("claude_session_id")?,
+                    row.try_get::<Option<&str>, _>("raw_provider_session_id")?,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|id| !id.trim().is_empty()),
+            ),
         }))
     }
 }

@@ -280,17 +280,21 @@ fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
     super::with_boot_channels(|boot| {
         let Some(boot) = boot else { return false };
         match boot.execution(channel) {
-            Some(view) => !view.temporary
-                && view.remote_owner.is_none()
-                && view.permit.is_ok_and(|permit| {
-                    matches!(permit.session_ref, SessionRef::Fresh)
-                        && permit.executor == endpoint.execution_node
-                        && permit.identity.provider() == provider
-                        && permit.identity.raw_channel_id() == channel.to_string()
-                        && permit.gate().current().epoch().is_some()
-                }),
-            None => matches!(boot.site(channel), super::Site::Home)
-                && ownership::gate(provider).current().epoch().is_some(),
+            Some(view) => {
+                !view.temporary
+                    && view.remote_owner.is_none()
+                    && view.permit.is_ok_and(|permit| {
+                        matches!(permit.session_ref, SessionRef::Fresh)
+                            && permit.executor == endpoint.execution_node
+                            && permit.identity.provider() == provider
+                            && permit.identity.raw_channel_id() == channel.to_string()
+                            && permit.gate().current().epoch().is_some()
+                    })
+            }
+            None => {
+                matches!(boot.site(channel), super::Site::Home)
+                    && ownership::gate(provider).current().epoch().is_some()
+            }
         }
     })
 }

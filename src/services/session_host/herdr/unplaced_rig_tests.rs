@@ -1450,7 +1450,9 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
     let launch_runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(1)
-        .on_thread_start(move || SCOPE.with(|scope| *scope.borrow_mut() = Some(Box::new(install()))))
+        .on_thread_start(move || {
+            SCOPE.with(|scope| *scope.borrow_mut() = Some(Box::new(install())))
+        })
         .on_thread_stop(|| SCOPE.with(|scope| *scope.borrow_mut() = None))
         .build()
         .unwrap();
@@ -1478,7 +1480,8 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
             host.clone(),
         )
         .await
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!("parent did not start with a verified pane");
         };
         let HostedLookup::Found(row) =
@@ -1492,13 +1495,9 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
                 .unwrap(),
             HostedCasOutcome::Written
         );
-        let TurnHost::Herdr(plan) = for_turn(
-            Some(&rig.pool),
-            &ProviderKind::Claude,
-            CHANNEL,
-            Some(&key),
-        )
-        .await else {
+        let TurnHost::Herdr(plan) =
+            for_turn(Some(&rig.pool), &ProviderKind::Claude, CHANNEL, Some(&key)).await
+        else {
             panic!("fresh child of the live writer parent did not select Herdr");
         };
         let (_dir, cwd) = workdir();
@@ -1538,14 +1537,17 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
                 provider_root: None,
                 resume_start: None,
             },
-            |prepared| Ok(HerdrLaunchCommand {
-                cwd: cwd.clone(),
-                command: format!("provider {}", prepared.path.display()),
-            }),
+            |prepared| {
+                Ok(HerdrLaunchCommand {
+                    cwd: cwd.clone(),
+                    command: format!("provider {}", prepared.path.display()),
+                })
+            },
             host,
         )
         .await
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!("fresh child did not start");
         };
         let herdr = rig.state();

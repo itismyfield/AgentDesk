@@ -197,9 +197,10 @@ impl<'a> ThreadLaunchFacts<'a> {
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
             HostPresence::Missing
-                if !has_tmux_selector && (self.query == ThreadLaunchQuery::ChildPlan
-                    || (self.query == ThreadLaunchQuery::Turn
-                        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex))) =>
+                if !has_tmux_selector
+                    && (self.query == ThreadLaunchQuery::ChildPlan
+                        || (self.query == ThreadLaunchQuery::Turn
+                            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex))) =>
             {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
