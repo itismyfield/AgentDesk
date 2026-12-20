@@ -1,26 +1,12 @@
 use super::interrupt_policy::*;
-use super::process_table::{pane_foreground_is_provider_wrapper, write_line_to_wrapper_fifo};
 use super::{Arc, CancelToken, tmux_runtime_paths};
+use crate::services::session_host::HostMutation;
 use crate::services::tui_o::shadow::SourceBinding;
-use crate::services::tui_turn_state::TuiTurnState;
 
 pub(super) use super::claude_stop_identity::ClaudeStopTurnIdentity;
 
 fn transcript_identity_allows_delivery(identity: Option<&ClaudeStopTurnIdentity>) -> bool {
     identity.is_none_or(ClaudeStopTurnIdentity::still_current)
-}
-
-fn stream_json_interrupt_phase(
-    structured_state: Option<TuiTurnState>,
-    submit_pending: bool,
-) -> ClaudeTuiInterruptPhase {
-    match structured_state {
-        Some(TuiTurnState::Idle) if submit_pending => ClaudeTuiInterruptPhase::UserSubmitted,
-        Some(TuiTurnState::Idle) => ClaudeTuiInterruptPhase::PromptReady,
-        Some(TuiTurnState::UserSubmitted) => ClaudeTuiInterruptPhase::UserSubmitted,
-        Some(TuiTurnState::Streaming) => ClaudeTuiInterruptPhase::ActiveGeneration,
-        Some(TuiTurnState::Unknown) | None => ClaudeTuiInterruptPhase::Ambiguous,
-    }
 }
 
 fn deliver_claimed_claude_stop<R, Write>(
@@ -55,22 +41,14 @@ fn deliver_tui_escape_under_composer_lock<R>(
 fn deliver_claimed_claude_stop_under_lock_order<R>(
     token: &CancelToken,
     session_name: &str,
-    delivery: ClaudeTurnInterruptDelivery,
     transcript_identity: Option<&ClaudeStopTurnIdentity>,
     recheck: impl FnOnce() -> Result<(), String>,
     write: impl FnOnce() -> Result<R, String>,
 ) -> Result<R, String> {
-    match delivery {
-        ClaudeTurnInterruptDelivery::TuiEscape => {
-            deliver_tui_escape_under_composer_lock(session_name, || {
-                recheck()?;
-                deliver_claimed_claude_stop(token, session_name, transcript_identity, write)
-            })
-        }
-        ClaudeTurnInterruptDelivery::StreamJsonControlRequest => {
-            deliver_claimed_claude_stop(token, session_name, transcript_identity, write)
-        }
-    }
+    deliver_tui_escape_under_composer_lock(session_name, || {
+        recheck()?;
+        deliver_claimed_claude_stop(token, session_name, transcript_identity, write)
+    })
 }
 
 pub(super) struct ClaudeStopDeliveryReservation<'a> {
@@ -114,7 +92,7 @@ impl ClaudeTuiInterruptPhase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ClaudeStopDeliveryDecision {
-    Deliver(ClaudeTurnInterruptDelivery),
+    Deliver,
     SkipDuplicate,
     SkipPreGeneration,
     SkipAmbiguous,
@@ -123,7 +101,7 @@ pub(super) enum ClaudeStopDeliveryDecision {
 impl ClaudeStopDeliveryDecision {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
-            Self::Deliver(_) => "deliver",
+            Self::Deliver => "deliver",
             Self::SkipDuplicate => "skip_duplicate",
             Self::SkipPreGeneration => "skip_pre_generation",
             Self::SkipAmbiguous => "skip_ambiguous",
@@ -141,21 +119,10 @@ pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool) {
 }
 
 pub(super) fn decide_claimed_claude_stop_delivery(
-    delivery: ClaudeTurnInterruptDelivery,
     tui_phase: ClaudeTuiInterruptPhase,
 ) -> ClaudeStopDeliveryDecision {
-    let phase_allows_delivery = match delivery {
-        ClaudeTurnInterruptDelivery::TuiEscape => {
-            matches!(tui_phase, ClaudeTuiInterruptPhase::ActiveGeneration)
-        }
-        ClaudeTurnInterruptDelivery::StreamJsonControlRequest => !matches!(
-            tui_phase,
-            ClaudeTuiInterruptPhase::PromptReady | ClaudeTuiInterruptPhase::Ambiguous
-        ),
-    };
-
-    if phase_allows_delivery {
-        ClaudeStopDeliveryDecision::Deliver(delivery)
+    if matches!(tui_phase, ClaudeTuiInterruptPhase::ActiveGeneration) {
+        ClaudeStopDeliveryDecision::Deliver
     } else if matches!(tui_phase, ClaudeTuiInterruptPhase::Ambiguous) {
         ClaudeStopDeliveryDecision::SkipAmbiguous
     } else {
@@ -248,7 +215,7 @@ async fn interrupt_observed_claude_session(
         Some(token) => {
             let Some(reservation) = ClaudeStopDeliveryReservation::claim(token) else {
                 tracing::info!(
-                    "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism=not_probed runtime_kind=not_probed structured_state=not_probed pane_ready=not_probed pane_active=not_probed phase=not_probed decision={}",
+                    "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism=not_probed runtime_kind=not_probed phase=not_probed decision={}",
                     session_name,
                     expected_generation,
                     reason,
@@ -269,11 +236,8 @@ async fn interrupt_observed_claude_session(
     };
 
     let session_for_probe = session_name.clone();
-    let token_for_probe = token.cloned();
     let source_for_probe = owned_source.clone();
     let probe_result = super::claude_stop_foreground::spawn_blocking(move || {
-        let is_wrapper = pane_foreground_is_provider_wrapper(&session_for_probe);
-        let delivery = claude_turn_interrupt_delivery(is_wrapper);
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
             &session_for_probe,
         );
@@ -283,69 +247,22 @@ async fn interrupt_observed_claude_session(
             .or_else(|| {
                 crate::services::tmux_common::resolve_tmux_runtime_kind_marker(&session_for_probe)
             });
-        let (default_output_path, default_input_fifo_path) = tmux_runtime_paths(&session_for_probe);
-        let wrapper_input_fifo_path = if matches!(
-            delivery,
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-        ) {
-            Some(
-                binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_fifo_path.clone())
-                    .unwrap_or(default_input_fifo_path),
-            )
-        } else {
-            None
-        };
+        let (default_output_path, _) = tmux_runtime_paths(&session_for_probe);
         let output_path = binding
             .as_ref()
             .map(|binding| binding.output_path.clone())
             .unwrap_or(default_output_path);
         let turn_identity = ClaudeStopTurnIdentity::capture(&output_path);
-        let foreground = (delivery == ClaudeTurnInterruptDelivery::TuiEscape).then(|| {
-            super::claude_stop_foreground::TmuxForegroundProbe::observe(
-                &session_for_probe,
-                output_path.clone(),
-                source_for_probe.as_ref(),
-            )
-        });
-        let structured_state = foreground.is_none().then(|| {
-            crate::services::tui_turn_state::observe_claude_jsonl_turn_state(std::path::Path::new(
-                &output_path,
-            ))
-        });
-        let phase = foreground.as_ref().map_or_else(
-            || {
-                stream_json_interrupt_phase(
-                    structured_state,
-                    token_for_probe
-                        .as_ref()
-                        .is_some_and(|token| token.claude_interrupt_submit_pending()),
-                )
-            },
-            |probe| probe.phase,
+        let foreground = super::claude_stop_foreground::TmuxForegroundProbe::observe(
+            &session_for_probe,
+            output_path,
+            source_for_probe.as_ref(),
         );
-        (
-            delivery,
-            runtime_kind,
-            wrapper_input_fifo_path,
-            turn_identity,
-            structured_state,
-            foreground,
-            phase,
-        )
+        (runtime_kind, turn_identity, foreground)
     })
     .await;
 
-    let (
-        delivery,
-        runtime_kind,
-        wrapper_input_fifo_path,
-        turn_identity,
-        structured_state,
-        foreground,
-        phase,
-    ) = match probe_result {
+    let (runtime_kind, turn_identity, foreground) = match probe_result {
         Ok(probe) => probe,
         Err(error) => {
             tracing::warn!(
@@ -366,10 +283,7 @@ async fn interrupt_observed_claude_session(
     };
 
     if expected_identity.as_ref().is_some_and(|expected| {
-        !expected.still_current()
-            || foreground
-                .as_ref()
-                .is_some_and(|probe| !expected.names_transcript(&probe.path))
+        !expected.still_current() || !expected.names_transcript(&foreground.path)
     }) {
         return ProviderTurnInterruptOutcome {
             tmux_session,
@@ -377,24 +291,21 @@ async fn interrupt_observed_claude_session(
         };
     }
 
-    let decision = decide_claimed_claude_stop_delivery(delivery, phase);
+    let phase = foreground.phase;
+    let decision = decide_claimed_claude_stop_delivery(phase);
     tracing::info!(
-        "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism={:?} runtime_kind={} structured_state={} phase={} decision={}",
+        "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism=escape runtime_kind={} phase={} decision={}",
         session_name,
         expected_generation,
         reason,
-        delivery,
         runtime_kind
             .map(crate::services::agent_protocol::RuntimeHandoffKind::as_str)
             .unwrap_or("unknown"),
-        structured_state
-            .map(|state| state.as_str())
-            .unwrap_or("unavailable"),
         phase.as_str(),
         decision.as_str()
     );
 
-    let ClaudeStopDeliveryDecision::Deliver(delivery) = decision else {
+    let ClaudeStopDeliveryDecision::Deliver = decision else {
         return ProviderTurnInterruptOutcome {
             tmux_session,
             sent_keys: false,
@@ -409,33 +320,13 @@ async fn interrupt_observed_claude_session(
 
     let session_for_task = session_name.clone();
     let token_for_task = token.cloned();
-    let request_id = format!("agentdesk-interrupt-{}", uuid::Uuid::new_v4());
     let delivery_result = super::claude_stop_foreground::spawn_blocking(move || {
-        let recheck = || {
-            foreground.as_ref().map_or(Ok(()), |probe| {
-                probe.recheck(&session_for_task, owned_source.as_ref())
-            })
-        };
-        let write = || match delivery {
-            ClaudeTurnInterruptDelivery::TuiEscape => {
-                super::claude_stop_foreground::send_tmux_escape(
-                    &session_for_task,
-                    foreground.as_ref(),
-                )
-            }
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest => {
-                let Some(input_fifo) = wrapper_input_fifo_path else {
-                    return Err("claude wrapper input FIFO unavailable after probe".to_string());
-                };
-                let line = build_claude_interrupt_control_line(&request_id);
-                write_line_to_wrapper_fifo(&input_fifo, &line)
-            }
-        };
+        let recheck = || foreground.recheck(&session_for_task, owned_source.as_ref());
+        let write = || foreground.send(&session_for_task);
         match token_for_task.as_ref() {
             Some(token) => deliver_claimed_claude_stop_under_lock_order(
                 token,
                 &session_for_task,
-                delivery,
                 expected_identity.as_ref().or(turn_identity.as_ref()),
                 recheck,
                 write,
@@ -448,12 +339,7 @@ async fn interrupt_observed_claude_session(
                     }
                     write()
                 };
-                match delivery {
-                    ClaudeTurnInterruptDelivery::TuiEscape => {
-                        deliver_tui_escape_under_composer_lock(&session_for_task, deliver)
-                    }
-                    ClaudeTurnInterruptDelivery::StreamJsonControlRequest => deliver(),
-                }
+                deliver_tui_escape_under_composer_lock(&session_for_task, deliver)
             }
         }
         .map_err(|error| format!("{error}: expected_generation={expected_generation}"))
@@ -461,24 +347,32 @@ async fn interrupt_observed_claude_session(
     .await;
 
     let delivered = match delivery_result {
-        Ok(Ok(())) => {
+        Ok(Ok(HostMutation::Confirmed)) => {
             tracing::info!(
-                "claude turn interrupt delivered (session preserved): session={} generation={} reason={} mechanism={:?} phase={}",
+                "claude turn interrupt delivered (session preserved): session={} generation={} reason={} mechanism=escape phase={}",
                 session_name,
                 expected_generation,
                 reason,
-                delivery,
                 phase.as_str()
             );
             true
         }
-        Ok(Err(error)) => {
+        Ok(Ok(result)) => {
             tracing::warn!(
-                "claude turn interrupt delivery failed (session left intact, no SIGINT escalation): session={} generation={} reason={} mechanism={:?} phase={} error={}",
                 session_name,
                 expected_generation,
                 reason,
-                delivery,
+                ?result,
+                "Claude Escape delivery unconfirmed"
+            );
+            false
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                "claude turn interrupt delivery failed (session left intact, no SIGINT escalation): session={} generation={} reason={} mechanism=escape phase={} error={}",
+                session_name,
+                expected_generation,
+                reason,
                 phase.as_str(),
                 error
             );
@@ -486,11 +380,10 @@ async fn interrupt_observed_claude_session(
         }
         Err(error) => {
             tracing::warn!(
-                "claude turn interrupt join error: session={} generation={} reason={} mechanism={:?} phase={} error={}",
+                "claude turn interrupt join error: session={} generation={} reason={} mechanism=escape phase={} error={}",
                 session_name,
                 expected_generation,
                 reason,
-                delivery,
                 phase.as_str(),
                 error
             );
@@ -541,9 +434,8 @@ pub(super) mod herdr {
                 None,
             );
             let phase = evidence.phase(pane.as_deref());
-            let escape = ClaudeTurnInterruptDelivery::TuiEscape;
-            let decision = decide_claimed_claude_stop_delivery(escape, phase);
-            if decision != ClaudeStopDeliveryDecision::Deliver(escape) {
+            let decision = decide_claimed_claude_stop_delivery(phase);
+            if decision != ClaudeStopDeliveryDecision::Deliver {
                 return Err(format!(
                     "phase {} decision {}",
                     phase.as_str(),
@@ -555,7 +447,6 @@ pub(super) mod herdr {
             deliver_claimed_claude_stop_under_lock_order(
                 token_for_task.as_ref(),
                 session,
-                escape,
                 identity.as_ref(),
                 || {
                     evidence
@@ -609,15 +500,14 @@ mod tests {
 
     fn reserved_decision(
         token: &CancelToken,
-        delivery: ClaudeTurnInterruptDelivery,
         phase: ClaudeTuiInterruptPhase,
         delivery_succeeded: bool,
     ) -> ClaudeStopDeliveryDecision {
         let Some(reservation) = ClaudeStopDeliveryReservation::claim(token) else {
             return ClaudeStopDeliveryDecision::SkipDuplicate;
         };
-        let decision = decide_claimed_claude_stop_delivery(delivery, phase);
-        if delivery_succeeded && matches!(decision, ClaudeStopDeliveryDecision::Deliver(_)) {
+        let decision = decide_claimed_claude_stop_delivery(phase);
+        if delivery_succeeded && matches!(decision, ClaudeStopDeliveryDecision::Deliver) {
             let session = format!(
                 "claude-stop-policy-test-{}",
                 token.claude_interrupt_generation()
@@ -634,10 +524,7 @@ mod tests {
     }
 
     fn decision_mutates_composer(decision: ClaudeStopDeliveryDecision) -> bool {
-        matches!(
-            decision,
-            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape)
-        )
+        matches!(decision, ClaudeStopDeliveryDecision::Deliver)
     }
 
     #[test]
@@ -647,8 +534,7 @@ mod tests {
             ClaudeTuiInterruptPhase::UserSubmitted,
         ] {
             let token = CancelToken::new();
-            let decision =
-                reserved_decision(&token, ClaudeTurnInterruptDelivery::TuiEscape, phase, false);
+            let decision = reserved_decision(&token, phase, false);
             assert!(matches!(
                 phase,
                 ClaudeTuiInterruptPhase::PromptReady | ClaudeTuiInterruptPhase::UserSubmitted
@@ -656,22 +542,12 @@ mod tests {
             assert_eq!(decision, ClaudeStopDeliveryDecision::SkipPreGeneration);
             assert!(!decision_mutates_composer(decision));
             assert_eq!(
-                reserved_decision(
-                    &token,
-                    ClaudeTurnInterruptDelivery::TuiEscape,
-                    ClaudeTuiInterruptPhase::ActiveGeneration,
-                    true,
-                ),
-                ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape),
+                reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
+                ClaudeStopDeliveryDecision::Deliver,
                 "a pre-generation skip must roll back so the active-generation retry can deliver"
             );
             assert_eq!(
-                reserved_decision(
-                    &token,
-                    ClaudeTurnInterruptDelivery::TuiEscape,
-                    ClaudeTuiInterruptPhase::ActiveGeneration,
-                    true,
-                ),
+                reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
                 ClaudeStopDeliveryDecision::SkipDuplicate,
                 "only a successful delivery commits the fence"
             );
@@ -704,11 +580,9 @@ mod tests {
                 let Some(reservation) = ClaudeStopDeliveryReservation::claim(token.as_ref()) else {
                     return Ok::<_, String>(ClaudeStopDeliveryDecision::SkipDuplicate);
                 };
-                let decision = decide_claimed_claude_stop_delivery(
-                    ClaudeTurnInterruptDelivery::TuiEscape,
-                    ClaudeTuiInterruptPhase::ActiveGeneration,
-                );
-                if matches!(decision, ClaudeStopDeliveryDecision::Deliver(_)) {
+                let decision =
+                    decide_claimed_claude_stop_delivery(ClaudeTuiInterruptPhase::ActiveGeneration);
+                if matches!(decision, ClaudeStopDeliveryDecision::Deliver) {
                     deliver_claimed_claude_stop(token.as_ref(), &session, None, || {
                         writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         release_winner.wait();
@@ -751,13 +625,8 @@ mod tests {
 
         for token in [&first, &next] {
             assert!(matches!(
-                reserved_decision(
-                    token,
-                    ClaudeTurnInterruptDelivery::TuiEscape,
-                    ClaudeTuiInterruptPhase::ActiveGeneration,
-                    true,
-                ),
-                ClaudeStopDeliveryDecision::Deliver(_)
+                reserved_decision(token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
+                ClaudeStopDeliveryDecision::Deliver
             ));
         }
     }
@@ -767,45 +636,13 @@ mod tests {
         let phase = ClaudeTuiInterruptPhase::Ambiguous;
         let token = CancelToken::new();
         assert_eq!(
-            reserved_decision(&token, ClaudeTurnInterruptDelivery::TuiEscape, phase, false,),
+            reserved_decision(&token, phase, false,),
             ClaudeStopDeliveryDecision::SkipAmbiguous
         );
         assert_eq!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::TuiEscape,
-                ClaudeTuiInterruptPhase::ActiveGeneration,
-                true,
-            ),
-            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape),
+            reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
+            ClaudeStopDeliveryDecision::Deliver,
             "an ambiguous skip must roll back so a confirmed retry can deliver"
-        );
-    }
-
-    #[test]
-    fn wrapper_submit_pending_overrides_prior_idle_state() {
-        let token = CancelToken::new();
-        assert_eq!(
-            decide_claimed_claude_stop_delivery(
-                ClaudeTurnInterruptDelivery::StreamJsonControlRequest,
-                ClaudeTuiInterruptPhase::PromptReady,
-            ),
-            ClaudeStopDeliveryDecision::SkipPreGeneration
-        );
-
-        token.mark_claude_interrupt_submit_pending();
-        let phase = stream_json_interrupt_phase(
-            Some(TuiTurnState::Idle),
-            token.claude_interrupt_submit_pending(),
-        );
-        assert_eq!(
-            decide_claimed_claude_stop_delivery(
-                ClaudeTurnInterruptDelivery::StreamJsonControlRequest,
-                phase,
-            ),
-            ClaudeStopDeliveryDecision::Deliver(
-                ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-            )
         );
     }
 
@@ -862,31 +699,16 @@ mod tests {
     fn failed_delivery_rolls_back_but_successful_delivery_commits() {
         let token = CancelToken::new();
         assert_eq!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::TuiEscape,
-                ClaudeTuiInterruptPhase::ActiveGeneration,
-                false,
-            ),
-            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape)
+            reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, false,),
+            ClaudeStopDeliveryDecision::Deliver
         );
         assert_eq!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::TuiEscape,
-                ClaudeTuiInterruptPhase::ActiveGeneration,
-                true,
-            ),
-            ClaudeStopDeliveryDecision::Deliver(ClaudeTurnInterruptDelivery::TuiEscape),
+            reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
+            ClaudeStopDeliveryDecision::Deliver,
             "a failed provider write must leave the same turn retryable"
         );
         assert_eq!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::TuiEscape,
-                ClaudeTuiInterruptPhase::ActiveGeneration,
-                true,
-            ),
+            reserved_decision(&token, ClaudeTuiInterruptPhase::ActiveGeneration, true,),
             ClaudeStopDeliveryDecision::SkipDuplicate,
             "the first successful provider write permanently commits the fence"
         );
@@ -979,26 +801,22 @@ mod tests {
     }
 
     #[test]
-    fn wrapper_interrupt_is_fenced_but_can_cancel_submitted_generation() {
+    fn indeterminate_active_escape_is_fenced_without_reporting_delivery() {
+        let session = "claude-stop-indeterminate-active-escape";
         let token = CancelToken::new();
-        assert!(matches!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::StreamJsonControlRequest,
-                ClaudeTuiInterruptPhase::UserSubmitted,
-                true,
-            ),
-            ClaudeStopDeliveryDecision::Deliver(_)
-        ));
+        token.bind_claude_tmux_session(session);
+        let reservation = ClaudeStopDeliveryReservation::claim(&token).unwrap();
+
         assert_eq!(
-            reserved_decision(
-                &token,
-                ClaudeTurnInterruptDelivery::StreamJsonControlRequest,
-                ClaudeTuiInterruptPhase::UserSubmitted,
-                true,
-            ),
-            ClaudeStopDeliveryDecision::SkipDuplicate
+            decide_claimed_claude_stop_delivery(ClaudeTuiInterruptPhase::ActiveGeneration),
+            ClaudeStopDeliveryDecision::Deliver
         );
+        let result = deliver_claimed_claude_stop(&token, session, None, || {
+            Ok(HostMutation::Indeterminate("lost acknowledgement".into()))
+        });
+        assert!(matches!(result, Ok(HostMutation::Indeterminate(_))));
+        drop(reservation);
+        assert!(ClaudeStopDeliveryReservation::claim(&token).is_none());
     }
 
     #[cfg(unix)]
@@ -1085,7 +903,6 @@ mod tests {
             let result = deliver_claimed_claude_stop_under_lock_order(
                 stop_token.as_ref(),
                 &stop_session,
-                ClaudeTurnInterruptDelivery::TuiEscape,
                 None,
                 || Ok(()),
                 || Ok::<(), String>(()),
