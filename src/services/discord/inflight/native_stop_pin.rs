@@ -41,16 +41,22 @@ impl VerifiedNativeUserPin {
             && self.started_at == row.started_at
             && !row.has_native_herdr_input()
     }
-    fn matches_source(&self, row: &InflightTurnState) -> bool {
+    fn matches_runtime(&self, row: &InflightTurnState) -> bool {
         self.matches_owner(row)
             && row.runtime_kind
                 == Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-            && row.output_path.as_deref() == Some(self.input.output_path.as_str())
+            && row
+                .output_path
+                .as_ref()
+                .is_none_or(|path| path == &self.input.output_path)
             && row.tmux_session_name.as_deref() == Some(self.input.tmux_session.as_str())
             && row
                 .session_id
                 .as_deref()
                 .is_none_or(|sid| sid == self.input.session_id)
+    }
+    fn matches_source(&self, row: &InflightTurnState) -> bool {
+        self.matches_runtime(row) && row.output_path.is_some()
     }
 }
 
@@ -89,6 +95,20 @@ impl NativeBusyChildren {
 }
 
 impl InflightTurnState {
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn native_projection(mut self) -> Self {
+        if self.host_locator.is_none()
+            && self.hosted_execution_nonce.is_none()
+            && let Some(pin) = &self.native_stop_user_pin
+            && pin.matches_runtime(&self)
+            && let Some(nonce) = &pin.input.spawn_nonce
+        {
+            self.output_path = Some(pin.input.output_path.clone());
+            self.hosted_execution_nonce = Some(nonce.clone());
+        }
+        self
+    }
+
     /// Whether this row's own verified input record lies inside `range` of the transcript file
     /// `source` (dev, ino) on `tmux_session`: a frame holding it ends this row's turn, not an older one.
     pub fn native_input_within(
@@ -114,21 +134,8 @@ impl InflightTurnState {
         input: &NativeUserPin,
     ) -> Result<(bool, Option<Vec<String>>), &'static str> {
         let root = match &self.native_stop_user_pin {
-            Some(pin) if pin.matches_source(self) && pin.input == *input => true,
-            // A live receipt may precede RuntimeReady; that root still needs live source proof.
-            Some(pin)
-                if pin.matches_owner(self)
-                    && pin.input == *input
-                    && self.runtime_kind
-                        == Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-                    && self.output_path.is_none()
-                    && self.tmux_session_name.as_deref() == Some(input.tmux_session.as_str())
-                    && self
-                        .session_id
-                        .as_deref()
-                        .is_none_or(|sid| sid == input.session_id) =>
-            {
-                false
+            Some(pin) if pin.matches_runtime(self) && pin.input == *input => {
+                self.output_path.is_some()
             }
             Some(_) => return Err("native root birth or source changed"),
             None => false,

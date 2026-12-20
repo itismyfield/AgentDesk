@@ -811,7 +811,7 @@ fn read(path: &Path) -> io::Result<(InflightTurnState, File)> {
     }
     let row = inflight::parse_inflight_state_content(&raw)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok((row, file))
+    Ok((row.native_projection(), file))
 }
 
 fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
@@ -849,6 +849,7 @@ fn same_projection(expected: &InflightTurnState, current: &InflightTurnState) ->
         && current.session_key == expected.session_key
         && current.hosted_record_id == expected.hosted_record_id
         && current.host_locator == expected.host_locator
+        && current.native_stop_user_pin == expected.native_stop_user_pin
         && current.session_id == expected.session_id
         && current.output_path == expected.output_path
         && current.started_at == expected.started_at
