@@ -23,6 +23,7 @@ from scripts.ci.check_action_pins import pinned_action
 
 from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
+from tests.test_list_merge_guard import REASONS, install_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
@@ -286,20 +287,18 @@ p.write_text(json.dumps(data)+'\\n')
     def test_landing_prepares_a_pr_head_mergeable_without_the_driver(self) -> None:
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
-        for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
-                     "wait_allow_entries.py"):
-            path = f"scripts/ci/{name}"
-            self.write(path, (ROOT / path).read_text())
-
+        install_guard(self)
+        self.write("Cargo.toml", '[package]\nname = "crate"\n')
+        self.write("src/lib.rs", "#[test] fn live() {}\n")
+        self.write(REGEN.FEATURE_MAP, "canonical\n")
         wanted = {}
         self.git("switch", "-c", "list-base")
-        for branch, keys in (("list-base", "bc"), ("pr", "cdf"), ("target", "abf")):
+        for branch, keys in (("list-base", "bce"), ("pr", "cdef"), ("target", "abef")):
             if branch != "list-base":
                 self.git("switch", "-c", branch, "list-base")
             for path, (header, pattern) in FORMATS.items():
                 self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
-                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adf")).encode()
+                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adef")).encode()
             self.git("add", ".")
             self.git("commit", "-m", branch)
 
@@ -317,6 +316,9 @@ p.write_text(json.dumps(data)+'\\n')
         prepared = self.git("rev-parse", "HEAD").stdout.strip()
         prepared_tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
 
+        with self.subTest(check="prepared PR head"):
+            self.run_regen(check=True, pr_head=True)
+
         self.root = ci
         self.git("config", "user.name", "CI fixture")
         self.git("config", "user.email", "ci@example.invalid")
@@ -328,12 +330,115 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("merge", "--no-ff", "--no-edit", "FETCH_HEAD")
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), candidate_tree)
         self.assertEqual(REGEN.snapshot(ci, FORMATS), wanted)
+        self.check_candidate(target, prepared)
+
+    def check_candidate(self, target: str, prepared: str) -> None:
         guard = subprocess.run(
-            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=ci, text=True, capture_output=True,
+            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=self.root, text=True, capture_output=True,
             env={**os.environ, "GFP_EVENT_NAME": "pull_request", "GFP_BASE_SHA": target,
                  "GFP_HEAD_SHA": prepared, "GFP_CANDIDATE_SHA": self.git("rev-parse", "HEAD").stdout.strip()},
         )
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def removal_project(self, source: str, rows: str) -> None:
+        install_guard(self)
+        for path, (header, _) in FORMATS.items():
+            self.write(path, header + (rows if path == REASONS else ""))
+        self.write("Cargo.toml", '[package]\nname = "crate"\n')
+        self.write("src/lib.rs", source)
+        self.write(REGEN.FEATURE_MAP, "canonical\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "previous batch")
+
+    def test_parallel_removals_pass_pr_head_and_candidate_checks(self) -> None:
+        old, lost = "#[test] fn old() {}\n", "#[test] fn lost() {}\n"
+        self.removal_project(old + lost, "")
+        self.git("branch", "member")
+        for branch, remaining, removed in (("member", old, "lost"), ("main", lost, "old")):
+            self.git("switch", branch)
+            self.write("src/lib.rs", remaining)
+            self.write(REASONS, FORMATS[REASONS][0] + f"crate {removed} | removed | {branch}\n")
+            self.git("commit", "-am", branch)
+        self.git("switch", "-c", "landing")
+        self.git("merge", "--no-commit", "member", expected=1)
+        self.write("src/lib.rs", "\n")
+        self.git("add", "src/lib.rs")
+        self.run_regen()
+        self.git("commit", "-m", "land")
+        self.assertEqual(self.git("show", f"HEAD:{REASONS}").stdout, FORMATS[REASONS][0] +
+                         "crate lost | removed | member\ncrate old | removed | main\n")
+        target, prepared = self.git("rev-parse", "main", "landing").stdout.split()
+        self.run_regen(check=True, pr_head=True)
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "landing")
+        self.check_candidate(target, prepared)
+
+    def test_landing_prunes_previous_removals_without_list_edits(self) -> None:
+        self.removal_project("#[test] fn live() {}\n", "crate gone | removed | previous batch\n")
+        self.git("switch", "-c", "member")
+        self.write("docs/architecture/layers.md", "unrelated change\n")
+        self.git("commit", "-am", "docs")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.run_regen()
+        self.git("commit", "-m", "land")
+        self.assertEqual(self.git("show", f"HEAD:{REASONS}").stdout, FORMATS[REASONS][0])
+        self.run_regen(check=True, pr_head=True)
+
+    def test_landing_keeps_member_windows_loss_and_prunes_obsolete_scope(self) -> None:
+        header = FORMATS[REASONS][0]
+        obsolete = "crate gone | removed | [platform=windows] previous batch\n"
+        fresh = "crate live | removed | [platform=windows] member\n"
+        self.removal_project("#[cfg(windows)] #[test] fn live() {}\n", obsolete)
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", "\n")
+        self.write(REASONS, header + obsolete + fresh)
+        self.git("commit", "-am", "drop live on Windows")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{REASONS}").stdout, header + fresh)
+
+    def test_regeneration_drops_only_landed_removals_from_merged_reasons(self) -> None:
+        name = REASONS
+        header = FORMATS[name][0]
+        added = "crate added | removed | head only\n"
+        landed = "crate gone::* | removed | previous batch\n"
+        retained = ("crate mac | removed | macOS only\n"
+                    "crate scoped | removed | [platform=windows] keep scope\n"
+                    "crate win | removed | Windows only\n")
+        fresh = "crate lost | removed | this batch\n"
+        native = ('#[cfg(unix)] #[test] fn scoped() {}\n'
+                  '#[cfg(target_os = "macos")] #[test] fn mac() {}\n'
+                  '#[cfg(windows)] #[test] fn win() {}\n')
+        self.removal_project(native + "mod missing;\n#[test] fn lost() {}\n", landed + retained)
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", native + "#[test] fn added() {}\n")
+        self.write(name, header + added + landed + fresh + retained)
+        self.git("commit", "-am", "remove lost")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.write("src/lib.rs", "mod missing;\n")
+        self.run_regen(check_merge=True)
+        self.assertEqual((self.root / name).read_text(), header + added + landed + fresh + retained)
+        self.git("restore", "src/lib.rs")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{name}").stdout, header + added + fresh + retained)
+        self.git("commit", "-m", "land")
+        self.run_regen(check=True, pr_head=True)
+
+        def guard(result: str, expected: int) -> None:
+            done = subprocess.run(
+                [sys.executable, str(self.root / "scripts/ci/list_merge_guard.py"), "--repo", str(self.root),
+                 "--base", "HEAD^1", "--ours", "HEAD^1", "--theirs", "member", "--merged", result],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(done.returncode, expected, done.stdout + done.stderr)
+
+        guard(str(self.root), 0)
+        self.write("src/lib.rs", native + "mod gone { #[test] fn back() {} }\n")
+        guard(str(self.root), 1)
+        guard(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), 0)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
         name = "scripts/ci/test_wait_allowlist.txt"
