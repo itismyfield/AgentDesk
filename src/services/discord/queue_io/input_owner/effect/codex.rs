@@ -65,10 +65,6 @@ impl CodexInput {
             target_turn: &self.target_turn,
             message: self.message.map(poise::serenity_prelude::MessageId::new),
         };
-        let ledger = OwnedLedger {
-            ledger,
-            input: self,
-        };
         let inject = || inject(&request, &ledger);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject));
         if let Ok(codex_inject::Outcome::NotSent(codex_inject::Veto::Modal)) = outcome {
@@ -77,28 +73,6 @@ impl CodexInput {
         map(outcome, pre_key_hold, |detail| {
             unconfirmed(self.channel, &self.session, &self.nonce, detail)
         })
-    }
-}
-
-struct OwnedLedger<'a> {
-    ledger: CodexLedger<'a>,
-    input: &'a CodexInput,
-}
-impl codex_inject::Ledger for OwnedLedger<'_> {
-    fn register(&self) -> bool {
-        self.ledger.register()
-    }
-    fn withdraw(&self) {
-        self.ledger.withdraw();
-    }
-    fn message_id(&self) -> Option<u64> {
-        self.ledger.message_id()
-    }
-    fn admitted(&self) {
-        self.ledger.admitted();
-    }
-    fn draft_delivered(&self) {
-        crate::services::codex_tui::input::notify_owned_draft(self.input.channel);
     }
 }
 
@@ -172,17 +146,17 @@ fn composer(pane: busy_inject::BusyTarget) -> impl FnMut() -> Screen + Send + 's
 /// An idle Codex tmux pane: one pre-key read of the composer, then the owner's pinned paste, settle
 /// and Enter; nothing is read after a key, and a paste of unknown effect is never resent.
 pub fn idle_codex(pane: busy_inject::BusyTarget, session: String, channel: u64) -> Leaf {
-    use crate::services::claude_tui::busy_inject::stash::Key;
     use crate::services::codex_tui::input::{
         admit_owned_codex_prompt, try_with_composer_mutation_lock,
     };
+    use crate::services::session_host::KeyOutcome as Key;
     use codex_inject::Veto;
     Box::new(move |frame| {
         let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
         let vetoed = |veto: Veto| refuse_veto(veto, pre_key_hold);
         let send = || {
-            let before = match admit_owned_codex_prompt(&session, &frame) {
-                Ok((_, before)) => Some(before),
+            match admit_owned_codex_prompt(&session, &frame) {
+                Ok(_) => {}
                 Err(Ok(Veto::Modal)) => {
                     super::super::held_watch::arm(channel, Box::new(composer(pane.clone())));
                     return vetoed(Veto::Modal);
@@ -229,18 +203,7 @@ pub fn idle_codex(pane: busy_inject::BusyTarget, session: String, channel: u64) 
             }
             std::thread::sleep(codex_inject::TIMING.settle);
             match codex_inject::key(&pane, crate::services::session_host::PinnedInput::Enter) {
-                Key::Applied => {
-                    if before
-                        .as_deref()
-                        .is_some_and(codex_inject::screen::draft_may_be_present)
-                        && let Some((_, context)) =
-                            crate::services::claude_tui::submission_fence::idle_stash_scope()
-                        && context.target == session
-                    {
-                        crate::services::codex_tui::input::notify_owned_draft(context.channel);
-                    }
-                    Completion::Submitted
-                }
+                Key::Applied => Completion::Submitted,
                 _ => Completion::WriteUncertain("enter_failed".into()),
             }
         };
@@ -263,14 +226,6 @@ fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {
         Modal => Cause::Modal,
         LockContended => Cause::WriterBusy,
         PaneUnavailable => Cause::PaneUnavailable,
-        ComposerUnread => Cause::ComposerUnread,
-        DraftNavigationUnproven
-        | DraftSelectionUnproven
-        | DraftCommandUnproven
-        | DraftPasteTransformUnproven
-        | DraftPlaceholderUnproven
-        | DraftNotFullyVisible
-        | DraftImagePositionUnproven => Cause::DraftUnproven,
         NotSteerable => Cause::NotSteerable,
         NotBusy => Cause::NotBusy,
         TurnUnknown => Cause::TurnUnknown,

@@ -109,13 +109,12 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
-pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
-    let (ready, active, draft) = super::claude_stop_pane::legacy_evidence(pane);
+pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool) {
+    let (ready, active) = super::claude_stop_pane::legacy_evidence(pane);
     (
         ready,
         !super::claude_stop_pane::veto(pane)
             && (active || super::claude_stop_pane::foreground_tool_running(pane)),
-        draft,
     )
 }
 

@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use poise::serenity_prelude::ChannelId;
 
 use super::HealthRegistry;
+use super::e2e_cells::E2eCells;
 use super::snapshot::WatcherStateSnapshot;
 use super::tick_mailboxes::{TickMailboxes, WatcherRead};
 use crate::services::discord::{self as discord, SharedData};
@@ -26,7 +27,7 @@ mod live_bridge_guard;
 mod native_tui_retire;
 use live_bridge_guard::retry_pending_watcher_respawn;
 
-use idle_relay_absence::observe_routable_unwatched_tui_sessions;
+use idle_relay_absence::{excluded_legacy_watcher, observe_routable_unwatched_tui_sessions};
 
 /// A watcher absent for longer than this (despite a live AgentDesk tmux
 /// session that should own one) escalates from WARN to ERROR — the dead-man
@@ -177,8 +178,10 @@ pub(super) async fn retry_pending_watcher_respawns(
     now_unix_secs: i64,
 ) -> usize {
     let mut attempted = 0usize;
+    let cells = E2eCells::new();
     for channel_id in pending_absent_channels(provider) {
-        if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+        if excluded_legacy_watcher(provider, channel_id, &cells) {
+            clear_watcher_absence(provider, channel_id);
             continue;
         }
         // An actor that did not answer this tick keeps its entry, attempts and due time.
@@ -213,10 +216,15 @@ pub(super) async fn observe_watcher_absence_for_unwatched_work(
     watcher_derived: &std::collections::HashSet<ChannelId>,
     now_unix_secs: i64,
 ) -> usize {
+    let cells = E2eCells::new();
     let mut absent = 0usize;
     for (channel_id, shared) in
         unwatched_relay_work_candidates(provider, tick, watcher_derived).await
     {
+        if excluded_legacy_watcher(provider, channel_id, &cells) {
+            clear_watcher_absence(provider, channel_id);
+            continue;
+        }
         let WatcherRead::Observed(snapshot) =
             tick.watcher_state(registry, shared, channel_id).await
         else {
@@ -765,7 +773,6 @@ mod tests {
             transcript_binding_stall: "none",
             inflight_terminal_delivery_committed: false,
             inflight_identity: None,
-            inflight_finalizer_turn_id: None,
             inflight_output_path: tmux_session.map(|tmux| format!("/tmp/{tmux}.jsonl")),
             #[cfg(unix)]
             reachability_observation: None,
@@ -1781,12 +1788,6 @@ mod tests {
         }
     }
 
-    fn idle_relay_announced(provider: &ProviderKind, channel_id: ChannelId) -> bool {
-        WATCHER_ABSENCE
-            .get(&WatcherAbsenceKey::new(provider, channel_id))
-            .is_some_and(|state| state.idle_relay_announced)
-    }
-
     /// #5957 regression — the incident fixture: watcher stopped, tmux session
     /// alive, authoritative routing entry and TUI binding both surviving, mailbox
     /// and inflight both EMPTY.
@@ -1810,7 +1811,12 @@ mod tests {
             !pending_absent_channels(&provider).contains(&channel),
             "nothing may be armed before the sweep runs"
         );
-        observe_routable_unwatched_session(&provider, &candidate(channel), first_sweep);
+        observe_routable_unwatched_session(
+            &provider,
+            &candidate(channel),
+            first_sweep,
+            &E2eCells::default(),
+        );
 
         assert!(
             pending_absent_channels(&provider).contains(&channel),
@@ -1839,28 +1845,24 @@ mod tests {
         let _absence = blocking_lock_watcher_absence_for_test();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(5_957_303);
-        clear_watcher_absence(&provider, channel);
-
-        let t0 = 1_789_200_000i64;
         let candidate = candidate(channel);
+        let cells = E2eCells::default();
         let gap_secs: usize = 4 * 3600 + 44 * 60;
-        let mut announcements = 0usize;
-        let mut already = false;
-        for tick in (0..=gap_secs).step_by(STALL_WATCHDOG_INTERVAL_SECS as usize) {
-            observe_routable_unwatched_session(&provider, &candidate, t0 + tick as i64);
-            let announced = idle_relay_announced(&provider, channel);
-            if announced && !already {
-                announcements += 1;
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            for tick in (0..=gap_secs).step_by(STALL_WATCHDOG_INTERVAL_SECS as usize) {
+                observe_routable_unwatched_session(
+                    &provider,
+                    &candidate,
+                    1_789_200_000 + tick as i64,
+                    &cells,
+                );
             }
-            already = announced;
-        }
-        assert_eq!(
-            announcements, 1,
-            "the 4h44m gap must produce exactly one announcement, not zero and \
-             not one per tick"
-        );
-
+        });
         clear_watcher_absence(&provider, channel);
+        let warnings = logs
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains(ADK_CC_SESSION));
+        assert_eq!(warnings.count(), 1, "{logs}");
     }
 }
 

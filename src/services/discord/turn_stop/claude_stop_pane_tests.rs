@@ -5,12 +5,11 @@ const STREAMING_FOOTER: &str =
     include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
 
 #[test]
-fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
+fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
     let fx = Fixture::new();
-    let draft = STREAMING_FOOTER.replace("❯", "❯ queued follow-up");
     let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
     run(async {
-        for (name, pane) in [("draft", &draft), ("modal", &modal)] {
+        for (name, pane) in [("modal", &modal)] {
             let session = format!("AgentDesk-claude-token-veto-{name}");
             let (token, path) = generating_turn(&fx, &session);
             let user =
@@ -182,7 +181,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
         assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
         assert_eq!(evidence.phase(None), Ambiguous);
-        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), Ambiguous);
+        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), ActiveGeneration);
         assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
         fx.pane(screen);
         run(async {

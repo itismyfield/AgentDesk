@@ -67,7 +67,9 @@ pub(super) fn enqueue_behind(
             && intervention
                 .source_message_queued_generations
                 .iter()
-                .all(|source| source.origin_id.is_none())
+                .all(|source| {
+                    source.origin_id.is_none() && source.origin.as_deref() != Some("http_start")
+                })
             && last.text == intervention.text
             && last.reply_context == intervention.reply_context
             && last.has_reply_boundary == intervention.has_reply_boundary

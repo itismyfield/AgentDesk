@@ -53,7 +53,7 @@
 | 부팅·restore·cleanup·reaper·turn_presence | row/inflight/marker 실제 대상 | configured guard+hosted record | 복원마다 parent lookup 코드 있음 | raw child endpoint는 H 누락 | 정책 상속 복원 후 actual child locator 검증 | #8118 H2/H3, #8119 S8b2 뒤 | `D=recovery_engine/restore_inflight.rs:677,722,949`, `watchers/lifecycle/restore.rs:198`, `session_idle_cleanup.rs:75`, `turn_presence/activity/unbound.rs:305` |
 | selector clear SQL | configured T는 기존 clear | configured H 부모 행은 목록으로 보호 | child ID가 부모 목록에 없어 보호 누락 | H 부모 child의 selector clear 가능 | child의 검증된 policy parent가 configured인지 공통 SQL/bind에서 판정 | #8118 H2 | `src/config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs` (`clear_stale_session_id_pg`, `clear_session_id_by_key_pg`); H child clear0, unknown도 no-clear |
 | thread_gc DB 행·child store 은퇴 | occupancy+tmux owner/probe+조건부 delete | Bound/unknown은 hosted SQL 보호 | thread 자신의 exact row만 delete | 현재 tmux ProbeFailed/hosted predicate로 보호 | 같은 GC 성공 증거로 child store 은퇴 요청; O 부채 정산·writer 종료 뒤 논리 은퇴, 물리 삭제0 | O-a 계약/O-b lifecycle, H2/H3 host 적응 | `S=dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `migrations/postgres/0131_sessions_hosted_execution.sql:7` |
-| 배포·외부 artifact·자동 롤백 | 기존 writer/ledger/spool 가드 | 동일 | 옛 바이너리는 child init을 등록 오류로 봄 | 동일 전체 boot 중단 위험 | child 첫 init 전 floor, 대상 binary capability가 true일 때만 downgrade/교체 허용 | #8118 O-a 가드/O-b capability·floor 활성 | `src/cli/build_info.rs:7`, `scripts/deploy-release.sh:1016,1050,1067,1240,2771`; floor 뒤 O-a/old target 거절 |
+| 배포·외부 artifact·자동 롤백 | 기존 writer/ledger/spool 가드 | 동일 | 옛 바이너리는 child init을 등록 오류로 봄 | 동일 전체 boot 중단 위험 | child 첫 init 전 floor, 대상 binary capability가 true일 때만 downgrade/교체 허용 | #8118 O-a 가드/O-b capability·floor 활성 | `src/cli/build_info.rs:7`의 capability를 `scripts/lib/deploy_rollback.sh`에서 검사한다. 배포 시 `_binary_would_revert_o_child_store`, 롤백 시 `_rollback_would_revert_o_child_store`가 floor와 호환되지 않는 바이너리를 거절한다 |
 | CLI guard·auth login·agent 수정·dispatched output | marker/row 가드 후 tmux IO | guard 거절 또는 host_unsupported | key/name 기반 | actual child 증거 의존 | 사용자 행위의 host-neutral operation 또는 기존 거절 보존 | #8128 D/R2·#8118 H3 | #8119 해당 조각 뒤. `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `R=provider_auth_profiles.rs:511`, `R=agents_crud.rs:1037`, `S=dispatched_sessions/output.rs:171` |
 | 배포 스모크 초기화 | cell reset 실행 | configured Herdr reset skip | 시나리오 범위에 따라 미실행 | 동일 | 같은 전제의 reset과 시나리오 양 host 실행 | #8120 (#8128 추적) | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip` headless E-1 N/A도 #8125 후 제거. 이 레그는 실행 안 함 |
 | `!herdr consent retry/return` | 해당 없음 | 사용자 Herdr 서버 동의/복귀 | 정책 부모·실행 child 구별 필요 | 현재 직접 endpoint | 동의 capability는 endpoint 정책에서 읽고 target은 child | #8118 H3, #8128 추적 | 사용자 소유 Herdr 동의는 불가피한 차이 (§5). `D=router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14` |
@@ -137,7 +137,7 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 | 소유·소비 묶음 | 대표 좌표와 전수 범위 | 공통 함수/operation으로 가는 조각 |
 |---|---|---|
 | boot 원천·host factory | `config/session_hosts.rs:158,349,350`, `herdr_launch.rs:59,65`, `turn_host.rs:157,186` | 원천은 경계 내부로 한정, policy resolver를 통과. H1 |
-| launch·absence | `claude.rs:2607`, `claude/tui_session_launch.rs:38,53`, `codex.rs:1426,1527`, `codex/absence_launch.rs:78,294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, `discord/codex_absence.rs:30` | H1; 기존 admission/refusal 유지 |
+| launch·absence | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/claude.rs#L2607), `claude/tui_session_launch.rs:38,53`, `codex.rs:1426,1527`, `codex/absence_launch.rs:78,294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, `discord/codex_absence.rs:30` | H1; 기존 admission/refusal 유지 |
 | intake·queue·actual source | `discord/router/intake_gate/busy_inject.rs:86`, `router/message_handler/intake_turn.rs:1110,1754`, `queue_dispatch.rs:253`, `queue_io/input_owner/claude_handoff.rs:219`, `router/message_handler/tui_followup/nameless_gate.rs:79`, `session_runtime.rs:433` | #8114가 없앨 중복 재구현 금지. H1 |
 | synthetic source·O actor·notice | `src/services/discord/tui_prompt_relay.rs`의 `owner_channel_for_tmux_session`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, `tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:67` | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
 | API 주입·presence | `discord/health/turn_deliver/inject.rs:312`, `inject/herdr.rs:48`, `turn_presence/activity/unbound.rs:305,525`, `unbound/completed_scheduled.rs:162`, `unbound/herdr_bound.rs:18` | API T1/T2와 H2 |
@@ -316,7 +316,7 @@ src/services/auto_queue/runtime/verified_reset_pg_tests.rs:159:            admin
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:178:            admin_host_guard::verified_reset_tests::accepted_queue_len(shared, self.channel).await,
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:183:            admin_host_guard::verified_reset_tests::pending_dispatch_bytes(shared, self.channel),
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:204:        admin_host_guard::verified_reset_tests::assert_reset_race_session(
-src/services/claude.rs:2607:    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/claude.rs#L2607    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
 src/services/claude/tui_session_launch.rs:36:    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
 src/services/claude/tui_session_launch.rs:38:    if herdr_configured_for_tui_launch(channel_id) {
 src/services/claude/tui_session_launch.rs:53:    if herdr_configured_for_tui_launch(channel_id) {
@@ -738,14 +738,14 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/claude_tui/busy_inject/stash.rs:80` | `submit_with_keys` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | `src/services/claude_tui/busy_inject/stash.rs:105` | `submit_with_keys` | 입력 → `busy_input` | 예 · create/submit 위임 |
 | `src/services/claude_tui/busy_inject/stash.rs:135` | `submit_with_keys` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
-| `src/services/claude_tui/busy_inject/stash.rs:152` | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| [`claude_tui/busy_inject/stash.rs` L152](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/busy_inject/stash.rs#L152) | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
 | `src/services/claude_tui/host_input.rs:656` | `capture_draft_with` | 관찰 → `capture_draft_with` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:684` | `observe_legacy` | 관찰 → `capture_raw` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:701` | `legacy_present` | 관찰 → `legacy_has_session` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:719` | `legacy_retire` | 종료 → `kill` | 아니오 · T |
-| `src/services/claude_tui/host_input/busy/tmux.rs:83` | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
-| `src/services/claude_tui/host_input/busy/tmux.rs:85` | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
-| `src/services/claude_tui/input/draft_hold.rs:170` | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
+| [`claude_tui/host_input/busy/tmux.rs` L83](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L83) | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| [`claude_tui/host_input/busy/tmux.rs` L85](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L85) | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| [당시 작업 공간 신뢰 메뉴 판독](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input/draft_hold.rs#L170) | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
 | `src/services/codex.rs:946` | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex.rs:1087` | `resolve_codex_tui_tail_result` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex/tui_session_launch/first_input.rs:110` | `create` | 생성 → `create_session` | 예 · create/submit 위임 |
@@ -813,8 +813,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 | 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
 |---|---|---|---|
-| `scripts/deploy-release.sh:422,423` | start_release_tmux_fallback | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
-| `scripts/deploy-release.sh:1342,2452` | _rollback_release_binary / _spawn_detached_helper | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
+| `scripts/lib/deploy_sign_config.sh` | `start_release_tmux_fallback` | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
+| `scripts/lib/deploy_rollback.sh` / `scripts/lib/deploy_lock.sh` | `_rollback_release_binary` / `_spawn_detached_helper` | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
 | `scripts/dev_instance/resources.py:246,251–253,264` | create_herdr / _start_tmux | dev 전용 Herdr 또는 tmux 서버 기동 | 아니오 · 격리 시험 |
 | `scripts/e2e/tui_relay/tmux.py:47,65,96,104,115,137` | has_session / list_panes / send_keys / capture_pane / kill_pane / kill_session | 셀 세션·pane 관찰/입력/종료 | 아니오 · E2E |
 | `scripts/e2e/tui_relay/midturn_kill.py:142,148`; `scripts/e2e/tui_relay/surface_assertions.py:312` | _panes / _tmux_server_pid / probe_hosts | 관찰 → pane 목록·서버 PID·시험 세션 존재 | 아니오 · E2E |

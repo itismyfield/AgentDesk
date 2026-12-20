@@ -36,6 +36,35 @@ pub fn jsonl_completion_scan_idle(provider: &ProviderKind, path: &Path) -> bool 
     )
 }
 
+#[cfg(unix)]
+pub fn jsonl_relay_inactive(
+    provider: &ProviderKind,
+    path: &Path,
+    identity: (u64, u64),
+    minimum_age: std::time::Duration,
+    covered: impl FnOnce(u64) -> bool,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let observed = || {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        (meta.is_file() && (meta.dev(), meta.ino()) == identity)
+            .then_some((meta.modified().ok()?, meta.len()))
+    };
+    observed().is_some_and(|(modified, eof)| {
+        modified.elapsed().is_ok_and(|age| age >= minimum_age)
+            && covered(eof)
+            && (eof == 0
+                || scan_strict_terminator_idle_with_strictness(
+                    provider,
+                    path,
+                    TerminatorStrictness::RelayInactivity,
+                    false,
+                ))
+            && observed() == Some((modified, eof))
+    })
+}
+
 /// Shared windowed reverse-scan driver for the lenient and turn-END-only
 /// probes; `herdr_abort` is the caller's Herdr policy for a Codex abort.
 fn scan_strict_terminator_idle_with_strictness(
@@ -74,6 +103,7 @@ fn scan_strict_terminator_idle_with_strictness(
 /// How permissive the reverse scan is about what counts as an Idle verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TerminatorStrictness {
+    RelayInactivity,
     /// Whole "Idle-class" family proves at-rest. Used by [`jsonl_strict_terminator_idle`].
     DrainReadiness,
     /// Only the authoritative TURN terminator counts. Used by [`jsonl_turn_end_terminator_idle`].
@@ -149,8 +179,13 @@ fn scan_strict_terminator(
             Some(TuiTurnState::Idle) => match strictness {
                 // Lenient: any Idle-class envelope proves at-rest.
                 TerminatorStrictness::DrainReadiness => return StrictTerminatorScan::Idle,
-                // Turn-END-only (#3016 S3): a non-terminator Idle marker is walked past.
-                TerminatorStrictness::FinalizeAuthority => {
+                TerminatorStrictness::RelayInactivity if *provider == ProviderKind::Codex => {
+                    return match json["type"].as_str() {
+                        Some("turn.completed" | "event_msg") => StrictTerminatorScan::Idle,
+                        _ => StrictTerminatorScan::Busy,
+                    };
+                }
+                TerminatorStrictness::FinalizeAuthority | TerminatorStrictness::RelayInactivity => {
                     if claude.map_or_else(
                         || envelope_is_turn_end_terminator(provider, &json),
                         ClaudeRecord::turn_end,
@@ -163,7 +198,12 @@ fn scan_strict_terminator(
             Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => {
                 return StrictTerminatorScan::Busy;
             }
-            // Housekeeping/unrecognized envelopes are walked past, never idle alone (#3030).
+            None if strictness == TerminatorStrictness::RelayInactivity
+                && *provider == ProviderKind::Codex
+                && matches!(json["type"].as_str(), Some("turn.started" | "item.updated")) =>
+            {
+                return StrictTerminatorScan::Busy;
+            }
             Some(TuiTurnState::Unknown) | None => continue,
         }
     }

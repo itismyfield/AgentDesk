@@ -173,7 +173,6 @@ impl Environment {
                     | "ADK_INTAKE_ROUTING_MODE"
                     | "ADK_IMSG_OBLIGATIONS"
                     | "ADK_BUSY_INJECT_DISCORD_CHANNELS"
-                    | "ADK_BUSY_INJECT_STASH_CHANNELS"
             )
         }) {
             return Err(rejected("environment.flags"));

@@ -237,7 +237,7 @@ OwnerInit ==
        \/ caseState = [NewCase("Effects") EXCEPT !.detail = ProjectionInit]
        \/ After /\ caseState = [NewCase("Source") EXCEPT !.detail = SourceInit]
 
-FirstBoot == {"Fresh", "Unsubmitted", "LegacyPending", "LegacyUnreadable"}
+FirstBoot == {"Fresh", "Unsubmitted", "LegacyPending", "LegacyUnmatched", "LegacyUnreadable"}
 ForwardBoot == {"Activated", "ActivatedOwes"}
 BootCases == FirstBoot \cup ForwardBoot \cup {"BeforeSave", "Prepared", "VisibleOnly",
                                              "Damaged", "WrongRoot", "WrongLineage"}
@@ -445,22 +445,27 @@ InterpretExisting ==
     /\ caseState.plan = "Unchecked"
     /\ LET seen == caseState.bootCase
            first == seen \in FirstBoot /\ caseState.joined
-           zero == seen \in {"Fresh", "Unsubmitted"}
+           decision == CASE seen = "LegacyPending" -> "Inherit"
+                         [] seen = "LegacyUnmatched" -> "Retire"
+                         [] seen \in {"Fresh", "Unsubmitted"} -> "Empty"
+                         [] OTHER -> "Blocked"
            plan == CASE ~After -> IF seen \in {"VisibleOnly", "Activated", "WrongRoot", "WrongLineage"}
                                    THEN "Existing" ELSE "Legacy"
                      [] ~caseState.joined -> "Held"
                      [] seen \in ForwardBoot -> "Resume"
-                     [] first /\ zero -> "Activate"
+                     [] first /\ decision # "Blocked" -> "Activate"
                      [] OTHER -> "Held"
        IN caseState' = [caseState EXCEPT !.plan = plan,
-                            !.gate = IF first THEN IF zero THEN "Zero" ELSE "Blocked" ELSE "Unchecked"]
+                            !.gate = IF first THEN decision ELSE "Unchecked"]
 
 ConfirmManifest ==
     /\ caseState.plan \in {"Activate", "Resume"}
     /\ \E flushed \in BOOLEAN :
         caseState' = [caseState EXCEPT !.confirmed = flushed,
-                              !.detail.loaded = IF flushed /\ caseState.plan = "Resume"
-                                               THEN caseState.detail.saved ELSE {},
+                              !.detail.loaded = CASE ~flushed -> {}
+                                                 [] caseState.plan = "Resume" -> caseState.detail.saved
+                                                 [] caseState.gate = "Inherit" -> {"keyed"}
+                                                 [] OTHER -> {},
                               !.plan = IF ~flushed THEN "Held"
                                       ELSE IF @ = "Resume" THEN "Existing" ELSE "First"]
 
@@ -894,12 +899,17 @@ BootOnlyOpensDurableExisting ==
 
 NoLegacyRestartDuringAdoption == caseState.plan # "Legacy"
 
-FirstActivationNeedsZero ==
-    /\ caseState.plan = "First" => caseState.confirmed /\ caseState.joined
-                                   /\ caseState.gate = "Zero" /\ caseState.bootCase \in {"Fresh", "Unsubmitted"}
+FirstActivationOwnsPending ==
+    /\ caseState.plan = "First" =>
+          /\ caseState.confirmed /\ caseState.joined /\ caseState.bootCase \in FirstBoot
+          /\ caseState.detail.loaded = IF caseState.bootCase = "LegacyPending" THEN {"keyed"} ELSE {}
     /\ caseState.bootCase = "Unsubmitted" => caseState.detail.queued
-    /\ caseState.bootCase \in {"LegacyPending", "LegacyUnreadable"} =>
-           caseState.plan \in {"Unchecked", "Held"}
+    /\ caseState.bootCase = "LegacyUnreadable" => caseState.plan \in {"Unchecked", "Held"}
+    /\ caseState.bootCase \in {"LegacyPending", "LegacyUnmatched"} /\ caseState.joined =>
+          /\ caseState.plan \in {"Unchecked", "Activate", "First", "Held"}
+          /\ caseState.plan = "Held" => caseState.gate \in {"Inherit", "Retire"} /\ ~caseState.confirmed
+          /\ caseState.plan = "First" =>
+                 caseState.gate = IF caseState.bootCase = "LegacyPending" THEN "Inherit" ELSE "Retire"
 
 ForwardBootKeepsDebt ==
     caseState.bootCase \in ForwardBoot =>

@@ -67,6 +67,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),
     ('guards', 'CI runner hardening guard'),
+    ('guards', 'CI Main wait and fallback contracts (#9807)'),
     ('guards', 'PR infrastructure failure rerun classifier (#4392/#5207)'),
     ('guards', 'Lib test build and clippy swap + memory probe contract'),
     ('guards', 'CI timeout wrapper tests (#4413)'),
@@ -126,6 +127,7 @@ SPLIT_INVENTORY = (
     ('contracts3', 'Prompt correction evaluation runner tests'),
     ('contracts3', 'Decision ask recommendation helper tests (#8211)'),
     ('contracts3', 'Remote agent mailbox sidecar contracts'),
+    ('contracts3', 'Tracker usage ingest adapter'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 

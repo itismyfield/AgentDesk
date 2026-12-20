@@ -132,7 +132,7 @@ extract_function() {
         $0 ~ start { printing=1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$REPO_ROOT/scripts/deploy-release.sh"
+    ' "$REPO_ROOT/scripts/lib/deploy_peers.sh" "$REPO_ROOT/scripts/lib/deploy_rollback.sh"
 }
 eval "$(extract_function _deploy_peer_env_prelude)"
 export AGENTDESK_DEPLOY_ALLOW_DEGRADED='a)|.* $literal `quoted` "space"'
@@ -140,7 +140,7 @@ prelude=$(_deploy_peer_env_prelude)
 equal "peer prelude preserves ERE and shell metacharacters through printf %q" \
     "$(unset AGENTDESK_DEPLOY_ALLOW_DEGRADED; eval "$prelude"; printf '%s' "$AGENTDESK_DEPLOY_ALLOW_DEGRADED")" \
     "$AGENTDESK_DEPLOY_ALLOW_DEGRADED"
-export_line=$(sed -n '/^.*printf.*export AGENTDESK_DEPLOY_ALLOW_DEGRADED=/p' "$REPO_ROOT/scripts/deploy-release.sh")
+export_line=$(sed -n '/^.*printf.*export AGENTDESK_DEPLOY_ALLOW_DEGRADED=/p' "$REPO_ROOT/scripts/lib/deploy_lock.sh")
 equal "detached helper preserves the same quoted pattern" \
     "$(eval "printf '%s' \"$export_line\"")" \
     "export AGENTDESK_DEPLOY_ALLOW_DEGRADED=$(printf '%q' "$AGENTDESK_DEPLOY_ALLOW_DEGRADED")"

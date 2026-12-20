@@ -447,12 +447,12 @@ fn transient_provider_and_marker_reads_hold_input_until_restart_retry_pg() {
 fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
-    use crate::services::discord::tui_prompt_relay::herdr_source::{
-        admitted_herdr_source_is_live, attach_restarted_herdr_source,
-    };
+    use crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source;
     use crate::services::session_host::thread_host::{self, Execution};
     use crate::services::tui_o::cutover::{record_thread_child, test_override::force_channels};
-    use crate::services::tui_prompt_dedupe::{herdr_listing, runtime_binding_for_tmux_session};
+    use crate::services::tui_prompt_dedupe::{
+        admitted_herdr_source_at, herdr_listing, runtime_binding_for_tmux_session,
+    };
 
     let fx = Fixture::new("stale-restart-admission", None);
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
@@ -503,13 +503,13 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let _runtime = fx.rt.enter();
     reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
     assert_eq!(reconnect_counts().withheld, 1);
+    assert!(!admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce));
     assert_eq!(herdr_listing(fx.logical()), Some((nonce, false)));
     assert_eq!(
         thread_host::current_execution_cached(CHANNEL),
         Execution::Unknown
     );
     assert!(runtime_binding_for_tmux_session(fx.logical()).is_none());
-    assert!(!admitted_herdr_source_is_live(CHANNEL, fx.logical()));
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
