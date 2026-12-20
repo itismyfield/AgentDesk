@@ -31,7 +31,7 @@ use guarded_read::read_inflight_state_for_guarded_write;
 pub use heartbeat::touch_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub use heartbeat::touch_inflight_state_if_matches_identity_in_root;
-use host_locator::hosted_binding_write_admitted;
+use host_locator::{copy_hosted_binding, hosted_binding, hosted_binding_write_admitted};
 pub use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
 pub(in crate::services::discord) use stamp_merge::GuardedStampTarget;
 use stamp_merge::{merge_forward_response_progress, merge_runtime_stamp_progress};
@@ -209,22 +209,12 @@ fn save_inflight_state_identity_gated_in_root<T: GuardedStampTarget>(
         );
         return GuardedSaveOutcome::AuthorityPinned;
     }
-    let result = crate::services::discord::inflight::store::persist_under_lock_with_snapshot(
+    match crate::services::discord::inflight::store::persist_under_lock_with_snapshot(
         root,
         &path,
         &updated,
         "src/services/discord/inflight/save_store/identity_gate.rs:save_inflight_state_identity_gated_in_root",
-    );
-    finish_guarded_stamp(target, result, expected, caller)
-}
-
-fn finish_guarded_stamp(
-    target: impl GuardedStampTarget,
-    result: Result<Option<InflightTurnState>, String>,
-    expected: &InflightTurnIdentity,
-    caller: &'static str,
-) -> GuardedSaveOutcome {
-    match result {
+    ) {
         Ok(Some(persisted)) => {
             target.adopt_persisted(persisted);
             GuardedSaveOutcome::Saved
@@ -232,12 +222,12 @@ fn finish_guarded_stamp(
         Ok(None) => GuardedSaveOutcome::AuthorityPinned,
         Err(error) => {
             tracing::warn!(
-                provider = %target.local_state().provider,
-                channel_id = target.local_state().channel_id,
-                caller,
+                provider = %provider.as_str(),
+                channel_id = state.channel_id,
+                caller = caller,
                 snapshot_identity = ?expected,
                 error = %error,
-                "guarded inflight save failed, leaving durable row untouched"
+                "inflight identity-refresh save failed; leaving durable row untouched"
             );
             GuardedSaveOutcome::IoError
         }
@@ -916,8 +906,6 @@ pub(in crate::services::discord::inflight) fn lock_and_save_existing_inflight_re
     }
     if expected_last_offset_for_rebase
         .is_some_and(|expected_last| on_disk.last_offset != expected_last)
-        || (on_disk.tmux_execution_nonce.is_some()
-            && on_disk.tmux_session_name != state.tmux_session_name)
     {
         return Err(GuardedSaveOutcome::AuthorityPinned);
     }
