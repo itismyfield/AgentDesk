@@ -331,6 +331,7 @@ fn validate_disk(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
+    writer: Option<&ProviderKind>,
 ) -> Result<(), String> {
     adopt(state, channel, persistence)?;
     let namespace = super::remint_fence::namespace(persistence);
@@ -339,7 +340,7 @@ fn validate_disk(
     }
     let path = pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel)
         .ok_or("pending queue root unavailable")?;
-    let meta = read_snapshot_meta(&path, Some(&persistence.provider))?.unwrap_or_default();
+    let meta = read_snapshot_meta(&path, writer)?.unwrap_or_default();
     if meta_value(&meta) != state.queued_head.persisted_meta {
         return Err(format!(
             "channel {channel} snapshot metadata changed outside its owner"
@@ -353,7 +354,7 @@ pub(super) fn refuse_destructive(
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel, persistence)?;
+    validate_disk(state, channel, persistence, None)?;
     reap(&mut state.queued_head);
     if let Some(head) = &state.queued_head.meta.head_injection {
         return Err(format!(
@@ -450,7 +451,7 @@ pub(super) fn prepare_write(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel_id, persistence)?;
+    validate_disk(state, channel_id, persistence, Some(&persistence.provider))?;
     reap(&mut state.queued_head);
     strip_submitted_sources(state, channel_id);
     let Some(head) = state.queued_head.meta.head_injection.as_ref() else {
@@ -532,7 +533,7 @@ pub(super) fn withhold_take(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Option<TakeNextSoftResult> {
-    let error = validate_disk(state, channel_id, persistence).err();
+    let error = validate_disk(state, channel_id, persistence, Some(&persistence.provider)).err();
     reap(&mut state.queued_head);
     if error.is_none() && state.queued_head.meta.head_injection.is_none() {
         return None;
@@ -566,7 +567,8 @@ pub(super) fn blocks_claims(
             None => owner.blocks_claim(message, order),
         };
     }
-    if persistence.is_some_and(|p| validate_disk(state, channel_id, p).is_err()) {
+    if persistence.is_some_and(|p| validate_disk(state, channel_id, p, Some(&p.provider)).is_err())
+    {
         return true;
     }
     reap(&mut state.queued_head);

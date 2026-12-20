@@ -59,7 +59,11 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
-            SnapshotRead::ReadOnlyV2(snapshot) if compat::ownerless(provider) => snapshot.items,
+            SnapshotRead::ReadOnlyV2(snapshot)
+                if compat::ownerless_v2_writable(provider, &snapshot) =>
+            {
+                snapshot.items
+            }
             SnapshotRead::ReadOnlyV2(snapshot) => {
                 if snapshot.holds_input() {
                     recovery.quarantined.push((
