@@ -96,6 +96,36 @@ impl Fixture {
     }
 }
 
+async fn assert_route_reason(
+    message: u64,
+    result: &str,
+    reason: &str,
+    dispatch: impl std::future::Future<Output = ()>,
+) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    dispatch.await;
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    let route = format!("msg_id={message} stage=route ");
+    let lines: Vec<_> = evidence
+        .lines()
+        .filter(|line| line.contains(&route))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for field in [format!("result={result}"), format!("reason={reason}")] {
+        assert!(
+            lines[0].split_whitespace().any(|item| item == field),
+            "missing {field} in {lines:?}"
+        );
+    }
+}
+
 fn assert_one_custody(f: &Fixture) {
     let disk = f.disk();
     assert_eq!(
@@ -442,7 +472,10 @@ async fn writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg() 
         |f| {
             Box::pin(async move {
                 f.global.lost();
-                f.live(ProviderKind::Claude).await.unwrap();
+                assert_route_reason(f.message, "writer_blocked", "gateway_lost", async {
+                    f.live(ProviderKind::Claude).await.unwrap();
+                })
+                .await;
                 f.assert_refused();
                 assert!(f.disk().is_empty());
             })
