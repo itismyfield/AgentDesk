@@ -122,20 +122,17 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
-    pub(crate) use adk_runtime::services::task_completion_v1;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
     pub(crate) use adk_runtime::services::tmux_diagnostics;
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
-    pub(crate) use adk_runtime::services::tui_prompt_control;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
 
     pub mod agent_channels;
     pub mod agents;
     pub mod api_friction;
-    pub mod codex_tmux_wrapper;
     pub mod decision_gate;
     pub mod discord_config_audit;
     pub mod dispatched_sessions;
@@ -173,7 +170,6 @@ pub mod services {
     pub mod slo;
     pub mod stale_turn_reconciler;
     pub mod tmux_turn_liveness;
-    pub mod tmux_wrapper;
     pub mod tool_output_guard;
     pub mod turn_cancel_finalizer;
     pub mod turn_cancel_queue_guard;
