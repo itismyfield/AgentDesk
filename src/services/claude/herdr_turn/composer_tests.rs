@@ -52,7 +52,12 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
 }
 
 #[test]
-fn herdr_claude_entry_holds_modal_and_busy_without_paste_or_enter() {
+fn herdr_claude_entry_holds_modal_then_submits_once_while_busy() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::claude_tui::guarded_outcome::SubmissionError;
+    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
+    use serde_json::json;
+
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
@@ -65,153 +70,53 @@ fn herdr_claude_entry_holds_modal_and_busy_without_paste_or_enter() {
         "herdr",
     )
     .unwrap();
-    let (record, target) = bound_target(&rig, logical);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/unused_composer_test")
-        .unwrap();
-    let cancel = std::sync::Arc::new(CancelToken::new());
-    let on_send = cancel.clone();
-    rig.on_send(move |_| {
-        on_send
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    });
+    let (_, target) = bound_target(&rig, logical);
     let _admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
     );
-    let endpoint = crate::services::herdr_launch::HerdrLaunchEndpoint {
-        execution_node: NODE.into(),
-        config_key: KEY.into(),
-        socket_addr: rig.socket().display().to_string(),
-        herdr_session: SESSION.into(),
-    };
-    for (name, screen) in [
-        (
-            "modal",
-            Some(pane(
-                "Do you want to proceed?\n❯ 1. Yes\nEnter to confirm",
-                "",
-            )),
-        ),
-        (
-            "busy",
-            Some(pane("✳ Architecting… (12s · esc to interrupt)", "")),
-        ),
-    ] {
-        if let Some(capture) = screen.as_deref() {
-            if name == "modal" {
-                assert!(
-                    crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture),
-                    "modal_fixture_reaches_actual_modal_detector_contract"
-                );
-            }
-        }
-        cancel
-            .cancelled
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let result = screen.map_or_else(|| serde_json::json!({"type":"ok"}), |text| serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":text, "revision":1, "truncated":false}}));
-        rig.answer("pane.read", result);
-        let reads_before = rig
-            .requests()
-            .iter()
-            .filter(|request| request["method"] == "pane.read")
-            .count();
-        let turn = super::super::HerdrTurn {
-            pool: &pool,
-            owner: record.owner.clone(),
-            channel_id: 1,
-            endpoint: endpoint.clone(),
-            row: None,
-            prompt: "preserve queued input",
-            working_dir: "/tmp",
-            session_id: None,
-            force_fresh: false,
-            system_prompt: None,
-            model: None,
-            effort: None,
-            hook_endpoint: None,
-            cancel: Some(cancel.clone()),
-        };
-        let attached = super::super::Attached {
-            nonce: NONCE.into(),
-            session_id: "same-session".into(),
-            transcript: root.path().join("same-transcript.jsonl"),
-            target: target.clone(),
-            bound: true,
-            resumed: false,
-            awaiting_clear: false,
-            physical: None,
-            child: None,
-        };
-        let path = attached.transcript.clone();
-        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
-        if name == "busy" {
-            std::fs::write(
-                &path,
-                "{\"type\":\"assistant\",\"message\":{\"content\":\"running\"}}\n",
-            )
-            .unwrap();
-        } else if path.exists() {
-            std::fs::remove_file(&path).unwrap();
-        }
-        let (sender, _receiver) = std::sync::mpsc::channel();
-        assert!(
-            super::super::prompt_and_read(
-                &turn,
-                runtime.handle(),
-                attached,
-                (
-                    crate::services::claude_tui::owner_input::Lineage::Existing,
-                    None
-                ),
-                sender
-            )
-            .is_err(),
-            "composer_guard_refuses_before_input_contract: {name}"
-        );
-        assert!(
-            rig.sends().is_empty(),
-            "composer_guard_zero_mutation_contract: {name}"
-        );
-        if name == "modal" {
-            let reads_after = rig
-                .requests()
-                .iter()
-                .filter(|request| request["method"] == "pane.read")
-                .count();
-            assert_eq!(
-                reads_after,
-                reads_before + 1,
-                "human_composer_refuses_immediately_contract: {name}"
-            );
-        }
-        assert!(
-            super::super::not_held(NONCE).is_ok(),
-            "an untouched refusal releases only its own transient hold"
-        );
-    }
-    let ready_screen = pane("✻ Baked for 2s", "my unsent draft").replace("❯", "\x1b[36m❯\x1b[0m");
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":ready_screen, "revision":2, "truncated":false}}));
-    let plan = [
-        TuiInputAction::PasteBuffer("after human draft".into()),
-        TuiInputAction::Enter,
-    ];
-    let path = root.path().join("same-transcript.jsonl");
-    std::fs::write(
-        &path,
-        "{\"type\":\"assistant\",\"message\":{\"content\":\"done\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    )
-    .unwrap();
-    assert_eq!(
-        run_ready(logical, &path, &target, &plan, None),
-        InputRun::Applied
+    let native = uuid::Uuid::new_v4().to_string();
+    let path = root.path().join(format!("{native}.jsonl"));
+    let running = json!({"type":"assistant","sessionId":native,
+        "message":{"role":"assistant","content":[{"type":"text","text":"running"}]}});
+    std::fs::write(&path, format!("{running}\n")).unwrap();
+    tui_prompt_dedupe::register_tmux_runtime_binding(
+        logical,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some(native.clone()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
     );
-    assert_eq!(rig.sends().len(), 2);
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let submit = |text: String| {
+        rig.answer("pane.read", json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false
+        }}));
+        let attached = super::super::Attached::for_test(
+            NONCE.into(), native.clone(), path.clone(), target.clone(), true, false, None,
+        );
+        super::super::first_input::write_for_test(
+            logical, None, attached, "preserve queued input", &sender, None,
+        )
+    };
+    let modal = pane("Do you want to proceed?\n❯ 1. Yes\nEnter to confirm", "");
+    assert!(matches!(submit(modal), Err(SubmissionError::Held(hold)) if hold.modal));
+    assert!(rig.sends().is_empty());
+    assert!(super::super::not_held(NONCE).is_ok());
+
+    let busy = pane("✳ Architecting… (12s · esc to interrupt)", "my unsent draft")
+        .replace("❯", "\x1b[36m❯\x1b[0m");
+    assert!(submit(busy).unwrap().is_some());
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0]["text"], "\u{1b}[200~preserve queued input\u{1b}[201~");
+    assert_eq!(sends[1]["keys"], json!(["enter"]));
+    assert!(super::super::not_held(NONCE).is_ok());
+    tui_prompt_dedupe::clear_tmux_runtime_binding(logical);
 }
 
 #[test]

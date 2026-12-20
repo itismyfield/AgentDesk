@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::pump;
-use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
