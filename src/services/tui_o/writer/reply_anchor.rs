@@ -57,7 +57,7 @@ impl RunAnchor {
 pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
     ticket.key["identity"]["primary"]
         .as_u64()
-        .filter(|id| *id != 0)
+        .filter(|id| crate::services::tui_input::input_key::is_discord_key(*id))
 }
 
 #[derive(Debug, PartialEq, Eq)]

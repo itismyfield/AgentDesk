@@ -193,9 +193,13 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
+    let cold_parent_name = early_thread_parent
+        .as_ref()
+        .and_then(|(_, name)| name.as_deref())
+        .filter(|_| early_channel_name.is_none());
     let refusal = async || {
         replay_request.host_refusal(
-            replay_request.refusal().await,
+            replay_request.refusal(cold_parent_name).await,
             recorded_ready || separate,
             #[cfg(unix)]
             local_channel,
