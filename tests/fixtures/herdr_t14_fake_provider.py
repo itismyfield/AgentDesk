@@ -60,6 +60,13 @@ def wait_dialog_release(path):
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
+def record_input(prompt, **fields):
+    frame = prompt.partition("[User: ")[2]
+    body = frame.partition("]")[2]
+    append(CASE / "provider-inputs.jsonl", {"at": stamp(), "pid": os.getpid(),
+        "prompt": prompt, "user_input": body, **fields})
+    return body
+
 if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")
@@ -84,8 +91,8 @@ if PROVIDER == "antigravity":
         else:
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             prompt = frame["params"]["prompt"][0]["text"]
-            append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
-            answer = next(step["answer"] for marker, step in steps.items() if marker in prompt)
+            body = record_input(prompt)
+            answer = next(step["answer"] for marker, step in steps.items() if marker in body)
             update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": session, "update": update}}), flush=True)
@@ -310,9 +317,9 @@ try:
             prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
         if scripted:
-            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
-            steps = [value for _, value in sorted((prompt.index(marker), value)
-                for marker, value in script["steps"].items() if marker in prompt)]
+            body = record_input(prompt, seq=seq)
+            steps = [value for _, value in sorted((body.index(marker), value)
+                for marker, value in script["steps"].items() if marker in body)]
             step = steps[0] if steps else {}
             if len(steps) > 1:
                 step = dict(step, answer="\n".join(item["answer"] for item in steps))

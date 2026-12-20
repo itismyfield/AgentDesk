@@ -39,31 +39,6 @@ pub(super) fn provider_turn_interrupt_plan(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ClaudeTurnInterruptDelivery {
-    TuiEscape,
-    StreamJsonControlRequest,
-}
-
-pub(crate) fn claude_turn_interrupt_delivery(
-    pane_foreground_is_wrapper: bool,
-) -> ClaudeTurnInterruptDelivery {
-    if pane_foreground_is_wrapper {
-        ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-    } else {
-        ClaudeTurnInterruptDelivery::TuiEscape
-    }
-}
-
-pub(crate) fn build_claude_interrupt_control_line(request_id: &str) -> String {
-    serde_json::json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": { "subtype": "interrupt" }
-    })
-    .to_string()
-}
-
 pub(super) fn fallback_sigint_pid_for_provider(
     provider: &ProviderKind,
     ready_for_input: bool,
@@ -126,40 +101,6 @@ mod sigint_target_missing_tests {
             false,
             None
         ));
-    }
-}
-
-#[cfg(test)]
-mod claude_session_preserving_interrupt_tests {
-    use super::{
-        ClaudeTurnInterruptDelivery, build_claude_interrupt_control_line,
-        claude_turn_interrupt_delivery,
-    };
-
-    #[test]
-    fn tui_pane_uses_escape_keystroke() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(false),
-            ClaudeTurnInterruptDelivery::TuiEscape
-        );
-    }
-
-    #[test]
-    fn wrapper_pane_uses_stream_json_control_request() {
-        assert_eq!(
-            claude_turn_interrupt_delivery(true),
-            ClaudeTurnInterruptDelivery::StreamJsonControlRequest
-        );
-    }
-
-    #[test]
-    fn control_request_envelope_matches_agent_sdk_interrupt_shape() {
-        let line = build_claude_interrupt_control_line("req-123");
-        let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid json line");
-        assert_eq!(parsed["type"], "control_request");
-        assert_eq!(parsed["request_id"], "req-123");
-        assert_eq!(parsed["request"]["subtype"], "interrupt");
-        assert!(!line.contains('\n'), "envelope is a single line");
     }
 }
 

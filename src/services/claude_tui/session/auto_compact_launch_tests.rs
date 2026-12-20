@@ -8,7 +8,7 @@ fn launch_config(root: &Path, model: Option<&str>) -> ClaudeTuiLaunchConfig {
     ClaudeTuiLaunchConfig {
         tmux_session_name: format!("AgentDesk-claude-5172-{}", uuid::Uuid::new_v4()),
         working_dir: root.to_path_buf(),
-        claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/fixture/claude"),
+        claude_bin: ClaudeBinary::from_fixture_path("/fixture/claude"),
         agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
         hook_endpoint: "http://127.0.0.1:1".to_string(),
         session_id: "01234567-89ab-cdef-0123-456789abcdef".to_string(),

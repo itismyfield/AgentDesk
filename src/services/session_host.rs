@@ -59,8 +59,6 @@ mod session_record;
 mod source_fence;
 mod submit;
 pub(crate) use submit::HERDR_UNSENT;
-#[cfg(unix)]
-pub use submit::WrapperFrame;
 mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
