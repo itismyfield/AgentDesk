@@ -221,7 +221,7 @@ def hook(event, extra):
 def startup():
     if PROVIDER == "codex":
         append(source, {"timestamp": stamp(), "type": "session_meta", "payload": {
-            "id": session, "session_id": session, "cwd": os.getcwd(), "originator": "codex-tui",
+            "id": session, "session_id": session, "timestamp": stamp(), "cwd": os.getcwd(), "originator": "codex-tui",
             "cli_version": "0.160.0", "source": "cli"}})
     else:
         with open(source, "xb") as f:
