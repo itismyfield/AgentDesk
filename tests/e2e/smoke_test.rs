@@ -1038,6 +1038,11 @@ mod fake_discord {
         background_inputs_9884(&[], true).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_first_http_input_after_restart_pg() {
+        await_within(Scenario::idle_first_http_input(), WAIT_CAP).await;
+    }
+
     async fn background_inputs_9884(followups: &[&str], modal: bool) {
         use std::fs;
         await_within(

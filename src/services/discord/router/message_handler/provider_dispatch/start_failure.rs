@@ -185,9 +185,7 @@ impl Failure {
             .mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
-                if owner.claim_number() != self.number
-                    || !owner.claimed(self.front.1.message_id, &self.front)
-                {
+                if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }
                 let claimed = (&self.front, self.number);
@@ -253,10 +251,9 @@ impl Failure {
                 && (rewinding
                     || tokio::runtime::Handle::current()
                         .block_on(mailbox.v2_request(move |slot| {
-                            Ok(slot.as_ref().is_some_and(|owner| {
-                                owner.claim_number() == number
-                                    && owner.claimed(front.1.message_id, &front)
-                            }))
+                            Ok(slot
+                                .as_ref()
+                                .is_some_and(|owner| owner.owns_claim(&front, number)))
                         }))
                         .unwrap_or(true));
             if !before_input {
@@ -298,9 +295,7 @@ impl Failure {
                         .map_err(|e| e.to_string())?;
                 let owner = slot.as_mut().ok_or("missing owner")?;
                 // A reserve owns every result, even when no failed-wrapper row proof can be read.
-                if owner.claim_number() != self.number
-                    || !owner.claimed(self.front.1.message_id, &self.front)
-                {
+                if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }
                 tracing::warn!(channel_id=channel.get(), front_id=self.front.1.message_id,
