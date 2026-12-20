@@ -37,8 +37,12 @@ pub async fn ask(
         return fail(StatusCode::BAD_REQUEST, "decision_owner_required");
     };
     let registry = state.health_registry.as_deref();
-    let (hint, channel) = (body.provider_hint.as_deref(), body.target.channel_id.trim());
-    let target = resolve_agent_turn_target(pool, registry, &body.agent_id, hint, Some(channel));
+    let channel = body.target.as_ref().map(|target| target.channel_id.trim());
+    if channel.is_none() && !body.record_only {
+        return fail(StatusCode::BAD_REQUEST, "target_required");
+    }
+    let hint = body.provider_hint.as_deref();
+    let target = resolve_agent_turn_target(pool, registry, &body.agent_id, hint, channel);
     let target = match target.await {
         Ok(target) => target,
         Err(refused) => return refused,

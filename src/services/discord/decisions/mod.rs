@@ -33,7 +33,10 @@ struct AskOption {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
-    pub target: Target,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub record_only: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
     #[serde(rename = "ref")]
@@ -134,6 +137,7 @@ pub(crate) async fn store(
     let payload = serde_json::json!([
         ask.agent_id,
         target_channel_id,
+        ask.record_only,
         request_ref,
         title,
         ask.context,
@@ -151,6 +155,7 @@ pub(crate) async fn store(
         title,
         context: &ask.context,
         options: &options,
+        record_only: ask.record_only,
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),

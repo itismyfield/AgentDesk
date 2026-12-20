@@ -13,7 +13,7 @@ from pathlib import Path
 QUESTION = "사용자에게 추천할 선택지는 무엇인가?"
 CONTEXT = {"what": "무슨 일인가", "state": "지금 어디까지", "why_now": "답을 기다리는 동안", "recommend": "추천"}
 DETAIL = {"effect": "고르면", "cost": "비용·위험", "undo": "되돌리기", "next": "고른 직후"}
-INTERNAL_NAME = re.compile(r"\bi\d{4}-[\w-]+|#\d{3,}(?!\d)(?![ \t]*\([ \t]*[^\s()][^)\n]*\))")
+INTERNAL_NAME = re.compile(r"\bi\d{4,}-[\w-]+|#\d{3,}(?!\d)(?![ \t]*\([ \t]*[^\s()][^)\n]*\))")
 ASKED_LIMIT = 1400
 
 
@@ -34,10 +34,11 @@ def prepare(spec: dict) -> dict:
             internal.append(prefix + key)
         return value.strip()
 
-    request = {key: spec[key] for key in ("provider_hint", "idempotency_key") if key in spec}
+    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only") if key in spec}
+    request.update(agent_id=field(spec, "agent_id", visible=False), ref=field(spec, "ref", visible=False))
+    if spec.get("record_only") is not True or spec.get("target") is not None:
+        request["target"] = {"channel_id": field(spec.get("target"), "channel_id", "target.", visible=False)}
     request.update(
-        agent_id=field(spec, "agent_id", visible=False), ref=field(spec, "ref", visible=False),
-        target={"channel_id": field(spec.get("target"), "channel_id", "target.", visible=False)},
         title=field(spec, "title"),
         context="\n\n".join(f"**{label}**\n{field(spec, key)}" for key, label in CONTEXT.items()),
         options=[],

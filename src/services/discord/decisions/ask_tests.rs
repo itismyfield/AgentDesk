@@ -380,13 +380,20 @@ mod forum {
         }
 
         async fn ask(&self) -> Uuid {
-            let ask: Ask = serde_json::from_value(json!({
+            self.ask_with(json!({})).await
+        }
+
+        async fn ask_with(&self, extra: Value) -> Uuid {
+            let mut body = json!({
                 "agent_id": "asker", "target": {"channel_id": CHILD.to_string()}, "ref": "r1",
                 "title": "배포", "context": "배경",
                 "options": [{"label": "진행", "recommendation_percent": 70},
                             {"label": "축소", "recommendation_percent": 30}],
-            }))
-            .unwrap();
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            let ask: Ask = serde_json::from_value(body).unwrap();
             let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
             stored.unwrap().0
         }
@@ -820,6 +827,50 @@ mod forum {
         assert_eq!(reference, opinion.to_string());
         rig.sweep().await;
         assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_record_only_answer_is_kept_for_get_and_never_reaches_a_session_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask_with(json!({"record_only": true})).await;
+        rig.sweep().await;
+        rig.says(OWNER, "의견 하나");
+        rig.sweep().await;
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        let open = rig.read(id).await;
+        assert_eq!(open.lifecycle, Lifecycle::Open);
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        rig.sweep().await;
+        rig.sweep().await;
+
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        assert!(
+            decisions::unsettled(&rig.pool, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let shown = requests::load_owned(&rig.pool, id, CAPABILITY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (shown.lifecycle, shown.selected_option, shown.delivery),
+            (Lifecycle::Closed, Some(2), None)
+        );
+        assert_eq!(shown.opinions[0]["text"], "의견 하나", "{}", shown.opinions);
+        let text = rig.starter().0;
+        assert!(
+            text.contains("선택: 2. 축소") && text.contains("기록됨"),
+            "{text}"
+        );
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!((forum.archived, forum.locked), (true, true));
+        }
+        assert!(rig.drain().await.is_empty());
         rig.close().await;
     }
 }

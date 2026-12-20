@@ -60,6 +60,13 @@ class DecisionAsk(unittest.TestCase):
         self.assertEqual(sum(found), 100)
         self.assertEqual(found[2], 33)
 
+    def test_record_only_ask_keeps_the_flag_and_may_omit_target(self):
+        request = {key: value for key, value in REQUEST.items() if key != "target"}
+        sent = self.asked("raise SystemExit(2)", dict(request, record_only=True))
+        self.assertIs(sent["record_only"], True)
+        self.assertNotIn("target", sent)
+        self.asked("raise AssertionError()", request, reject=("DECISION_SPEC_MISSING", "target.channel_id"))
+
     def test_no_answer_asks_without_any_percent(self):
         request = copy.deepcopy(REQUEST)
         request["options"][0]["recommendation_percent"] = 9
@@ -76,10 +83,13 @@ class DecisionAsk(unittest.TestCase):
             (request, ("DECISION_SPEC_MISSING", "what", "state", "options[0].cost", "options[2].undo")),
             (dict(REQUEST, options=[]), ("DECISION_SPEC_MISSING", "options")),
             (dict(REQUEST, options=REQUEST["options"][:1]), ("DECISION_OPTION_COUNT",)),
+            (dict(REQUEST, options=[dict(REQUEST["options"][0], label=f"안{n}", key=f"k{n}") for n in range(6)]),
+             ("DECISION_OPTION_COUNT",)),
             (dict(REQUEST, options=[dict(REQUEST["options"][0], key="2번"), *REQUEST["options"][1:]]),
              ("DECISION_OPTION_NAME",)),
             (dict(REQUEST, options=REQUEST["options"][:1] * 2), ("DECISION_OPTION_NAME",)),
             (dict(REQUEST, recommend="i1234-change 적용"), ("DECISION_INTERNAL_NAME", "recommend")),
+            (dict(REQUEST, state="i10000-change 적용"), ("DECISION_INTERNAL_NAME", "state")),
             (dict(REQUEST, what="#1234 참조"), ("DECISION_INTERNAL_NAME", "what")),
             (dict(REQUEST, options=[dict(REQUEST["options"][0], next="#1234()"), *REQUEST["options"][1:]]),
              ("DECISION_INTERNAL_NAME", "next")),

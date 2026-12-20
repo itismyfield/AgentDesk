@@ -127,7 +127,7 @@ pub async fn admit(
             format!("decision:{event}:opinion:{message}"),
         ),
     };
-    let inserted = sqlx::query(
+    let inserted: i64 = sqlx::query_scalar(
         "WITH admitted AS (
              INSERT INTO decision_input_events
                  (event_id, kind, source_key, origin, requester_agent_id, logical_channel_id,
@@ -140,8 +140,12 @@ pub async fn admit(
                AND NOT EXISTS (SELECT 1 FROM decision_input_events s
                                WHERE s.request_id = $7 AND s.kind = 'selection')
              ON CONFLICT DO NOTHING RETURNING event_id
+         ), attempted AS (
+             INSERT INTO decision_delivery_attempts (event_id)
+             SELECT event_id FROM admitted
+             WHERE NOT (SELECT record_only FROM decision_requests WHERE request_id = $7)
          )
-         INSERT INTO decision_delivery_attempts (event_id) SELECT event_id FROM admitted",
+         SELECT COUNT(*) FROM admitted",
     )
     .bind(event)
     .bind(kind)
@@ -153,8 +157,8 @@ pub async fn admit(
     .bind(ordinal)
     .bind(text)
     .bind(message.to_string())
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(inserted.rows_affected() == 1)
+    Ok(inserted == 1)
 }
