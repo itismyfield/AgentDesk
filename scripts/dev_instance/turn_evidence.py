@@ -6,39 +6,46 @@ from .config import provider_home
 from .files import InstanceError, read_regular_text, safe_absolute
 
 
-def _user_text(row, provider, session):
-    if provider == 'codex':
-        payload = row.get('payload')
-        if row.get('type') == 'event_msg' and isinstance(payload, dict) and payload.get('type') == 'user_message':
-            return payload.get('message')
-    elif row.get('type') == 'user' and row.get('sessionId') == session:
-        content = row.get('message', {}).get('content')
-        if isinstance(content, list):
-            return '\n'.join(part['text'] for part in content if part.get('type') == 'text')
-        return content
-    return None
+def transcript_request(path, provider, marker):
+    session_id, session, active = None, None, False
+    try:
+        data = read_regular_text(path)
+        if marker not in data:
+            return None, False
+        for line in filter(str.strip, data.splitlines()):
+            match provider, json.loads(line):
+                case 'claude', {'sessionId': sid, 'type': 'user', 'message': {'content': content}} if sid == path.stem:
+                    if isinstance(content, list):
+                        content = '\n'.join(p['text'] for p in content if isinstance(p, dict) and p.get('type') == 'text')
+                    if isinstance(content, str) and marker in content:
+                        session, active = sid, True
+                case 'claude', {'sessionId': sid, 'message': {'stop_reason': 'end_turn' | 'stop_sequence'}} if sid == path.stem:
+                    active = False
+                case 'codex', {'type': 'session_meta', 'payload': {'id': str(sid)}}:
+                    if not path.stem.endswith(f'-{sid}') or session_id is not None:
+                        return None, False
+                    session_id = sid
+                case 'codex', {'type': 'event_msg', 'payload': {'type': 'user_message', 'message': str(text)}} if marker in text:
+                    session, active = session_id, True
+                case 'codex', {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': list(parts)}}:
+                    if any(p.get('type') == 'input_text' and marker in p.get('text', '') for p in parts if isinstance(p, dict)):
+                        session, active = session_id, True
+                case 'codex', {'payload': {'type': 'task_complete' | 'turn_aborted' | 'task_started'}}:
+                    active = False
+                case _, row if not isinstance(row, dict):
+                    return None, False
+        return session, active
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None, False
 
 
 def _matching_sessions(root, provider, marker):
     home = safe_absolute(provider_home(root, provider))
-    pattern = 'projects/*/*.jsonl' if provider == 'claude' else 'sessions/**/rollout-*.jsonl'
+    pattern = {'claude': 'projects/*/*.jsonl', 'codex': 'sessions/**/rollout-*.jsonl'}[provider]
     for path in home.glob(pattern):
-        text = read_regular_text(path)
-        if marker not in text:
-            continue
-        rows = [json.loads(line) for line in text.splitlines() if line.strip()]
-        if provider == 'codex':
-            session, = {row['payload']['id'] for row in rows if row.get('type') == 'session_meta'}
-            if not path.stem.endswith('-' + session):
-                raise InstanceError('rollout session identity mismatch')
-        else:
-            session = path.stem
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', session):
-            raise InstanceError('invalid session identity')
-        for row in rows:
-            content = _user_text(row, provider, session)
-            if isinstance(content, str) and marker in content:
-                yield path, session
+        session, _ = transcript_request(path, provider, marker)
+        if session and re.fullmatch(r'[A-Za-z0-9_-]+', session):
+            yield path, session
 
 
 def provider_input(root, provider, marker):
