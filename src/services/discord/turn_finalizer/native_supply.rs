@@ -1,5 +1,6 @@
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, capture::same_file};
 use crate::services::tui_o::writer::{
-    binding::{BindingEvents, BindingRecord, BindingTarget},
+    binding::{BindingCause, BindingEvent, BindingEvents, BindingRecord, BindingTarget},
     input_facts::native::Observation,
     input_notices::NoticeOrigin,
 };
@@ -11,15 +12,29 @@ pub mod native_terminal;
 #[path = "native_binding.rs"]
 pub(in crate::services::discord) mod source_binding;
 
+fn receipt_link(event: &BindingEvent) -> Option<(&SourceId, &SourceId)> {
+    event.source_refresh().or_else(|| match &event.record {
+        BindingRecord::Bound {
+            old: Some(old),
+            new: BindingTarget::Source(new),
+            cause: BindingCause::Startup | BindingCause::Resume | BindingCause::SameSessionVerified | BindingCause::Unknown,
+            parent_hint: None,
+            evidence,
+        } if event.provider == ShadowProvider::Claude && !evidence.reclaims && old == new => {
+            Some((old, new))
+        }
+        _ => None,
+    })
+}
+
 pub(in crate::services::discord::turn_finalizer) fn check_origin(
     bindings: &dyn BindingEvents,
     provider: &crate::domain::provider::ProviderKind,
     channel: u64,
     origin: &NoticeOrigin,
 ) -> Result<Vec<u64>, String> {
-    use crate::services::tui_o::shadow::{ShadowProvider, capture::same_file};
     let events = bindings.binding_events_since(channel, 0)?;
-    let scoped = |event: &crate::services::tui_o::writer::binding::BindingEvent| {
+    let scoped = |event: &BindingEvent| {
         event.channel_id == channel
             && matches!(
                 (event.provider, provider.as_str()),
@@ -28,31 +43,20 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
             && event.tmux_session == origin.logical_session
             && event.execution_nonce == origin.execution_nonce
     };
-    let named = |event: &crate::services::tui_o::writer::binding::BindingEvent| match &event.record
-    {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        } => Some(source.clone()),
-        BindingRecord::Bound {
-            new: BindingTarget::Pending { .. },
-            ..
-        } => events.iter().find_map(|e| match &e.record {
-            BindingRecord::Resolved {
-                resolves_seq,
-                source,
-            } if *resolves_seq == event.seq && scoped(e) => Some(source.clone()),
-            _ => None,
-        }),
-        _ => None,
-    };
-    let mut event = events
-        .iter()
-        .find(|e| e.seq == origin.binding_seq && scoped(e))
+    let mut history = events.iter().rev().filter(|row| {
+        row.tmux_session == origin.logical_session
+            && !matches!(row.record, BindingRecord::Rejected { closes: None, .. })
+    });
+    let mut event = history
+        .find(|row| row.seq == origin.binding_seq && scoped(row))
         .ok_or("native binding missing")?;
+    let named = event.resolved_source(&events)?.filter(|(_, seq)| {
+        *seq == event.seq || events.iter().any(|row| row.seq == *seq && scoped(row))
+    });
     if origin.binding_seq == 0
+        || origin.logical_session.is_empty()
         || origin.execution_nonce.is_empty()
-        || named(event).as_ref() != Some(&origin.record.source)
+        || named.map(|(source, _)| source) != Some(&origin.record.source)
         || events
             .iter()
             .rev()
@@ -66,14 +70,34 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
         return Err("native source binding superseded".into());
     }
     let mut ordinals = vec![event.seq];
-    while let Some((old, new)) = event.source_refresh() {
+    while let Some((old, new)) = receipt_link(event) {
         if !same_file(old, new) {
             return Err("native source refresh changed physical identity".into());
         }
-        let Some(previous) = events.iter().rev().find(|before| {
-            before.seq < event.seq && scoped(before) && named(before).as_ref() == Some(old)
-        }) else {
-            break;
+        let mut prior = || history.next().filter(|row| row.seq < event.seq && scoped(row));
+        let Some(mut row) = prior() else { break };
+        if matches!(&event.record, BindingRecord::Bound { evidence, .. } if evidence.reclaims)
+            && matches!(&row.record, BindingRecord::Bound { new: BindingTarget::Pending { payload_session_id, .. }, .. }
+                if !payload_session_id.is_empty() && payload_session_id != &old.session_id)
+        {
+            let Some(kept) = prior().filter(|kept| kept.seq < row.seq) else { break };
+            row = kept;
+        }
+        let previous = match &row.record {
+            BindingRecord::Bound { new: BindingTarget::Source(source), .. } if source == old => row,
+            BindingRecord::Resolved { resolves_seq, source } if source == old => {
+                let Some(pending) = prior().filter(|pending| {
+                    pending.seq == *resolves_seq
+                        && matches!(&pending.record, BindingRecord::Bound {
+                            new: BindingTarget::Pending { payload_session_id, .. }, ..
+                        } if payload_session_id == &source.session_id)
+                }) else { break };
+                if pending.resolved_source(&events)? != Some((source, row.seq)) {
+                    break;
+                }
+                pending
+            }
+            _ => break,
         };
         ordinals.push(previous.seq);
         event = previous;
