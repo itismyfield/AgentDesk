@@ -979,6 +979,67 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_three_inputs_pg() {
+        background_inputs_9884(&["second9884", "third9884"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_idle_after_wake_pg() {
+        background_inputs_9884(&[]).await;
+    }
+
+    async fn background_inputs_9884(followups: &[&str]) {
+        use std::fs;
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "background9884",
+                    json!({
+                        "warm9884":{"answer":"ready9884","background":true},
+                        "next9884":{"answer":"fresh9884"}
+                    }),
+                )
+                .await;
+                let warm = t.send("warm9884");
+                t.completed(&warm).await;
+                fs::write(t.evidence.join("background"), "").unwrap();
+                let streaming = t.evidence.join("streaming.json");
+                t.until("provider opened background turn", || streaming.exists()).await;
+                let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
+                let script: Value = serde_json::from_slice(&fs::read(t.evidence.join("script.json")).unwrap()).unwrap();
+                let response = Client::builder().no_proxy().build().unwrap()
+                    .post(format!("{}/api/agents/scenario/turn/start", script["endpoint"].as_str().unwrap()))
+                    .json(&json!({"prompt":"wake9884","source":"wake-watch","origin_id":"background9884"}))
+                    .send().await.unwrap();
+                let status = response.status();
+                assert!(status.is_success(), "{status} {}", response.text().await.unwrap());
+                let mut markers = vec!["warm9884", "wake9884"];
+                for marker in std::iter::once("wake9884").chain(followups.iter().copied()) {
+                    let event = (marker != "wake9884").then(|| t.send(marker));
+                    t.until(marker, || {
+                        t.receipts("inputs").iter().any(|input| {
+                            input["turn"] == turn["turn"] && input["prompt"].as_str().unwrap().contains(marker)
+                        })
+                    }).await;
+                    if let Some(event) = event {
+                        t.assert_injection_delay(&event, marker);
+                        markers.push(marker);
+                    }
+                }
+                t.release();
+                t.until("background stop", || t.evidence.join("idle.json").exists()).await;
+                let next = t.send("next9884");
+                t.visible("fresh9884").await;
+                t.assert_injection_delay(&next, "next9884");
+                markers.push("next9884");
+                t.assert_inputs(&markers);
+                assert_eq!(t.count("successor_owned"), 0);
+            },
+            WAIT_CAP,
+        ).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
         resume_and_busy_replay_deliver_once("claude").await;
     }
