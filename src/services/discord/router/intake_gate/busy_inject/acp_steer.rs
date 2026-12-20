@@ -34,6 +34,14 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
     }
 }
 
+pub(in crate::services::discord::router) fn steerable(
+    shared: &super::SharedData,
+    channel: u64,
+) -> bool {
+    shared.provider == ProviderKind::Antigravity
+        && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+}
+
 pub(in crate::services::discord::router) async fn offer_body(
     shared: &super::SharedData,
     channel: u64,
@@ -41,9 +49,7 @@ pub(in crate::services::discord::router) async fn offer_body(
     content: impl Future<Output = Option<String>>,
 ) -> Option<recorded_steering::SteeringOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
-    if shared.provider != ProviderKind::Antigravity
-        || !crate::services::tui_o::writer::agy_delivery::custody_open(channel)
-    {
+    if !steerable(shared, channel) {
         return None;
     }
     let Some(pool) = shared.pg_pool.as_ref() else {

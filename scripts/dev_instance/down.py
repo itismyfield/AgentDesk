@@ -132,7 +132,7 @@ def _terminate_resources(root, owner, deadline):
         grace = min(5, max(.01, deadline-time.monotonic()))
         if child['kind'] == 'postgres':
             lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
-        elif child['kind'] == 'tmux' and lifecycle._pid_alive(child['pid']):
+        elif child['kind'] in ('tmux', 'herdr') and lifecycle._pid_alive(child['pid']):
             panes = resources._descendants(child['pid'])
             lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:

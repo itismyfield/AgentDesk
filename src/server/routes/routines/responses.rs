@@ -97,6 +97,9 @@ pub(super) struct PublicRoutineRecord {
     discord_thread_id: Option<String>,
     in_flight_run_id: Option<String>,
     pause_reason: Option<String>,
+    wake_on_check: bool,
+    one_shot: bool,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -116,6 +119,9 @@ pub(super) fn public_record(routine: RoutineRecord) -> PublicRoutineRecord {
         discord_thread_id: routine.discord_thread_id,
         in_flight_run_id: routine.in_flight_run_id,
         pause_reason: routine.pause_reason,
+        wake_on_check: routine.wake_on_check,
+        one_shot: routine.one_shot,
+        expires_at: routine.expires_at,
         created_at: routine.created_at,
         updated_at: routine.updated_at,
     }

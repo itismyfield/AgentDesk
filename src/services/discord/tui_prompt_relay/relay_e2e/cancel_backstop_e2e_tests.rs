@@ -216,7 +216,7 @@ async fn answered_once(h: &RelayE2eHarness) {
                         .lock()
                         .unwrap()
                         .values()
-                        .any(|(_, text)| text == "ok")
+                        .any(|message| message.content == "ok")
             })
         }
     })

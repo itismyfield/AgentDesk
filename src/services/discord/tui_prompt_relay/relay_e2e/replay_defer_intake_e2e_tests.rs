@@ -138,8 +138,11 @@ async fn lookup_failure_keeps_custody_until_recovery() {
                     .lock()
                     .expect("mock messages")
                     .values()
-                    .any(|(_, body)| {
-                        crate::services::discord::session_banner::relays_body(body, "ok")
+                    .any(|message| {
+                        crate::services::discord::session_banner::relays_body(
+                            &message.content,
+                            "ok",
+                        )
                     })
             })
         }

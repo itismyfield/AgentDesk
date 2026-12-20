@@ -809,7 +809,7 @@ const DEFAULT_MEMENTO_MCP_SERVER_NAME: &str = "memento";
 const DEFAULT_MEMENTO_MCP_URL: &str = "http://127.0.0.1:57332/mcp";
 const DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR: &str = "MEMENTO_ACCESS_KEY";
 
-pub(crate) fn allows_host_env_defaults() -> bool {
+pub(crate) fn allows_host_defaults() -> bool {
     !test_instance::requested()
 }
 
@@ -818,20 +818,18 @@ fn env_var_is_present(name: &str) -> bool {
 }
 
 fn default_memento_mcp_server() -> Option<(String, McpServerConfig)> {
-    (allows_host_env_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(
-        || {
-            (
-                DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
-                McpServerConfig {
-                    url: DEFAULT_MEMENTO_MCP_URL.to_string(),
-                    auth: Some(McpServerAuthConfig {
-                        auth_type: McpServerAuthType::Bearer,
-                        token_env_var: Some(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR.to_string()),
-                    }),
-                },
-            )
-        },
-    )
+    (allows_host_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(|| {
+        (
+            DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
+            McpServerConfig {
+                url: DEFAULT_MEMENTO_MCP_URL.to_string(),
+                auth: Some(McpServerAuthConfig {
+                    auth_type: McpServerAuthType::Bearer,
+                    token_env_var: Some(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR.to_string()),
+                }),
+            },
+        )
+    })
 }
 
 impl Config {

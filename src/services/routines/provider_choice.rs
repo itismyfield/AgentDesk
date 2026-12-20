@@ -211,7 +211,7 @@ impl AgentProviderChannels {
     }
 }
 
-pub(super) fn channel_snowflake(channel: &str) -> Option<u64> {
+pub fn channel_snowflake(channel: &str) -> Option<u64> {
     let channel = channel.trim();
     crate::config::resolve_channel_alias(channel)
         .or_else(|| channel.parse().ok())

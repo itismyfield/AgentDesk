@@ -23,8 +23,10 @@ use chrono::{DateTime, Utc};
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
+pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+    RoutineRunSearchRecord,
 };
 pub use retirement::DeleteRoutineResult;
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
@@ -228,10 +230,11 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -257,12 +260,13 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
               AND pause_reason = $1
               AND updated_at < $2
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
               -- Skip schedule-less rows with no next_due_at: they can never be
               -- resumed (ResumeRequiresNextDueAt guard) and would otherwise be
               -- re-attempted (and warn-logged) every tick — a tight loop (#3573).
@@ -311,6 +315,7 @@ impl RoutineStore {
               AND status = 'paused'
               AND pause_reason = $2
               AND updated_at < $3
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE
             "#,
         )
@@ -346,6 +351,7 @@ impl RoutineStore {
               AND status = 'paused'
               AND pause_reason = $2
               AND updated_at < $3
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             "#,
         )
         .bind(routine_id)
@@ -371,6 +377,8 @@ impl RoutineStore {
             WHERE id = $1
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
+              AND NOT wake_on_check
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE SKIP LOCKED
             "#,
         )
@@ -522,7 +530,7 @@ impl RoutineStore {
     }
 
     async fn close_run(&self, run_id: &str, close: CloseRun<'_>) -> Result<bool> {
-        self.close_run_guarded(run_id, close, None).await
+        Ok(self.close_run_guarded(run_id, close, None, false).await? != CloseOutcome::Unchanged)
     }
 }
 

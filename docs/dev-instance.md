@@ -162,6 +162,44 @@ lease를 남기지 않는다. 등록된 인스턴스는 이 경우에도 `down`�
 `OBSERVED`다. 결과에는 입력·응답 메시지 ID가 남고 로그 사본은 공급자와 실행별로 분리된다.
 모의 시험 통과는 실제 WSL 응답이나 양 공급자 HIGH 검증을 대신하지 않는다.
 
+## 드라이버 입력 대상과 한 실행에서의 두 관측
+
+`tui-live`에서 Claude와 Codex의 기본 입력 대상은 `thread`다. 드라이버가 해당
+공급자의 시험 부모 아래에 새 스레드를 만든다. `--input-target channel`은 스레드
+없이 **선언된 부모 자체**에 한 번 보낸다(Claude는 `channels[0]`, Codex는
+`channels[1]`). 임의 채널 ID는 받지 않으며 직접 입력이 실패해도 스레드로 다시 보내지 않는다.
+
+한 인스턴스 실행에서 신원 접수는 한 번만 가능하다. 두 경로를 확인할 때는 새 인스턴스에서
+아래 명령을 한 번 실행한다. Codex는 `--provider codex`와 준비 단계의 `--codex-login`을 쓴다.
+
+```sh
+python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target both
+```
+
+`both`는 부모에 먼저 보내고 전체 `--timeout`(기본 600초)이 남으면 새 스레드에
+별도 마커로 보낸다. 각 관측은 기본 120초, 로그인한 공급자는 300초까지다.
+`observations.channel`과 `observations.thread`에 각각 판정과 증거를 남긴다.
+시간이 소진되면 두 번째 입력은 전송하지 않고 `UNEVALUABLE(timeout)`으로 표시한다.
+둘 다 성공해야 전체가 `OBSERVED`다. 이때 `transmissions`는 스레드 생성을 포함해 3이다.
+시험 인스턴스는 토큰을 `credential/`에서 읽고 레거시 링크를 만들지 않는다.
+관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 Herdr와 tmux
+서버의 하위 프로세스에 속한 Claude 소켓을 기기·inode로 확인하고 종료 뒤 정리한다.
+소유권을 확인하지 못한 소켓은 계속 거부한다.
+
+`features.herdr_claude: true`는 `tui_writer`와 `tui_turn`이 모두 켜진
+`tui-live`의 첫 번째 시험 부모에만 Herdr를 선택한다. 직접 입력을 먼저 새 인스턴스에서
+관측한다. 이때는 입력 뒤 기록된 Herdr 발사 성공 로그가 같은 부모·세션의 새 실행과
+일치해야 한다. 기존 실행의 재관측은 발사 증거가 아니다. 스레드에서 받은 응답만으로는
+부모의 Herdr 경로를 검증한 것이 아니다.
+
+스레드에서는 해당 입력의 전달 성공 로그와 마커가 담긴 공급자 원본 요청 기록이
+한 세션에서만 확인되어야 한다. 두 대상 모두 인스턴스의 대화 기록에서 채널·입력 ID, 요청과 응답의 실행별
+마커를 확인하고, Discord에서도 해당 공급자 봇의 응답을 확인한다. Codex의 ✅ 조건도
+같다. 결과 JSON은 `input_target`, `message_id`, `response_ids`와 실제 대상의
+`thread_id` 또는 `channel_id`를 구분한다. Herdr 부모 직접 입력 시
+`herdr_launch_log`에는 성공 로그 한 줄에서 경로·프로세스 정보를 뺀 발췌가 남는다.
+tmux 부모에서는 이 필드가 `null`이다. 응답이 없으면 어느 쪽도 `OBSERVED`가 아니다.
+
 ## Antigravity ACP 시험 인스턴스
 
 `agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
@@ -259,7 +297,7 @@ Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield
 User-Agent를 사용한다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
-keeper는 자기 tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
+keeper는 자기 Herdr·tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
 남은 소켓만 그 기록에 올리고, 닫을 때 server 아래 프로세스가 끝난 뒤 남은 그 소켓을 지운다.
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical

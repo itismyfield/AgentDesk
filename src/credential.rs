@@ -39,7 +39,6 @@ pub fn is_valid_bot_name(name: &str) -> bool {
 }
 
 /// Read a bot token from the canonical runtime credential path.
-/// Legacy `config/credential/` entries are migrated into `credential/` on read.
 ///
 /// Returns `None` (without touching disk) when `name` fails
 /// [`is_valid_bot_name`] — see Issue #2047 Finding 8.
