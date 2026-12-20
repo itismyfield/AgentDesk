@@ -23,7 +23,7 @@ fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
         let config = ClaudeTuiLaunchConfig {
             tmux_session_name: format!("AgentDesk-claude-6486-{}", uuid::Uuid::new_v4()),
             working_dir: root.path().to_path_buf(),
-            claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/fixture/claude"),
+            claude_bin: ClaudeBinary::from_fixture_path("/fixture/claude"),
             agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
             hook_endpoint: "http://127.0.0.1:1".to_string(),
             session_id: session.to_string(),

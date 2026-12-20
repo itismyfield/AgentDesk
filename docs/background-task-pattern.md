@@ -24,11 +24,9 @@ completions.
 
 - Background-task completions and other info-only updates are delivered via
   the **notify bot**, never via a bot used to deliver directives.
-- Provider streams are normalized onto the same marker before watcher routing:
-  Claude emits `system/task_notification` directly, while Codex emits
-  `background_event` and `src/services/codex_tmux_wrapper.rs` rewrites it to
-  `system/task_notification`. The watcher only keys off that canonical JSONL
-  event.
+- The stream parsers emit `StreamMessage::TaskNotification` for Claude
+  `system/task_notification` events and Codex `background_event` events
+  with a summary.
 - Agents call the existing `/api/discord/send` endpoint with `bot: "notify"`:
 
   ```bash
@@ -80,10 +78,11 @@ chain so the user can intervene before steps fire.
 - `TurnKind::{Foreground, BackgroundTrigger}` and
   `classify_turn_kind_from_author` —
   `src/services/discord/router/message_handler.rs`
-- Codex `background_event` normalization to
-  `system/task_notification` — `src/services/codex_tmux_wrapper.rs`
 - Race-handler delete branch (preserves placeholder for `BackgroundTrigger`) —
   same file, around the `mailbox_try_start_turn` call site.
+- Claude task notifications — `parse_stream_message_with_state` in
+  `src/services/session_backend/stream_line.rs`
+- Codex background events — `handle_codex_json_line` in `src/services/codex.rs`
 - Notify bot id resolution — `resolve_notify_bot_user_id` in
   `src/services/discord/mod.rs` (delegates to
   `HealthRegistry::utility_bot_user_id("notify")`).
