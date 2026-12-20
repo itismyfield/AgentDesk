@@ -692,6 +692,19 @@ impl Owner {
             && self.front().is_some_and(|now| is_front(&now, front))
     }
 
+    pub fn owns_claim(&self, front: &Front, number: u64) -> bool {
+        self.claim_number == number && self.claimed(front.1.message_id, front)
+    }
+
+    #[cfg(unix)]
+    pub fn hold_claimed_front(&mut self, front: &Front, number: u64) -> Result<(), String> {
+        if self.front_grant.is_none() && self.owns_claim(front, number) {
+            self.keep_pre_reserve_episode(front)?;
+            self.hold_front(front)?;
+        }
+        Ok(())
+    }
+
     /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
     /// moved since the claim reserves nothing.
     pub fn reserve_claimed(
@@ -700,9 +713,7 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, BeforeEffect> {
-        let claimed = number == self.claim_number
-            && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
-            && self.front().is_some_and(|now| is_front(&now, front));
+        let claimed = self.owns_claim(front, number);
         let same_members = payload.followers.len() == self.claimed_followers.len()
             && payload
                 .followers
