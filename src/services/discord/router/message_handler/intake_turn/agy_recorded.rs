@@ -437,6 +437,7 @@ impl Handoff {
         let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
+                heartbeat_interval: Duration::from_secs(30),
                 handoff: match &mut entry {
                     Start::Discord => None,
                     Start::Headless(tx) => tx.take(),
@@ -533,7 +534,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-        recorded_sealed_exit(true, Some(100_000_833_900_004), None).await;
+        Box::pin(recorded_sealed_exit(true, Some(100_000_833_900_004), None)).await;
         let metadata = serde_json::json!({"human_input":{"origin_id":"acp-http-steer"}});
         let (id, _) =
             crate::services::discord::queue_io::input_owner::origin::InputOrigin::stable_identity(
@@ -542,7 +543,7 @@ mod tests {
                 Some(&metadata),
             )
             .unwrap();
-        recorded_sealed_exit(true, Some(id), None).await;
+        Box::pin(recorded_sealed_exit(true, Some(id), None)).await;
     }
 
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
@@ -827,20 +828,33 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
         });
-        crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
-            root.path(),
-            &gate,
-            gateway,
-            TurnLease {
-                key: turn,
-                revision: NonZeroU64::MIN,
-            },
-            execution,
-            source.as_ref(),
-        );
+        let reserve = |key, execution, transcript| {
+            crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
+                root.path(),
+                &gate,
+                gateway,
+                TurnLease {
+                    key,
+                    revision: NonZeroU64::MIN,
+                },
+                execution,
+                transcript,
+            );
+        };
+        reserve(turn, execution, source.as_ref());
         let path = delivery_dir.join(format!("{original}.json"));
-        let journal: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let steering_person = crate::services::discord::health::turn_deliver::HumanInputRequest {
+            channel_id: channel,
+            provider: provider.clone(),
+            text: "admitted person steering".into(),
+            author_id: user.get(),
+            source: "imessage".into(),
+            metadata: Some(json!({"human_input":{"origin_id":"steering-fixture"}})),
+            channel_name_hint: None,
+        };
+        let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(
+            channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
+        ).unwrap();
         await_within(async {
         let child = payload_tests::acp_child(execution, answered);
         let running = tokio::spawn(relay.run(child));
@@ -862,6 +876,29 @@ mod tests {
             } else {
                 Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
             }
+            use crate::services::discord::health::HealthRegistry;
+            use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
+            use crate::services::tui_o::store::agy_spool::ImessageSource;
+            assert!(Box::pin(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person)).await.is_none());
+            let admitted = Admitted::new(
+                WriterSelection {
+                    root: root.path().to_owned(),
+                    destination: channel.get(),
+                    logical_channel: channel.get(),
+                    generation: NonZeroU64::MIN,
+                },
+                ImessageSource::from_guid("steering-fixture").unwrap(),
+                "steering-fixture".into(),
+                user.get(),
+                ReplyObligation::new(pool.clone(), "steering-fixture"),
+            );
+            Box::pin(ADMITTED_DELIVERY.scope(admitted, async {
+                for _ in 0..2 {
+                    assert!(matches!(Box::pin(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person)).await,
+                        Some(crate::domain::human_input::HumanInputDelivery::Injected { turn_id: Some(id) })
+                            if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
+                }
+            })).await;
         }
         let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
         if let Err(error) = controller.accept(send(
@@ -873,6 +910,7 @@ mod tests {
         running.await.unwrap().unwrap();
         if let Some(id) = bot {
             steering_tests::assert_steered(&relay_dir, &header, turn, id);
+            steering_tests::assert_steered(&relay_dir, &header, turn, person_message);
         }
     }, WAIT_CAP).await;
 
@@ -915,7 +953,10 @@ mod tests {
                 std::future::ready(Some(sink.clone())),
                 &leases,
                 &projection,
-                |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+                (
+                    |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+                    |channel| shared.has_active_recorded_mailbox(channel),
+                ),
                 |destination| {
                     let transition =
                         crate::services::discord::session_transition::UnplacedLease::try_acquire(
@@ -1016,7 +1057,7 @@ mod tests {
     .await
     .unwrap();
         assert_eq!(saved, ("idle".into(), None));
-        if let Some(id) = bot {
+        for id in bot.into_iter().flat_map(|id| [id, person_message]) {
             use crate::db::turns::{discord_turn_id, find_origin_receipt};
             let origin = discord_turn_id(channel.get(), id);
             let receipt = find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
@@ -1030,11 +1071,7 @@ mod tests {
         } else {
             assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
         }
-        let journal_at = |id: u64| -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(delivery_dir.join(format!("{id}.json"))).unwrap())
-                .unwrap()
-        };
-        assert_eq!(journal_at(original.get())["ended"], "Complete");
+        assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
         let joined = shared
             .turn_view_reconciler
@@ -1071,7 +1108,6 @@ mod tests {
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
         if answered {
-            assert!(idle_clear(root.path(), channel.get(), execution));
             let next = MessageId::new(original.get() + 1);
             let token = Arc::new(CancelToken::new());
             assert!(start_next(&shared, channel, token, user, next, None).await);
@@ -1089,14 +1125,7 @@ mod tests {
         };
         let unbound = Uuid::new_v4();
         let nonce = unbound.simple().to_string();
-        let mut state = journal.clone();
-        state["key"] = json!(incoming);
-        state["live"]["execution_nonce"] = json!(unbound);
-        std::fs::write(
-            delivery_dir.join(format!("{id}.json")),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
+        reserve(incoming, unbound, None);
         let pending = test_support::record(&owner, &nonce, HostedState::Pending);
         sqlx::query(
             "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1106,7 +1135,7 @@ mod tests {
         .await
         .unwrap();
         recover().await;
-        assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+        assert!(!idle_clear(root.path(), channel.get(), unbound));
         assert!(!typing_ended(incoming));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         sqlx::query(
@@ -1124,7 +1153,7 @@ mod tests {
             .unwrap();
         assert_eq!(relay.path(), prepared.join("relay"));
         recover().await;
-        assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+        assert!(!idle_clear(root.path(), channel.get(), unbound));
         assert!(!typing_ended(incoming));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         drop(relay);
@@ -1139,9 +1168,8 @@ mod tests {
         .unwrap();
         assert_eq!(status, "idle");
         assert!(typing_ended(incoming));
-        assert_eq!(journal_at(id)["last_seq"], 0);
-        assert_eq!(journal_at(id)["ended"], "Complete");
-        assert_eq!(sink.0.lock().unwrap().len(), 2);
+        assert!(idle_clear(root.path(), channel.get(), unbound));
+        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"; 2]);
         let store_fixture = async |pending: &HostedExecution| {
             sqlx::query(
                 "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1246,17 +1274,10 @@ mod tests {
             }
             witnessed.store(true, Ordering::Relaxed);
 
-            let path = delivery_dir.join(format!("{}.json", incoming.id));
-            let mut state = journal.clone();
-            state["key"] = json!(incoming);
-            state["live"]["execution_nonce"] = json!(execution);
-            std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+            reserve(incoming, execution, None);
             let before = sink.0.lock().unwrap().len();
             recover().await;
-            assert_eq!(
-                journal_at(incoming.id.get())["ended"],
-                serde_json::Value::Null
-            );
+            assert!(!idle_clear(root.path(), channel.get(), execution));
             assert_eq!(sink.0.lock().unwrap().len(), before);
             if expected == HostedState::Retired {
                 pending.source_ref.initial_source = launch.cancel_source();
@@ -1276,11 +1297,11 @@ mod tests {
             recover().await;
             QUIET.set(prior);
             recover().await;
-            let state: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(state["last_seq"], 0);
-            assert_eq!(state["ended"], "Complete");
-            assert_eq!(sink.0.lock().unwrap().len(), before + 1);
+            assert!(idle_clear(root.path(), channel.get(), execution));
+            assert_eq!(
+                sink.0.lock().unwrap()[before..],
+                ["-# Antigravity 실행 실패"]
+            );
             assert_eq!(stored_state().await, "retired");
         }
         assert!(

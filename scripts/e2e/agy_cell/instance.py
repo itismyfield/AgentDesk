@@ -302,9 +302,13 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
             deadline = clock() + LIVE_WAIT_S
             while child.poll() is None:
                 if _started(record, previous):
-                    if agy_acp_restart_once:
-                        return scenario(instance_id, restart=restart)
-                    return scenario(instance_id)
+                    options = {"restart": restart} if agy_acp_restart_once else {}
+                    result = scenario(instance_id, **options)
+                    if child.poll() is not None:
+                        status, reason = up_status(output)
+                        result.setdefault("reasons", {})["instance"] = [up_exit_reason(status, reason)]
+                        result["status"] = "FAIL"
+                    return result
                 if clock() >= deadline:
                     return _start_failure(NOT_LIVE_BEFORE_DEADLINE)
                 sleep(1)
