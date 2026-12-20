@@ -254,7 +254,7 @@ def background_turn():
     ready("✻ Working… (esc to interrupt)")
     atomic(CASE / "streaming.json", {"turn": turn})
     frame = bytearray()
-    while not (CASE / "release").exists():
+    while not (CASE / "finish-background").exists():
         if not select.select([0], [], [], 0.025)[0]:
             continue
         chunk = os.read(0, 1)
