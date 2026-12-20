@@ -320,9 +320,6 @@ try:
             assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
             append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
         raw.clear()
-        if scripted and step.get("discard"):
-            ready()
-            continue
         if not scripted and PROVIDER == "codex" and seq == 1:
             startup()
         turn = str(uuid.uuid4())

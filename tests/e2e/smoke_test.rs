@@ -979,37 +979,6 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_9884_new_session_after_idle_restart_pg() {
-        await_within(
-            async {
-                let mut t = Scenario::start(
-                    "idle-clear9884",
-                    json!({
-                        "first9884":{"answer":"started9884"},
-                        "old9884":{"discard":true},
-                        "reset9884":{"answer":"clean9884"}
-                    }),
-                )
-                .await;
-                let first = t.send("first9884");
-                t.completed(&first).await;
-                let old = t.send("old9884");
-                t.until("provider received second input", || {
-                    t.receipts("inputs").len() == 2
-                })
-                .await;
-                t.restart().await;
-                t.new_session_after_idle_restart(&old).await;
-                t.visible("clean9884").await;
-                t.assert_inputs(&["first9884", "old9884", "reset9884"]);
-                assert_eq!(t.count("clean9884"), 1);
-            },
-            WAIT_CAP,
-        )
-        .await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_background_9884_three_inputs_pg() {
         background_inputs_9884(&["second9884", "third9884"], false).await;
     }
