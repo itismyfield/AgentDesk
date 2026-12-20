@@ -308,7 +308,9 @@ impl TurnViewReconciler {
                 display_result(target, desired, "already_finalized");
                 return (TurnViewDelivery::Delivered, None);
             }
-            if current.is_none() && finalized == Some(TurnViewState::Completed) {
+            if current.is_none() && finalized == Some(TurnViewState::Completed)
+                || desired == TurnViewState::Pending && finalized == Some(TurnViewState::Joined)
+            {
                 drop(target_guard);
                 drop(target_lock);
                 self.prune_target_lock_if_idle(target);

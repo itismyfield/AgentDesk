@@ -433,7 +433,10 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         assert!(reconciler.confirm_consumed(&shared, target.channel_id, target.message_id).await.delivered());
         let after_done = effects.load(Ordering::SeqCst);
         reconciler.confirm_joined(&shared, target.channel_id.get(), target.message_id.get()).await;
-        reconciler.native_marker(&shared, target, '📬').await;
+        let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[
+            (target.channel_id.get(), crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
+        ]);
+        reconciler.note_confirmed_injection(&shared, &shared.provider, target, TurnViewIdentity::IntakeShared).await;
         let current = TurnViewOwner::for_message(target.channel_id, target.message_id, shared.restart.current_generation);
         assert!(reconciler.note_state(
             &shared, target, current, TurnViewIdentity::IntakeShared, TurnViewState::Pending, "late_start",
