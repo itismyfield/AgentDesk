@@ -460,11 +460,9 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
     };
-    let tui = matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && select(provider, true, Some(channel)).driver == ProviderSessionDriver::TuiHosting;
-    match tui {
-        true => super::origin::Execution::LocalTui,
-        false => super::origin::Execution::NonTuiProvider,
+    match select(provider, true, Some(channel)).driver {
+        ProviderSessionDriver::TuiHosting => super::origin::Execution::LocalTui,
+        ProviderSessionDriver::LegacyPrompt => super::origin::Execution::NonTuiProvider,
     }
 }
 
@@ -496,12 +494,10 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
     if cfg!(unix) && adopts() && local {
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            shared, provider, channel,
-        );
+        let persistence = shared.queue_persistence_context(provider, channel);
         handle.v2_ensure_channel(&persistence, channel).await?;
     }
-    installed(handle).await
+    Ok(local && installed(handle).await?)
 }
 
 /// Whether the owner takes a start on this target; it reads only and never adopts or admits.
