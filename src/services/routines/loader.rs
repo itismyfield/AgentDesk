@@ -703,7 +703,10 @@ fn evaluate_tick_action(
         let js_context: rquickjs::Value = ctx
             .eval(format!("JSON.parse({context_literal})"))
             .map_err(|e| anyhow!("build routine tick context: {e}"))?;
-        let action_value: rquickjs::Value = match registration.tick.call((js_context,)) {
+        let tick = registration
+            .tick
+            .ok_or_else(|| anyhow!("wake check declarations do not have a tick"))?;
+        let action_value: rquickjs::Value = match tick.call((js_context,)) {
             Ok(value) => value,
             Err(e) => {
                 let detail = quickjs_exception_detail(&ctx, &e);
@@ -745,8 +748,30 @@ fn quickjs_exception_detail(ctx: &rquickjs::Ctx<'_>, error: &rquickjs::Error) ->
 
 struct CapturedRoutineRegistration<'js> {
     name: String,
-    tick: Function<'js>,
+    tick: Option<Function<'js>>,
     metadata: Value,
+}
+
+pub(super) const WAKE_PROMPT_LIMIT: usize = 1975;
+pub(super) const DETECTION_HEADER: &str = "\n[감지 내용]\n";
+
+pub(super) fn declares_wake(metadata: &Value) -> bool {
+    metadata["check"]["wake_on_check"] == true
+}
+
+pub(super) fn wake_prompt(metadata: &Value) -> Result<&str> {
+    let check = &metadata["check"];
+    let prompt = check["prompt"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow!("wake check requires a prompt"))?;
+    if check["entrypoint"].as_str().is_none_or(str::is_empty)
+        || prompt.encode_utf16().count() + DETECTION_HEADER.encode_utf16().count()
+            >= WAKE_PROMPT_LIMIT
+    {
+        anyhow::bail!("wake check requires an entrypoint and a prompt that leaves room for output");
+    }
+    Ok(prompt)
 }
 
 fn capture_registered_routine<'js>(
@@ -806,21 +831,6 @@ fn capture_registered_routine<'js>(
         .and_then(|v| v.as_string().and_then(|s| s.to_string().ok()))
         .unwrap_or_else(|| fallback_name.to_string());
 
-    let tick_value: rquickjs::Value = routine_obj
-        .get("tick")
-        .map_err(|e| anyhow!("routine script {script_ref} missing tick(ctx): {e}"))?;
-    if tick_value.is_null() || tick_value.is_undefined() {
-        return Err(anyhow!("routine script {script_ref} missing tick(ctx)"));
-    }
-    if !tick_value.is_function() {
-        return Err(anyhow!(
-            "routine script {script_ref} tick must be a function"
-        ));
-    }
-    let tick = tick_value
-        .into_function()
-        .ok_or_else(|| anyhow!("routine script {script_ref} tick must be a function"))?;
-
     let metadata = routine_obj
         .get::<_, rquickjs::Value>("metadata")
         .ok()
@@ -832,6 +842,24 @@ fn capture_registered_routine<'js>(
         .transpose()?
         .unwrap_or(Value::Null);
 
+    let tick_value: rquickjs::Value = routine_obj
+        .get("tick")
+        .map_err(|e| anyhow!("routine script {script_ref} missing tick(ctx): {e}"))?;
+    let tick = if declares_wake(&metadata) {
+        wake_prompt(&metadata)?;
+        if !tick_value.is_null() && !tick_value.is_undefined() {
+            return Err(anyhow!("wake check declarations must not define tick(ctx)"));
+        }
+        None
+    } else if tick_value.is_null() || tick_value.is_undefined() {
+        return Err(anyhow!("routine script {script_ref} missing tick(ctx)"));
+    } else {
+        Some(
+            tick_value
+                .into_function()
+                .ok_or_else(|| anyhow!("routine script {script_ref} tick must be a function"))?,
+        )
+    };
     Ok(CapturedRoutineRegistration {
         name,
         tick,

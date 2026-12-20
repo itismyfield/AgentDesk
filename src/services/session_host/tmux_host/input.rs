@@ -161,18 +161,6 @@ pub(in crate::services::session_host) fn submit(
 ) -> SubmitOutcome {
     let (session, mode) = match target {
         Target::Tmux { session, mode } => (session, mode),
-        #[cfg(unix)]
-        Target::Wrapper {
-            path,
-            nonblocking_open,
-        } => {
-            return match payload {
-                SubmitPayload::WrapperFrame(frame) => {
-                    super::fifo::submit(path, frame, nonblocking_open)
-                }
-                _ => SubmitOutcome::output(Err("wrapper submit requires a frame".into())),
-            };
-        }
         _ => return SubmitOutcome::output(Err("not a tmux submit target".into())),
     };
     let target = match mode {
@@ -254,10 +242,6 @@ pub(in crate::services::session_host) fn submit(
             keys_command(mode, session, &target, &names)
         }
         SubmitPayload::KeyNames(keys) => keys_command(mode, session, &target, keys),
-        #[cfg(unix)]
-        SubmitPayload::WrapperFrame(_) => {
-            SubmitOutcome::output(Err("frame requires a wrapper target".into()))
-        }
     }
 }
 

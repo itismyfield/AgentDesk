@@ -35,6 +35,29 @@ agentdesk.routines.register({
 });
 ```
 
+## Wake an agent when a command succeeds
+
+Install a declaration and its executable on the agent's execution node and any node its existing input policy can fail over to:
+
+```js
+agentdesk.routines.register({
+  name: "Watch for a new result",
+  metadata: {
+    check: {
+      wake_on_check: true,
+      entrypoint: "checks/new-result.sh",
+      prompt: "Review the detected result.",
+    },
+  },
+});
+```
+
+Attach the routine with `agent_id`, its locally installed `script_ref`, a schedule (or an explicit next due time), and `wake_on_check: true`. Use `execution_mode: "channel"` for the agent's channel or `"thread"` for a fresh thread. This declaration has no JS tick. Only scheduled execution can run it; the attach API does not accept a shell command and the watch cannot be invoked by run-now or a webhook.
+
+Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
+
+Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
+
 ## Token webhooks
 
 Declare `metadata: {hook: true}` and attach with `"hook": true`. Save `hook.path` from the 201 response to use as the POST URL. The response uses `Cache-Control: no-store`. Reattach to obtain a new token if the original is lost. Use a browser-guard-approved Host and a direct loopback or tailnet connection. The sender uses the issued URL as delivered. Dashboard and CLI users on the tokenless tailnet installation do not enter a server bearer token.

@@ -54,10 +54,31 @@ pub async fn run_due_tick<'a>(
 ) -> Result<(usize, Vec<RoutineRunOutcome>)> {
     let options = options.into();
     let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
+    Ok(execute_due_runs(
+        store,
+        loader,
+        bot_http,
+        discord_logger,
+        options.instance_id,
+        pause_on_terminal_failure,
+        claimed,
+    )
+    .await)
+}
+
+pub async fn execute_due_runs(
+    store: &RoutineStore,
+    loader: &RoutineScriptLoader,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
+    discord_logger: Option<&RoutineDiscordLogger>,
+    instance_id: Option<&str>,
+    pause_on_terminal_failure: bool,
+    claimed: Vec<ClaimedRoutineRun>,
+) -> (usize, Vec<RoutineRunOutcome>) {
     let claimed_count = claimed.len();
     let mut outcomes = Vec::with_capacity(claimed_count);
     for run in claimed {
-        run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
+        run_diagnostics::started(store, &run, RunEntryPath::Scheduled, instance_id).await;
         match execute_claimed_script_run(
             store,
             loader,
@@ -83,7 +104,7 @@ pub async fn run_due_tick<'a>(
             }
         }
     }
-    Ok((claimed_count, outcomes))
+    (claimed_count, outcomes)
 }
 
 /// Runs `due_tick` only once `startup_grace_secs` have passed since boot; `None` means nothing
@@ -422,6 +443,18 @@ fn public_tick_failure(_diagnostic: &str, script_ref: &str) -> (String, Option<V
     (public_reason, result_json)
 }
 
+fn expired_outcome(claimed: ClaimedRoutineRun) -> RoutineRunOutcome {
+    RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "skip".into(),
+        status: "skipped".into(),
+        result_json: Some(json!({"reason": "expired"})),
+        error: None,
+    }
+}
+
 async fn close_action(
     store: &RoutineStore,
     bot_http: Option<&dyn RoutineBotHttpPort>,
@@ -536,9 +569,17 @@ async fn close_action(
             )
             .await;
             let (status, result_json, error) = match enqueued {
-                Ok(Some(result)) => ("succeeded", result, None),
-                Ok(None) => return Ok(None),
+                Ok(super::channel_input::InputOutcome::Enqueued(result)) => {
+                    ("succeeded", result, None)
+                }
+                Ok(super::channel_input::InputOutcome::Expired) => {
+                    return Ok(Some(expired_outcome(claimed)));
+                }
+                Ok(super::channel_input::InputOutcome::Unchanged) => return Ok(None),
                 Err(error) => {
+                    if store.expire_run_if_due(&claimed.run_id).await? {
+                        return Ok(Some(expired_outcome(claimed)));
+                    }
                     let error = error.to_string();
                     let result_json = json!({ "error": error });
                     let pause = terminal_failure_should_pause(pause_on_terminal_failure);

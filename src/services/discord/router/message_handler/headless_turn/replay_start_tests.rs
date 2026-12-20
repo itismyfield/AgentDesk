@@ -354,7 +354,7 @@ impl Host {
                 matching.next().is_none(),
                 "duplicate {response} in {messages:?}"
             );
-            assert_eq!(self.mock.post_count(channel.get(), wire), 1, "{response}");
+            assert_eq!(self.mock.visible_in(channel.get(), wire), 1, "{response}");
             assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
             assert_eq!(
                 self.terminal_ack.lock().unwrap().take(),

@@ -67,30 +67,46 @@ pub(super) async fn preferred_gateway_holds_lease(
     instance_id: &str,
     provider: &ProviderKind,
 ) -> Result<bool, String> {
-    let holder = sqlx::query_as::<_, (String, Option<i32>)>(
-        "SELECT a.application_name, n.process_id
-           FROM pg_locks l
-           JOIN pg_stat_activity a ON a.pid = l.pid
-           LEFT JOIN worker_nodes n ON n.instance_id = $2
-          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
-    )
-    .bind(lock_id)
-    .bind(instance_id)
-    .fetch_optional(pool);
+    let holder = gateway_holder_rows(pool, lock_id, Some(instance_id));
     let holder = tokio::time::timeout(Duration::from_secs(2), holder)
         .await
         .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
         .map_err(|e| e.to_string())?;
-    let Some((name, pid)) = holder else {
+    let Some((name, _, pid)) = holder.into_iter().next() else {
         return Ok(false);
     };
     let pid = pid
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or_else(|| format!("no registered process ID for {instance_id}"))?;
     Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
+}
+
+pub(super) async fn gateway_holder_rows(
+    pool: &sqlx::PgPool,
+    lock_id: i64,
+    expected: Option<&str>,
+) -> Result<Vec<(String, Option<String>, Option<i32>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.application_name, n.instance_id, n.process_id
+           FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+           LEFT JOIN worker_nodes n ON n.instance_id = $2 OR
+               ($2 IS NULL AND n.status = 'online'
+                AND n.last_heartbeat_at > NOW() - make_interval(secs => $3))
+          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
+            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
+    )
+    .bind(lock_id)
+    .bind(expected)
+    .bind(
+        crate::config::snapshot()
+            .unwrap_or_default()
+            .cluster
+            .lease_ttl_secs as f64,
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub(super) fn standby_retry_delay() -> Duration {
