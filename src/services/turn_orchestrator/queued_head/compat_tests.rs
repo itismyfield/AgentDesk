@@ -405,6 +405,10 @@ fn ownerless_v2_queue_with_a_head_stays_unloaded_and_restorable() {
             &agy.token_hash,
         );
         assert!(!boot.queues.contains_key(&channel));
+        assert_eq!(
+            handle.clear(agy).await.persistence.failed,
+            ["queue_read_only"]
+        );
         let raw = std::fs::read(&path).unwrap();
         assert_eq!(raw, before);
         assert!(v2::sources::restore(std::str::from_utf8(&raw).unwrap(), &namespace).is_ok());
@@ -445,6 +449,10 @@ fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
             "{:?}",
             queued.persistence_error
         );
+        assert!(matches!(
+            handle.agy_queue_evidence(agy.clone()).await,
+            Ok(crate::services::tui_o::store::agy_delivery::QueueEvidence::DurableHandoff)
+        ));
         let boot = super::super::pending_queue_persistence::load_pending_queues_checked(
             &agy.provider,
             &agy.token_hash,
