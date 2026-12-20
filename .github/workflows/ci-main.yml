@@ -45,6 +45,9 @@ permissions:
   contents: read
 
 jobs:
+  fake_e2e:
+    uses: ./.github/workflows/fake-e2e.yml
+
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
