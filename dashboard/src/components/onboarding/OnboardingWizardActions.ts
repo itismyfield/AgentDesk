@@ -7,37 +7,25 @@ import {
   type ProviderBotEntry,
   type OnboardingResumeState,
   type ProviderStatus,
+  type SelectableOnboardingGuild,
 } from "../onboardingDraft";
-import { requestWithErrorBody } from "../../api/httpClient";
+import { request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
 import { TEMPLATES } from "./templates";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
-
-interface Guild {
-  id: string;
-  name: string;
-  channels: Array<{ id: string; name: string; category_id?: string }>;
-}
 
 type Tr = (ko: string, en: string) => string;
 type Setter<T> = Dispatch<SetStateAction<T>>;
 
-type OnboardingCompleteResponse = {
-  ok?: boolean;
-  checklist?: CompletionChecklistItem[];
-  error?: string;
-  partial_apply?: boolean;
-  completion_state?: { partial_apply?: boolean };
-};
-
 // Provider probes, prompt generation and Discord setup run server-side for a long time.
 const ONBOARDING_ACTION_TIMEOUT_MS = 5 * 60_000;
 
-function postOnboarding<T>(path: string, body: unknown): Promise<T> {
-  return requestWithErrorBody<T>(path, {
+function postOptions(body: unknown) {
+  return {
     method: "POST",
     body: JSON.stringify(body),
     timeoutMs: ONBOARDING_ACTION_TIMEOUT_MS,
-  });
+    suppressErrorToast: true,
+  };
 }
 
 export const ONBOARDING_INVITE_PERMISSIONS = {
@@ -82,7 +70,7 @@ interface UseOnboardingWizardActionsArgs {
   setError: Setter<string>;
   setExpandedAgent: Setter<string | null>;
   setGeneratingPrompt: Setter<boolean>;
-  setGuilds: Setter<Guild[]>;
+  setGuilds: Setter<SelectableOnboardingGuild[]>;
   setNotifyBotInfo: Setter<BotInfo | null>;
   setProviderStatuses: Setter<Record<string, ProviderStatus>>;
   setResumeState: Setter<OnboardingResumeState>;
@@ -135,7 +123,7 @@ export function useOnboardingWizardActions({
   tr,
 }: UseOnboardingWizardActionsArgs) {
   const validateBotToken = useCallback(async (token: string): Promise<BotInfo> => {
-    return postOnboarding<BotInfo>("/api/onboarding/validate-token", { token });
+    return request("/api/onboarding/validate-token", postOptions({ token }), "OnboardingValidateTokenResponse");
   }, []);
 
   const validateStep1 = useCallback(async () => {
@@ -214,7 +202,8 @@ export function useOnboardingWizardActions({
     const statuses: Record<string, ProviderStatus> = {};
     for (const provider of providers) {
       try {
-        statuses[provider] = await postOnboarding<ProviderStatus>("/api/onboarding/check-provider", { provider });
+        const result = await request("/api/onboarding/check-provider", postOptions({ provider }), "OnboardingProviderCheckResponse");
+        statuses[provider] = "installed" in result ? result : { installed: false, logged_in: false };
       } catch {
         statuses[provider] = { installed: false, logged_in: false };
       }
@@ -227,9 +216,14 @@ export function useOnboardingWizardActions({
     const token = announceToken.trim() || providerBots[0]?.token.trim();
     if (!token) return;
     try {
-      const data = await postOnboarding<{ guilds?: Guild[] }>("/api/onboarding/channels", { token });
-      setGuilds(data.guilds || []);
-      if (data.guilds?.length === 1) setSelectedGuild(data.guilds[0].id);
+      const data = await request("/api/onboarding/channels", postOptions({ token }), "OnboardingChannelsResponse");
+      const guilds = (data.guilds ?? []).filter((guild) => guild.id && guild.name).map((guild) => ({
+        ...guild,
+        channels: guild.channels.filter((channel): channel is SelectableOnboardingGuild["channels"][number] =>
+          Boolean(channel.id && channel.name)),
+      }));
+      setGuilds(guilds);
+      if (guilds.length === 1) setSelectedGuild(guilds[0].id);
     } catch {
       setError(tr("채널 조회 실패", "Failed to fetch channels"));
     }
@@ -296,11 +290,11 @@ export function useOnboardingWizardActions({
       if (!agent) return;
       setGeneratingPrompt(true);
       try {
-        const data = await postOnboarding<{ prompt?: string }>("/api/onboarding/generate-prompt", {
+        const data = await request("/api/onboarding/generate-prompt", postOptions({
           name: agent.name,
           description: agent.description,
           provider: primaryProvider,
-        });
+        }), "OnboardingPromptResponse");
         if (data.prompt) {
           setAgents((prev) =>
             prev.map((item) => (item.id === agentId ? { ...item, prompt: data.prompt ?? item.prompt } : item)),
@@ -329,7 +323,7 @@ export function useOnboardingWizardActions({
     setCompletionChecklist(null);
     setError("");
     try {
-      const data = await postOnboarding<OnboardingCompleteResponse>("/api/onboarding/complete", {
+      const data = await requestOnboardingCompleteWithErrorBody(postOptions({
         token: providerBots[0]?.token.trim() || "",
         announce_token: announceToken.trim() || null,
         notify_token: notifyToken.trim() || null,
@@ -347,7 +341,7 @@ export function useOnboardingWizardActions({
           description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
           system_prompt: agents.find((agent) => agent.id === assignment.agentId)?.prompt || null,
         })),
-      });
+      }));
       if (data.ok) {
         setResumeState("none");
         clearOnboardingDraft();

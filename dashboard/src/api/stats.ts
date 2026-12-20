@@ -1,5 +1,6 @@
 import type { DashboardStats, TokenAnalyticsResponse } from "../types";
 import {
+  request,
   requestUnchecked,
   readCachedGet,
   SLOW_AGGREGATE_GET,
@@ -8,7 +9,7 @@ import {
 } from "./httpClient";
 
 export async function getStats(): Promise<DashboardStats> {
-  return requestUnchecked("/api/stats");
+  return request("/api/stats", undefined, "DashboardStats");
 }
 
 export async function getTokenAnalytics(

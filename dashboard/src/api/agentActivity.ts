@@ -53,45 +53,37 @@ export async function getDispatchedSessions(
 
 // ── Agent Cron Jobs ──
 
-export interface CronSchedule {
-  kind: "every" | "cron" | "at";
-  everyMs?: number;
-  cron?: string;
-  atMs?: number;
-}
-
-export interface CronJobState {
-  lastStatus?: string;
-  lastRunAtMs?: number;
-  lastDurationMs?: number;
-  nextRunAtMs?: number;
-}
-
-export interface CronJob {
-  id: string;
-  name: string;
-  description_ko?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-}
+export type CronJob = import("./generated/dashboardResponses").CronJob;
+export type CronSchedule = CronJob["schedule"];
+export type CronJobState = CronJob["state"];
 
 export async function getAgentCron(agentId: string): Promise<CronJob[]> {
-  const data = await requestUnchecked<{ jobs: CronJob[] }>(
+  const data = await request(
     `/api/agents/${agentId}/cron`,
+    undefined,
+    "CronJobsResponse",
   );
   return data.jobs;
 }
 
+export type AgentDispatchedSession = Omit<DispatchedSession, "connected_at" | "name" | "session_info" | "linked_agent_id" | "avatar_emoji">;
+
 export async function getAgentDispatchedSessions(
   agentId: string,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
-): Promise<DispatchedSession[]> {
-  const data = await requestUnchecked<{ sessions: DispatchedSession[] }>(
+): Promise<AgentDispatchedSession[]> {
+  const data = await request(
     `/api/agents/${agentId}/dispatched-sessions`,
     opts,
+    "AgentDispatchedSessionsResponse",
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    id: String(session.id),
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    last_seen_at: parsePgTimestamp(session.last_heartbeat),
+  }));
 }
 
 const measurement = z.int().nonnegative().nullish().catch(undefined);
@@ -200,34 +192,22 @@ export async function getAgentTimeline(agentId: string, limit = 30): Promise<Tim
 
 // ── Discord Bindings ──
 
-export interface DiscordBinding {
-  agentId: string;
-  channelId: string;
-  counterModelChannelId?: string;
-  provider?: string;
-  source?: string;
-}
+import type { DiscordBinding, DiscordChannelInfo } from "./generated/dashboardResponses";
+export type { DiscordBinding, DiscordChannelInfo };
 
 export async function getDiscordBindings(opts?: RequestOptions): Promise<DiscordBinding[]> {
-  const data = await requestUnchecked<{ bindings: DiscordBinding[] }>(
+  const data = await request(
     "/api/discord/bindings",
     opts,
+    "DiscordBindingsResponse",
   );
   return data.bindings;
-}
-
-export interface DiscordChannelInfo {
-  id: string;
-  guild_id?: string | null;
-  name?: string | null;
-  parent_id?: string | null;
-  type?: number | null;
 }
 
 /** Channels outside the role map answer 403; every caller falls back to the raw id, so no toast. */
 export async function getDiscordChannelInfo(
   channelId: string,
 ): Promise<DiscordChannelInfo> {
-  return requestUnchecked(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
+  return request(`/api/discord/channels/${channelId}`, { suppressErrorToast: true }, "DiscordChannelInfo");
 }
 

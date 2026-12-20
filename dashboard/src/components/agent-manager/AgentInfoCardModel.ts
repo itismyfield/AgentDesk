@@ -82,12 +82,6 @@ export function formatSchedule(schedule: CronJob["schedule"], isKo: boolean): st
     }
     return isKo ? `${mins}분마다` : `Every ${mins}m`;
   }
-  if (schedule.kind === "cron" && schedule.cron) {
-    return schedule.cron;
-  }
-  if (schedule.kind === "at" && schedule.atMs) {
-    return new Date(schedule.atMs).toLocaleString();
-  }
   return schedule.kind;
 }
 
@@ -108,7 +102,7 @@ export function timeAgo(ms: number, isKo: boolean): string {
 }
 
 export function inferBindingSource(binding: DiscordBinding): string {
-  if (binding.channelId.startsWith("dm:")) return "dm";
+  if (binding.channelId?.startsWith("dm:")) return "dm";
   if (binding.source) return binding.source;
   return "channel";
 }

@@ -209,7 +209,7 @@ describe("onboarding form semantics", () => {
     const selectedGuild = {
       id: "guild-1",
       name: "Primary",
-      channels: [{ id: "channel-1", name: "existing" }],
+      channels: [{ id: "channel-1", name: "existing", category_id: null }],
     };
 
     const selectMode = render(

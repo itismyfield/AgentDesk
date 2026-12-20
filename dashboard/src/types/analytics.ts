@@ -1,14 +1,5 @@
 // Dashboard Stats
-export interface DashboardStats {
-  agents: {
-    total: number;
-    working: number;
-    idle: number;
-    break: number;
-    offline: number;
-  };
-  dispatched_count: number;
-}
+export type { DashboardStats } from "../api/generated/dashboardResponses";
 
 export interface ReceiptSnapshotModelLine {
   model: string;

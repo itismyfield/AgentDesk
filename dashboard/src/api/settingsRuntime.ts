@@ -4,7 +4,7 @@ import type { RuntimeConfigResponse, OptionalConnectorsResponse as OperatorConne
 export type { RuntimeConfigResponse, OperatorConnectorsResponse, OnboardingConnectionStatus, PromptManifestRetentionStatus };
 export type { OptionalConnectorState as OperatorConnectorState, OptionalConnectorStatus as OperatorConnectorStatus } from "./generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "./healthDetailAccess";
-import { request, requestUnchecked } from "./httpClient";
+import { request } from "./httpClient";
 
 export async function getSettings(): Promise<Partial<CompanySettings>> {
   return await request("/api/settings", undefined, "SettingsDocument") as Partial<CompanySettings>;
@@ -69,10 +69,10 @@ export async function getOnboardingConnectionStatus(): Promise<OnboardingConnect
 
 /** Resolves a Discord channel ID to its name; a miss is shown inline, not as a toast. */
 export async function getSettingsChannelName(channelId: string): Promise<string | null> {
-  const info = await requestUnchecked<{ name?: string | null }>(`/api/discord/channels/${encodeURIComponent(channelId)}`, {
+  const info = await request(`/api/discord/channels/${encodeURIComponent(channelId)}`, {
     suppressErrorToast: true,
     maxRetries: 0,
-  });
+  }, "DiscordChannelInfo");
   return info.name ?? null;
 }
 
