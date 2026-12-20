@@ -2,8 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
 use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
-use crate::services::herdr_launch::RetireFailure;
-use crate::services::termination_audit::host_terminate::CloseAuthority;
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 
 pub(super) struct Replacement<'a> {
     record: &'a HostedExecution,

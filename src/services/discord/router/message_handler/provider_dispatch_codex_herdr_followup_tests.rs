@@ -330,7 +330,7 @@ fn with_writer(tag: &str) -> (Fixture, ODrive) {
 }
 
 fn with_parent_writer(tag: &str, parent: Option<u64>) -> (Fixture, ODrive) {
-    let mut fx = Fixture::with_parent(tag, TestRuntimeRootGuard::new(), parent);
+    let mut fx = Fixture::with_parent(tag, crate::config::TestRuntimeRootGuard::new(), parent);
     let writer = ODrive::new();
     fx._guards.push(Guard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",

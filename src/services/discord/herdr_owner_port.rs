@@ -5,9 +5,7 @@ use futures::future::BoxFuture;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::herdr_launch::OwnerPort;
 #[cfg(unix)]
-use crate::services::herdr_launch::RetireFailure;
-#[cfg(unix)]
-use crate::services::termination_audit::host_terminate::CloseAuthority;
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 
 pub const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
     close_unrecorded,
