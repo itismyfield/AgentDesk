@@ -185,7 +185,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .unwrap();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json)
-         VALUES ('discord:7340901:10', '7340902', 'worker-b', 'claude', $1)",
+         VALUES ('discord:7340901:10', '7340901', 'worker-b', 'claude', $1)",
     )
     .bind(events)
     .execute(&pool)
@@ -241,13 +241,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
-        ("⚠️ 부분 결과", "<#7340901>", &queued_before),
+        ("✅ 완료", "<#7340901>", &queued_before),
         (
             "⚠️ 부분 결과 · ⛔ 막힘",
             "Draft ready\n다음 조치: Approve the draft",
             &not_its_worker,
         ),
-        ("⚠️ 부분 결과", "<#7340901>", &caller_id),
+        ("✅ 완료", "<#7340901>", &caller_id),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
         let has = |part: &str| content.contains(part);

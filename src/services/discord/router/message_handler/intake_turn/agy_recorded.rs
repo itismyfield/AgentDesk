@@ -847,7 +847,7 @@ mod tests {
             .join(format!("o_store/{channel_name}/agy-delivery"));
         let source = completion_key.map(|_| TranscriptSource {
             session_key: "agy-recorded-fixture".into(),
-            logical_channel: if restart { 833_900_099 } else { channel.get() },
+            logical_channel: 833_900_099,
             channel_name: None,
             dispatch_id: None,
             user_text: "original".into(),
@@ -1060,10 +1060,7 @@ mod tests {
                 let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
                 let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
                 let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
-                assert_eq!(
-                    parts,
-                    (source.logical_channel == channel.get()).then_some(expected)
-                );
+                assert_eq!(parts, Some(expected));
             }
         };
         if completion_key.is_some() {

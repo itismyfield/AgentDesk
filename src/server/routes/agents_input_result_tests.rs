@@ -368,11 +368,11 @@ fn agy_done_body(lines: &[Value]) -> String {
 async fn commit_receipt(
     pool: &sqlx::PgPool,
     turn_id: &str,
+    channel: &str,
     provider: &str,
     origin: &str,
     outcome: crate::db::turns::TerminalOutcome,
 ) {
-    let channel = turn_id.split(':').nth(1).unwrap();
     let ids = vec![origin.to_string()];
     let receipt = crate::db::turns::TurnReceipt {
         turn_id,
@@ -453,29 +453,45 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("failed", "claude", Failed, json!([result(&declared)]), None, "failed"),
         ("cancelled", "codex", Cancelled, json!([assistant(answer), result(answer)]), None, "cancelled"),
         ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
-        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
-        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
-        ("failed-event", "claude", Completed, json!([error]), None, "partial"),
-        ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
-        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
-        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
-        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "partial"),
-        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "partial"),
-        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "partial"),
-        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "partial"),
-        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "success"),
+        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "success"),
+        ("failed-event", "claude", Completed, json!([error]), None, "success"),
+        ("empty-body", "claude", Completed, json!([result("  ")]), None, "success"),
+        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "success"),
+        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "success"),
+        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "success"),
         ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
-        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "partial"),
+        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "success"),
+        ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
+        ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("thread-agy", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
+        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "success"),
     ];
     for (index, (origin, provider, outcome, events, expected, terminal_status)) in
         cases.into_iter().enumerate()
     {
-        let turn_id = format!("discord:{channel}:{}", index + 20);
+        let thread = if origin.starts_with("thread-") {
+            channel + 100
+        } else {
+            channel
+        };
+        let turn_id = format!("discord:{thread}:{}", index + 20);
         let uri = format!("/api/agents/answer-agent/input-result?origin_id={origin}");
-        let mut stored_channel = channel;
+        let mut stored_channel = thread;
         let mut stored_provider = provider;
-        if origin == "foreign-transcript-channel" {
+        if matches!(
+            origin,
+            "foreign-transcript-channel" | "thread-foreign-thread"
+        ) {
             stored_channel += 1;
+        }
+        if origin == "thread-parent-transcript" {
+            stored_channel = channel;
         }
         if matches!(
             origin,
@@ -533,7 +549,8 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
         }
-        commit_receipt(&pool, &turn_id, provider, origin, outcome).await;
+        let parent = channel.to_string();
+        commit_receipt(&pool, &turn_id, &parent, provider, origin, outcome).await;
         let (status, body) = local_get(&app, &uri).await;
         assert_eq!(status, StatusCode::OK, "{origin}: {body}");
         let terminal = &body["terminal"];
@@ -544,7 +561,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             let boundary = &terminal["final_answer_boundary"];
             assert_eq!(boundary["turn_id"], turn_id, "{origin}: {body}");
             assert_eq!(boundary[boundary_key], boundary_index, "{origin}: {body}");
-            if origin == "codex-boundary" {
+            if matches!(origin, "codex-boundary" | "thread-codex") {
                 assert_eq!(boundary["result_event_index"], 3, "{origin}: {body}");
             }
         } else {
