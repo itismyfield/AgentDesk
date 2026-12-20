@@ -192,3 +192,22 @@ fn decision_record_only_ask_without_target_is_scoped_but_a_blank_target_is_not()
         assert!(!sent(&refused), "{refused}");
     }
 }
+
+#[test]
+fn decision_cli_reads_local_images_before_sending() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ask.json");
+    let read = || read_body(path.to_str().unwrap());
+    let plain = json!({"ref": "r"});
+    std::fs::write(&path, plain.to_string()).unwrap();
+    assert_eq!(read().unwrap(), plain);
+    let file = root.path().join("preview.png");
+    let body = json!({"images":[{"file":file,"place":"context"}]});
+    std::fs::write(&path, body.to_string()).unwrap();
+    assert!(read().unwrap_err().contains("422"));
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    assert_eq!(
+        read().unwrap()["images"][0],
+        json!({"file":"iVBORw0KGgo=","place":"context"})
+    );
+}
