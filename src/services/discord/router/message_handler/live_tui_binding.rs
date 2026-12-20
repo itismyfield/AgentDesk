@@ -1,0 +1,48 @@
+use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
+
+pub(super) fn verified_session(
+    provider: &ProviderKind,
+    channel: u64,
+    tmux: Option<&str>,
+) -> Option<(std::path::PathBuf, String)> {
+    use crate::services::tui_prompt_dedupe::{
+        binding_context as context, runtime_binding_for_tmux_session,
+    };
+    let name = tmux?.trim();
+    let kind = crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())?;
+    if name.is_empty() || !crate::services::tmux_diagnostics::tmux_session_has_live_pane(name) {
+        return None;
+    }
+    let binding = runtime_binding_for_tmux_session(name)?;
+    let id = binding.session_id?.trim().to_owned();
+    let path = std::path::PathBuf::from(binding.output_path);
+    if binding.runtime_kind != kind || id.is_empty() || !path.is_file() {
+        return None;
+    }
+    if let RuntimeHandoffKind::CodexTui = kind {
+        let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(name)
+        else {
+            return None;
+        };
+        let launch = context::execution_context(provider.as_str(), &nonce).ok()?;
+        let meta = crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)?;
+        if !meta.is_tui_compatible()
+            || meta.id.as_ref() != Some(&id)
+            || launch.channel_id != Some(channel)
+            || launch.tmux_session != name
+            || launch.owner_runtime_root
+                != crate::services::session_host::current_tmux_owner_marker()
+            || launch
+                .expected_native_session_id
+                .as_ref()
+                .is_some_and(|expected| expected != &id)
+            || launch
+                .provider_root
+                .is_some_and(|root| !path.starts_with(root))
+            || crate::services::session_host::execution_closing(&nonce)
+        {
+            return None;
+        }
+    }
+    Some((path, id))
+}

@@ -427,45 +427,46 @@ impl OwnerTurn {
         (session, key): (Option<String>, Option<String>),
         (dir, native): (&str, Option<String>),
     ) {
+        use super::super::super::{
+            live_tui_binding::verified_session, tui_followup::claude_followup_transcript,
+        };
+        use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+        let Some(session) = session else {
+            return self.defer_before_submit("hosted_tui_busy_pre_submit");
+        };
+        let id = channel.get();
         let host = crate::services::turn_host::for_turn(
             shared.pg_pool.as_ref(),
             provider,
-            channel.get(),
+            id,
             key.as_deref(),
         )
         .await;
-        let live = session
-            .as_deref()
-            .filter(|session| {
-                *provider == ProviderKind::Claude
-                    && claude_handoff::observe_busy(
-                        channel.get(),
-                        session,
-                        &host,
-                        &shared.token_hash,
-                    )
+        let live = match intake_route::provider_kind(provider.as_str()) {
+            Some(ClaudeTui)
+                if claude_handoff::observe_busy(id, &session, &host, &shared.token_hash)
                     .state()
-                        == BusyState::Legacy
-            })
-            .and_then(|session| {
-                super::super::super::tui_followup::claude_followup_transcript(
-                    Some(dir),
-                    native.as_deref(),
-                    Some(session),
-                )
-            })
-            .zip(session);
-        match live {
-            Some((transcript, session)) => {
-                self.into_busy_pane(
-                    (shared.pg_pool.clone(), provider.clone()),
-                    (channel.get(), session, key),
-                    (transcript.display().to_string(), native),
-                )
-                .await;
+                    == BusyState::Legacy =>
+            {
+                claude_followup_transcript(Some(dir), native.as_deref(), Some(&session))
+                    .map(|path| (path, native))
             }
-            None => self.defer_before_submit("hosted_tui_busy_pre_submit"),
-        }
+            Some(CodexTui) if matches!(host, TurnHost::Tmux) => {
+                verified_session(provider, id, Some(&session))
+                    .filter(|(_, sid)| native.as_ref().is_none_or(|expected| expected == sid))
+                    .map(|(path, sid)| (path, Some(sid)))
+            }
+            _ => None,
+        };
+        let Some((path, native)) = live else {
+            return self.defer_before_submit("hosted_tui_busy_pre_submit");
+        };
+        self.into_busy_pane(
+            (shared.pg_pool.clone(), provider.clone()),
+            (id, session, key),
+            (path.display().to_string(), native),
+        )
+        .await;
     }
 }
 

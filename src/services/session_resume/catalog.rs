@@ -551,6 +551,93 @@ pub struct ResumeChoice {
     pub session_id: String,
 }
 
+pub fn provider_choices(
+    kind: crate::services::agent_protocol::RuntimeHandoffKind,
+    channel: u64,
+    cwd: &str,
+    current: Option<&str>,
+    live: &HashSet<String>,
+    partial: &str,
+    deadline: Instant,
+) -> Vec<ResumeChoice> {
+    use crate::services::{
+        agent_protocol::RuntimeHandoffKind,
+        codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
+    };
+    match kind {
+        RuntimeHandoffKind::ClaudeTui => {
+            let home = claude_home();
+            let others = transcript_homes();
+            let launch = predicted_launch(&others, Some(channel), "");
+            let others = offered_homes(
+                others,
+                home.as_deref(),
+                launch
+                    .as_ref()
+                    .map(Option::as_deref)
+                    .map_err(String::as_str),
+            );
+            choices(
+                cwd,
+                current,
+                live,
+                home.as_deref(),
+                &others,
+                partial,
+                deadline,
+            )
+        }
+        RuntimeHandoffKind::CodexTui => {
+            let homes = crate::services::discord::org_schema::launch_homes(
+                crate::services::provider::ProviderKind::Codex,
+                Some(channel),
+                "",
+            )
+            .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut items = Vec::new();
+            let now = SystemTime::now();
+            for home in homes
+                .into_iter()
+                .filter_map(|h| h.or_else(default_codex_home))
+            {
+                let root = home.join("sessions");
+                for entry in
+                    before_deadline(cached_indexed_rollouts(&root).into_iter(), Some(deadline))
+                {
+                    let Some(meta) = entry
+                        .meta
+                        .filter(|m| m.is_tui_compatible() && same_dir(&m.cwd, Path::new(cwd)))
+                    else {
+                        continue;
+                    };
+                    let Some(id) = meta.id else { continue };
+                    if Some(id.as_str()) == current
+                        || live.contains(&id)
+                        || !id.contains(partial)
+                        || seen.contains(&id)
+                        || validate_codex_target(&id, cwd, Some(&root), now).is_err()
+                    {
+                        continue;
+                    }
+                    seen.insert(id.clone());
+                    items.push((entry.modified, id));
+                }
+            }
+            items.sort_unstable_by(|a, b| b.cmp(a));
+            items
+                .into_iter()
+                .take(25)
+                .map(|(_, id)| ResumeChoice {
+                    label: id.clone(),
+                    session_id: id,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn choices(
     cwd: &str,
     current_id: Option<&str>,

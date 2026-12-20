@@ -14,7 +14,7 @@ use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
 use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
 
 /// How long a new pane is watched for its provider process, and how often.
-pub(crate) const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
+pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
 /// A Linux start reads up to a second early.
 pub const START_SLACK: Duration = Duration::from_secs(1);

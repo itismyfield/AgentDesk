@@ -319,7 +319,7 @@ fn multiline_activity_marker_stays_on_first_header_and_out_of_answer_footer() {
 }
 
 #[test]
-fn status_panel_marker_uses_snapshot_before_codex_task_projection() {
+fn status_panel_marker_preserves_terminal_status_after_codex_task() {
     use super::super::{
         formatting::PLACEHOLDER_PROBE_MARKER, placeholder_sweeper::is_message_still_placeholder,
     };
@@ -336,14 +336,7 @@ fn status_panel_marker_uses_snapshot_before_codex_task_projection() {
             let panel = render_status_panel(snapshot, &ProviderKind::Codex, "time".into(), None);
             assert!(!panel.contains(PLACEHOLDER_PROBE_MARKER), "{panel:?}");
             assert!(!is_message_still_placeholder(&panel), "{panel:?}");
-            assert!(
-                panel.starts_with(if stale_task {
-                    "-# 🔧 마지막 도구"
-                } else {
-                    "-# ✅"
-                }),
-                "{panel:?}"
-            );
+            assert!(panel.starts_with("-# ✅"), "{panel:?}");
         }
     }
     for status in [

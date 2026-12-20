@@ -317,10 +317,10 @@ pub(super) async fn handle_stream_tool_message(
             status_panel_dirty |= record_status_panel_events(
                 shared_owned.as_ref(),
                 channel_id,
-                super::super::super::placeholder_live_events::status_events_from_tool_result_with_id(
+                super::super::super::placeholder_live_events::status_events_from_result(
                     status_tool_name.as_deref(),
                     is_error,
-                    tool_use_id.as_deref(),
+                    tool_use_id.as_deref(), &content,
                 ),
             );
             // #1255: a long-running tool's ToolResult can move

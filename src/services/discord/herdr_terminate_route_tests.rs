@@ -45,12 +45,16 @@ enum Stored {
 
 impl Node {
     async fn store(rig: &herdr::P11TerminationRig, stored: Stored) -> Self {
+        Self::store_for(rig, stored, "claude").await
+    }
+
+    async fn store_for(rig: &herdr::P11TerminationRig, stored: Stored, provider: &str) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
             crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let hash = &shared.token_hash;
-        let key = format!("claude/{hash}/{}:AgentDesk-claude-act", herdr::NODE);
+        let key = format!("{provider}/{hash}/{}:AgentDesk-{provider}-act", herdr::NODE);
         let _switches = match stored {
             Stored::Bound => rig.bind(&pool, hash, &key, herdr::HostedState::Bound).await,
             Stored::NeverAttached => rig.bind_never_attached(&pool, hash, &key).await,
