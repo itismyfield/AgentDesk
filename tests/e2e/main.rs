@@ -793,6 +793,45 @@ mod scenario {
                 .await;
         }
 
+        pub(crate) async fn new_session_after_idle_restart(&self) {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let base = self.health_url.strip_suffix("/api/health").unwrap();
+            let turn = format!("{base}/api/agents/scenario/turn");
+            poll_within(
+                async || {
+                    let body: Value = client
+                        .get(&turn)
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    let activity = &body["turn_presence"]["activity"];
+                    (activity == "idle")
+                        .then_some(())
+                        .ok_or_else(|| format!("activity={activity}"))
+                },
+                Duration::from_secs(12),
+                "provider idle after restart",
+            )
+            .await
+            .unwrap();
+            assert!(self.inflight_path().is_file(), "missing residual input");
+            let response = client
+                .post(format!("{turn}/start"))
+                .json(&json!({"prompt":"reset9884","new_session":true,"source":"wake-watch","origin_id":"reset9884"}))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: Value = response.json().await.unwrap();
+            assert!(
+                status.is_success() && body["session_cleared"] == true,
+                "{status} {body}"
+            );
+        }
+
         pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
             poll_within(
                 async || {

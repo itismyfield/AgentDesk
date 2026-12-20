@@ -417,7 +417,7 @@ try:
             if scripted:
                 complete["timestamp"] = stamp()
             append(source, complete)
-        if scripted:
+        if scripted and not step.get("lost_stop"):
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
