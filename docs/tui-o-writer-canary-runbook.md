@@ -4,7 +4,7 @@ This runbook covers a fresh Claude TUI channel selected for the
 [O writer](tui-o-writer-channels.md) before its first prompt. The O writer is built in. An explicit
 empty selection (`all_tui: false`) or `late_adopt: false` refuses startup while a TUI binding
 exists. A non-empty writer list must cover every TUI binding, except a committed channel kept by
-the O home on its own restart.
+the preferred node on its own restart (every node without clustering).
 
 The canary uses Claude's first-turn adoption path. For a channel that already holds output, use
 the historical adoption checks in §3.1. Writer activation and turn-mode confirmation are
@@ -20,9 +20,14 @@ Use a Discord channel created for the canary. On the gateway node all of these m
 channel is not adopted:
 
 - The first canary channel is registered in `agents[].channels` with a Claude TUI runtime.
-- The gateway node is the O home: without clustering every node is; with clustering both
-  `cluster.instance_id` and `cluster.gateway_preferred_instance_id` are set and equal on it. A
-  clustered node with a non-empty list and either id unset refuses to boot.
+- The gateway node is the canary's O home. Without clustering every node qualifies. In a cluster,
+  each node needs `cluster.instance_id` for a non-empty selection. On the canary node it must match
+  the first nonblank value among `agents[].channels.*.o_home`, `agents[].o_home` and
+  `cluster.gateway_preferred_instance_id`. The preferred ID is optional when all selected channels
+  have a channel or agent home, subject to the agy restriction below.
+- Both explicit lists and `all_tui` accept `agy` and `antigravity` without checking runtime. In a
+  cluster, any agy binding with an effective `o_home` rejects startup if the preferred ID is missing
+  or different, even for a binding outside the selection. Use Claude TUI for this first canary.
 - The provider's gateway runs on a node with the PG gateway lease. Without PG the channel is held.
 - `intake_outbox` has no `pending`, `claimed`, `accepted`, `spawned` or `dispatched` row for it.
 - `sessions` has no live row for it owned by another node (`status` other than `disconnected` or
@@ -61,14 +66,14 @@ Apply the same file on every node, then use managed restarts. The selection is t
 `agents[].channels` at boot. A selected channel still has to pass the adoption checks in §1 or
 §3.1.
 
-Every node must keep an adopted channel selected for as long as it exists. On the O home a channel
-with `<runtime_root>/o_store/<channel>/init` (or named by `o_era`) stays on O even when the
-selection drops it, but that only protects the home's own restart. A standby whose list dropped
-it refuses startup, and an explicit empty selection (`all_tui: false` with no list) refuses startup
-on every node, committed channels included. With no TUI binding at all nothing is selected and the
-committed channel is not kept; that handback is not supported.
+Every node must keep an adopted channel selected for as long as it exists. If a non-empty list
+drops a committed channel (`<runtime_root>/o_store/<channel>/init` or an entry in `o_era`), only
+the preferred node retains it on restart, or every node without clustering. A non-preferred
+`o_home` does not retain an omitted channel. Other nodes refuse startup if the omission leaves
+a Claude or Codex TUI binding uncovered. An explicit empty selection (`all_tui: false` with no
+list) refuses startup on every node with a TUI binding, committed channels included.
 
-If the home logs `[tui_o] committed channel missing from writer selection` and `/api/health` shows
+If a node logs `[tui_o] committed channel missing from writer selection` and `/api/health` shows
 `tui_o:selection_missing:<channel>`, the channel is still on O but its selection is wrong:
 
 1. Put the channel back in the selection (the list, or a TUI binding under `all_tui`) on every
@@ -143,8 +148,8 @@ log. If either fails, stop the expansion; neither may be skipped.
 
 1. Panes (F4): on every node, list the tmux sessions and the Legacy binding for each channel being
    added. A pane for it on any node other than the O home stops the expansion.
-2. Selection (F5): compare writer and turn selections, the TUI bindings in `agents[].channels`
-   and `cluster.gateway_preferred_instance_id` across the nodes. Check each node's distinct local
+2. Selection (F5): compare writer and turn selections, channel bindings, channel and agent
+   `o_home` values and `cluster.gateway_preferred_instance_id` across nodes. Check each node's local
    `cluster.instance_id` and the home relationship; local IDs need not be identical. Refuse the deploy if any node's list drops a channel
    another node selects. After the restart, every channel with `<runtime_root>/o_store/<channel>/init`
    on the O home must still be in its selection: the home has no `tui_o:selection_missing` reason.
@@ -161,11 +166,9 @@ stop path. Shutdown closes the O ownership gate before the gateway lease is rele
 POST starts; in-flight results are settled from the O ledger on the next start.
 
 - Keep the channel selected on every node and do not change the selection (the list or `all_tui`)
-  while stopped. The O home keeps a committed channel its selection dropped, with the
-  `tui_o:selection_missing:<channel>` reason, but a standby whose list lacks it and an explicit
-  empty selection both refuse startup.
+  while stopped. An omitted channel can block startup even on its configured home (§2).
 - Do not start Legacy delivery for the channel by any other means.
-- A node other than the O home adopts nothing. If it takes the gateway lease it holds new messages
+- A node other than the canary's O home cannot adopt it. If it takes the gateway lease it holds new messages
   for the canary with `served only on O home <id>`; keep no TUI session for the canary there,
   since such a session's output would go through Legacy.
 
