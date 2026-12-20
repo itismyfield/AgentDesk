@@ -1,4 +1,5 @@
 # Herdr RootReplaced recovery — S2 preclaim and completion wake
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 기준 코드는 S1 r2와 main `b8af0ace7000a024570ef1791211138a3fcc1b9e`를 병합한 `61bc2876e3f4d593ec062031af10f7cb4dab8af1`이다. 반례 대조 표의 Rust 좌표는 이 고정 병합 SHA를 기준으로 대조했다. S2 실제 연결은 별도의 `61bc + S2` 좌표 절에 구분한다. production 수정 뒤의 실행 증거는 레인 구현 보고서에서 따로 확인한다. 이 문서는 TLA+ 실행과 코드 경로의 정적 대조 결과다.
 

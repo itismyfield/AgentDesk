@@ -424,11 +424,10 @@ impl Fixture {
                 Snapshot::collect(&self.rig.shared, &self.provider, self.rig.channel, ports).await
             {
                 eprintln!(
-                    "A2_UNKNOWN scope={:?} exact_found={} canonical_found={} inflight={}",
+                    "A2_UNKNOWN scope={:?} exact_found={} canonical_found={}",
                     snapshot.scope(&self.rig.shared).result,
                     matches!(snapshot.exact, HostedLookup::Found(_)),
                     matches!(snapshot.canonical, HostedLookup::Found(_)),
-                    snapshot.files.row.as_ref().is_ok_and(Option::is_some)
                 );
             }
         }

@@ -1,6 +1,4 @@
 use crate::services::discord::health::state::EngineRuntime;
-#[cfg(test)]
-use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
@@ -48,17 +46,15 @@ pub(crate) use adk_discord::services::discord::host_liveness;
 pub(crate) mod host_teardown_fixture_test_host;
 pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
-mod idle_detector;
 use adk_discord::services::discord::idle_relay_drift;
 use adk_discord::services::discord::inflight;
-pub(crate) use inflight::install_codex_absence_reader;
-#[cfg(test)]
-pub(crate) use inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
-mod inflight_heartbeat_sweeper;
 use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
+pub(crate) use inflight::install_codex_absence_reader;
+#[cfg(test)]
+pub(crate) use inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
@@ -98,10 +94,7 @@ pub(crate) use delivery_journal::exact_duplicate_pg_full_fields_and_legacy_same_
 #[cfg(all(test, unix))]
 pub(crate) use delivery_journal::install_exact_append;
 mod sidecar_interaction;
-// #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
-#[cfg(test)]
-use adk_discord::services::discord::recovery_paths;
 mod restart_mode;
 // Execution receipts of every row-removing ending, and settlement of rows kept marked.
 use adk_discord::services::discord::receipt_settle;
@@ -135,8 +128,12 @@ pub(crate) mod shared_memory;
 // dedicated inherent impls). See `shared_state::{QueuedPlaceholderState, SessionOverrideState}`.
 use adk_discord::services::discord::shared_state;
 use adk_discord::services::discord::single_message_panel;
-mod stall_recovery;
-mod startup_reclaim;
+#[cfg(test)]
+mod stall_recovery {
+    mod ke_queue_tests;
+    #[cfg(unix)]
+    mod ke_queue_unix_tests;
+}
 use adk_discord::services::discord::status_panel_orphan_store;
 pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
@@ -184,8 +181,6 @@ mod dl_misc_test_host;
 mod dl_misc_unix_test_host;
 #[cfg(test)]
 mod dl_recovery_engine_test_host;
-#[cfg(all(test, unix))]
-mod dl_recovery_engine_unix_test_host;
 #[cfg(test)]
 mod dl_tmux_watcher_test_host;
 #[cfg(all(test, unix))]
@@ -321,10 +316,9 @@ use adk_session::{build_adk_session_key, derive_adk_session_info};
 pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
 use formatting::truncate_str;
 use inflight::InflightTurnState;
+pub(crate) use inflight::clear_inflight_state;
 #[cfg(test)]
 pub(crate) use inflight::lock_inflight_state_path;
-pub(crate) use inflight::open_tui_thread_hints;
-pub(crate) use inflight::{clear_inflight_state, fence_custody_notice};
 use placeholder_controller::queued_card_gate::{self, QueuedCardDisposition};
 use poise::serenity_prelude as serenity;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
@@ -337,7 +331,6 @@ use queue_dispatch::{
     mailbox_abandon_unclaimed_dispatch_after_success, mailbox_take_next_automatic_intervention,
 };
 use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeued_head};
-use recovery_engine::restore_inflight_turns;
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
 use session_status_hook::{
@@ -392,8 +385,6 @@ use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
 #[cfg(test)]
 pub(super) use bot_runtime::check_deferred_restart;
-#[cfg(test)]
-pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
 pub(in crate::services::discord) use bot_runtime::increment_global_active;
 pub(crate) use bot_runtime::inflight_state_allows_idle_tmux_repair_for_channel;
 pub(super) use bot_runtime::mark_reconcile_complete;
@@ -404,8 +395,6 @@ pub(super) use bot_runtime::single_message_panel_enabled;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
-
-pub(crate) use bot_runtime::clear_inflight_state_for_channel;
 
 pub(in crate::services::discord) use recovery_known_ids::{
     RecoveryKnownIdArm, queued_message_ids, recovery_known_arms_and_ids,

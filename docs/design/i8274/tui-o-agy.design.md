@@ -1,4 +1,5 @@
 # #8274 Antigravity 채널의 tui_o 출력 설계
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 저장소 기준은 `881cc5c5d5933cdffc7db87eeb35075d846064a9`다. 스레드 계약과 관련 좌표는 #8118 리뷰 head `78353d7d49e94b088f5e2ee344739bdeeb0dffb8`에서 읽었다. #8291 착지 후에는 아래 전수표의 [8118] 행에서 실제 계약 차이를 확인하고 델타를 남긴다.
 

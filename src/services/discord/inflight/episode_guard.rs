@@ -69,6 +69,19 @@ impl InflightEpisodePin {
             && self.started_at == other.started_at
     }
 
+    pub(in crate::services::discord) fn clear(
+        &self,
+        provider: &ProviderKind,
+    ) -> GuardedClearOutcome {
+        clear_store::identity::clear_episode_with(
+            provider,
+            self.channel_id,
+            InflightTurnIdentity::from_state,
+            self.turn_nonce.as_deref(),
+            |row| self.matches_state(row),
+        )
+    }
+
     pub fn matches_state(&self, state: &InflightTurnState) -> bool {
         *self == Self::from_state(state)
     }

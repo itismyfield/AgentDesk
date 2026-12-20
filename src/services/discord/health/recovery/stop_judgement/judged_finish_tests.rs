@@ -65,7 +65,8 @@ impl Channel {
         let user_msg = MessageId::new(channel.get() + 1);
         let start = discord::mailbox_try_start_turn;
         assert!(start(&shared, channel, judged.clone(), UserId::new(7), user_msg).await);
-        super::super::stall_watchdog_auto_heal_tests::seed_runtime_session(&shared, channel).await;
+        crate::services::discord::health::test_support::seed_runtime_session(&shared, channel)
+            .await;
         shared
             .turn_start_times
             .insert(channel, std::time::Instant::now());

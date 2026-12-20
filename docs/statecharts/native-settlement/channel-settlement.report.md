@@ -1,4 +1,5 @@
 # Native settlement: historical counterexamples and the channel owner
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/custody_notice/input_evidence.rs -->
 
 Original code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 

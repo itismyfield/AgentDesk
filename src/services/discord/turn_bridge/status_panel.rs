@@ -274,17 +274,13 @@ async fn complete_status_panel_v2_on_surface<G: TurnGateway + ?Sized>(
     singleton::commit_completed_binding(shared, provider, channel_id, completed_id);
     *last_status_panel_text = panel_text;
     purge_pending_bind_for_completed_status_panel(shared, provider, channel_id, completed_id);
-    purge_terminal_reconcile_for_completed_status_panel(shared, provider, channel_id, completed_id);
     true
 }
 
 pub(super) mod provider_failure;
 mod purge;
 mod singleton;
-use purge::{
-    purge_pending_bind_for_completed_status_panel,
-    purge_terminal_reconcile_for_completed_status_panel,
-};
+use purge::purge_pending_bind_for_completed_status_panel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusPanelCompletionAction {

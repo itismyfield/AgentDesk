@@ -12,7 +12,6 @@ mod worktree;
 use self::channel_routing::choose_restore_channel_name;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
-pub(in crate::services::discord) use self::channel_routing::resolve_rebind_thread_parent;
 pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
 };
@@ -34,11 +33,11 @@ use self::restore_cwd::{
 pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
 };
+use self::worktree::is_managed_worktree_path;
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
-use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
 
 use crate::logging::intake_stage::{self, Span};
 use crate::services::discord::health::state::session::EngineSession;
@@ -75,7 +74,6 @@ pub fn validated_path(
 /// Returns the previously-bound `(current_path, session_id)` for logging.
 pub async fn rebind_channel_session(
     shared: &SharedData,
-    provider: &ProviderKind,
     channel_id: ChannelId,
     cwd: &str,
     session_id: &str,
@@ -109,7 +107,7 @@ pub async fn rebind_channel_session(
     // (which no-ops when `worktree.is_some()`) re-derives it for the target path.
     session.worktree = None;
     session.restore_provider_session(Some(session_id.to_string()));
-    reconstruct_managed_worktree_metadata(session, provider, channel_id, cwd);
+    reconstruct_managed_worktree_metadata(session, cwd);
     (previous_path, previous_session_id)
 }
 
@@ -347,12 +345,7 @@ pub async fn auto_restore_session_force(
             // restarted thread sessions regain `WorktreeInfo` / inflight worktree
             // context and a correct cleanup root (#3011).
             if let Some(current_path) = session.current_path.clone() {
-                reconstruct_managed_worktree_metadata(
-                    session,
-                    &provider,
-                    channel_id,
-                    &current_path,
-                );
+                reconstruct_managed_worktree_metadata(session, &current_path);
             }
             intake_stage::after(async {
                 restore.defer(result);
@@ -374,7 +367,7 @@ pub async fn auto_restore_session_force(
         session.channel_name = restore_ch_name.clone();
         session.category_name = cat_name.clone();
         session.current_path = Some(last_path.clone());
-        reconstruct_managed_worktree_metadata(session, &provider, channel_id, &last_path);
+        reconstruct_managed_worktree_metadata(session, &last_path);
         intake_stage::after(async {
             restore.defer("restored");
             drop(data);
@@ -500,26 +493,12 @@ async fn apply_thread_bootstrap(
     // branch would yield no `WorktreeInfo`, so in that case fall through to
     // create a fresh, well-formed worktree instead.
     if let Some(wt_info) = restored_worktree {
-        let git = Span::current("restore_git_head");
-        let base_commit = crate::services::platform::git_head_commit(&wt_info.original_path);
-        git.defer(if base_commit.is_some() {
-            "found"
-        } else {
-            "unavailable_or_missing"
-        });
         let restored_path = wt_info.worktree_path.clone();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] ↻ Restored thread worktree: {} (branch: {})",
             wt_info.worktree_path,
             wt_info.branch_name
-        );
-        sync_inflight_worktree_context(
-            &provider_kind,
-            thread_channel_id.get(),
-            Some(wt_info.worktree_path.clone()),
-            Some(wt_info.branch_name.clone()),
-            base_commit,
         );
         session.worktree = Some(wt_info);
         session.current_path = Some(restored_path.clone());
@@ -537,15 +516,13 @@ async fn apply_thread_bootstrap(
         let (repo, channel) = (parent_path.to_string(), ch.clone());
         let git = Span::current("restore_git_worktree");
         let created = tokio::task::spawn_blocking(move || {
-            let (wt_path, branch) = create_git_worktree(&repo, &channel, &provider_str)?;
-            let base_commit = crate::services::platform::git_head_commit(&repo);
-            Ok::<_, String>((wt_path, branch, base_commit))
+            create_git_worktree(&repo, &channel, &provider_str)
         })
         .await
         .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));
         git.defer(if created.is_ok() { "created" } else { "failed" });
         match created {
-            Ok((wt_path, branch, base_commit)) => {
+            Ok((wt_path, branch)) => {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] 🌿 Thread worktree created: {} (branch: {})",
@@ -555,15 +532,8 @@ async fn apply_thread_bootstrap(
                 session.worktree = Some(WorktreeInfo {
                     original_path: parent_path.to_string(),
                     worktree_path: wt_path.clone(),
-                    branch_name: branch.clone(),
+                    branch_name: branch,
                 });
-                sync_inflight_worktree_context(
-                    &provider_kind,
-                    thread_channel_id.get(),
-                    Some(wt_path.clone()),
-                    Some(branch),
-                    base_commit,
-                );
                 wt_path
             }
             Err(e) => {

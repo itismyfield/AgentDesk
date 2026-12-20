@@ -4,8 +4,6 @@ use crate::services::discord::SharedData;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
-#[cfg(unix)]
-use crate::services::discord::recovery_engine::herdr_admitted_restart::ADMITTED_ABORT_NOTICE;
 use crate::services::discord::turn_finalizer::{
     PolicyCloseIntent, PolicyCloseOutcome, SyntheticClaimSnapshot, TurnFinalizer, TurnKey,
 };
@@ -20,9 +18,6 @@ use std::time::Duration;
 // Brief transport outages can recover while this channel keeps its existing active slot.
 const NOTICE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
-// The restart module is Unix only; elsewhere the same text keeps the bridge building, though
-// settlement there is never available, so no policy close reaches it.
-#[cfg(not(unix))]
 const ADMITTED_ABORT_NOTICE: &str = "⏹ 중단됨";
 
 /// The bridge exit; true keeps the turn held. A held row is never sealed or closed by policy.

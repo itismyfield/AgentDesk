@@ -1,24 +1,19 @@
-use super::super::super::inflight::InflightTurnState;
-
 pub(super) async fn build_session_details(
     tmux_name: Option<&str>,
     cwd: Option<&str>,
     cached_session_id: Option<&str>,
     raw_session_id: Option<&str>,
-    inflight: Option<&InflightTurnState>,
 ) -> String {
     let binding = tmux_name.and_then(crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding);
     let session_id = binding
         .as_ref()
         .and_then(|binding| binding.session_id.as_deref())
-        .or_else(|| inflight.and_then(|state| state.session_id.as_deref()))
         .or(raw_session_id)
         .or(cached_session_id)
         .unwrap_or("없음");
     let transcript = binding
         .as_ref()
         .map(|binding| binding.output_path.clone())
-        .or_else(|| inflight.and_then(|state| state.output_path.clone()))
         .or_else(|| {
             tmux_name.map(crate::services::cluster::session_matcher::expected_rollout_path_for)
         });
@@ -37,18 +32,6 @@ pub(super) async fn build_session_details(
     );
     if let Some(path) = transcript {
         text.push_str(&format!("\n- transcript_path: `{path}`"));
-    }
-    if let Some(state) = inflight {
-        text.push_str(&format!(
-            "\n- inflight: saved, started `{}`, updated `{}`, offset `{}`\n- placeholder_msg: `{}`\n- user_text: `{}`",
-            state.started_at,
-            state.updated_at,
-            state.last_offset,
-            state.current_msg_id,
-            super::super::super::formatting::truncate_str(&state.user_text, 80),
-        ));
-    } else {
-        text.push_str("\n- inflight: `없음`");
     }
     text
 }

@@ -24,7 +24,6 @@ DESCRIPTIONS = {
     'AGENTDESK_OBSIDIAN_SKILL_ROOT': 'Optional explicit skill source for connector and manifest checks.',
     'AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES': '`AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES` accepts `5` or `60`; anything else (including the variable being unset) returns `None`.',
     'AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS': '#3581: resolve the rebind-origin reap deadline from `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` (clamped to [`REBIND_ORIGIN_DEADLINE_SECS_MIN`]), falling back to […',
-    'AGENTDESK_RECOVERY_ANCHOR_REPOST': '#3610 PR-2: gate for the recovery anchor-repost fallback (`AGENTDESK_RECOVERY_ANCHOR_REPOST`).',
     'AGENTDESK_REPO_DIR': 'Priority: `AGENTDESK_REPO_DIR` env -> scan all known roots for a git workspace -> `~/AgentDesk`.',
     'AGENTDESK_ROOT_DIR': 'Write a debug message to a specific log file under $AGENTDESK_ROOT_DIR/debug/.',
     'AGENTDESK_SCHEMA_AHEAD_HOLD': 'Whether the launchd environment leaves the schema-ahead hold on (default on).',

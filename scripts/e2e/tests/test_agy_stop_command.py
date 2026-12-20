@@ -378,8 +378,7 @@ class StopCommand(CellFixture):
                          ["T1", "L", "T2", "stop_command", "stop_followup", "input_while_busy", "restart_resume", "restart_followup"])
         server = StopServer(self.root)
         server.profile = MANIFEST["profile"]
-        with mock.patch.object(scenario, "inflight_session", lambda root, channel, input_id: ("s1", f"t{input_id}")):
-            report, headless = self.drive(server, "agy-headless")
+        report, headless = self.drive(server, "agy-headless")
         self.assertEqual((headless["status"], headless["transmissions"]), ("PASS", 3))
         self.assertNotIn("--agy-acp-restart-once", server.argv)
         self.assertEqual(server.frames, [{"kind": "admission"}])

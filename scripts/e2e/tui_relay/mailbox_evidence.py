@@ -49,8 +49,6 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
         reasons.append(f"agent_turn_status={status}")
     if mailbox.get("has_cancel_token") is True:
         reasons.append("has_cancel_token=true")
-    if mailbox.get("inflight_state_present") is True:
-        reasons.append("inflight_state_present=true")
     if _as_nonnegative_int(mailbox.get("queue_depth")) > 0:
         reasons.append(f"queue_depth={mailbox.get('queue_depth')}")
     if mailbox.get("queue_holds_input") is True:
@@ -65,8 +63,8 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
     relay_active_turn = str(relay.get("active_turn") or "").lower()
     if relay_active_turn not in {"", "none"}:
         reasons.append(f"relay_health.active_turn={relay_active_turn}")
-    if relay.get("bridge_inflight_present") is True:
-        reasons.append("relay_health.bridge_inflight_present=true")
+    if relay.get("delivery_active") is True:
+        reasons.append("relay_health.delivery_active=true")
     if relay.get("mailbox_has_cancel_token") is True:
         reasons.append("relay_health.mailbox_has_cancel_token=true")
     if _truthy_identity(relay.get("mailbox_active_user_msg_id")):
@@ -98,7 +96,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
 
     Returned verbatim into ``post_scenario_idle`` so a scenario report carries the
     explicit proof that the tested mailbox released — agent_turn_status idle,
-    queue_depth 0, no cancel token, no inflight state, no active user message, and
+    queue_depth 0, no cancel token, no active user message, and
     no stale queued placeholder / pending discord callback — instead of only the
     derived ``status: idle`` verdict.
     """
@@ -109,17 +107,16 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
         "queue_depth": mailbox.get("queue_depth"),
         "queue_holds_input": mailbox.get("queue_holds_input"),
         "has_cancel_token": mailbox.get("has_cancel_token"),
-        "inflight_state_present": mailbox.get("inflight_state_present"),
         "active_user_message_id": mailbox.get("active_user_message_id"),
         "active_dispatch_present": mailbox.get("active_dispatch_present"),
         "relay_stall_state": mailbox.get("relay_stall_state"),
         "relay_health": {
             "active_turn": relay.get("active_turn"),
+            "delivery_active": relay.get("delivery_active"),
             "queue_depth": relay.get("queue_depth"),
             "mailbox_has_cancel_token": relay.get("mailbox_has_cancel_token"),
             "pending_discord_callback_msg_id": relay.get(
                 "pending_discord_callback_msg_id"
             ),
-            "bridge_inflight_present": relay.get("bridge_inflight_present"),
         },
     }

@@ -601,7 +601,6 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         ("lifecycle_notifier", "codex_unsupported_control"),
         ("queue_overflow_notice", "queue_overflow.evict"),
         ("adopt_fence_forward_notice", "adopt.fence_forward"),
-        ("boot_custody_notice", "boot_custody.notice"),
         ("stall_watchdog", "stall_watchdog_suspected_stall"),
     ]
     .into_iter()

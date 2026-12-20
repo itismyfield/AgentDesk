@@ -60,7 +60,7 @@ def _invoke(ctx, argv, trace, runner, timeout, guard):
         item = value.get(field)
         if isinstance(item, str) and re.fullmatch(pattern, item):
             receipt[field] = item
-    for field in ("ok", "prefixed", "inflight_cleared", "queue_preserved"):
+    for field in ("ok", "prefixed", "queue_preserved"):
         if type(value.get(field)) is bool:
             receipt[field] = value[field]
     command["receipt"] = receipt

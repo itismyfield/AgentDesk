@@ -1,4 +1,5 @@
 # 유휴 압축 꼬리의 입력 진행성
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/state_extractors.rs -->
 
 기준 코드 `984d802d9f`. 기존 `HerdrBusyReobserve`는 source 발행·writer 회복을 다루며 마지막 대화와 비대화 꼬리를 구별하지 않는다. 작은 `HerdrIdleMeta` 모델을 같은 입력 단일 경로 폴더에 추가했다. 운영 transcript를 사용하지 않고 합성된 기록 종류만 표현한다.
 

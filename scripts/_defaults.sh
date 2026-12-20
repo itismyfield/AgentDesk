@@ -1417,9 +1417,9 @@ _restart_stage_marker_identity() {
     printf 'scope=%s\n' "$scope"
     printf 'label=%s\n' "$label"
     if [[ "${AGENTDESK_REPORT_PROVIDER:-}" =~ ^[a-zA-Z0-9_-]+$ && "${AGENTDESK_REPORT_CHANNEL_ID:-}" =~ ^[0-9]+$ &&
-          "$report_origin" =~ ^[0-9]+:[a-zA-Z0-9-]*$ ]]; then
-      printf 'report_provider=%s\nreport_channel=%s\nreport_generation=%s\nreport_turn=%s\n' \
-        "$AGENTDESK_REPORT_PROVIDER" "$AGENTDESK_REPORT_CHANNEL_ID" "${report_origin%%:*}" "${report_origin#*:}"
+          "$report_origin" =~ ^[0-9]+$ ]]; then
+      printf 'report_provider=%s\nreport_channel=%s\nreport_generation=%s\n' \
+        "$AGENTDESK_REPORT_PROVIDER" "$AGENTDESK_REPORT_CHANNEL_ID" "$report_origin"
     fi
     date -u '+requested_at=%Y-%m-%dT%H:%M:%SZ'
   } >"$stage"; then

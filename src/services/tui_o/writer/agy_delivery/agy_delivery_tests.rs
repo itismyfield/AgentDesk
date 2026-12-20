@@ -974,7 +974,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         )
         .unwrap();
     }
-    boot_recovery::scan_before_reap(&provider).unwrap();
+    boot_recovery::scan_journal_custody(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
     let messages = Arc::new(Mutex::new(Vec::<Evidence>::new()));
     let posted = || {

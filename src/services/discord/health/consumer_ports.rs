@@ -132,13 +132,6 @@ impl UnownedIdleRuntime for UnownedIdle {
                 shared.mailbox_peek(self.channel).is_none()
                     && !shared.turn_start_times.contains_key(&self.channel)
             })
-            && matches!(
-                crate::services::discord::inflight::load_inflight_state_read_only_result(
-                    &self.provider,
-                    self.channel.get(),
-                ),
-                Ok(None)
-            )
             && !(self.provider == ProviderKind::Antigravity
                 && crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get()))
     }

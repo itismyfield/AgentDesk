@@ -959,6 +959,51 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_joins_user_input_before_claude_finishes_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start(
+                    "restart-join",
+                    json!({"first8705":{"stream":"working8705","join":true,"answer":"finished8705"}}),
+                )
+                .await;
+                let first = t.send("first8705");
+                t.visible("working8705").await;
+                assert!(!t.inflight_path().try_exists().unwrap());
+                let pid = t.receipts("inputs")[0]["pid"].clone();
+                let before = t.drain().await;
+                t.restart().await;
+                let stream: Value = serde_json::from_slice(
+                    &std::fs::read(t.evidence.join("streaming.json")).unwrap(),
+                )
+                .unwrap();
+                let turn = stream["turn"].as_str().unwrap();
+                let user = t.send("user8705");
+                t.until("user input on original turn", || {
+                    t.receipts("inputs").iter().any(|input| {
+                        input["pid"] == pid
+                            && input["turn"] == turn
+                            && input["prompt"].as_str().unwrap().contains("user8705")
+                    })
+                })
+                .await;
+                t.assert_injection_delay(&user, "user8705");
+                assert!(!t.inflight_path().try_exists().unwrap());
+                t.release();
+                t.visible("finished8705").await;
+                t.upgrade_completed(&first, &before).await;
+                t.completed(&user).await;
+                t.assert_inputs(&["first8705", "user8705"]);
+                assert_eq!(t.count("finished8705"), 1);
+                assert_eq!(t.count("successor_owned"), 0);
+                assert_eq!(t.count("이 턴 출력 일부가 전달되지 않았을 수 있음"), 0);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("claude").await;
     }

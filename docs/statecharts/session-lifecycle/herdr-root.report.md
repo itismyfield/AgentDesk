@@ -1,4 +1,5 @@
 # Herdr RootReplaced recovery — S0/S1
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 기준 코드는 `d5088398284093a5411de84355809b4ee01b0e9a`이다. 기존 `HerdrSession.tla`와 `HerdrSession.cfg`는 바꾸지 않았다. 기존 `RowEnd`가 shell/closed를 바로 Retired로 만드는 추상화와 이번 정책 admission 누락을 섞지 않도록 `HerdrRootRecovery.tla`로 분리했다. 새 모델의 endpoint mode는 UserDefault로 고정한다.
 

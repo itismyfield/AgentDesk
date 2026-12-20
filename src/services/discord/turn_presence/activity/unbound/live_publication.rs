@@ -94,7 +94,7 @@ impl Stamp {
         if self
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| !snapshot.local_inputs_current(MemoryCheck::Inflight))
+            .is_some_and(|snapshot| !snapshot.local_inputs_current(MemoryCheck::Collected))
         {
             return None;
         }

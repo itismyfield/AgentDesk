@@ -29,7 +29,6 @@ fn eligible(message: OutboxMessage<'_>) -> bool {
             )
         ) | ("queue_overflow_notice", Some("queue_overflow.evict"))
             | ("adopt_fence_forward_notice", Some("adopt.fence_forward"))
-            | ("boot_custody_notice", Some("boot_custody.notice"))
             | ("stall_watchdog", Some("stall_watchdog_suspected_stall"))
     ) || (message.source == "stall_watchdog"
         && message
@@ -48,12 +47,6 @@ fn channel_target(target: &str) -> Option<String> {
 
 fn locator_hint(session_key: Option<&str>) -> Option<ProviderKind> {
     let key = session_key?.trim();
-    if let Some(custody) = key.strip_prefix("boot_custody/") {
-        let (provider, episode) = custody.split_once('/')?;
-        return (!episode.is_empty() && !episode.contains('/'))
-            .then(|| ProviderKind::from_str(provider))
-            .flatten();
-    }
     let identity = SessionIdentity::parse(key)?;
     let named = identity.provider_from_key.as_deref();
     let (provider, channel) = match identity.provider_and_channel() {

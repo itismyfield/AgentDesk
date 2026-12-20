@@ -50,10 +50,7 @@ pub async fn run_postlude_for_owner(
     let mut completion_guard =
         guards::CompletionGuard::for_completion_test(driver.shared.clone(), channel_id, user_id);
     output.handoff_completion_authority(&mut completion_guard);
-    let inflight_guard = guards::InflightCleanupGuard::for_completion_test(
-        &output.inflight_state,
-        driver.shared.token_hash.clone(),
-    );
+    let inflight_guard = guards::InflightCleanupGuard::for_completion_test(&output.inflight_state);
     let ctx = postlude::CompletionPostludeContext {
         shared_owned: output.shared_owned,
         gateway: output.gateway,

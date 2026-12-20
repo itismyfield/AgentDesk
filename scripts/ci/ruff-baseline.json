@@ -11,7 +11,6 @@
   "scripts/crate_split/tests/test_test_support.py:F401:dcf89ee001d9a3ac1006ad8fd6f90aec42c3499ea6c06ead333cd8a795675d23",
   "scripts/crate_split/tests/test_vistool.py:F401:4d117ffb8d9ef98177ecfc207292841dd358e990f1c9fa82515e4678da62e55e",
   "scripts/crate_split/vis_replay.py:F401:a280c5643a6b569cb7bb5d14ee58b58a8e75f8404b0fb41b0ff5f78e31e90c76",
-  "scripts/e2e/run_tui_relay.py:F401:825bf9941469edfe38814b83849a356f81c97cd8a3ea7df49bec7ded6a02e49c",
   "scripts/e2e/tui_relay/assertions.py:F401:90a794d2636ce95a37b9a20ae586041f7ada18da70f34eb65bbfc9ea2493ac4b",
   "scripts/e2e/tui_relay/assertions.py:F401:d9c4c62950e39960679da9d6059d5d7859911b25742de2d3b3502fecd889cd7b",
   "scripts/e2e/tui_relay/test_assertions.py:F401:69e36e00ac2036eaed8aeb9f264e9c27f73b35a7df28aad8b2014c318db95073",

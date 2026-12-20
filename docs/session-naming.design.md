@@ -2,6 +2,11 @@
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/decision.rs -->
 <!-- S1 delta: session environment marker supersedes r2 option/created-session cleanup; historical probe transcripts below are unchanged. -->
 # 세션 이름 단순화 설계 r2 — #8119
+<!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/health/watcher_respawn.rs src/services/discord/health/watcher_respawn/idle_relay_absence.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/model/presence_identity.rs src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind_output_path.rs src/services/discord/recovery_engine/manual_rebind_override.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/state_extractors.rs -->
 
 개정일 2026-11-12 KST. 소스 조사 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, d1 설계 `8bcaeb4909225e2adef440fdc72050ccbda64d5f`. r2는 리뷰 `review-d1.out.md`와 코디네이터의 권고안 A 채택 지시를 반영한다. 변경은 문서·TLA+ 모델뿐이며 cargo·Rust 시험·운영 설정/DB/store·운영 세션은 건드리지 않는다. 최종 설계 리뷰 2라운드의 입력이고, 남는 지적은 구현 시험·수용 기준으로 넘긴다.
 
@@ -1080,7 +1085,7 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/commands/tui_passthrough.rs:225` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs:37` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/health/recovery.rs:264` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/health/recovery/channel_runtime.rs:284` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| `src/services/discord/health/recovery/channel_runtime.rs` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/health/recovery/runtime_lookup.rs:130` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/health/turn_deliver/inject.rs:283` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/host_defer_gate.rs:72` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |

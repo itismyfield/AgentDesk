@@ -235,7 +235,7 @@ reaction-user 조회로 대조한다. 시작 후 새 message라 초기 provider 
 
 정상 managed busy 주입 대상 B의 결과는 ➕ add 1, 📬 add/remove 0이다. handback은 📬 1,
 unconfirmed는 ❓ 1의 별도 기대값이며, 채널 전체 다른 actor/메시지 반응과 섞지 않는다.
-수정 전 `intake_gate.rs:1004`의 BusyActiveTurn default와
+수정 전 `intake_gate.rs`의 BusyActiveTurn default와
 `intake_queue_transaction.rs:99`, :375의 QueueState는 📬를 먼저 만들므로
 마지막 ➕만 보는 시험은 GREEN이어도 이력 단언은 RED가 된다. 원인 뮤턴트는 새 보류 조건 제거,
 반대 대조군은 gate off/Herdr/Codex/allowed bot의 기존 📬 기대값이다.
