@@ -285,6 +285,13 @@ mod scenario {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
             if name == "upgrade-thread" {
+                config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
+                config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
+                config["session_hosts"]["herdr"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("default_endpoint");
+                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
                 config["agents"][0]["channels"][kind]
                     .as_object_mut()
                     .unwrap()
