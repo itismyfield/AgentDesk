@@ -101,7 +101,11 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     let provider = row
         .provider_kind()
         .ok_or("unknown native receipt provider")?;
-    if row.native_execution().is_none() {
+    if row
+        .hosted_execution_nonce
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
         return Err("native receipt has no execution nonce".into());
     }
     if row.user_msg_id == 0
