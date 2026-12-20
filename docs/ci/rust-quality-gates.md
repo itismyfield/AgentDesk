@@ -28,6 +28,18 @@ in `scripts/ci/checks.d/`. Do not maintain a separate gate checklist. Record
 only checks measured above 15 minutes on the gate host in `GATE_EXCLUSIONS`
 in `scripts/ci/script_check_inputs.py`, with the measured duration.
 
+## Targeted Feedback vs. PR Evidence
+
+- For lib feedback, find the package by `(binary-id, full test name)` in the same-revision inventory.
+  Group one owner's IDs in `cargo test --locked -p <owner> --lib -- --exact <id> ...`.
+  Check planned IDs with `scripts/run_test_lane.py`; zero, missing, or duplicate executions fail.
+- For isolated fake Discord E2E feedback, build with
+  `cargo test --locked -p agentdesk --test e2e --no-run`. Run the harness with `--exact <id>`
+  and its server via `FAKE_E2E_AGENTDESK` in the isolated fixture. A test-feature server is not
+  evidence for the separately built normal server.
+- PR CI keeps the workspace check, full lib/non-lib inventory, doctests, and fake Discord E2E
+  with the normal and pinned previous upgrade servers. Never record an unrun workspace check as passed.
+
 ## Current Staging
 
 The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.

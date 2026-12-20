@@ -32,7 +32,6 @@ def profile():
             "env": {
                 "ADK_BUSY_INJECT": "all",
                 "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-                "ADK_BUSY_INJECT_STASH_CHANNELS": [],
                 "ADK_QUEUED_HEAD_INJECT": "1", "ADK_TURN_PRESENCE_TAIL": "1",
                 "ADK_INTAKE_ROUTING_MODE": "enforce", "ADK_IMSG_OBLIGATIONS": "0",
             },
@@ -679,7 +678,6 @@ class InstanceDeclarationTests(unittest.TestCase):
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
             lambda p: p["features"]["env"].update(ADK_BUSY_INJECT=SENTINEL),
             lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_DISCORD_CHANNELS=["*"]),
-            lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_STASH_CHANNELS=["900099"]),
         ]
         for index, mutate in enumerate(mutations):
             with self.subTest(index=index):

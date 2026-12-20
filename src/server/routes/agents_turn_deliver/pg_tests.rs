@@ -594,19 +594,14 @@ async fn the_route_injects_into_a_busy_tui_direct_turn_only_when_switched_on_pg(
     super::tests::assert_busy_tui_delivery_audit().await;
 }
 
-/// The HTTP entry carries the resolved channel into the same stash transaction as Discord: only
-/// a listed channel parks the draft with C-s, an unlisted one pastes behind it without holding.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn the_route_stashes_an_attached_persons_draft_only_on_the_allowlisted_channel_pg() {
+async fn the_route_appends_once_to_an_attached_composer_pg() {
     use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
-    let agents = [
-        ("stash-listed", 6_845_611_u64),
-        ("stash-outside", 6_845_612),
-    ];
+    let agents = [("attached-composer", 6_845_612)];
     for (agent, channel) in agents {
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
@@ -624,49 +619,25 @@ async fn the_route_stashes_an_attached_persons_draft_only_on_the_allowlisted_cha
     )
     .await;
     let draft = "  사람 초안 첫 줄\n\n  둘째 줄 — 그대로 보존";
-    let mut listed = InjectPane::new(agents[0].1, "external");
-    let mut outside = InjectPane::new(agents[1].1, "external");
-    listed.stash(draft, true);
-    outside.stash(draft, false);
+    let mut outside = InjectPane::new(agents[0].1, "external");
+    outside.seed_composer(draft);
     let app = router(Some(pool), Some(registry));
     let input = json!({
         "text": "status?", "author_discord_user_id": "200",
-        "source": "imessage", "origin_id": "attached-stash-http",
+        "source": "imessage", "origin_id": "attached-http",
     })
     .to_string();
     let (status, body) = deliver(&app, agents[0].0, &input).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "injected", "{body}");
-    assert!(body["turn_id"].is_null(), "{body}");
-    assert_eq!(listed.applied(), ["C-s", "paste", "Enter"]);
-    assert_eq!(listed.read("composer").as_deref(), Some(draft));
-    assert!(listed.read("stash").is_none());
-    assert_eq!(listed.read("attached").as_deref(), Some("4"));
-    let records = listed.records();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0], listed.read("buffer").unwrap());
-    let nonce = listed.nonce().unwrap();
-    assert_eq!(
-        records[0],
-        format!("[User: imessage:200 (ID: 200) · {nonce}] status?")
-    );
-    assert!(!records[0].contains(draft));
-    assert!(queue_texts(&shared, agents[0].1).await.is_empty());
-
-    let mut outside_input: Value = serde_json::from_str(&input).unwrap();
-    outside_input["origin_id"] = json!("attached-stash-http-outside");
-    let (status, body) = deliver(&app, agents[1].0, &outside_input.to_string()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["delivery"], "unconfirmed", "{body}");
     assert_eq!(body["reason"], "inject_unconfirmed", "{body}");
     assert_eq!(body["detail"], "contaminated_submit", "{body}");
-    assert!(queue_texts(&shared, agents[1].1).await.is_empty());
+    assert!(queue_texts(&shared, agents[0].1).await.is_empty());
     assert_eq!(outside.applied(), ["paste", "Enter"]);
     let records = outside.records();
     assert_eq!(records.len(), 1);
     let buffer = outside.read("buffer").unwrap();
     assert_eq!(records[0], format!("{draft}{buffer}"));
-    assert!(outside.read("stash").is_none());
 }
 
 #[cfg(unix)]

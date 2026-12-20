@@ -515,9 +515,7 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
     let code_mode =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
     let quiet = "────────\n❯\n────────";
-    assert!(
-        crate::services::tmux_common::tmux_capture_indicates_claude_tui_exact_empty_composer(busy)
-    );
+    assert!(crate::services::tmux_common::tmux_capture_indicates_claude_tui_prompt_marker(busy));
     with_pool(|pool, root, runtime| {
         for (n, surface, mode, screen, expected) in [
             (834, "!stop", "first", busy, Foreground::Tool),
@@ -835,7 +833,7 @@ fn herdr_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
     with_pool(|pool, root, runtime| {
         for (n, screen, state, keys) in [
             (826, wrapped, TuiTurnState::Streaming, 1),
-            (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 0),
+            (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 1),
             (828, "1. Allow once\n2. Deny", TuiTurnState::Streaming, 0),
             (829, "─\n❯\n─", TuiTurnState::Idle, 0),
         ] {
@@ -1073,7 +1071,7 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
     let live =
         include_str!("../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");
     let footer = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.311-c2-busy.txt");
-    assert_eq!(claude_tui_stop_pane_evidence(live), (true, true, false));
+    assert_eq!(claude_tui_stop_pane_evidence(live), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let reply =
         |blocks: serde_json::Value| json!({"type":"assistant","message":{"content":blocks}});
@@ -1165,10 +1163,7 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let generating = live
         .replace(tool, "")
         .replace(spinner, "✽ Ideating… (7s · ↓ 300 tokens)");
-    assert_eq!(
-        claude_tui_stop_pane_evidence(&generating),
-        (true, true, false)
-    );
+    assert_eq!(claude_tui_stop_pane_evidence(&generating), (true, true));
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let running = code_mode_turn(300 * 1024);
     let reply = r#"{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"text","text":"작업"#;

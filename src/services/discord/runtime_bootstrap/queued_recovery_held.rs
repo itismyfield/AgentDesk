@@ -156,7 +156,7 @@ pub(super) fn spawn_retries(
 pub(super) struct SettleReport {
     pub(super) settled: bool,
     pub(super) stale: Vec<(ChannelId, MessageId, MessageId)>,
-    pub(super) rewatched: std::collections::HashSet<u64>,
+    pub(super) queued: std::collections::HashSet<u64>,
     pub(super) kick: Option<IdleQueueKickoffChannelOutcome>,
     pub(super) backstop: bool,
 }
@@ -212,9 +212,7 @@ pub(super) async fn settle_once(
     drop(guard);
     let delete = super::super::queued_placeholders::delete_stale_queued_placeholder_cards_with;
     delete(deleter, shared, &report.stale).await;
-    report.rewatched = probe.queued.iter().map(|id| id.get()).collect();
-    let watch = std::collections::HashMap::from([(channel, report.rewatched.clone())]);
-    super::super::followup::rewatch_draft_holds(shared, provider, &watch);
+    report.queued = probe.queued.iter().map(|id| id.get()).collect();
     let reason = "boot_restore_settled";
     let kick = super::super::queue_io::kick_idle_queue_channel_if_context_available;
     let kick = kick(shared, provider, channel, reason);

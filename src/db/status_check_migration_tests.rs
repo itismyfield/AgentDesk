@@ -878,6 +878,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             246,
             &["validated_constraint:public.message_outbox:message_outbox_transport_state_check"],
         ),
+        (
+            247,
+            &[
+                "table:rate_limit_cache_external",
+                "table:rate_limit_cache_sources",
+                "function:rate_limit_cache_at",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

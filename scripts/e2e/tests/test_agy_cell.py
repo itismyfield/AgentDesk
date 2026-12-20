@@ -486,7 +486,7 @@ class AcpCell(unittest.TestCase):
         profile = {"schema_version": 1, "name": "agy-acp", "human_user": "900042", "channels": [CHANNEL],
                    "bots": {"antigravity": BOT, "driver": "900003"},
                    "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
-                                        "ADK_BUSY_INJECT_STASH_CHANNELS": [], "ADK_QUEUED_HEAD_INJECT": "0",
+                                        "ADK_QUEUED_HEAD_INJECT": "0",
                                         "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
                                         "ADK_IMSG_OBLIGATIONS": "0"},
                                 "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}

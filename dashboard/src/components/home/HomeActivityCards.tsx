@@ -368,7 +368,7 @@ const USAGE_METER_STYLE = { "--aui-usage-meter-meter-fill": "var(--accent)" } as
 function usageLabels(tr: Tr, rule: ReturnType<typeof autoPauseRule>): Partial<UsageMeterLabels> {
   const hasPauseBelowLimit = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);
   return {
-    limits: tr("공급자별 한도", "Limits by provider"),
+    limits: tr("계정별 한도", "Limits by account"),
     limitReached: tr("한도 도달", "Limit reached"),
     nearLimit: tr("한도에 가까움", "Close to the limit"),
     danger: hasPauseBelowLimit ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : tr("한도 소진 임박", "Critical limit"),
@@ -414,7 +414,7 @@ export function HomeUsageCard({
   })();
   const rule = autoPauseRule(runtime.data);
   const meters = [
-    { title: tr("공급자별 한도", "Limits by provider"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
+    { title: tr("계정별 한도", "Limits by account"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
     { title: tr("표시 전용 한도", "Display-only limits"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
   ];
   const hasRows = Boolean(usage.data && rows.length > 0);
@@ -441,7 +441,7 @@ export function HomeUsageCard({
       title={tr("사용량", "Usage")}
       aside={usage.data || usage.failed ? (
         <Cap className="font-display tabular-nums">
-          {tr("한도 추적기", "Limit tracker")} · {measuredLabel}
+          {measuredLabel}
         </Cap>
       ) : null}
       testId="home-usage"

@@ -173,8 +173,7 @@ pub async fn try_busy(
 fn preparation_veto(veto: &str) -> bool {
     matches!(
         veto,
-        "draft"
-            | "modal"
+        "modal"
             | "unpredictable_render"
             | "pane_unavailable"
             | "human_attached"
