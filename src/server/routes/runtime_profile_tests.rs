@@ -155,6 +155,11 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
             {"key": "weekly_opus", "remaining_pct": null, "resets_at_millis": null}
         ]
     });
+    let mut skewed = valid.clone();
+    skewed["observed_at_millis"] = serde_json::json!(now + 5_000);
+    skewed["captured_at_millis"] = serde_json::json!(now - 1_000);
+    let mut ahead = skewed.clone();
+    ahead["captured_at_millis"] = ahead["observed_at_millis"].clone();
     let mut invalid = vec![];
     for (field, value) in [
         ("provider", serde_json::json!("agy")),
@@ -191,6 +196,18 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
     }
     for (token, bearer, body, expected) in [
         (None, false, valid.clone(), StatusCode::UNAUTHORIZED),
+        (
+            Some("profile-test-token"),
+            true,
+            skewed,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Some("profile-test-token"),
+            true,
+            ahead,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
         (
             Some("profile-test-token"),
             false,
@@ -323,7 +340,7 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
         assert_eq!(row["buckets"][0]["remaining_pct"], remaining);
         assert_eq!(row["buckets"][0]["utilization"], 100.0 - remaining);
         assert_eq!(row["buckets"][1]["name"], side_name);
-        assert!(row["buckets"][1]["utilization"].is_null());
+        assert!(row["buckets"][1].get("utilization").is_none());
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM rate_limit_cache")

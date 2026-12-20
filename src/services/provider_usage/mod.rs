@@ -121,7 +121,10 @@ mod tests {
                 "source":"direct","buckets":[{"limit":100,"used":100,"remaining":1}]}),
         ]);
         let work = pressure.get("codex:work");
-        assert_eq!(work.unwrap().pressure_buckets.len(), 1);
+        for (now, pct) in [(969, 100), (970, 99), (999, 99)] {
+            let decision = evaluate_provider_pressure("codex", work, 100, 600, now);
+            assert_eq!(decision.utilization_pct, Some(pct));
+        }
         let external = evaluate_provider_pressure("codex", work, 100, 600, 2_800);
         assert_eq!(external.verdict, PressureVerdict::Allow);
         assert_eq!(external.utilization_pct, Some(99));

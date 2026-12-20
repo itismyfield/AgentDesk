@@ -130,10 +130,13 @@ const accounts = {
 describe("dashboard widgets under token authentication", () => {
   it("home usage sends the tab token and renders the providers", async () => {
     const bucket = { name: "5h", limit: 100, used: 92, remaining: 8, reset: 0 };
+    const unknown = { name: "7d", limit: 100, used: null, remaining: null, reset: null };
     serve({
       "GET /api/rate-limits": ok({
         providers: [
-          { provider: "claude", buckets: [bucket], stale: false },
+          { provider: "claude", profile_id: "default", buckets: [bucket, { ...unknown, name: "7d Opus", utilization: null }], stale: false },
+          { provider: "claude", profile_id: "work", buckets: [bucket, unknown], stale: false },
+          { provider: "codex", buckets: [bucket, unknown], stale: false },
           { provider: "antigravity", buckets: [{ ...bucket, name: "5h Gemini" }], stale: false },
         ],
       }),
@@ -148,10 +151,11 @@ describe("dashboard widgets under token authentication", () => {
       </MemoryRouter>,
     );
     expectBearer("GET /api/rate-limits");
-    expect(view.textContent).toContain("Claude");
+    expect(view.textContent).toContain("Claude · work");
+    expect(view.textContent).toContain("Codex");
     expect(view.textContent).toContain("Antigravity");
     expect(view.textContent).toContain("92%");
-    expect(view.querySelector('[aria-label="Claude 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
+    expect(view.querySelector('[aria-label="Claude · default 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
     expect(view.querySelector('[aria-label="Antigravity 5h Gemini"]')?.getAttribute("aria-valuetext")).toContain("Close to the limit");
   });
 

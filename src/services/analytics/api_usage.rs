@@ -163,7 +163,7 @@ mod tests {
                 (provider, profile_id, captured_at_millis, data, observed_at_millis, available)
              VALUES ('claude', 'default', 1000000, $1::TEXT::JSONB, 1000000, TRUE),
                     ('codex', 'default', 1000000, $1::TEXT::JSONB, 1000000, TRUE),
-                    ('claude', 'work', 2599000, $2::TEXT::JSONB, 2599000, TRUE),
+                    ('claude', 'work', 2599001, $2::TEXT::JSONB, 2599001, TRUE),
                     ('claude', 'unknown', NULL, NULL, 1000000, FALSE)",
         )
         .bind(r#"{"buckets":[{"limit":100,"used":100,"utilization":100}]}"#)
@@ -172,6 +172,10 @@ mod tests {
         .await
         .unwrap();
 
+        for (now, source) in [(2569, "direct"), (2598, "external")] {
+            let rows = build_rate_limit_provider_payloads_pg(&pool, now).await;
+            assert_eq!(rows[1]["source"], source);
+        }
         let rows = build_rate_limit_provider_payloads_pg(&pool, 2799).await;
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["source"], "external");

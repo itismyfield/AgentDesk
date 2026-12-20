@@ -86,12 +86,13 @@ class TrackerUsageIngest(unittest.TestCase):
 
     def test_capture_freshness_boundary(self):
         mapping = {"expected": ["codex", "default"]}
-        for stamp, valid in ((OBSERVED, True), (OBSERVED + 1, False),
-                             (OBSERVED - 1_799_999, True), (OBSERVED - 1_800_000, False)):
+        for stamp, reset, valid in ((OBSERVED, None, True), (OBSERVED + 1, None, False),
+                                    (OBSERVED - 1_799_999, None, True), (OBSERVED - 1_800_000, None, False),
+                                    (OBSERVED, OBSERVED, False)):
             raw = plistlib.dumps({"menubar.lastKnownSnapshot": json.dumps({
                 "schemaVersion": 1,
                 "providers": {"expected": {"providerId": "codex", "capturedAtMillis": stamp,
-                                           "windows": [{"key": "weekly", "remainingPct": 80}]}},
+                                           "windows": [{"key": "weekly", "remainingPct": 80, "resetsAtMillis": reset}]}},
             }).encode()})
             row, = adapter.payloads(raw, mapping, OBSERVED)
             self.assertEqual(row.get("available", True), valid)
