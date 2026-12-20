@@ -126,3 +126,40 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
         fallback.assert_none();
     });
 }
+
+#[test]
+fn rowless_writer_thread_first_input_releases_after_writer_resumes_pg() {
+    use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
+
+    let fx = Fixture::new("thread-first-input", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let hosting = HostingFixture::new();
+    let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
+    hosting.install();
+    answer_input(&fx, &intake, &started);
+    intake.runtime.block_on(async {
+        let _app = thread_app(&fx, &intake).await;
+        let front = intake.front().await;
+        let (entered, release) = dispatch::OwnerTurn::pause_late(CHANNEL);
+        let start = tokio::spawn(dispatch::start_idle_for_test(
+            intake.shared.clone(),
+            ChannelId::new(CHANNEL),
+            front,
+        ));
+        crate::test_support::wait::recv_within(&entered, LIMIT);
+        intake.writer_gate.uncertain_for_test();
+        assert!(cutover::owns_output(CHANNEL) && !host::channel_accepts(CHANNEL));
+        release.send(()).unwrap();
+        let submitted = tokio::time::timeout(LIMIT, start).await;
+        intake.writer_gate.acquired();
+        submitted.unwrap().unwrap().unwrap();
+        completed(&intake, 1).await;
+        assert_eq!(
+            intake.shared.restart.global_active.load(Ordering::SeqCst),
+            0
+        );
+        assert!(intake.posts.to(THREAD_PARENT).is_empty());
+    });
+}
