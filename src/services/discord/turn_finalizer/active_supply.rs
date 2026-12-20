@@ -109,7 +109,11 @@ impl Port {
     }
 }
 
-async fn recover_terminated(owner: &ChannelOwner, channel: u64) -> Result<(), String> {
+async fn recover_terminated(
+    owner: &ChannelOwner,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Result<(), String> {
     let attempts = {
         let state = owner.lock().await;
         state
@@ -124,7 +128,7 @@ async fn recover_terminated(owner: &ChannelOwner, channel: u64) -> Result<(), St
             .collect::<Vec<_>>()
     };
     for id in attempts {
-        cancel_captured(owner, &ProviderKind::Claude, channel, &id).await?;
+        cancel_captured(owner, provider, channel, &id).await?;
     }
     Ok(())
 }
@@ -605,7 +609,7 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        if let Err(detail) = recover_terminated(&owner, self.channel).await {
+        if let Err(detail) = recover_terminated(&owner, &self.shared.provider, self.channel).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         if let Some(ports) = self

@@ -225,7 +225,7 @@ pub async fn clear_selector_pg(
         discord_token_hash: &snapshot.discord_token_hash,
         channel_id: &snapshot.channel_id,
     };
-    if request.is_nil() || owner.provider != "claude" {
+    if request.is_nil() || !matches!(owner.provider, "claude" | "codex") {
         return Ok(Unconfirmed);
     }
     let Some(expected) = owner.hosted(&snapshot.row) else {
@@ -339,11 +339,16 @@ pub async fn clear_selector_pg(
 
 pub async fn clear_absent_selector_pg(
     pool: &PgPool,
+    provider: &str,
     token_hash: &str,
     channel_id: u64,
     request: uuid::Uuid,
 ) -> Result<bool, String> {
-    if request.is_nil() || token_hash.trim().is_empty() || channel_id == 0 {
+    if request.is_nil()
+        || !matches!(provider, "claude" | "codex")
+        || token_hash.trim().is_empty()
+        || channel_id == 0
+    {
         return Ok(false);
     }
     let channel = channel_id.to_string();
@@ -359,11 +364,12 @@ pub async fn clear_absent_selector_pg(
     .map_err(|error| error.to_string())?
     .flatten();
     let occupied = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider = 'claude'
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider = $3
                     AND channel_id = $1 AND discord_token_hash = $2)",
     )
     .bind(&channel)
     .bind(token_hash)
+    .bind(provider)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
