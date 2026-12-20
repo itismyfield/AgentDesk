@@ -158,13 +158,18 @@ pub use snapshot::snapshot_json;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
-fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
+fn read_snapshot_meta(
+    path: &Path,
+    writer: Option<&ProviderKind>,
+) -> Result<Option<SnapshotMeta>, String> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(queue_unread(format!("read {}: {error}", path.display()))),
     };
-    // A V2 file holds the channel for a V2-capable binary: every claim and legacy mutation waits.
+    if writer.is_some_and(|provider| compat::ownerless_v2(provider, &content).is_some()) {
+        return Ok(None);
+    }
     if let Ok(compat::SnapshotRead::ReadOnlyV2(_)) = compat::inspect(&content) {
         let held = format!("{} is a read-only V2 queue", path.display());
         return Err(queue_unread(held));
@@ -177,7 +182,7 @@ fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
 /// Whether an actorless force purge must keep this namespace's files: its queue file holds a head
 /// or submitted sources, or cannot be read or parsed.
 pub(super) fn purge_keeps(queue_file: &Path) -> bool {
-    let reason = match read_snapshot_meta(queue_file) {
+    let reason = match read_snapshot_meta(queue_file, None) {
         Ok(None) => return false,
         Ok(Some(_)) => "the snapshot holds a head or submitted sources".to_string(),
         Err(error) => error,
@@ -297,7 +302,7 @@ pub(super) fn adopt(
         .ok_or_else(|| format!("pending queue root unavailable for channel {channel_id}"))?;
     // A file a clear could not rewrite holds no head or record this actor may adopt.
     ledger.meta = match state.remint_fence.trusts_queue(&key) {
-        true => read_snapshot_meta(&path)?.unwrap_or_default(),
+        true => read_snapshot_meta(&path, Some(provider))?.unwrap_or_default(),
         false => SnapshotMeta::default(),
     };
     ledger.persisted_meta = meta_value(&ledger.meta);
@@ -326,6 +331,7 @@ fn validate_disk(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
+    writer: Option<&ProviderKind>,
 ) -> Result<(), String> {
     adopt(state, channel, persistence)?;
     let namespace = super::remint_fence::namespace(persistence);
@@ -334,7 +340,7 @@ fn validate_disk(
     }
     let path = pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel)
         .ok_or("pending queue root unavailable")?;
-    let meta = read_snapshot_meta(&path)?.unwrap_or_default();
+    let meta = read_snapshot_meta(&path, writer)?.unwrap_or_default();
     if meta_value(&meta) != state.queued_head.persisted_meta {
         return Err(format!(
             "channel {channel} snapshot metadata changed outside its owner"
@@ -348,7 +354,7 @@ pub(super) fn refuse_destructive(
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel, persistence)?;
+    validate_disk(state, channel, persistence, None)?;
     reap(&mut state.queued_head);
     if let Some(head) = &state.queued_head.meta.head_injection {
         return Err(format!(
@@ -387,7 +393,7 @@ pub(super) fn release_for_clear(
 /// Adds the submitted sources a trusted queue file records to the ledger before a clear rewrites
 /// it; an unreadable file adds none.
 pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
-    let disk = match read_snapshot_meta(path) {
+    let disk = match read_snapshot_meta(path, None) {
         Ok(disk) => disk.unwrap_or_default(),
         Err(error) => {
             tracing::warn!(%error, "clear kept no submitted sources from an unreadable queue file");
@@ -445,7 +451,7 @@ pub(super) fn prepare_write(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
-    validate_disk(state, channel_id, persistence)?;
+    validate_disk(state, channel_id, persistence, Some(&persistence.provider))?;
     reap(&mut state.queued_head);
     strip_submitted_sources(state, channel_id);
     let Some(head) = state.queued_head.meta.head_injection.as_ref() else {
@@ -527,7 +533,7 @@ pub(super) fn withhold_take(
     channel_id: ChannelId,
     persistence: &QueuePersistenceContext,
 ) -> Option<TakeNextSoftResult> {
-    let error = validate_disk(state, channel_id, persistence).err();
+    let error = validate_disk(state, channel_id, persistence, Some(&persistence.provider)).err();
     reap(&mut state.queued_head);
     if error.is_none() && state.queued_head.meta.head_injection.is_none() {
         return None;
@@ -561,7 +567,8 @@ pub(super) fn blocks_claims(
             None => owner.blocks_claim(message, order),
         };
     }
-    if persistence.is_some_and(|p| validate_disk(state, channel_id, p).is_err()) {
+    if persistence.is_some_and(|p| validate_disk(state, channel_id, p, Some(&p.provider)).is_err())
+    {
         return true;
     }
     reap(&mut state.queued_head);
