@@ -1,4 +1,5 @@
 # W20: 채택 보류 중 도착한 TUI 본문의 게시 책임
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/idle_captured_response.rs -->
 
 대상은 첫 채택 후보의 일반 TUI placeholder 답이다. 작업 카드의 W21, 원본을 특정할 수 없는 행 없는 알림, 이미 채택한 채널의 O 정산은 그대로 둔다. `TerminalNotDelivered`는 전송 영수증이 아니다. 이 응답만 돌려주면 활성화가 거절된 뒤 유실된다. 보류하기 전에 같은 에피소드의 출력 경로, 파일 식별자, 세대, 종료 범위와 본문을 저장하고 relay owner를 기존 복구 경로로 넘긴다. 새 저장소나 타이머는 없다.
 

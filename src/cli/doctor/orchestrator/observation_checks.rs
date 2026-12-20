@@ -22,14 +22,6 @@ pub(super) fn check_mailbox_consistency(snapshot: &HealthSnapshot) -> Vec<Check>
                 let mut check = unmeasured_check(finding.id, issue).with_evidence(finding.evidence);
                 check.group = CheckGroup::ProviderRuntime;
                 check.subsystem = "provider_runtime";
-                if finding.id == "stale_watcher_inflight_without_active_turn" {
-                    check.name = "Turn Mailbox Consistency";
-                    check.detail = finding.detail;
-                    check.guidance = Some(
-                        "Automatic repair withheld until Herdr execution liveness is measured."
-                            .into(),
-                    );
-                }
                 // Reads the request deadline left unread are warnings; a failed read stays a failure.
                 if matches!(
                     finding.id,

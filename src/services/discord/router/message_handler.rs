@@ -70,6 +70,7 @@ mod turn_lifecycle;
 mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
 mod watchdog;
+mod writer_turn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watchdog::incident_attach;
 

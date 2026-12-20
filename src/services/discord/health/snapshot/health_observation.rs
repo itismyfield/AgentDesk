@@ -11,15 +11,14 @@ use tokio::time::{Instant, timeout_at};
 
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
+use super::super::relay_snapshot::{
+    RelayHealthBuildInput, RelayThreadProofSnapshot, build_relay_health_snapshot,
+};
 use super::super::session_enrichment::{self, SessionEnrichment};
 use super::super::transcript_binding_stall as binding_stall;
-use super::super::unpaired_active_token::{
-    self, RelayHealthBuildInput, build_relay_health_snapshot,
-};
 use super::super::{HealthRegistry, ProviderEntry};
 use super::{
-    DiscordHealthSnapshot, HealthStatus, RelayThreadProofSnapshot, last_outbound_activity_ms,
-    relay_active_turn_from_inflight, trace_relay_health_classification,
+    DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
@@ -93,19 +92,11 @@ pub(super) async fn first_reads(
     providers: &[ProviderEntry],
     deadline: Instant,
 ) -> Vec<Observations> {
-    join_all(providers.iter().map(|entry| async move {
+    join_all(providers.iter().map(|entry| {
         let shared = entry.shared.as_ref();
-        let inflight = shared.remaining_restart_work(discord::shared_state::RestartWork::Inflight);
-        let mut reads = shared
+        shared
             .mailboxes
-            .try_snapshot_all_for_health(inflight, deadline)
-            .await;
-        for (channel, observation) in &mut reads {
-            if matches!(observation, Err(MailboxObservationFailure::Missing)) {
-                *observation = Ok(ChannelMailboxSnapshot::no_actor(*channel));
-            }
-        }
-        reads
+            .try_snapshot_all_for_health(Vec::new(), deadline)
     }))
     .await
 }
@@ -196,15 +187,12 @@ pub(super) async fn channel_entries<'s>(
         let session = SessionEnrichment::load(&entry.shared, provider_kind.as_ref(), channel).await;
         loaded.push((channel, snapshot, session));
     }
-    // The thread-proof and reconfirm reads of every channel run together, each cut at the deadline.
     let reads = join_all(loaded.iter().map(|(channel, snapshot, session)| {
-        second_reads(
-            entry,
-            provider_kind.as_ref(),
+        relay_thread_proof_for_channel(
+            &entry.shared,
             *channel,
-            snapshot,
-            session,
-            deadline,
+            snapshot.cancel_token.is_some() || session.bridge_active || session.attached,
+            Some(deadline),
         )
     }));
     #[cfg(unix)]
@@ -223,20 +211,21 @@ pub(super) async fn channel_entries<'s>(
     });
     #[cfg(not(unix))]
     let second = reads.await;
-    for ((channel, snapshot, session), second) in loaded.into_iter().zip(second) {
-        let SecondReads {
-            relay_thread_proof,
-            unpaired_active_token_reconfirmed,
-            unanswered,
-        } = second;
+    for ((channel, snapshot, session), (relay_thread_proof, failure)) in
+        loaded.into_iter().zip(second)
+    {
         #[cfg(unix)]
-        let finalizer_clear = unanswered.is_empty()
+        let finalizer_clear = failure.is_none()
             && pending_finalizer
                 .as_ref()
                 .is_some_and(|pending| !pending.contains(&channel))
             && entry.shared.relay_settlement_clear(channel);
-        for read in unanswered {
-            read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
+        if failure.is_some() {
+            read_failures.push(MailboxReadFailure::new(
+                &entry.name,
+                channel,
+                "thread_proof",
+            ));
         }
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
         let queue_depth = snapshot.queue_depth();
@@ -246,8 +235,7 @@ pub(super) async fn channel_entries<'s>(
         // health snapshot below; the coordinate LOOKUP it feeds is
         // detail-only and stays behind the payload gate (#5736).
         let counterpart_channel_id = relay_thread_proof.counterpart_channel_id(channel.get());
-        let active_turn =
-            relay_active_turn_from_inflight(mailbox_has_cancel_token, session.inflight.as_ref());
+        let active_turn = relay_active_turn(snapshot);
         let mut relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
             provider: entry.name.clone(),
             channel_id: channel.get(),
@@ -256,27 +244,24 @@ pub(super) async fn channel_entries<'s>(
             mailbox_turn_started_at_ms: snapshot
                 .turn_started_at
                 .map(|started_at| started_at.timestamp_millis()),
-            unpaired_active_token_reconfirmed,
             queue_depth,
-            watcher_attached: session.watcher_attached,
+            watcher_attached: session.attached,
             watcher_attached_stale: session.watcher_attached_stale,
             watcher_owner_channel_id: session.watcher_owner_channel_id,
             tmux_session: session.tmux_session.clone(),
             tmux_alive: None,
-            bridge_inflight_present: session.inflight_state_present,
-            bridge_current_msg_id: session.inflight_current_msg_id(),
-            watcher_owns_live_relay: session.watcher_owns_live_relay(),
+            delivery_active: session.bridge_active,
+            watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
+                && !session.watcher_attached_stale,
             last_relay_ts_ms: session.last_relay_ts_ms,
             last_relay_offset: session.last_relay_offset,
             last_capture_offset: session.last_capture_offset,
             unread_bytes: session.unread_bytes,
-            desynced: session.desynced(false, session.watcher_attached),
+            desynced: session.desynced,
             thread_proof: relay_thread_proof,
             active_turn,
-            last_outbound_activity_ms: last_outbound_activity_ms(
-                session.last_relay_ts_ms,
-                session.inflight.as_ref(),
-            ),
+            last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
+                .then_some(session.last_relay_ts_ms),
         });
         #[cfg(unix)]
         let relay_verdict = super::relay_probe::ChannelRelayVerdict::compose(
@@ -301,33 +286,23 @@ pub(super) async fn channel_entries<'s>(
         // inside this block the public `/api/health` reported `healthy` from
         // the same registry `/api/health/detail` called `degraded`.
         if include_mailbox_details {
-            // #5071 relay-tail S1 (I-4): the counterpart's coordinate is
-            // read here, where the axis is already resolved, and published
-            // beside this channel's own pair as raw evidence. It feeds NO
-            // hypothesis — H3 is deferred past S1 (design §1.4, §9's S1
-            // row) and the r1 review measured the cost of letting it decide
-            // early. One more lock-free `.get()` on the same in-memory map;
-            // `None` when this channel is not part of a parent/thread pair.
-            let frontier_provenance = FrontierProvenanceReport::of(
-                session.frontier_provenance,
-                counterpart_channel_id.map(|counterpart| {
+            let frontier_provenance = FrontierProvenanceReport {
+                coord_observation: session.coord_observation,
+                counterpart_coord_observation: counterpart_channel_id.map(|counterpart| {
                     session_enrichment::observe_coord_frontier(
                         &entry.shared,
                         ChannelId::new(counterpart),
                     )
                 }),
-            );
+            };
             #[cfg(unix)]
             let reachability = relay_verdict.report();
             // Only a legacy relay-stall candidate needs a live pane observation.
-            let can_be_desynced = session.desynced(true, session.watcher_attached);
+            let can_be_desynced = session.desynced;
             if can_be_desynced
                 && !binding_stall::o_owns(channel.get())
                 && let Some(name) = relay_health.tmux_session.as_deref()
-                && crate::services::discord::host_liveness::local_tmux(
-                    name,
-                    session.inflight.as_ref(),
-                )
+                && crate::services::discord::host_liveness::local_tmux(name, None)
                 && Instant::now() < deadline
             {
                 relay_health.tmux_alive = timeout_at(
@@ -337,10 +312,6 @@ pub(super) async fn channel_entries<'s>(
                 .await
                 .ok()
                 .flatten();
-                relay_health.desynced = session.desynced(
-                    relay_health.tmux_alive == Some(true),
-                    session.watcher_attached,
-                );
             }
             let relay_stall_state = binding_stall::classify_relay_stall(&relay_health);
             trace_relay_health_classification(&relay_health, relay_stall_state);
@@ -361,11 +332,9 @@ pub(super) async fn channel_entries<'s>(
                     mailbox_has_cancel_token,
                     super::super::mailbox::residual_occupancy(&entry.shared, channel, &snapshot),
                 ),
-                watcher_attached: session.watcher_attached,
-                inflight_state_present: session.inflight_state_present,
+                watcher_attached: session.attached,
                 tmux_present: false,
                 process_present: false,
-                active_dispatch_present: session.active_dispatch_present(),
                 #[cfg(unix)]
                 reachability,
                 frontier_provenance,
@@ -374,51 +343,6 @@ pub(super) async fn channel_entries<'s>(
                 relay_health,
             });
         }
-    }
-}
-
-/// What the fresh reads after a channel's first read found, and which of them did not answer.
-struct SecondReads {
-    relay_thread_proof: RelayThreadProofSnapshot,
-    unpaired_active_token_reconfirmed: bool,
-    unanswered: Vec<&'static str>,
-}
-
-/// The paired thread's read and the unpaired-token reconfirm, both fresh and both ending by
-/// `deadline`. A reconfirm that did not answer confirms nothing.
-async fn second_reads(
-    entry: &ProviderEntry,
-    provider: Option<&ProviderKind>,
-    channel: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-    session: &SessionEnrichment,
-    deadline: Instant,
-) -> SecondReads {
-    let live = snapshot.cancel_token.is_some()
-        || session.inflight_state_present
-        || session.watcher_attached;
-    let reconfirm = unpaired_active_token::reconfirm(
-        &entry.shared,
-        provider,
-        channel,
-        snapshot,
-        session.inflight_state_present,
-    );
-    let ((relay_thread_proof, thread_failure), reconfirmed) = tokio::join!(
-        relay_thread_proof_for_channel(&entry.shared, provider, channel, live, Some(deadline)),
-        timeout_at(deadline, reconfirm),
-    );
-    let mut unanswered = Vec::new();
-    if thread_failure.is_some() {
-        unanswered.push("thread_proof");
-    }
-    if reconfirmed.is_err() {
-        unanswered.push("reconfirm");
-    }
-    SecondReads {
-        relay_thread_proof,
-        unpaired_active_token_reconfirmed: reconfirmed.unwrap_or(false),
-        unanswered,
     }
 }
 
@@ -442,7 +366,6 @@ async fn read_by(
 /// unanswered read is returned instead of marking the proof stale.
 pub(super) async fn relay_thread_proof_for_channel(
     shared: &SharedData,
-    provider: Option<&ProviderKind>,
     channel_id: ChannelId,
     current_channel_has_live_evidence: bool,
     deadline: Option<Instant>,
@@ -457,16 +380,9 @@ pub(super) async fn relay_thread_proof_for_channel(
                 Some(deadline) => read_by(shared, thread_channel, deadline).await,
                 None => Ok(discord::mailbox_snapshot(shared, thread_channel).await),
             };
-            // #5736: read-only — see `SessionEnrichment::load`. This probe exists
-            // to answer "does the paired thread show live evidence", never to
-            // rewrite the row it reads.
-            let thread_inflight = provider.and_then(|provider| {
-                discord::inflight::load_inflight_state_read_only(provider, thread_id)
-            });
             match thread_mailbox {
                 Ok(thread_mailbox) => {
                     thread_mailbox.cancel_token.is_some()
-                        || thread_inflight.is_some()
                         || shared.tmux_watchers.contains_key(&thread_channel)
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.

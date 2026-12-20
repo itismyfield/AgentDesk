@@ -1,4 +1,6 @@
 # Recovery Paths Contract
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
 
 Source-of-truth for the three recovery paths that resurrect an inflight turn
 after tmux, watcher, or dcserver disruption. Tracks issue **#1074** (905-5)

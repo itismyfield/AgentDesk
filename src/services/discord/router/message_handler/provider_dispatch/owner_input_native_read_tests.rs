@@ -686,10 +686,6 @@ impl RecoveryHold {
                 confirmed_at: chrono::Utc::now(),
             });
         inflight::save_inflight_state_create_new(&row).unwrap();
-        assert!(discord::recovery_engine::herdr_row_end::owner::holds_rest(
-            &ProviderKind::Claude,
-            channel
-        ));
         Self::Row
     }
 }

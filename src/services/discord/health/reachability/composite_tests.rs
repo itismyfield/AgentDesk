@@ -16,7 +16,6 @@ use crate::services::discord::health::snapshot::HealthStatus;
 use crate::services::discord::outbound::delivery_record::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, ExactJsonlSourceIdentity,
 };
-use crate::services::discord::relay_health::RelayHealthSnapshot;
 
 static RELAY_VERDICT_SOURCE_OVERRIDE: std::sync::Mutex<Option<RelayVerdictSource>> =
     std::sync::Mutex::new(None);
@@ -129,7 +128,6 @@ struct Case {
     receipts: ReceiptIndexRead,
     transcript: TranscriptLiveness,
     read_truncated: bool,
-    rowless_turn: RowlessTurn,
     placeholder_present: bool,
 }
 
@@ -149,7 +147,6 @@ impl Default for Case {
                 alive: true,
             },
             read_truncated: false,
-            rowless_turn: RowlessTurn::None,
             placeholder_present: false,
         }
     }
@@ -175,7 +172,6 @@ impl Case {
             receipts: &self.receipts,
             transcript: self.transcript,
             read_truncated: self.read_truncated,
-            rowless_turn: self.rowless_turn,
             placeholder_present: self.placeholder_present,
             now_epoch_ms,
             process_started_at_epoch_ms: PROCESS_STARTED_MS,
@@ -578,7 +574,6 @@ fn observe_relay_verdict_expires_a_backdated_ledger_it_located_itself() {
             row_output_path: None,
             registry_output_path: None,
             pane_idle_confirmed: false,
-            rowless_turn: RowlessTurn::None,
             placeholder_present: false,
             executor,
             now_epoch_ms: now_ms,
@@ -679,18 +674,11 @@ fn unproven_incarnation() -> LedgerIncarnation {
 /// Drive the REAL entry point — `observe_relay_verdict` — against real files at
 /// the canonical paths, the way `snapshot.rs` calls it.
 ///
-/// Every other rowless assertion in this file builds [`ReachabilityInputs`] by
-/// hand through [`Case`], which calls `classify_reachability` directly and
-/// therefore cannot notice if the production wiring stops forwarding the flag
-/// or stops locating the receipt record. This reads both off disk instead, so
-/// deleting `rowless_turn: probe.rowless_turn` or the
-/// `delivery_record_path(...)` read turns these tests red.
 fn observe_rowless_channel(
     channel_id: u64,
     obligations: Vec<LedgerObligation>,
     incarnation: LedgerIncarnation,
     confirmed_deliveries: Vec<ConfirmedDeliveryReceipt>,
-    rowless_turn: RowlessTurn,
 ) -> RelayVerdict {
     let root = tempdir().expect("temp runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -730,7 +718,6 @@ fn observe_rowless_channel(
         row_output_path: None,
         registry_output_path: Some(transcript.to_str().expect("utf-8 transcript path")),
         pane_idle_confirmed: false,
-        rowless_turn,
         placeholder_present: false,
         // Present: conjunct (1) of the #5942 TTL gate fails, so nothing below
         // is answered by an expiry instead.
@@ -748,67 +735,13 @@ fn one_covered_one_uncovered() -> Vec<LedgerObligation> {
     ]
 }
 
-/// #5946 O1: the short-circuit now runs AFTER the sweep, so the verdict carries
-/// the coverage the channel actually has.
-///
-/// Before this, `rowless_active_turn` returned above the receipt index and
-/// `sweep_coverage`, so a rowless turn could never produce the evidence that
-/// would say its prose was already delivered — `uncovered_ranges` was simply
-/// absent from the published object. The 2026-09-18 adk-dash-cc capture is the
-/// population: 12 minutes of `unknown / rowless_active_turn` with a reply that
-/// had been delivered four minutes earlier and no field able to say so.
-///
-/// The control at the end is what makes this an ordering test rather than a
-/// spelling test: the same files with `rowless_active_turn: false` must still
-/// produce the ordinary `Degraded`, so moving the guard cannot be mistaken for
-/// changing the ladder.
 #[test]
 fn a_rowless_active_turn_publishes_the_coverage_the_sweep_computed() {
-    let verdict = observe_rowless_channel(
-        5_946_000_000_000_000_001,
-        one_covered_one_uncovered(),
-        proven_incarnation(),
-        vec![receipt((4_000, 4_400), GENERATION)],
-        RowlessTurn::OutlivedGrace,
-    );
-
-    assert_eq!(
-        verdict.in_band().unknown_reason(),
-        Some(ReachabilityUnknownReason::RowlessActiveTurn {
-            incarnation_live_obligations: 2,
-            uncovered_ranges: 1,
-            unproven_ranges: 0,
-        }),
-        "the rowless arm must report the sweep it now runs after; got {:?} — a coverage-free \
-         verdict means the guard is back above `sweep_coverage`",
-        verdict.in_band()
-    );
-
-    let report = RelayVerdictReport::of(&verdict, true);
-    assert_eq!(report.verdict, "unknown");
-    assert_eq!(report.reason, Some("rowless_active_turn"));
-    assert_eq!(
-        (
-            report.uncovered_ranges,
-            report.incarnation_live_obligations,
-            report.unproven_ranges
-        ),
-        (Some(1), Some(2), Some(0)),
-        "4987 §4.4's published object must carry the coverage, not drop it"
-    );
-    assert_eq!(
-        report.oldest_unsatisfied_age_secs,
-        Some(ROWLESS_OBLIGATION_AGE_SECS),
-        "a held obligation has an age and the report must publish it"
-    );
-
-    // The ladder is unchanged: only the rowless flag differs.
     let control = observe_rowless_channel(
         5_946_000_000_000_000_002,
         one_covered_one_uncovered(),
         proven_incarnation(),
         vec![receipt((4_000, 4_400), GENERATION)],
-        RowlessTurn::None,
     );
     assert_eq!(
         *control.in_band(),
@@ -816,95 +749,33 @@ fn a_rowless_active_turn_publishes_the_coverage_the_sweep_computed() {
             oldest_unsatisfied_age_secs: ROWLESS_OBLIGATION_AGE_SECS,
             uncovered_ranges: 1,
         },
-        "the same channel without the rowless flag must still take the obligation ladder; got \
-         {:?} — moving the guard changed a verdict it must not touch",
-        control.in_band()
     );
 }
 
-/// One rowless turn aging on the production clock. Its own prose is framed
-/// after the turn started, so the obligation reaches `fail_bound` only once the
-/// turn is long past its grace — which is exactly when `Unreachable` must
-/// surface instead of `rowless_active_turn`.
 #[test]
-fn a_rowless_turn_whose_own_prose_ages_past_fail_bound_reads_unreachable() {
-    const FRAMED_AFTER_TURN_START_SECS: u64 = 5;
-    let rowless = |obligation_age: u64| ReachabilityVerdict::Unknown {
-        reason: ReachabilityUnknownReason::RowlessActiveTurn {
-            incarnation_live_obligations: 1,
-            uncovered_ranges: 1,
-            unproven_ranges: 0,
-        },
-        since_secs: obligation_age,
-    };
-    let unreachable = |obligation_age: u64| ReachabilityVerdict::Unreachable {
-        oldest_unsatisfied_age_secs: obligation_age,
-        uncovered_ranges: 1,
-    };
-    let mut mismatches = Vec::new();
-    for turn_age in [30, 59, 60, 300, 604, 605, 900] {
-        let obligation_age = turn_age - FRAMED_AFTER_TURN_START_SECS;
-        let health = RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_turn_age_secs: Some(turn_age),
-            unpaired_active_token_reconfirmed: true,
-            ..RelayHealthSnapshot::test_snapshot()
-        };
-        let expected = match turn_age {
-            0..60 => ReachabilityVerdict::Reachable,
-            60..605 => rowless(obligation_age),
-            _ => unreachable(obligation_age),
-        };
-        let verdict = Case {
-            ledger: Some(ledger_with(
-                vec![obligation(4_000, 4_400, obligation_age)],
-                proven_incarnation(),
-            )),
-            rowless_turn: RowlessTurn::of(&health),
-            ..Case::default()
-        }
-        .classify();
-        if verdict != expected {
-            mismatches.push(format!(
-                "turn age {turn_age}s: expected {expected:?}, got {verdict:?}"
-            ));
-        }
+fn transport_trace_keeps_the_manual_redelivery_ban() {
+    let verdict = Case {
+        ledger: Some(ledger_with(
+            vec![obligation(4_000, 4_400, OBLIGATION_FAIL_BOUND_SECS + 30)],
+            proven_incarnation(),
+        )),
+        placeholder_present: true,
+        ..Case::default()
     }
-    assert!(mismatches.is_empty(), "{mismatches:#?}");
-}
-
-/// A transport trace shares a stuck rowless turn's rank but carries the manual
-/// redelivery ban, so it keeps the verdict and the detail surface keeps the ban.
-#[test]
-fn a_stuck_rowless_turn_keeps_the_manual_redelivery_ban_of_an_equal_rank_transport_trace() {
-    let past_fail = |rowless_turn| {
-        Case {
-            ledger: Some(ledger_with(
-                vec![obligation(4_000, 4_400, OBLIGATION_FAIL_BOUND_SECS + 30)],
-                proven_incarnation(),
-            )),
-            placeholder_present: true,
-            rowless_turn,
-            ..Case::default()
-        }
-        .classify()
-    };
-    for rowless_turn in [RowlessTurn::WithinGrace, RowlessTurn::OutlivedGrace] {
-        let verdict = past_fail(rowless_turn);
-        assert!(
-            verdict.requires_manual_redelivery_ban_notice(),
-            "{rowless_turn:?}: the manual redelivery ban must survive, got {verdict:?}"
-        );
-        assert!(
-            matches!(verdict, ReachabilityVerdict::TransportUnknown { .. }),
-            "{rowless_turn:?}: expected TransportUnknown, got {verdict:?}"
-        );
-        let report = RelayVerdictReport::of(&compose_relay_verdict(verdict), true);
-        assert!(
-            report.manual_redelivery_banned,
-            "{rowless_turn:?}: /api/health/detail must keep manual_redelivery_banned"
-        );
-    }
+    .classify();
+    assert!(
+        verdict.requires_manual_redelivery_ban_notice(),
+        "the manual redelivery ban must survive, got {verdict:?}"
+    );
+    assert!(
+        matches!(verdict, ReachabilityVerdict::TransportUnknown { .. }),
+        "expected TransportUnknown, got {verdict:?}"
+    );
+    let report = RelayVerdictReport::of(&compose_relay_verdict(verdict), true);
+    assert!(
+        report.manual_redelivery_banned,
+        "/api/health/detail must keep manual_redelivery_banned"
+    );
 }
 
 /// `/api/health/detail` wire bytes per verdict shape: `decided_by` stays `"in_band"` and
@@ -940,18 +811,6 @@ fn the_reachability_report_wire_bytes_are_pinned_per_verdict_shape() {
             },
             true,
             r#""verdict":"transport_unknown",{C},"decided_by":"in_band","oldest_unsatisfied_age_secs":700,"reason":"restart_boundary_crossed","health_polarity_abstained":false,"governs_health_polarity":true,"manual_redelivery_banned":true"#,
-        ),
-        (
-            ReachabilityVerdict::unknown(
-                ReachabilityUnknownReason::RowlessActiveTurn {
-                    incarnation_live_obligations: 2,
-                    uncovered_ranges: 1,
-                    unproven_ranges: 1,
-                },
-                300,
-            ),
-            true,
-            r#""verdict":"unknown",{C},"decided_by":"in_band","oldest_unsatisfied_age_secs":300,"uncovered_ranges":1,"incarnation_live_obligations":2,"unproven_ranges":1,"reason":"rowless_active_turn","health_polarity_abstained":false,"governs_health_polarity":true,"manual_redelivery_banned":false"#,
         ),
         (
             ReachabilityVerdict::Expired {

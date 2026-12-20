@@ -34,7 +34,6 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("inventory", LOOPBACK),
     policy!("github_sync", LOOPBACK),
     policy!("catch_up_too_old", LOOPBACK),
-    policy!("boot_custody_notice", LOOPBACK),
     policy!("queue_overflow_notice", LOOPBACK),
     policy!("retained_input_notice", LOOPBACK),
     policy!("imessage_input_notice", LOOPBACK),

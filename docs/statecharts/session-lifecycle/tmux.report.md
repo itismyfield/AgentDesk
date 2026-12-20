@@ -1,4 +1,7 @@
 # TmuxSession
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/herdr_row_end.rs src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/recovery_engine/restart_notice.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/restore_inflight/host_probe_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/routing_orphan.rs -->
 
 The [#8125 API-thread join projection](../input-single-path/thread-ingress.report.md) adds authorization before the cold/warm launch boundary. The historical model and its known violations below remain unchanged; Herdr parent policy and child readiness belong to #8118.
 

@@ -588,7 +588,6 @@ async fn resume_inner(
                         }
                         crate::services::discord::rebind_channel_session(
                             &mirror,
-                            &request.provider,
                             request.channel,
                             &pin.cwd,
                             &pin.source.session_id,

@@ -3,6 +3,9 @@
 <!-- doc-path-refs: removed src/services/auto_queue/control_routes.rs src/services/auto_queue/runtime.rs src/services/discord/health/managed_reset_port.rs -->
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs -->
 # #8118 S2 설계 준비 — Herdr 부모 채널 아래 스레드 세션의 Herdr 배치
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/health/relay_auto_heal.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/custody_notice.rs src/services/discord/recovery_engine/manual_rebind/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/intake_gate/stale_turn.rs -->
 
 - 기준: `origin/main` = `b04ea56650e5397989d33f1be199be21a83c8d0e`. 이 문서와 상태 차트 말고는 코드 변경이 없다.
 - 이 문서는 설계 본문이 아니다. 해법은 고르지 않고 코드 좌표·상태 모델·분류표·질문만 적는다. 설계 본문은 WebGPT pro가 쓴다.
@@ -209,7 +212,7 @@ Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거
 `git grep -nwE 'herdr_endpoint|has_herdr_endpoint' -- src/server src/services`의 줄 단위 결과다.
 42행 중 경로에 `_tests`, `/tests`, `test_fixture`, `test_support`가 들어간 시험 21행을 뺀다.
 남은 21행에서 인라인 시험 [당시 provider dispatch 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch.rs#L956-L1023)과
-`discord_config_audit.rs:573`, import인 `discord/turn_presence/activity/unbound.rs:572`를 제외한다.
+`discord_config_audit.rs:573`, import인 `discord/turn_presence/activity/unbound.rs`를 제외한다.
 제품 판독 17행 = 아래 17행. 공통 판정·선택한 서버 검증 2행과 남김 15행을 구별한다.
 남김 15행 중 자기 ID를 직접 읽는 곳은 12행이고, 나머지 3행은 인자로 받은 채널·부모 힌트·등록 채널 각 1행이다.
 함수 포인터도 한 행으로 세며, 설정 모듈 자체와 간접 호출은 중복 집계하지 않는다.
@@ -227,8 +230,8 @@ Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거
 | `discord/router/herdr_consent/return_input.rs:14` | 자기 | 남김 근거: 부모 binding rollback 금지 |
 | `discord/router/message_handler/headless_turn/persistent_thread_key.rs:35` | 부모·힌트 | 남김 근거: legacy 선택 억제만 한다. 실제 키는 `:29–62`의 부모 정책과 메타데이터 일치가 필요하다 |
 | `discord/turn_presence/activity/unbound.rs:271` | 자기 | 남김 근거: E84 등록된 TUI의 자기 endpoint·로컬 owner 검사 |
-| `discord/turn_presence/activity/unbound.rs:574` | 자기 | 남김 근거: E84 로컬 등록에서 자기 Herdr 제외 |
-| `discord/turn_presence/activity/unbound.rs:575` | 등록 채널 | 남김 근거: E84 로컬 등록에서 부모 Herdr도 제외 |
+| `discord/turn_presence/activity/unbound.rs` | 자기 | 남김 근거: E84 로컬 등록에서 자기 Herdr 제외 |
+| `discord/turn_presence/activity/unbound.rs` | 등록 채널 | 남김 근거: E84 로컬 등록에서 부모 Herdr도 제외 |
 | `discord/turn_presence/activity/unbound/live.rs:389` | 자기 | 남김 근거: 등록 TUI의 binding만 남은 비매핑 채널에서 canonical 대상 수집 |
 | `discord/turn_presence/activity/unbound/live.rs:413` | 자기 | 남김 근거: 매핑 채널에 파일 행이 없고 exact와 canonical이 같은 Legacy면 대상 수집 |
 | `discord/turn_presence/activity/unbound/live_scope.rs:100` | 자기 | 남김 근거: 위 대상의 disconnected 증거로 과거 inventory만 분류 |

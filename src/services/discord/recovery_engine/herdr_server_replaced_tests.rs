@@ -8,7 +8,6 @@ use super::test_support::{BEFORE_CLAIM, CHANNEL, Fx, LOGICAL, NONCE};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::discord::make_shared_data_for_tests_with_storage;
-use crate::services::discord::recovery_engine::herdr_row_end::owner::RowHold;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, ensured_on_this_thread};
 use crate::test_support::wait::{WAIT_CAP, poll_within};
@@ -49,7 +48,7 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
         ..current.clone()
     };
     fx.grant(other);
-    assert_eq!(fx.hold().await, Some(RowHold::ServerReplaced));
+    assert_eq!(fx.hold().await, Some(()));
     // This socket answers no hello, so its policy cannot pass; the granted server still runs.
     fx.grant(current);
     assert_eq!(fx.hold().await, None, "the granted server never holds");
@@ -59,7 +58,7 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
     // Only a local APFS socket dir proves nothing else may start the server; elsewhere it is unknown.
     let absent = cfg!(target_os = "macos");
     let before = ensured_on_this_thread();
-    let held = absent.then_some(RowHold::ServerReplaced);
+    let held = absent.then_some(());
     assert_eq!(fx.hold().await, held, "absent");
     assert_eq!(
         asked_since(before).await,

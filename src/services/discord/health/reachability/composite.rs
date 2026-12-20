@@ -10,7 +10,6 @@ use crate::services::discord::outbound::delivery_record::delivery_record_path;
 use crate::services::discord::outbound::receipt_index::{
     CoverageProvenance, ReceiptIndex, ReceiptIndexRead, read_receipt_index_at,
 };
-use crate::services::discord::relay_health::RelayHealthSnapshot;
 use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
@@ -40,14 +39,6 @@ const OBLIGATION_WARN_BOUND_SECS: u64 = 120;
 /// calling a relay lost (4987 §7).
 const OBLIGATION_FAIL_BOUND_SECS: u64 = 600;
 
-/// Turn age past which a reconfirmed token-without-row stops passing health
-/// (4987 §6.3 row 1): two observation ticks. Deliberately not the stall
-/// classifier's `UNPAIRED_ACTIVE_TOKEN_GRACE_SECS` — that one decides when to
-/// call the shape stuck, this one how long health may vouch for a turn with
-/// no durable row.
-pub(in crate::services::discord) const ROWLESS_REACHABILITY_GRACE_SECS: u64 =
-    2 * REACHABILITY_OBSERVATION_INTERVAL_SECS;
-
 /// Which tier decided the verdict. Only the in-band tier remains, so the wire
 /// value is always `"in_band"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -61,18 +52,6 @@ pub(in crate::services::discord) enum RelayVerdictTier {
 pub(in crate::services::discord) struct RelayVerdict {
     in_band: ReachabilityVerdict,
     coverage: CoverageReport,
-}
-
-/// Severity rank used to let a rowless-turn `Unknown` yield to a stronger
-/// ladder verdict. Spelled per variant so a reordered enum cannot reorder it.
-fn in_band_rank(verdict: &ReachabilityVerdict) -> u8 {
-    match verdict {
-        // `Expired` claims no loss; `permits_health` is still false for it.
-        ReachabilityVerdict::Reachable | ReachabilityVerdict::Expired { .. } => 0,
-        ReachabilityVerdict::Degraded { .. } => 1,
-        ReachabilityVerdict::TransportUnknown { .. } | ReachabilityVerdict::Unknown { .. } => 2,
-        ReachabilityVerdict::Unreachable { .. } => 3,
-    }
 }
 
 /// Wrap a Tier A verdict with an empty coverage report.
@@ -135,14 +114,6 @@ pub(in crate::services::discord) struct RelayVerdictReport {
     pub oldest_unsatisfied_age_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_ranges: Option<u32>,
-    /// Incarnation-scoped telemetry; [`ReachabilityUnknownReason::RowlessActiveTurn`]
-    /// explains why it cannot speak for the current turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub incarnation_live_obligations: Option<u32>,
-    /// Covered under a generation key with no additional witness; a nonce-less
-    /// incarnation reports every covered obligation here.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unproven_ranges: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     /// How long an `expired` entry's ledger went without an observation commit.
@@ -164,8 +135,6 @@ impl RelayVerdictReport {
         governs_health_polarity: bool,
     ) -> Self {
         let mut unobserved_for_secs = None;
-        let mut incarnation_live_obligations = None;
-        let mut unproven_ranges = None;
         let (oldest_unsatisfied_age_secs, uncovered_ranges, reason) = match verdict.in_band() {
             ReachabilityVerdict::Reachable => (None, None, None),
             ReachabilityVerdict::Expired {
@@ -195,27 +164,6 @@ impl RelayVerdictReport {
                 Some(transport_evidence_str(*evidence)),
             ),
             ReachabilityVerdict::Unknown {
-                reason:
-                    reason @ ReachabilityUnknownReason::RowlessActiveTurn {
-                        incarnation_live_obligations: live,
-                        uncovered_ranges: uncovered,
-                        unproven_ranges: unproven,
-                    },
-                since_secs,
-            } => {
-                incarnation_live_obligations = Some(*live);
-                unproven_ranges = Some(*unproven);
-                // An age only exists when something is actually held. With
-                // nothing held there is no oldest unsatisfied obligation, and
-                // publishing `0` would read as one a second old.
-                let held = *uncovered + *unproven;
-                (
-                    (held > 0).then_some(*since_secs),
-                    Some(*uncovered),
-                    Some(unknown_reason_str(*reason)),
-                )
-            }
-            ReachabilityVerdict::Unknown {
                 reason,
                 since_secs: _,
             } => (None, None, Some(unknown_reason_str(*reason))),
@@ -226,8 +174,6 @@ impl RelayVerdictReport {
             decided_by: verdict.decided_by(),
             oldest_unsatisfied_age_secs,
             uncovered_ranges,
-            incarnation_live_obligations,
-            unproven_ranges,
             reason,
             unobserved_for_secs,
             health_polarity_abstained: verdict.abstains_from_health_polarity(),
@@ -253,7 +199,6 @@ fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
         ReachabilityUnknownReason::TranscriptCoordinateDivergence => {
             "transcript_coordinate_divergence"
         }
-        ReachabilityUnknownReason::RowlessActiveTurn { .. } => "rowless_active_turn",
         ReachabilityUnknownReason::ReadTruncated => "read_truncated",
         ReachabilityUnknownReason::ReceiptStoreUnreadable => "receipt_store_unreadable",
     }
@@ -280,33 +225,6 @@ pub(in crate::services::discord) enum TranscriptLiveness {
     Resolved { eof: u64, alive: bool },
 }
 
-/// A mailbox turn with no inflight row, split at [`ROWLESS_REACHABILITY_GRACE_SECS`].
-/// Inside it the rowless shape is the normal turn-boundary window of 4987 §6.3
-/// row 1 and takes the obligation ladder; past it the turn is `Unknown` unless
-/// the ladder has something stronger to say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowlessTurn {
-    None,
-    WithinGrace,
-    OutlivedGrace,
-}
-
-impl RowlessTurn {
-    pub(in crate::services::discord) fn of(health: &RelayHealthSnapshot) -> Self {
-        if !(health.unpaired_active_token_reconfirmed
-            && health.mailbox_has_cancel_token
-            && !health.bridge_inflight_present)
-        {
-            return Self::None;
-        }
-        match health.mailbox_turn_age_secs {
-            Some(age) if age < ROWLESS_REACHABILITY_GRACE_SECS => Self::WithinGrace,
-            // An unreadable turn age cannot place the turn inside the grace.
-            _ => Self::OutlivedGrace,
-        }
-    }
-}
-
 /// The Tier A materials one classification consumes; nothing here opens a file.
 pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub provider: &'a ProviderKind,
@@ -327,8 +245,6 @@ pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub transcript: TranscriptLiveness,
     /// The bounded per-tick read did not see the whole tail.
     pub read_truncated: bool,
-    /// The mailbox reports an active turn with no in-flight row.
-    pub rowless_turn: RowlessTurn,
     /// A placeholder exists for the turn while its terminal receipt does not.
     pub placeholder_present: bool,
     pub now_epoch_ms: u64,
@@ -505,7 +421,7 @@ fn classify_with_coverage(
     let held_ranges = (sweep.uncovered_ages_secs.len() + sweep.unproven_ages_secs.len()) as u32;
     let oldest_held = oldest_uncovered.max(oldest_unproven);
 
-    let ladder = match oldest_held {
+    match oldest_held {
         // Every obligation retired, or none was ever framed (4987 §4.1); §-1.4
         // gates this on positive alive evidence, not its absence.
         None => {
@@ -560,32 +476,6 @@ fn classify_with_coverage(
                 }
             }
         }
-    };
-
-    // Graded after the sweep so it publishes the coverage it saw. The counts
-    // are the INCARNATION's (covered obligations are never subtracted); see
-    // `ReachabilityUnknownReason::RowlessActiveTurn`.
-    if inputs.rowless_turn != RowlessTurn::OutlivedGrace {
-        return ladder;
-    }
-    let rowless = ReachabilityVerdict::unknown(
-        ReachabilityUnknownReason::RowlessActiveTurn {
-            incarnation_live_obligations: ledger.live_obligations().len() as u32,
-            uncovered_ranges: sweep.uncovered_ages_secs.len() as u32,
-            unproven_ranges: sweep.unproven_ages_secs.len() as u32,
-        },
-        oldest_held.unwrap_or(0),
-    );
-    // A stuck turn's own prose can age past `fail_bound` only after the turn
-    // outlived the grace, so a strictly stronger ladder verdict must win here.
-    // An equal-rank verdict carrying the manual redelivery ban also wins, so the
-    // rowless reason never strips the duplicate-send warning.
-    if in_band_rank(&ladder) > in_band_rank(&rowless)
-        || ladder.requires_manual_redelivery_ban_notice()
-    {
-        ladder
-    } else {
-        rowless
     }
 }
 
@@ -627,7 +517,6 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
     /// 4987 §-1.4's second alive witness: pane up with nothing pending, so a
     /// non-growing transcript is idle rather than dead.
     pub pane_idle_confirmed: bool,
-    pub rowless_turn: RowlessTurn,
     /// A placeholder message is outstanding for this channel.
     pub placeholder_present: bool,
     /// #5942: caller-owned since establishing it costs a tmux round trip
@@ -792,7 +681,6 @@ pub(in crate::services::discord) fn observe_relay_health(
         // The observation task records its own truncation in the ledger it
         // writes; this reader doesn't tail, so it has none of its own.
         read_truncated: false,
-        rowless_turn: probe.rowless_turn,
         placeholder_present: probe.placeholder_present,
         now_epoch_ms: probe.now_epoch_ms,
         process_started_at_epoch_ms: probe.process_started_at_epoch_ms,

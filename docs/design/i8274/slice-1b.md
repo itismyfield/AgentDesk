@@ -1,4 +1,5 @@
 # #8274 조각 1b — 인증된 아이메시지 입력의 내구 원본
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 <!-- doc-path-refs: external imsg_inbound.py imsg_send.py imsg_fork.py -->
 

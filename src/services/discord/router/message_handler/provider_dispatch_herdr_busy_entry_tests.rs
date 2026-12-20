@@ -112,6 +112,7 @@ struct Intake {
     runtime: tokio::runtime::Runtime,
     writer_runtime: Option<tokio::runtime::Runtime>,
     hosts: Vec<ManagedWriterHandle>,
+    writer_gate: Arc<OwnershipGate>,
     alarms: Alarms,
     posts: Arc<Posts>,
     listener_started: std::sync::atomic::AtomicBool,
@@ -478,6 +479,7 @@ impl Intake {
             };
             (shared, parts, server, api, alarms, posts, mock, canonical_key)
         });
+        let writer_gate = parts.gate.clone();
         let hosts = writer_runtime
             .as_ref()
             .unwrap_or(&runtime)
@@ -527,6 +529,7 @@ impl Intake {
             runtime,
             writer_runtime,
             hosts,
+            writer_gate,
             server,
             alarms,
             posts,

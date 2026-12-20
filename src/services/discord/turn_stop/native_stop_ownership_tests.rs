@@ -23,15 +23,7 @@ fn a2b_committed_terminal_protects_only_its_exact_episode() {
             let session = format!("ownership-committed-{same}");
             let (token, _) = generating_turn(&fx, &session);
             start(&shared, channel, &token).await;
-            native_inflight_row(channel, &token, &session);
-            let mut row =
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
-                    .unwrap();
-            row.terminal_delivery_committed = true;
-            if !same {
-                row.turn_nonce = Some("successor-episode".into());
-            }
-            inflight::save_inflight_state(&row).unwrap();
+            let _reader = same.then(|| token.native_stop.register_bridge());
             token.native_stop.completed();
             if same {
                 native_finished(&shared, channel, &token).await;

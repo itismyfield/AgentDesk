@@ -21,13 +21,6 @@ pub mod codex_restore;
 pub use codex_restore::commit_codex_watcher_restore_for_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use codex_restore::commit_codex_watcher_restore_to_empty_registry_for_tests;
-#[path = "dispatched_origin_ghost.rs"]
-mod dispatched_origin_ghost;
-use dispatched_origin_ghost::consume_dispatched_origin_ghost_if_current;
-#[cfg(test)]
-#[path = "dispatched_origin_ghost_tests.rs"]
-mod dispatched_origin_ghost_tests;
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LivenessProbeOutcome {
     /// No dead marker observed; the tmux pane liveness check answered.
@@ -67,8 +60,8 @@ pub use self::watch_host::{HostSnapshot, WatchHost, watch_host_of};
 
 #[path = "lifecycle/restore_support.rs"]
 mod restore_support;
-pub(in crate::services::discord) use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms as inflight_duration_ms;
 pub(super) use self::restore_support::*;
+pub(in crate::services::discord) use crate::services::discord::metrics::recovered_turn_duration_ms as inflight_duration_ms;
 #[cfg(test)]
 #[path = "lifecycle/tests.rs"]
 mod tests;

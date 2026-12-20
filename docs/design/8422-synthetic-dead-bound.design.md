@@ -1,4 +1,8 @@
 # #8422 설계 — 죽은 Bound 실행이 있는 Herdr 채널에서 synthetic 입력이 claim 전에 영구 보류된다
+<!-- doc-path-refs: removed src/services/discord/idle_detector.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs src/services/discord/recovery_engine/manual_rebind/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore_legacy_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery_auto_heal_apply.rs -->
 
 - 개정: **rev2**(WebGPT pro 설계 리뷰 `review-design-1.out.md`의 P1 3·P2 2 반영). rev1 대비 바뀐 곳은 0절, 1절 4단계, 3절 사람·HttpStart 행, 4절, 5~7절이다.
@@ -260,7 +264,7 @@ token 등록(`mailbox_try_start_turn*`, `try_start_turn_with_stale_busy_heal`, `
 | 1 | router/turn_start.rs:142-179 `claim_reserved_headless_turn` | token | `acquire`(:151) | 예 | 이미 배제 |
 | 2 | intake_turn.rs:663 → 1011 사람 intake(`try_start_turn_with_stale_busy_heal`, message_handler.rs:110-150) | token | intake guard | 예 | 이미 배제, recovery는 borrow |
 | 3 | tui_prompt_relay/synthetic_start/claim/admitted.rs:279 → tui_direct_pending_start/state.rs:403, bridge_handoff.rs `capture_dormant` | inflight·token | AdmissionFence lease(admission_fence.rs:40-44) | 예 | 이미 배제 |
-| 4 | recovery_engine/runtime.rs:189-386 `reregister_active_turn_from_inflight(_under_episode_guard)` | token | 없음 | caller별: (a) 부팅 inflight 복원 restore_inflight.rs:793·1962(`restore_inflight_states`, 아래 #11의 부팅 barrier 안), (b) 운영자 rebind의 episode handoff manual_rebind/episode_handoff.rs:97(`LockedInflightEpisode`를 쥐고, 살아 있는 tmux 세션 확인이 먼저), (c) runtime.rs:885는 시험 | 모두 기존 inflight 행을 전제로 하므로 ③ inflight 판독이 먼저 막는다 |
+| 4 | recovery_engine/runtime.rs:189-386 `reregister_active_turn_from_inflight(_under_episode_guard)` | token | 없음 | caller별: (a) 부팅 inflight 복원 restore_inflight.rs:793·1962(`restore_inflight_states`, 아래 #11의 부팅 barrier 안), (b) 운영자 rebind의 episode handoff manual_rebind/episode_handoff.rs:97(`LockedInflightEpisode`를 쥐고, 살아 있는 tmux 세션 확인이 먼저), (c) runtime.rs는 시험 | 모두 기존 inflight 행을 전제로 하므로 ③ inflight 판독이 먼저 막는다 |
 | 5 | provider_isolation.rs:278 `save_intake_inflight` | inflight | (#2 뒤) | token 등록 뒤 | ③ token 판독이 먼저 막음 |
 | 6 | foreign_row.rs:47, headless_turn/replay_start.rs:73, headless_turn.rs:1015 | inflight | (#1 뒤) | token 등록 뒤 | ③ token 판독이 먼저 막음 |
 | 7 | tmux_watcher/liveness.rs:473-529 `reacquire_watcher_inflight_for_active_stream`(호출 streaming_status_tick.rs:282, loop_poll_prologue.rs:436) | inflight 단독 | 없었음 | **아니오**(impl-w2 정정): 두 호출자 모두 `watcher_pane_actively_streaming`(liveness.rs:386-388)을 요구하고, 이 함수는 `HostSnapshot::tmux_only`(watch_host.rs:99-105)가 Herdr에서 `None`이라 거짓이다. 시험 `a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs` | 보수적 보호로 lease 유지(`reacquire_under_transition`, `try_acquire`) |
@@ -269,7 +273,7 @@ token 등록(`mailbox_try_start_turn*`, `try_start_turn_with_stale_busy_heal`, `
 | 10 | turn_orchestrator.rs:799 `restore_active_turn_kinded` | (정의 wrapper) | — | — | 해당 없음 |
 | 11 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `queue_io/turn_admission.rs`의 `mailbox_recovery_kickoff` | token | 없음 | 부팅 inflight 복원 안에서만 돈다 | 부팅 barrier: 복원 완료(`reconcile_done`) 전에는 ingress가 `Hold::RestartRecovery`(input_owner/ingress.rs:191-198)이고 `start_waits`도 `boot_ready` 전에는 Event(owner_input.rs:771-774)라 recovery와 겹치지 않는다. 완료 뒤 owner wake. 기존 시험 `owner_ingress_tests::automatic_ingress_and_handoff_keep_the_first_hold_reason`, `owner_input_idle_tests::active_reconcile_completion_resumes_the_busy_owner_once` |
 
-시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, `tmux_reaper.rs` (removed; former lines 951·996·1085·1160·1210·1305·1476), turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, `src/services/discord/tui_prompt_relay/bridge_completion.rs` (삭제됨; 당시 121·135·150·205·281·360행), watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs:884, router/message_handler/turn_lifecycle.rs:242.
+시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, `tmux_reaper.rs` (removed; former lines 951·996·1085·1160·1210·1305·1476), turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, `src/services/discord/tui_prompt_relay/bridge_completion.rs` (삭제됨; 당시 121·135·150·205·281·360행), watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs, router/message_handler/turn_lifecycle.rs:242.
 감사 경로 11, lease 적용 2(#7 보수적 보호, #8). 상태 차트의 `InflightStart`(watcher의 inflight 단독 생성)와 뮤턴트 `inflightNoLease`는 보수적 경합 모델이다. 실제 Herdr #7 경로의 도달 증거가 아니다.
 
 ### 8.3 리뷰 xh P2-2: 사람 입력의 Ended 확장과 Missing watch

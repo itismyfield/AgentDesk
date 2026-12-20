@@ -1,4 +1,10 @@
 # Writer adoption and the TUI Legacy body (#7651 stage 1)
+<!-- doc-path-refs: removed src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/outcome.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restart_notice.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs src/services/discord/recovery_engine/routing_orphan.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
 
 Code baseline: `13f9acdd9a0f5e3aa500d20cd1b9a31a91e7ced4`; line numbers below are at this change's head, which moves `channel_policy.rs`, `channel_policy/adoption.rs` and `cutover/channel_gate.rs`. The stage-1 behavior is plan r2 with its r2.1 corrections (lane `report-p1-2.md`); `Fix = "gateOnly"` is that plan without the warm takeover from the Legacy delivery frontier.
 

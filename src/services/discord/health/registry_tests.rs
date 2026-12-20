@@ -809,9 +809,7 @@ mod subagent_card_regressions {
 
     #[tokio::test]
     async fn subagent_card_restart_patch_is_retried_by_orphan_drain() {
-        use crate::services::discord::{
-            startup_reclaim::reclaim_subagent_cards_for_test, status_panel_orphan_store,
-        };
+        use crate::services::discord::status_panel_orphan_store;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = 871_489;
@@ -825,7 +823,7 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
         await_within(
-            reclaim_subagent_cards_for_test(&mock.http, &shared, chrono::Utc::now().timestamp()),
+            status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
             WAIT_CAP,
         )
         .await;
@@ -894,10 +892,11 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
         await_within(
-            crate::services::discord::startup_reclaim::reclaim_subagent_cards_for_test(
+            crate::services::discord::status_panel_orphan_store::drain(
                 &mock.http,
                 &shared,
-                chrono::Utc::now().timestamp(),
+                &ProviderKind::Claude,
+                &shared.token_hash,
             ),
             WAIT_CAP,
         )

@@ -397,7 +397,6 @@ jobs:
               - 'src/services/discord/outbound/**'
               - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/placeholder_live_events/**'
-              - 'src/services/discord/placeholder_sweeper/**'
               - 'src/services/discord/previous_provider_session.rs'
               - 'src/services/discord/queue_dispatch.rs'
               - 'src/services/discord/queue_dispatch/**'
@@ -407,7 +406,6 @@ jobs:
               - 'src/services/discord/receipt_settle_tests.rs'
               - 'src/services/discord/recovery_engine.rs'
               - 'src/services/discord/recovery_engine/**'
-              - 'src/services/discord/recovery_paths/**'
               - 'src/services/discord/relay_coord.rs'
               - 'src/services/discord/relay_health/**'
               - 'src/services/discord/replace_outcome_policy.rs'
@@ -427,8 +425,6 @@ jobs:
               - 'src/services/discord/shared_state.rs'
               - 'src/services/discord/shared_state/**'
               - 'src/services/discord/sidecar_interaction.rs'
-              - 'src/services/discord/stall_recovery.rs'
-              - 'src/services/discord/startup_reclaim.rs'
               - 'src/services/discord/status_panel_orphan_store.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
@@ -1311,7 +1307,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 6c0178170ad3d7f3739fe7a0151af8a6109378b1a7dc8e7d824e0f1f171de393
+          pin scripts/check-ci-runner-hardening.sh 162bffa0456fe0a66aed161de545a761461773942b8f16e368dfee3403ca0d18
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -2167,6 +2163,7 @@ jobs:
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'
               - 'src/services/discord/tui_direct_pending_start.rs'
+              - 'src/services/discord/tui_direct_pending_start/foreign_recovery.rs'
               - 'src/services/discord/tui_direct_pending_start/tests.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'

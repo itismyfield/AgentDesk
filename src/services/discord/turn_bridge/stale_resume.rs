@@ -1,25 +1,3 @@
-use crate::services::stream_json_cli::stream_error::NO_OUTPUT_ERROR_MARKER;
-
-fn matches_stream_error(message: &str, stderr: &str, rules: &[(&str, bool)]) -> bool {
-    let lower = format!("{message}\n{stderr}").to_ascii_lowercase();
-    rules
-        .iter()
-        .find_map(|&(phrase, outcome)| lower.contains(phrase).then_some(outcome))
-        .unwrap_or(false)
-}
-
-pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
-    matches_stream_error(
-        message,
-        stderr,
-        &[
-            ("total inline media exceeds", false),
-            ("request inline media budget exceeded", true),
-            ("exceeds remaining inline media budget", true),
-        ],
-    )
-}
-
 /// Stale-resume error detection helpers.
 ///
 /// These functions detect "resume target gone" errors that fire when a
@@ -127,7 +105,7 @@ pub fn stream_error_has_stale_resume_error(message: &str, stderr: &str) -> bool 
 }
 
 pub fn stream_error_requires_terminal_session_reset(message: &str, stderr: &str) -> bool {
-    matches_stream_error(message, stderr, &[(NO_OUTPUT_ERROR_MARKER, true)])
+    crate::services::stream_json_cli::stream_error::has_no_output_marker(message, stderr)
 }
 
 #[cfg(test)]

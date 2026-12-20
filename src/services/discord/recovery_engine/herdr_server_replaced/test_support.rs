@@ -11,9 +11,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedOwner, ProcessStamp, SourceRef,
 };
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::discord::recovery_engine::herdr_row_end::owner::{
-    RowHold, server_replaced_hold,
-};
 use crate::services::herdr_launch::HerdrLaunchHost;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::autostart::spawn::{Context, scoped_context};
@@ -229,9 +226,9 @@ impl Fx {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn hold(&self) -> Option<RowHold> {
+    pub async fn hold(&self) -> Option<()> {
         let channel = ChannelId::new(CHANNEL);
-        server_replaced_hold(&self.shared, &ProviderKind::Claude, channel).await
+        super::holds_input(&self.shared, &ProviderKind::Claude, channel).await
     }
 
     #[cfg(any(test, feature = "test-support"))]

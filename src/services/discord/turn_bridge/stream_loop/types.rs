@@ -143,68 +143,6 @@ impl PinnedTerminalTransport<'_> {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn publish_retained_terminal_recovery(
-    shared: &SharedData,
-    gateway: &dyn TurnGateway,
-    row: &InflightTurnState,
-    text: &str,
-    claim: Option<crate::services::tui_o::cutover::BodyClaim<'_>>,
-) -> bool {
-    use crate::services::discord::{inflight, outbound::delivery_record as dr};
-    let Some(admitted) = inflight::CodexRange::from_retained_tui_terminal(row) else {
-        return false;
-    };
-    let Some(provider) = row.provider_kind() else {
-        return false;
-    };
-    let owner = ChannelId::new(admitted.source.offset_authority_channel_id);
-    let channel = ChannelId::new(admitted.source.delivery_channel_id);
-    let Some(message) = inflight::opt_message_id(row.current_msg_id) else {
-        return false;
-    };
-    let acquired = terminal_delivery::bridge_delivery_lease_for_inflight(
-        shared,
-        owner,
-        shared.restart.current_generation,
-        row,
-        Some(admitted.complete_record_end()),
-    );
-    let PreparedBridgeLease::Pinned(pinned) =
-        prepare_bridge_lease(acquired, Some(&admitted), row, shared, &provider, channel)
-    else {
-        return false;
-    };
-    // The source proof covers the full admitted body; recovery has already
-    // formatted only the suffix not represented by frozen Discord prefixes.
-    let long = terminal_delivery::terminal_delivery_should_send_new_chunks(true, text);
-    let (committed, _, receipt) = Box::pin(
-        PinnedTerminalTransport {
-            source: (shared, gateway, &provider),
-            admitted: Some(&admitted),
-            target: (owner, channel, message),
-            payload: (
-                row.tmux_session_name.as_deref(),
-                text,
-                admitted.source.range,
-            ),
-            trace: (row.dispatch_id.as_deref(), row.session_key.as_deref(), None),
-            claim,
-        }
-        .deliver(*pinned, long),
-    )
-    .await;
-    committed
-        && receipt.is_some_and(|anchor| {
-            dr::confirmed_delivery_receipt_exists(
-                &provider,
-                channel,
-                anchor.get(),
-                &admitted.source,
-            )
-        })
-}
-
-#[cfg(unix)]
 #[rustfmt::skip]
 pub(in super::super) fn persist_pinned_terminal_anchor(
     state: &mut InflightTurnState,

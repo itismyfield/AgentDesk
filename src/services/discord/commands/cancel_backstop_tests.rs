@@ -15,7 +15,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, Error, inflight};
+use crate::services::discord::{Data, Error};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -348,21 +348,7 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let row = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            author.get(),
-            60163005,
-            active_id.get(),
-            "command anchor".into(),
-            None,
-            Some("AgentDesk-claude-command-action".into()),
-            None,
-            None,
-            0,
-        );
-        inflight::save_inflight_state(&row).expect("hold inflight row");
+        let _bridge = token.native_stop.register_bridge();
         let queued =
             crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
                 crate::services::discord::mailbox_enqueue_intervention(
@@ -412,10 +398,6 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         assert_eq!(
             mailbox.intervention_queue[0].text,
             "queued after real slash stop"
-        );
-        assert!(
-            inflight::inflight_state_file_exists(&ProviderKind::Claude, channel.get()),
-            "a live inflight row must hold the original anchor"
         );
         assert!(
             shared.restart.deferred_hook_channels.contains_key(&channel),
@@ -485,9 +467,9 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
             ),
         )
         .await;
-    let evidence=crate::services::discord::zombie_foreground_release::collect_zombie_foreground_evidence(&ProviderKind::Claude,channel,Some(&token));
+    let evidence=crate::services::discord::zombie_foreground_release::collect_zombie_foreground_evidence(&ProviderKind::Claude,Some(&token));
     eprintln!("native zombie fixture missing={missing} evidence={evidence:?}");
-    assert!(evidence.mailbox_holds_active_turn && !evidence.active_turn_cancelled && !evidence.inflight_state_present);
+    assert!(evidence.mailbox_holds_active_turn && !evidence.active_turn_cancelled && !evidence.bridge_live);
     assert_eq!(evidence.tui_structurally_idle,Some(true),"the launch-shaped fixture is independently terminal");
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = count.clone();

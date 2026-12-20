@@ -59,30 +59,6 @@ impl DirectResumeFallback {
     }
 }
 
-/// #2795 — for codex_tui sessions whose AgentDesk-side relay JSONL does not
-/// exist on disk, look up the actual codex rollout transcript by the
-/// inflight `session_id`. Returns `None` when the inflight is absent, is not
-/// a codex_tui handoff, lacks a session_id, or no rollout matches.
-pub(super) fn rollout_fallback_for_session(
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: ChannelId,
-) -> Option<String> {
-    if *provider != crate::services::provider::ProviderKind::Codex {
-        return None;
-    }
-    let state =
-        crate::services::discord::inflight::load_inflight_state(provider, channel_id.get())?;
-    if !matches!(
-        state.runtime_kind,
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui)
-    ) {
-        return None;
-    }
-    let session_id = state.session_id.as_deref()?;
-    let rollout = crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(session_id)?;
-    Some(rollout.display().to_string())
-}
-
 /// #3815 — dcserver restart recovery must also adopt legacy/direct Codex TUI
 /// panes that were launched as `codex resume <session-id>` instead of through
 /// the current ADK-managed marker path. Those panes can survive deploys with no

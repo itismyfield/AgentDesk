@@ -1,4 +1,6 @@
 # Herdr 동등성 설계 — clear 종료 기록과 서버 복원
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/intake_gate/stale_turn.rs -->
 
 코드 좌표의 기준 main은 `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. 이번 개정은 설계 `86b268dd52`의 리뷰와 11-20 결정 `i8128-w2-1120 = A`를 반영한다. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128)
 

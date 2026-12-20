@@ -210,8 +210,7 @@ mod tests {
 
     use super::clear_status_panel_if_owned_generation_in_root as clear_if_owned;
     use crate::services::discord::inflight::{
-        InflightTurnIdentity, InflightTurnState, load_inflight_states_from_root,
-        save_inflight_state_in_root,
+        InflightTurnIdentity, InflightTurnState, save_inflight_state_in_root, test_rows::saved_rows,
     };
     use crate::services::provider::ProviderKind;
 
@@ -248,7 +247,7 @@ mod tests {
     }
 
     fn row(root: &Path) -> InflightTurnState {
-        load_inflight_states_from_root(root, &ProviderKind::Claude)
+        saved_rows(root, &ProviderKind::Claude)
             .into_iter()
             .find(|state| state.channel_id == CHANNEL)
             .expect("inflight row")

@@ -1,4 +1,5 @@
 # #8114 Herdr Claude busy 입력 단일 경로 설계 v1
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 <!-- doc-path-refs: proposed src/services/discord/router/message_handler/provider_dispatch/owner_input/busy_target.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/claude_pane.rs -->
 

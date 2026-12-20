@@ -135,14 +135,6 @@ pub mod tui_o {
                     "task_notification_context::tests::o_delegated_task_response_leaves_no_legacy_claim",
                 );
             }
-
-            #[test]
-            fn child_w33_stale_leak_recovery_resends_nothing() {
-                run(
-                    "services::discord::health::recovery::",
-                    "o_stale_leak_cut_tests::o_delegated_stale_leak_recovery_resends_nothing",
-                );
-            }
         }
     }
     pub use adk_runtime::services::tui_o::{

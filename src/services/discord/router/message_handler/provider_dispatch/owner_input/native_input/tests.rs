@@ -610,47 +610,14 @@ async fn no_key_round(channel: u64) -> Completion {
 #[path = "tests/activation_e2e_tests.rs"]
 mod activation_e2e;
 
-/// A Herdr start whose producer unwound it before its first key, and the attempt's own row.
 mod pre_key_row {
     use super::*;
-    use crate::services::discord::inflight::{self, InflightTurnState, row_removed};
+    use crate::services::discord::inflight::{self, row_removed};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
-    use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
-    fn row(
-        channel: ChannelId,
-        id: u64,
-        token: &CancelToken,
-        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> InflightTurnState {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            7,
-            id,
-            0,
-            "our input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        row.session_key = Some(build_namespaced_session_key(
-            &owner.discord_token_hash,
-            &ProviderKind::Claude,
-            &owner.logical_key,
-        ));
-        row.turn_nonce = token.turn_nonce().map(str::to_string);
-        row
-    }
-
-    /// The producer's own pre-key unwind cancels the attempt's token as cleanup; only a stop the
-    /// person took keeps the row. Without the rewind the same front's next start is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_producer_unwound_pre_key_start_still_rewinds_its_own_row() {
         for (channel, stop) in [(8_441_501, false), (8_441_502, true)] {
@@ -663,7 +630,6 @@ mod pre_key_row {
             let mut shared =
                 crate::services::discord::make_shared_data_for_tests_with_storage(None);
             let restart = &mut std::sync::Arc::get_mut(&mut shared).unwrap().restart;
-            // The row is born in this process's generation, which the native producer's key names.
             let path = crate::services::discord::runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "3").unwrap();
@@ -702,12 +668,6 @@ mod pre_key_row {
             let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
             let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
             let attempt = cold_attempt(&root, channel.get()).0;
-            // A Herdr turn's row names the execution its first input goes to.
-            let mut first = row(channel, id, &token, &owner);
-            first.hosted_execution_nonce = attempt["target"]["execution_nonce"]
-                .as_str()
-                .map(Into::into);
-            inflight::save_inflight_state_create_new(&first).unwrap();
             let producer = Producer::at(shared.clone(), key, Some(token.clone()));
             let prepared = PreparedPayload {
                 frame: "our input".into(),
@@ -787,20 +747,23 @@ mod pre_key_row {
             assert!(failure.proof().surely_unsent());
             assert_eq!(failure.as_str(), HELD);
 
-            let retry = std::sync::Arc::new(CancelToken::new());
-            let mut next = row(channel, id, &retry, &owner);
-            next.set_followup_requeue_context(None, false, false, Vec::new(), true);
-            let create =
-                |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);
-            let verdict =
-                foreign_row::admit(&shared, &ProviderKind::Claude, &mut next, &retry, create);
-            let admitted = verdict.await == Ok(true);
-            let durable =
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get());
-            let nonce = durable.and_then(|row| row.turn_nonce);
-            let kept = if stop { &token } else { &retry };
-            let expected = (!stop, kept.turn_nonce().map(str::to_string));
-            assert_eq!((admitted, nonce), expected, "stop={stop}");
+            let queue = mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            let originals = queue["items"].as_array().unwrap();
+            assert_eq!(originals.len(), 1);
+            assert_eq!(originals[0]["message_id"], id);
+            assert!(queue["head_injection"].is_null());
+            assert_eq!(token.cancel_source().is_some(), stop);
+            assert!(
+                inflight::load_inflight_state_read_only_result(
+                    &ProviderKind::Claude,
+                    channel.get()
+                )
+                .unwrap()
+                .is_none()
+            );
         }
     }
 }

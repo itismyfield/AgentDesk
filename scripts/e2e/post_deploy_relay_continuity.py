@@ -54,13 +54,11 @@ def _idle_mailbox(channel_id: str = "222", provider: str = "claude") -> dict[str
         "queue_depth": 0,
         "recovery_started": False,
         "active_user_message_id": None,
-        "inflight_state_present": False,
-        "active_dispatch_present": False,
         "relay_stall_state": "healthy",
         "watcher_attached": True,
         "relay_health": {
             "active_turn": "none",
-            "bridge_inflight_present": False,
+            "delivery_active": False,
             "mailbox_has_cancel_token": False,
             "mailbox_active_user_msg_id": None,
             "queue_depth": 0,
@@ -114,13 +112,11 @@ BUILTIN_FIXTURES: dict[str, dict[str, Any]] = {
                 {
                     **_idle_mailbox(),
                     "agent_turn_status": "active",
-                    "inflight_state_present": True,
                     "relay_stall_state": "tmux_alive_relay_dead",
-                    "relay_owner_kind": "none",
                     "relay_health": {
                         **_idle_mailbox()["relay_health"],
                         "active_turn": "foreground",
-                        "bridge_inflight_present": True,
+                        "delivery_active": True,
                         "stale_thread_proof": True,
                     },
                 }
@@ -556,28 +552,12 @@ def _mailbox_bad_state_reasons(mailbox: dict[str, Any]) -> list[str]:
         reasons.append(f"agent_turn_status={status}")
     if mailbox.get("has_cancel_token") is True:
         reasons.append("has_cancel_token=true")
-    if mailbox.get("inflight_state_present") is True:
-        reasons.append("inflight_state_present=true")
     if _as_nonnegative_int(mailbox.get("queue_depth")) > 0:
         reasons.append(f"queue_depth={mailbox.get('queue_depth')}")
-    if mailbox.get("active_dispatch_present") is True:
-        reasons.append("active_dispatch_present=true")
     if mailbox.get("recovery_started") is True:
         reasons.append("recovery_started=true")
     if _truthy_identity(mailbox.get("active_user_message_id")):
         reasons.append(f"active_user_message_id={mailbox.get('active_user_message_id')}")
-
-    relay_owner_kind = str(mailbox.get("relay_owner_kind") or "").lower()
-    if mailbox.get("inflight_state_present") is True and relay_owner_kind in {
-        "",
-        "none",
-        "unknown",
-    }:
-        reasons.append(f"ownerless_inflight relay_owner_kind={relay_owner_kind or '<missing>'}")
-    if mailbox.get("watcher_attached") is False and (
-        mailbox.get("inflight_state_present") is True or status not in IDLE_AGENT_STATUSES
-    ):
-        reasons.append("watcher_attached=false while mailbox is live")
 
     stall_state = str(mailbox.get("relay_stall_state") or "").lower()
     if stall_state not in IDLE_RELAY_STALL_STATES:
@@ -586,8 +566,8 @@ def _mailbox_bad_state_reasons(mailbox: dict[str, Any]) -> list[str]:
     relay_active_turn = str(relay_health.get("active_turn") or "").lower()
     if relay_active_turn not in {"", "none"}:
         reasons.append(f"relay_health.active_turn={relay_active_turn}")
-    if relay_health.get("bridge_inflight_present") is True:
-        reasons.append("relay_health.bridge_inflight_present=true")
+    if relay_health.get("delivery_active") is True:
+        reasons.append("relay_health.delivery_active=true")
     if relay_health.get("mailbox_has_cancel_token") is True:
         reasons.append("relay_health.mailbox_has_cancel_token=true")
     if _truthy_identity(relay_health.get("mailbox_active_user_msg_id")):
