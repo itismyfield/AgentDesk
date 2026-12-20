@@ -352,3 +352,61 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
         assert_eq!(drained["retained_inputs"].as_array().unwrap().len(), 1);
     });
 }
+
+fn seed_ownerless(
+    channel: ChannelId,
+    value: &Value,
+) -> (QueuePersistenceContext, std::path::PathBuf, Vec<u8>) {
+    let agy = QueuePersistenceContext::new(&ProviderKind::Antigravity, "v2-compat", None);
+    let path = pending_queue_file_path(&agy.provider, &agy.token_hash, channel).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(value).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    (agy, path, bytes)
+}
+
+#[test]
+fn ownerless_v2_queue_refuses_a_purge_and_keeps_its_file() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(7_299_020);
+    let (agy, path, before) = seed_ownerless(channel, &fixture(channel.get(), 1));
+    run(async {
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let purge = handle.try_purge_queue(agy, false).await.unwrap();
+        assert!(purge.queued_head_refused);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    });
+}
+
+#[test]
+fn ownerless_v2_queue_with_a_head_stays_unloaded_and_restorable() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(7_299_030);
+    let mut held = fixture(channel.get(), 0);
+    held["items"] = json!([item(channel.get(), 100)]);
+    held["head_injection"] = held["retained_inputs"][0]["input"].clone();
+    held["retained_inputs"] = json!([]);
+    let (agy, path, before) = seed_ownerless(channel, &held);
+    let namespace = format!("{}/{}", agy.provider.as_str(), agy.token_hash);
+    assert!(v2::sources::restore(std::str::from_utf8(&before).unwrap(), &namespace).is_ok());
+    run(async {
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let hydrated = handle.hydrate_pending_queue_from_disk(agy.clone()).await;
+        assert!(hydrated.persistence_error.is_some());
+        assert!(
+            handle
+                .take_next_soft(agy.clone())
+                .await
+                .intervention
+                .is_none()
+        );
+        let boot = super::super::pending_queue_persistence::load_pending_queues_checked(
+            &agy.provider,
+            &agy.token_hash,
+        );
+        assert!(!boot.queues.contains_key(&channel));
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(raw, before);
+        assert!(v2::sources::restore(std::str::from_utf8(&raw).unwrap(), &namespace).is_ok());
+    });
+}
