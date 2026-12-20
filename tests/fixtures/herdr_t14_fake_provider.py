@@ -271,7 +271,8 @@ try:
             prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
         if scripted:
-            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
+            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(),
+                "prompt": prompt, "session_id": session, "source": str(source.resolve())})
             steps = [value for _, value in sorted((prompt.index(marker), value)
                 for marker, value in script["steps"].items() if marker in prompt)]
             step = steps[0] if steps else {}
