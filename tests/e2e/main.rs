@@ -422,7 +422,8 @@ mod scenario {
         }
 
         pub(crate) async fn restart(&mut self) {
-            self.restart_with(executable()).await;
+            self.restart_with(executable(), self.first_sent.get().is_none())
+                .await;
         }
 
         fn inflight_path(&self) -> PathBuf {
@@ -469,7 +470,7 @@ mod scenario {
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
-        async fn restart_with(&mut self, binary: PathBuf) {
+        async fn restart_with(&mut self, binary: PathBuf, require_writer: bool) {
             self.server.take();
             let before = self.mock.ready.load(Ordering::SeqCst);
             let mut server = self.spawn_server(binary);
@@ -515,7 +516,7 @@ mod scenario {
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
                     }
-                    if self.first_sent.get().is_none() {
+                    if require_writer {
                         let writers = &health["tui_o_writer_readiness"];
                         let channel = self.channel.to_string();
                         if !writers.as_array().is_some_and(|rows| {
@@ -783,6 +784,104 @@ mod scenario {
                     .any(|line| line.contains(&stage) && line.contains("result=not_owned"))
             })
             .await;
+        }
+
+        pub(crate) async fn idle_first_http_input() {
+            let mut t = Self::start(
+                "idle-first-http",
+                json!({
+                    "warm9884": {"answer":"warm-done9884"},
+                    "idle-http9884": {"answer":"idle-done9884"}
+                }),
+            )
+            .await;
+            let warm = t.send("warm9884");
+            t.completed(&warm).await;
+            t.until("warm turn closed", || !t.inflight_path().exists())
+                .await;
+            t.restart_with(executable(), true).await;
+
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let (id, cwd, session): (i64, String, String) = sqlx::query_as(
+                "SELECT id, cwd, claude_session_id FROM sessions
+                 WHERE identity_kind = 'discord_channel' AND provider = 'claude' AND channel_id = $1
+                 AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
+            )
+            .bind(t.channel.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let project = cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            let transcript = t
+                .root
+                .path()
+                .join("claude-config/projects")
+                .join(project)
+                .join(format!("{session}.jsonl"));
+            let expired =
+                filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 8 * 86_400, 0);
+            filetime::set_file_mtime(&transcript, expired).unwrap();
+            let mismatched_cwd = t.root.path().join("data").to_str().unwrap().to_owned();
+            assert_ne!(cwd, mismatched_cwd);
+            assert_eq!(
+                sqlx::query("UPDATE sessions SET cwd = $1 WHERE id = $2 AND cwd = $3")
+                    .bind(&mismatched_cwd)
+                    .bind(id)
+                    .bind(&cwd)
+                    .execute(&pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                1
+            );
+
+            let log_before = t.runtime_log();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
+            let reply = client
+                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .json(&json!({
+                    "channel_id":t.channel.to_string(),"prompt":"idle-http9884","source":"wake-watch","origin_id":"idle-first-http9884"
+                }))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status();
+            let accepted: Value = reply.json().await.unwrap();
+            assert!(status.is_success(), "{status} {accepted}");
+            t.visible("idle-done9884").await;
+            t.until("HTTP turn completed", || {
+                t.summaries() == 2 && !t.inflight_path().exists()
+            })
+            .await;
+            let queued = client
+                .get(format!(
+                    "{endpoint}/api/channels/{}/queued-inputs?provider=claude",
+                    t.channel
+                ))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(queued["count"], 0);
+            assert_eq!(t.count("idle-done9884"), 1);
+            t.assert_inputs(&["warm9884", "idle-http9884"]);
+            let inputs = t.receipts("inputs");
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+            let log = t.runtime_log();
+            let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
+            assert!(
+                since_request.contains("retaining current session"),
+                "{since_request}"
+            );
+            pool.close().await;
         }
 
         async fn http_start_and_post(&self, answer: &str) -> String {
@@ -1127,7 +1226,7 @@ mod scenario {
             let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":binary.canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
-            test.restart_with(binary).await;
+            test.restart_with(binary, true).await;
             if matches!(
                 name,
                 "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
