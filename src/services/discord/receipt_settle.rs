@@ -140,7 +140,7 @@ async fn commit_terminal(
         outcome,
         confirmed_at,
     };
-    if commit(pool, &receipt).await {
+    if commit(pool, &receipt, RECORD_RETRY_DELAYS).await {
         Some(true)
     } else {
         (mark_failure && !keep_marked(state, stamp)).then_some(false)
@@ -250,9 +250,13 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
+pub(in crate::services::discord) async fn commit(
+    pool: &PgPool,
+    receipt: &TurnReceipt<'_>,
+    delays: [Duration; 3],
+) -> bool {
     let turn_id = receipt.turn_id;
-    for delay in RECORD_RETRY_DELAYS {
+    for delay in delays {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -333,7 +337,7 @@ pub(in crate::services::discord) async fn retry_refused(
         outcome: TerminalOutcome::Failed,
         confirmed_at: Utc::now(),
     };
-    commit(pool, &receipt).await;
+    commit(pool, &receipt, RECORD_RETRY_DELAYS).await;
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the

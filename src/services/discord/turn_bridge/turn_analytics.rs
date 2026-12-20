@@ -1,12 +1,10 @@
 use super::*;
-use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt, record_turn_receipt};
+use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt};
+use crate::services::discord::receipt_settle;
 
 #[cfg(test)]
 #[path = "terminal_receipt_tests.rs"]
 mod terminal_receipt_tests;
-
-const RECEIPT_ATTEMPTS: u32 = 3;
-const RECEIPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The terminal a bridge outcome label confirms. A relay, hand-off or retry keeps the execution
 /// running under another owner, so it confirms none and its final owner records the end.
@@ -34,7 +32,7 @@ pub(super) async fn record_terminal_receipt(
     let (Some(pool), Some(user_msg_id)) = (shared.pg_pool.as_ref(), user_msg_id) else {
         return true;
     };
-    if !crate::services::discord::receipt_settle::legacy_receipt_allowed(
+    if !receipt_settle::legacy_receipt_allowed(
         provider,
         &shared.token_hash,
         channel_id.get(),
@@ -56,28 +54,19 @@ pub(super) async fn record_terminal_receipt(
         provider: provider.as_str(),
         session_key,
         started_at: Some(inflight_state.started_at.as_str()),
-        consumed_origin_ids: &crate::services::discord::receipt_settle::receipt_origins(
-            inflight_state,
-            provider,
-            outcome,
-        ),
+        consumed_origin_ids: &receipt_settle::receipt_origins(inflight_state, provider, outcome),
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
-    for attempt in 1..=RECEIPT_ATTEMPTS {
-        match record_turn_receipt(pool, &receipt).await {
-            Ok(()) => return true,
-            Err(error) if attempt == RECEIPT_ATTEMPTS => {
-                tracing::warn!(%error, turn_id, "turn receipt not committed");
-            }
-            Err(_) => tokio::time::sleep(RECEIPT_RETRY_DELAY * attempt).await,
-        }
+    let delays = [0, 200, 400].map(std::time::Duration::from_millis);
+    if receipt_settle::commit(pool, &receipt, delays).await {
+        return true;
     }
     let stamp = crate::services::discord::inflight::TerminalReceiptStamp {
         outcome,
         confirmed_at: receipt.confirmed_at,
     };
-    !crate::services::discord::receipt_settle::keep_marked(inflight_state, stamp)
+    !receipt_settle::keep_marked(inflight_state, stamp)
 }
 
 pub(super) fn pending_delivery_outcome(
