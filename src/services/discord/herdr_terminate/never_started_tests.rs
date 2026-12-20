@@ -552,3 +552,63 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
         assert!(read.await.unwrap(), "the wait ended with the close");
     });
 }
+
+#[test]
+fn codex_placed_pending_clear_requires_the_original_pane_pg() {
+    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    let Some((rig, runtime)) =
+        rig_child("never_started_tests::codex_placed_pending_clear_requires_the_original_pane_pg")
+    else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::store_for(&rig, Stored::WithoutEvidence, "codex").await;
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let nonce = herdr::EXECUTION;
+        let owner = rig.record(&node.shared.token_hash, &node.key).owner;
+        let prepared = binding_context::PreparedIncarnation::create(
+            serde_json::from_value(json!({
+                "schema":1,"provider":"codex","created_at":chrono::Utc::now(),
+                "execution_nonce":nonce,"tmux_session":logical,"channel_id":CHANNEL,
+                "owner_runtime_root":owner.runtime_root,"launch_mode":"fresh"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
+            logical,
+            Some(&prepared),
+        );
+        prepared.finish_spawn(stamped).unwrap();
+        let (proxy, gateway, _discord) =
+            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let context = discord_mock::serenity_context(proxy, gateway).await;
+        let http = context.http.clone();
+        crate::services::discord::ready_gateway_for_test(&node.shared, context);
+        for (token, state) in [
+            ("00000000000000000000000000000000", Pending),
+            (nonce, Retired),
+        ] {
+            rig.show_placed(logical, nonce, Some(token), false);
+            let report = clear_channel_session_state_with_session_key(
+                &http,
+                &node.shared,
+                &ProviderKind::Codex,
+                channel(),
+                "!clear",
+                Some(&node.key),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                node.row().await,
+                Some((state, nonce.into())),
+                "{:?}",
+                report.warning()
+            );
+        }
+        assert_eq!(closes(&rig), 1);
+        node.finish().await;
+    });
+}
