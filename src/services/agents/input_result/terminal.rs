@@ -57,6 +57,10 @@ async fn verified_answer(
     {
         return Ok(None);
     }
+    let destination = (receipt.turn_id.strip_prefix("discord:"))
+        .and_then(|rest| rest.split(':').next())
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(&receipt.channel_id);
     let rows: Vec<Option<Value>> = sqlx::query_scalar(
         "WITH live AS (
             SELECT channel_id, provider, agent_id, events_json FROM session_transcripts WHERE turn_id = $1
@@ -70,7 +74,7 @@ async fn verified_answer(
                      THEN events_json END FROM candidates LIMIT 2",
     )
     .bind(&receipt.turn_id)
-    .bind(&receipt.channel_id)
+    .bind(destination)
     .bind(provider)
     .bind(agent_id)
     .fetch_all(pool)
@@ -137,7 +141,7 @@ pub async fn terminal_details(
         ("failed", _) | ("completed", Some("failed")) => "failed",
         ("cancelled", _) | ("completed", Some("cancelled")) => "cancelled",
         ("completed", None | Some("success"))
-            if answer.is_some() && blocked != Some(true) && unresolved_items.is_empty() =>
+            if blocked != Some(true) && unresolved_items.is_empty() =>
         {
             "success"
         }
