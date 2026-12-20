@@ -339,11 +339,11 @@ fn runtime_model_for_turn(
 mod effort;
 pub(super) mod provider_settings;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, channel_model_and_effort, effort_entry_choices, herdr_codex, herdr_now,
+    channel_effort_level, channel_model_and_effort, effort_entry_choices, herdr_now,
     update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    claude_local_tui_relaunch_applies, pending_relaunch, update_channel_fast_mode,
+    claude_local_tui_relaunch_applies, herdr_codex, pending_relaunch, update_channel_fast_mode,
     update_channel_model_override,
 };
 

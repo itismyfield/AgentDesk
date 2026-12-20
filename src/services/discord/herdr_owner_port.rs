@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::herdr_launch::OwnerPort;
 #[cfg(unix)]
-use crate::services::termination_audit::host_terminate::CloseAuthority;
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 
 pub const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
     close_unrecorded,
@@ -30,32 +30,45 @@ fn retire_bound<'a>(
     pool: &'a sqlx::PgPool,
     row: &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
     authority: CloseAuthority,
-) -> BoxFuture<'a, Result<(), String>> {
-    use super::herdr_terminate::{close_execution, retire_confirmed};
+) -> BoxFuture<'a, Result<(), RetireFailure>> {
+    use super::herdr_terminate::{
+        TerminationResult as Termination, close_execution, guard_child_close, retire_confirmed,
+    };
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedRecord, HostedState,
     };
+    use crate::services::termination_audit::host_terminate::herdr_terminate::HerdrTerminateResult as Close;
+    use RetireFailure::{Ended, Refused, Unconfirmed};
     Box::pin(async move {
         if let CloseAuthority::Replacement(proof) = &authority
             && proof.row() != row
         {
-            return Err("codex herdr replacement: observation changed".into());
+            return Err(Refused(
+                "codex herdr replacement: observation changed".into(),
+            ));
         }
         let record = match &row.record {
             HostedRecord::Known(record) if record.state == HostedState::Bound => record,
-            _ => return Err("expected a bound execution".into()),
+            _ => return Err(Refused("expected a bound execution".into())),
         };
-        super::herdr_terminate::guard_child_close(pool, row).await?;
+        guard_child_close(pool, row).await.map_err(Refused)?;
         let holds = async {
             let current = crate::services::claude::herdr_turn::load(pool, &record.owner).await;
             matches!(current, HostedLookup::Found(current) if &current == row)
         };
         let _fence = close_execution(record, holds, authority)
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| match e {
+                Termination::Disabled
+                | Termination::Refused(_)
+                | Termination::Close(
+                    Close::Refused(_) | Close::NotSent(_) | Close::ConfirmationRequired,
+                ) => Refused(format!("{e:?}")),
+                _ => Unconfirmed(format!("{e:?}")),
+            })?;
         retire_confirmed(pool, row, record)
             .await
-            .map_err(|e| format!("{e:?}"))
+            .map_err(|e| Ended(format!("{e:?}")))
     })
 }
 
