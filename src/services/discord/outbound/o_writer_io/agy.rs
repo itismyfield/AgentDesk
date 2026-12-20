@@ -75,6 +75,16 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
+    fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
+        use crate::services::tui_o::{alarm::AlarmRouter, channel_policy::tui_o_of};
+        let scope = self.owner.as_ref()?;
+        let config = crate::config_live_reload::current();
+        Some(AlarmRouter::for_process(
+            config.as_ref().map(|config| tui_o_of(config)),
+            Some(scope.pool.clone()),
+        ))
+    }
+
     fn bot(&self) -> Option<NonZeroU64> {
         NonZeroU64::new(self.bot_id)
     }

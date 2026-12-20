@@ -679,14 +679,14 @@ async fn clear_channel_session_state_with_audit(
     };
     #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
-        && herdr_recovery::clear(
+        && Box::pin(herdr_recovery::clear(
             shared,
             provider,
             channel_id,
             &mut transition_guard,
             &mut report,
             audit.as_deref_mut(),
-        )
+        ))
         .await
     {
         return Ok(report);
@@ -741,7 +741,7 @@ async fn clear_channel_session_state_with_audit(
     }
     let session = (tmux_name.as_deref(), session_key.as_deref());
     let transition = transition_guard.take();
-    clear_teardown::end_session(
+    Box::pin(clear_teardown::end_session(
         shared,
         provider,
         channel_id,
@@ -749,7 +749,7 @@ async fn clear_channel_session_state_with_audit(
         transition,
         (&clear_epoch, captured_turn && stopped),
         &mut report,
-    )
+    ))
     .await;
 
     drop(first_pause);

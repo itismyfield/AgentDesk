@@ -60,7 +60,7 @@ impl InputOrigin {
     }
 
     /// A channel and the original GUID fix both the reservation and admission across retries.
-    pub(crate) fn imessage_identity(
+    pub fn imessage_identity(
         channel: u64,
         source: Option<&str>,
         metadata: Option<&serde_json::Value>,

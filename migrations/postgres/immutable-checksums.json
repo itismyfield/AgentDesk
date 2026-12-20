@@ -1192,9 +1192,14 @@
       "version": 247
     },
     {
-      "path": "migrations/postgres/0248_routine_lifecycle.sql",
-      "sha256": "b4a55502c69af4ba4ec13f0ba2d55a8d28ed595b0873d80227aa74d6f27bffb1",
+      "path": "migrations/postgres/0248_agy_delivery_unconfirmed_post.sql",
+      "sha256": "09bbb325d024985f1ba89d7bfff2926115c7eb682ea94b57bd52085964cb3303",
       "version": 248
+    },
+    {
+      "path": "migrations/postgres/0249_routine_lifecycle.sql",
+      "sha256": "b4a55502c69af4ba4ec13f0ba2d55a8d28ed595b0873d80227aa74d6f27bffb1",
+      "version": 249
     }
   ],
   "version": 1
