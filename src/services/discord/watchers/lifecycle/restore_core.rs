@@ -37,7 +37,7 @@ pub(super) async fn register_restored_core(
                 load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get())
                     .await;
 
-            let session = session_entry(&mut data.sessions, *channel_id);
+            let session = data.session_entry(*channel_id);
             session
                 .channel_name
                 .get_or_insert_with(|| channel_name.clone());

@@ -1,7 +1,4 @@
 use super::*;
-use crate::services::discord::{
-    session_runtime::restore_cwd::session_entry, settings::validate_bot_channel_routing,
-};
 
 use crate::services::discord::inflight::KeyedTeardown;
 use crate::services::session_host::current_tmux_owner_marker;
@@ -26,7 +23,10 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             let id = ChannelId::new(binding.channel_id);
             if binding.owner_provider == provider
                 && binding.fallback_name.is_none()
-                && validate_bot_channel_routing(&settings, &provider, id, None, false).is_ok()
+                && validate_bot_channel_routing_with_provider_channel(
+                    &settings, &provider, id, None, None, false,
+                )
+                .is_ok()
                 && let Ok(serenity::Channel::Guild(channel)) = id.to_channel(http.as_ref()).await
                 && channel.id == id
                 && matches!(
@@ -34,7 +34,8 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                     serenity::ChannelType::Text | serenity::ChannelType::News
                 )
             {
-                session_entry(&mut shared.core.lock().await.sessions, id)
+                let mut core = shared.core.lock().await;
+                core.session_entry(id)
                     .channel_name
                     .get_or_insert(channel.name);
             }
