@@ -1047,7 +1047,7 @@ mod fake_discord {
                     let event = (marker != "wake9884").then(|| t.send(marker));
                     t.until(marker, || {
                         t.receipts("inputs").iter().any(|input| {
-                            input["turn"] == turn["turn"] && input["prompt"].as_str().unwrap().contains(marker)
+                            input["turn"] == turn["turn"] && input["current"].as_str().unwrap().contains(marker)
                         })
                     }).await;
                     if let Some(event) = event {

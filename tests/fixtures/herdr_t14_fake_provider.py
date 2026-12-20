@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import select
 import shlex
 import subprocess
@@ -60,6 +61,12 @@ def wait_dialog_release(path):
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
+def record_input(prompt, **fields):
+    frame = re.search(r"^\[User: ", prompt, re.MULTILINE)
+    current = prompt[frame.start():] if frame else prompt
+    append(CASE / "provider-inputs.jsonl", dict(fields, pid=os.getpid(), at=stamp(), prompt=prompt, current=current))
+    return current
+
 if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")
@@ -90,8 +97,8 @@ if PROVIDER == "antigravity":
         else:
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             prompt = frame["params"]["prompt"][0]["text"]
-            append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
-            step = next(step for marker, step in steps.items() if marker in prompt)
+            current = record_input(prompt)
+            step = next(step for marker, step in steps.items() if marker in current)
             if "hold_tool" in step:
                 assert pending is None
                 pending = frame["id"]
@@ -285,7 +292,7 @@ def background_turn(modal):
         if frame.endswith(b"\x1b[201~\r"):
             prompt = bytes(frame[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()
             frame.clear()
-            append(CASE / "provider-inputs.jsonl", {"turn": turn, "pid": os.getpid(), "at": stamp(), "prompt": prompt})
+            record_input(prompt, turn=turn)
             message("user", prompt)
             hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
     message("assistant", "done9884", "end_turn")
@@ -327,10 +334,9 @@ try:
             prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
         if scripted:
-            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(),
-                "prompt": prompt, "session_id": session, "source": str(source.resolve())})
-            steps = [value for _, value in sorted((prompt.index(marker), value)
-                for marker, value in script["steps"].items() if marker in prompt)]
+            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
+            steps = [value for _, value in sorted((current.index(marker), value)
+                for marker, value in script["steps"].items() if marker in current)]
             step = steps[0] if steps else {}
             if len(steps) > 1:
                 step = dict(step, answer="\n".join(item["answer"] for item in steps))
