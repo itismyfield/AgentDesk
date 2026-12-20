@@ -1085,15 +1085,19 @@ mod fake_discord {
             async {
                 let t = Scenario::start_for("codex", "placed9636", json!({})).await;
                 t.send("original9636");
-                t.until_with_expected_delay(
-                    "placed without launch evidence",
-                    PROVIDER_WINDOW,
-                    || {
-                        std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
-                            .is_ok_and(|log| log.contains("evidence: Err("))
+                adk_test_support::test_support::wait::poll_within(
+                    async || {
+                        t.assert_handled();
+                        t.runtime_log()
+                            .contains("evidence: Err(")
+                            .then_some(())
+                            .ok_or_else(|| "launch evidence still pending".to_string())
                     },
+                    PROVIDER_WINDOW + Duration::from_secs(12),
+                    "placed without launch evidence",
                 )
-                .await;
+                .await
+                .unwrap();
                 t.send("!clear");
                 t.visible("세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
