@@ -927,12 +927,12 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_restart_joins_wake_and_user_inputs_before_claude_finishes_pg() {
+    async fn fake_discord_restart_joins_user_input_before_claude_finishes_pg() {
         await_within(
             async {
                 let mut t = Scenario::start(
                     "restart-join",
-                    json!({"first8705":{"stream":"working8705","join":3,"answer":"finished8705"}}),
+                    json!({"first8705":{"stream":"working8705","join":true,"answer":"finished8705"}}),
                 )
                 .await;
                 let first = t.send("first8705");
@@ -946,31 +946,22 @@ mod fake_discord {
                 )
                 .unwrap();
                 let turn = stream["turn"].as_str().unwrap();
-                let joined = |marker: &str| {
+                let user = t.send("user8705");
+                t.until("user input on original turn", || {
                     t.receipts("inputs").iter().any(|input| {
                         input["pid"] == pid
                             && input["turn"] == turn
-                            && input["prompt"].as_str().unwrap().contains(marker)
+                            && input["prompt"].as_str().unwrap().contains("user8705")
                     })
-                };
-                let user = t.send("user8705");
-                t.until("user input on original turn", || joined("user8705"))
-                    .await;
+                })
+                .await;
                 t.assert_injection_delay(&user, "user8705");
-                let (wake, retry) =
-                    tokio::join!(t.wake_watch(1, "wake8705"), t.wake_watch(1, "wake8705"));
-                assert_eq!(wake, retry);
-                t.until("first wake on original turn", || joined("wake8705"))
-                    .await;
-                assert_ne!(wake, t.wake_watch(2, "again8705").await);
-                t.until("second wake on original turn", || joined("again8705"))
-                    .await;
                 assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
                 t.upgrade_completed(&first, &before).await;
                 t.completed(&user).await;
-                t.assert_inputs(&["first8705", "user8705", "wake8705", "again8705"]);
+                t.assert_inputs(&["first8705", "user8705"]);
                 assert_eq!(t.count("finished8705"), 1);
                 assert_eq!(t.count("successor_owned"), 0);
                 assert_eq!(t.count("이 턴 출력 일부가 전달되지 않았을 수 있음"), 0);

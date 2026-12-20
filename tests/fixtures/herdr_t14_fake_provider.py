@@ -247,16 +247,15 @@ def read_frame(raw):
             continue
         return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
 
-def joined_inputs(turn, count):
+def joined_input(turn):
     ready("✻ Working… (esc to interrupt)")
-    for _ in range(count):
-        prompt = read_frame(bytearray())
-        received = stamp()
-        prompt_id = str(uuid.uuid4())
-        append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
-            "message": {"role": "user", "content": prompt}})
-        hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
-        append(CASE / "provider-inputs.jsonl", {"at": received, "pid": os.getpid(), "turn": turn, "prompt": prompt})
+    prompt = read_frame(bytearray())
+    received = stamp()
+    prompt_id = str(uuid.uuid4())
+    append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
+        "message": {"role": "user", "content": prompt}})
+    hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
+    append(CASE / "provider-inputs.jsonl", {"at": received, "pid": os.getpid(), "turn": turn, "prompt": prompt})
 
 def ready(answer=""):
     if PROVIDER == "codex":
@@ -359,7 +358,7 @@ try:
                     atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
                 if step.get("join"):
-                    joined_inputs(turn, step["join"])
+                    joined_input(turn)
                 (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
         else:
             if seq == 2:

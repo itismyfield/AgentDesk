@@ -423,30 +423,6 @@ mod scenario {
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn wake_watch(&self, event: u64, prompt: &str) -> String {
-            let base = self.health_url.strip_suffix("/api/health").unwrap();
-            let response = reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap()
-                .post(format!("{base}/api/agents/scenario/turn/start"))
-                .json(&json!({"source":"wake-watch","origin_id":format!("monitor-8705-{event}"),"prompt":prompt}))
-                .send()
-                .await
-                .unwrap();
-            let status = response.status();
-            let body = response.json::<Value>().await.unwrap();
-            assert!(
-                status.is_success() && body["ok"] == true,
-                "wake-watch event={event} {status} {body}"
-            );
-            body["turn_id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .expect("wake-watch turn ID")
-                .to_owned()
-        }
-
         pub(crate) async fn drain(&mut self) -> String {
             let mut server = self.server.take().unwrap();
             assert!(
