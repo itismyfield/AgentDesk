@@ -52,7 +52,7 @@ pub(super) async fn observe<O: Send + 'static>(
     use crate::services::claude_tui::owner_input;
     use std::sync::Mutex;
     let channel_owner = native_owner.is_some();
-    let (key, original, frame, ledger, channel, retry_due) = mailbox
+    let (key, original, frame, ledger, channel) = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let key = owner.active_attempt()?;
@@ -65,9 +65,6 @@ pub(super) async fn observe<O: Send + 'static>(
             let frame = head.payload.as_ref().ok_or("unprepared")?.frame.clone();
             let original = head.original.clone();
             let channel = original.channel_id.ok_or("missing channel")?;
-            let retry_due = owner
-                .attempt_readiness_hold(&key)
-                .map(|hold| (hold.started_at_ms, hold.due_at_ms));
             let ledger = if channel_owner {
                 None
             } else {
@@ -80,7 +77,7 @@ pub(super) async fn observe<O: Send + 'static>(
                     .ok_or("missing namespace")?;
                 Some((registry, namespace, owner.arm_bootstrap(&key, now)))
             };
-            Ok((key, original, frame, ledger, channel, retry_due))
+            Ok((key, original, frame, ledger, channel))
         })
         .await
         .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?;
@@ -183,15 +180,6 @@ pub(super) async fn observe<O: Send + 'static>(
                     Ok(())
                 })
             });
-            let readiness_deadline = retry_due.map(|(started, due)| {
-                let at = clock();
-                let remaining = if at < started {
-                    0
-                } else {
-                    due.saturating_sub(at)
-                };
-                std::time::Instant::now() + std::time::Duration::from_millis(remaining)
-            });
             let m = mailbox.clone();
             let k = key.clone();
             let commit: owner_input::Commit = Arc::new(move |_| {
@@ -244,7 +232,7 @@ pub(super) async fn observe<O: Send + 'static>(
                     key.attempt.provider.clone(),
                     target,
                     channel,
-                    (commit, approve, readiness_deadline),
+                    (commit, approve),
                     pin,
                     hold,
                     || {

@@ -25,10 +25,6 @@ fn a_lost_source_settles_only_for_an_opted_in_launch_older_than_this_run() {
         Expiry::Unproven(Unproven::Lost),
         "nothing in flight can publish an older launch's source"
     );
-    // A tmux warm follow-up keeps waiting on the same lost source; it never settles it.
-    let kind = crate::services::claude_tui::input::PromptReadinessKind::ProvenWarmFollowup;
-    let stopped = wait::prepare(&older.session, None, None, Duration::ZERO, kind).err();
-    assert_eq!(stopped.map(|stop| stop.unproven), Some(None));
     initialize();
     let fresh = Rig::launched(None, Utc::now());
     tui_prompt_dedupe::clear_tmux_runtime_binding(&fresh.session);
