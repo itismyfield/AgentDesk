@@ -9,6 +9,29 @@ pub struct CoreState {
     pub sessions: HashMap<ChannelId, EngineSession>,
 }
 
+impl CoreState {
+    pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
+        self.sessions
+            .entry(channel_id)
+            .or_insert_with(|| EngineSession {
+                session_id: None,
+                memento_context_loaded: false,
+                selector_generation: 0,
+                memento_reflected: false,
+                current_path: None,
+                history: Vec::new(),
+                pending_uploads: Vec::new(),
+                cleared: false,
+                channel_id: Some(channel_id.get()),
+                channel_name: None,
+                category_name: None,
+                last_active: tokio::time::Instant::now(),
+                worktree: None,
+                born_generation: crate::services::discord::runtime_store::process_generation(),
+            })
+    }
+}
+
 pub struct EngineSession {
     pub selector_generation: u64,
     pub session_id: Option<String>,

@@ -1074,18 +1074,16 @@ class BaseDiff(Fixture):
         self.assertEqual(rc, 1, err)
         self.assertIn("relocation disagrees with compiled plans", err)
 
-    def test_landed_removal_rows_warn_with_full_row_and_do_not_fail(self):
-        self.plan_ok(["m::a"], workers=1, out="base")
-        self.plan_ok(["m::a"], workers=1)
+    def test_landed_removals_warn_once_in_log_and_summary(self):
+        self.same_plans()
         rows = (f"{BIN} m::landed | removed | merged into m::a\n"
                 f"{BIN} m::typo | runnable->ignored | visibly misspelled row\n")
-        rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
+        summary = self.dir / "summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("ERROR", err)
-        warnings = err.splitlines()
-        self.assertEqual(len(warnings), 2)
-        for row in rows.splitlines():
-            self.assertTrue(any(line.startswith("WARN ") and line.endswith(row) for line in warnings), err)
+        self.assertEqual(err.splitlines(), ["WARN justification rows: 2 landed (tests absent from base and head)"])
+        self.assertEqual([line for line in summary.read_text().splitlines() if "WARN" in line], [f"- {err.strip()}"])
         diff = json.loads((self.dir / "diff.json").read_text())
         self.assertEqual(diff["landed_justifications"],
                          [f"{BIN} m::landed | removed", f"{BIN} m::typo | runnable->ignored"])
@@ -1155,16 +1153,14 @@ class BaseDiff(Fixture):
         self.same_plans()
         rows = f"{BIN} m::a | removed | still runnable\n" + "".join(
             self.scoped_row(p) for p in ("linux", "macos", "windows"))
+        rows += f"{BIN} m::gone::* | removed | no longer relevant\n"
         summary = self.dir / "summary.md"
         with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
             rc, err = self.diff(SHA, rows=rows, source=source_losses(present={}))
-            self.assertEqual(rc, 0, err)
-            self.assertEqual(err.count("WARN justification row"), 4, err)
-            rc, err = self.diff(SHA, rows=f"{BIN} m::gone::* | removed | no longer relevant\n",
-                                source=source_losses(present={}))
-            self.assertEqual(rc, 0, err)
-            self.assertEqual(err.count("WARN justification row"), 1, err)
-        self.assertEqual(summary.read_text().count("WARN justification row"), 5)
+        self.assertEqual(rc, 0, err)
+        for output in (err, summary.read_text()):
+            self.assertEqual(output.count("WARN justification row matches no loss"), 4)
+            self.assertIn("1 landed", output)
 
     def test_module_prefix_and_overlapping_test_row_are_duplicates(self):
         prefix = f"{BIN} m::tests::* | removed | module retired\n"
@@ -1316,7 +1312,7 @@ class BaseDiff(Fixture):
         self.assertEqual(self.diff(SHA, rows=row, source=source), (0, ""))
         rc, err = self.diff(SHA, rows=row, source=source_losses(present={}))
         self.assertEqual(rc, 0, err)
-        self.assertIn("WARN justification row refers to a test absent", err)
+        self.assertIn("1 landed", err)
         rc, err = self.diff(SHA, rows=row, source=source_losses(present={"macos": ["m::native"]}))
         self.assertEqual(rc, 0, err)
         self.assertIn("WARN justification row matches no loss", err)
@@ -1487,8 +1483,8 @@ class BaseDiffScript(ScriptRepo):
         (self.repo / "scripts/ci/test-removal-justifications.txt").write_text(row + "\n")
         rc, out, summary, cargo = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
         self.assertEqual(rc, 0, out)
-        self.assertIn("WARN ", out)
-        self.assertIn(row, out)
+        self.assertIn("1 landed", out)
+        self.assertNotIn(row, out)
         self.assertIn("against CI Main's baseline", summary)
         self.assertNotIn("archive", cargo)
 

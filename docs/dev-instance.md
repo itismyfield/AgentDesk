@@ -32,7 +32,6 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
     "env": {
       "ADK_BUSY_INJECT": "all",
       "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-      "ADK_BUSY_INJECT_STASH_CHANNELS": [],
       "ADK_QUEUED_HEAD_INJECT": "1",
       "ADK_TURN_PRESENCE_TAIL": "1",
       "ADK_INTAKE_ROUTING_MODE": "enforce",
@@ -193,7 +192,8 @@ python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --inp
 일치해야 한다. 기존 실행의 재관측은 발사 증거가 아니다. 스레드에서 받은 응답만으로는
 부모의 Herdr 경로를 검증한 것이 아니다.
 
-두 대상 모두 인스턴스의 같은 대화 기록에서 채널·입력 ID, 요청과 응답의 실행별
+스레드에서는 해당 입력의 전달 성공 로그와 마커가 담긴 공급자 원본 요청 기록이
+한 세션에서만 확인되어야 한다. 두 대상 모두 인스턴스의 대화 기록에서 채널·입력 ID, 요청과 응답의 실행별
 마커를 확인하고, Discord에서도 해당 공급자 봇의 응답을 확인한다. Codex의 ✅ 조건도
 같다. 결과 JSON은 `input_target`, `message_id`, `response_ids`와 실제 대상의
 `thread_id` 또는 `channel_id`를 구분한다. Herdr 부모 직접 입력 시

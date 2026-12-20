@@ -25,6 +25,14 @@ const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 type MintedMessages = std::collections::BTreeMap<u64, (Option<u64>, String)>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
+#[derive(Debug)]
+pub(super) struct SlashExchange {
+    pub(super) interaction: u64,
+    pub(super) channel: u64,
+    pub(super) deferred: bool,
+    pub(super) reply: Option<String>,
+}
+
 /// How the mock answers a non-placeholder POST.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteAnswer {
@@ -67,6 +75,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) queued: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(crate) resumed: Arc<AtomicBool>,
     sessions: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    pub(super) agy_slash: Arc<Mutex<std::collections::HashMap<&'static str, SlashExchange>>>,
     pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
     gateway: Option<String>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
@@ -92,7 +101,7 @@ pub(crate) struct DiscordMockState {
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
-    threads: Arc<Mutex<std::collections::HashMap<u64, (u64, u8)>>>,
+    threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     /// Channels whose `GET` fails, and how many such `GET`s failed.
@@ -124,6 +133,7 @@ impl DiscordMockState {
             resumed: Arc::default(),
             queued: Arc::default(),
             sessions: Arc::default(),
+            agy_slash: Arc::default(),
             gateway_reply: Arc::default(),
             gateway: None,
             events: Arc::default(),
@@ -148,6 +158,67 @@ impl DiscordMockState {
             next_response_id: Arc::new(AtomicU64::new(FIRST_RESPONSE_MESSAGE_ID)),
             admission_probe: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn agy_slash_route(&self, path: &str) -> Option<(&'static str, bool)> {
+        self.agy_slash
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(&token, exchange)| {
+                if path
+                    == format!(
+                        "/api/v10/interactions/{}/{token}/callback",
+                        exchange.interaction
+                    )
+                {
+                    Some((token, true))
+                } else if path == format!("/api/v10/webhooks/{BOT_ID}/{token}") {
+                    Some((token, false))
+                } else {
+                    None
+                }
+            })
+    }
+
+    async fn answer_agy_slash(
+        &self,
+        token: &'static str,
+        deferred: bool,
+        request: Request<Body>,
+    ) -> Response {
+        let body = axum::body::to_bytes(request.into_body(), 64 * 1024).await;
+        let payload: Option<Value> = body
+            .ok()
+            .and_then(|body| serde_json::from_slice(&body).ok());
+        let mut exchanges = self.agy_slash.lock().unwrap();
+        let exchange = exchanges
+            .get_mut(token)
+            .expect("registered agy slash exchange");
+        if deferred
+            && !exchange.deferred
+            && payload.as_ref().is_some_and(|value| value["type"] == 5)
+        {
+            exchange.deferred = true;
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if !deferred
+            && exchange.deferred
+            && exchange.reply.is_none()
+            && let Some(content) = payload.as_ref().and_then(|value| value["content"].as_str())
+            && !content.is_empty()
+        {
+            exchange.reply = Some(content.to_owned());
+            return mint_message(
+                self,
+                payload.as_ref().unwrap(),
+                content,
+                exchange.channel,
+                BOT_ID,
+            );
+        }
+        self.reject(format!("invalid fixture slash exchange: {token}"));
+        StatusCode::BAD_REQUEST.into_response()
     }
 
     pub(crate) fn seed_history_message(&self, message: Value) {
@@ -185,11 +256,18 @@ impl DiscordMockState {
         self.add_thread_kind(thread, parent, 11);
     }
 
+    pub(crate) fn close_thread(&self, thread: u64, locked: bool) {
+        self.threads.lock().unwrap().get_mut(&thread).unwrap()["thread_metadata"] = json!({
+            "archived": !locked, "locked": locked, "auto_archive_duration": 60,
+            "archive_timestamp": "2026-10-12T00:00:00Z"
+        });
+    }
+
     pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
-            .insert(thread, (parent, kind));
+            .insert(thread, thread_channel_json(thread, parent, kind));
         self.allow_channel(thread);
     }
 
@@ -371,6 +449,21 @@ impl DiscordMockState {
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path();
+    if method == Method::POST
+        && let Some((token, deferred)) = state.agy_slash_route(path)
+    {
+        if request
+            .headers()
+            .get("authorization")
+            .is_some_and(|auth| auth != "Bot fake-claude")
+        {
+            state.reject(format!("{method} {path}"));
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        state
+            .record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":BOT_ID}));
+        return state.answer_agy_slash(token, deferred, request).await;
+    }
     let public = (method == Method::GET && matches!(path, "/" | "/api/v10/gateway"))
         || (method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback");
     let auth = request.headers().get("authorization");
@@ -448,13 +541,30 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         if let Some(name) = state.named.lock().expect("named").get(&id) {
             return Json(guild_channel_json(id, name)).into_response();
         }
-        if let Some((parent, kind)) = state.threads.lock().expect("threads").get(&id).copied() {
-            return Json(thread_channel_json(id, parent, kind)).into_response();
+        if let Some(thread) = state.threads.lock().expect("threads").get(&id).cloned() {
+            return Json(thread).into_response();
         }
         if channel_allowed {
             let unknown = json!({"message": "Unknown Channel", "code": 10003});
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
+    }
+    if method == Method::GET && path == "/api/v10/users/@me/guilds" {
+        return Json(
+            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
+            "owner": false, "permissions": "0", "features": []}]),
+        )
+        .into_response();
+    }
+    if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
+        let channels = state
+            .named
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, name)| guild_channel_json(id, name))
+            .collect();
+        return Json(Value::Array(channels)).into_response();
     }
     if method == Method::GET
         && let Some(threads) = empty_active_threads(&path)

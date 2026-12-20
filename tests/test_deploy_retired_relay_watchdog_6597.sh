@@ -45,7 +45,7 @@ eval "$BLOCK"
 check 2 'a loaded old job without a plist is booted out'
 eval "$BLOCK"
 check 2 'repeated cleanup is a no-op'
-if grep -Eq 'relay_watchdog\.py|WATCHDOG_CONFIG|WATCHDOG_BIN|_install_relay_watchdog_plist' "$DEPLOY_SH"; then
+if grep -Eq 'relay_watchdog\.py|WATCHDOG_CONFIG|WATCHDOG_BIN|_install_relay_watchdog_plist' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/"deploy_*.sh; then
     echo 'FAIL: watchdog installation or arm wiring remains' >&2
     exit 1
 fi

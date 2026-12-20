@@ -27,8 +27,10 @@ pub(super) async fn clear(
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
-    // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    if !root_replaced::supports_recovery(provider) {
+        return false;
+    }
     let PolicyHost::Herdr { via_parent, .. } = parent_policy(channel.get()) else {
         return false;
     };
@@ -36,29 +38,24 @@ pub(super) async fn clear(
         return false;
     };
     let key = channel.get().to_string();
-    let lookup = hosted_execution::load_hosted_execution_pg(
-        pool,
-        HostedLookupKey::Canonical {
-            provider: provider.as_str(),
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &key,
-            },
+    let lookup = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &key,
         },
-    )
-    .await;
-    let row = match lookup {
-        HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(_)) => row,
-        _ => return false,
+    };
+    let HostedLookup::Found(row) = hosted_execution::load_hosted_execution_pg(pool, lookup).await
+    else {
+        return false;
     };
     let HostedRecord::Known(record) = &row.record else {
-        unreachable!()
+        return false;
     };
     if record.state == HostedState::Pending {
         return false;
     }
-    let logical = record.owner.logical_key.clone();
     let candidate = if record.state == HostedState::Retired {
         None
     } else {
@@ -86,7 +83,8 @@ pub(super) async fn clear(
     .await;
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
-    discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
+    let logical = record.owner.logical_key.as_str();
+    discard_waiting(shared, provider, channel, Some(logical), &excluded, report).await;
     if via_parent.is_some() && record.state == HostedState::Retired {
         use super::clear_teardown::{HerdrEnd, end_herdr};
         if reason.is_some() || guard.is_none() {
@@ -123,18 +121,7 @@ pub(super) async fn clear(
         // A successor must not inherit a predecessor clear's selector or memory writes.
         let mut expected = record.clone();
         expected.state = HostedState::Retired;
-        let retired = hosted_execution::load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &key,
-                },
-            },
-        )
-        .await;
+        let retired = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
         let same = match retired {
             HostedLookup::Found(ref retired)
                 if retired.session_id() == row.session_id()
@@ -164,18 +151,7 @@ pub(super) async fn clear(
         }
     } else {
         // Recovery may have retired this execution without finishing cleanup; never fence a successor.
-        let current = hosted_execution::load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &key,
-                },
-            },
-        )
-        .await;
+        let current = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
         let exact = match current {
             HostedLookup::Found(current) if current.session_id() == row.session_id() => {
                 match current.record {

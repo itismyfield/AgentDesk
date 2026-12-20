@@ -130,10 +130,13 @@ const accounts = {
 describe("dashboard widgets under token authentication", () => {
   it("home usage sends the tab token and renders the providers", async () => {
     const bucket = { name: "5h", limit: 100, used: 92, remaining: 8, reset: 0 };
+    const unknown = { name: "7d", limit: 100, used: null, remaining: null, reset: null };
     serve({
       "GET /api/rate-limits": ok({
         providers: [
-          { provider: "claude", buckets: [bucket], stale: false },
+          { provider: "claude", profile_id: "default", buckets: [bucket, { ...unknown, name: "7d Opus", utilization: null }], stale: false },
+          { provider: "claude", profile_id: "work", buckets: [bucket, unknown], stale: false },
+          { provider: "codex", buckets: [bucket, unknown], stale: false },
           { provider: "antigravity", buckets: [{ ...bucket, name: "5h Gemini" }], stale: false },
         ],
       }),
@@ -148,10 +151,11 @@ describe("dashboard widgets under token authentication", () => {
       </MemoryRouter>,
     );
     expectBearer("GET /api/rate-limits");
-    expect(view.textContent).toContain("Claude");
+    expect(view.textContent).toContain("Claude · work");
+    expect(view.textContent).toContain("Codex");
     expect(view.textContent).toContain("Antigravity");
     expect(view.textContent).toContain("92%");
-    expect(view.querySelector('[aria-label="Claude 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
+    expect(view.querySelector('[aria-label="Claude · default 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
     expect(view.querySelector('[aria-label="Antigravity 5h Gemini"]')?.getAttribute("aria-valuetext")).toContain("Close to the limit");
   });
 
@@ -287,22 +291,40 @@ describe("settings under token authentication", () => {
 });
 
 describe("onboarding wizard under token authentication", () => {
-  it("hydrates from status and syncs the draft with the tab token", async () => {
+  it("hydrates redacted status and syncs user-entered draft data with the tab token", async () => {
     serve({
-      "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { provider: "server-command-token" } }),
+      "GET /api/onboarding/status": ok({
+        completed: false,
+        agent_count: 0,
+        bot_tokens: { provider: null, announce: null, notify: null, provider2: null },
+        bot_providers: { provider: null, provider2: null },
+        guild_id: null,
+        owner_id: null,
+        agents: [],
+        draft_available: false,
+        setup_mode: "fresh",
+        resume_state: "none",
+        completion_state: null,
+        partial_apply: false,
+        retry_recommended: false,
+        rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] },
+      }),
       "GET /api/onboarding/draft": ok({ draft: null }),
       "PUT /api/onboarding/draft": ok({ ok: true, available: true }),
     });
     const view = await render(<OnboardingWizard isKo={false} onComplete={() => {}} />);
     expectBearer("GET /api/onboarding/status");
     expectBearer("GET /api/onboarding/draft");
-    const input = [...view.querySelectorAll<HTMLInputElement>("input[type=password]")]
-      .find((node) => node.value === "server-command-token");
-    expect(input).toBeDefined();
+    const input = view.querySelector<HTMLInputElement>('input[aria-label="Provider bot 1 token"]');
+    expect(input?.value).toBe("");
 
     await act(async () => { typeInto(input!, "edited-command-token"); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
     await settle();
     expectBearer("PUT /api/onboarding/draft");
+    expect(callsTo("PUT /api/onboarding/draft").at(-1)?.body).toMatchObject({
+      provider_bots: [{ provider: "claude", token: "edited-command-token" }],
+    });
+    expect(input?.value).toBe("edited-command-token");
   });
 });

@@ -39,6 +39,9 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
+tokio::task_local! {
+    pub(super) static QUEUED_START_ORIGINS: Vec<String>;
+}
 mod writer_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;
@@ -125,6 +128,7 @@ pub(crate) enum IntakeAdmission {
     Local(LocalAdmissionPermit),
     /// A local gateway retains an input while its execution writer is held.
     DeferredWriterBoot(
+        String,
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
     ),
     Transient(
@@ -133,6 +137,7 @@ pub(crate) enum IntakeAdmission {
     ),
     /// An O Hold without local custody authority; it never settles a live checkpoint.
     WriterBlocked {
+        cause: &'static str,
         reason: IntakeBlockedReason,
     },
     Forwarded {
@@ -219,7 +224,7 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
         let admission = admit_text_intake(deps, &submission).await;
         if matches!(
             &admission,
-            IntakeAdmission::DeferredWriterBoot(_)
+            IntakeAdmission::DeferredWriterBoot(..)
                 | IntakeAdmission::Transient(..)
                 | IntakeAdmission::WriterBlocked { .. }
         ) {
@@ -242,7 +247,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
     attachment::mark_forwarded_recv(&admission, &submission);
     let waits = matches!(
         admission,
-        IntakeAdmission::DeferredWriterBoot(_)
+        IntakeAdmission::DeferredWriterBoot(..)
             | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
     );
@@ -267,7 +272,7 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
     matches!(
         admission,
         IntakeAdmission::ReplayDeferred(_)
-            | IntakeAdmission::DeferredWriterBoot(_)
+            | IntakeAdmission::DeferredWriterBoot(..)
             | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
     )
@@ -305,10 +310,10 @@ async fn finish_admission(
             }
             return boot_custody::retain_transient(deps, submission, reason).await;
         }
-        IntakeAdmission::DeferredWriterBoot(prepared) => {
+        IntakeAdmission::DeferredWriterBoot(_, prepared) => {
             return boot_custody::retain(deps, submission, prepared).await;
         }
-        IntakeAdmission::WriterBlocked { ref reason } => {
+        IntakeAdmission::WriterBlocked { ref reason, .. } => {
             notify_blocked_intake(deps, &submission, reason).await;
             return Ok(SourceDisposition::LeaveUnread);
         }
@@ -512,52 +517,4 @@ async fn enqueue_live_submission(
     )
     .await;
     Some(outcome)
-}
-
-fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_msg_id: &str) {
-    match admission {
-        IntakeAdmission::Forwarded {
-            target_instance_id,
-            outbox_id,
-        } => tracing::info!(
-            %target_instance_id,
-            outbox_id,
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] forwarded; local execution fenced"
-        ),
-        IntakeAdmission::ReplayDeferred(defer) => tracing::warn!(
-            ?defer,
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] replay check deferred; local execution fenced"
-        ),
-        IntakeAdmission::SkippedDuplicate | IntakeAdmission::ConsumedToHold => tracing::info!(
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] duplicate skipped; local execution fenced"
-        ),
-        IntakeAdmission::DeferredOpenRoute {
-            target_instance_id, ..
-        } => tracing::info!(
-            %target_instance_id,
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] distinct open route deferred; local execution fenced"
-        ),
-        IntakeAdmission::Blocked { reason } | IntakeAdmission::WriterBlocked { reason } => {
-            tracing::warn!(
-                ?reason,
-                channel_id,
-                user_msg_id,
-                "[intake_dispatch] unsafe placement blocked; local execution fenced"
-            )
-        }
-        IntakeAdmission::DeferredWriterBoot(_) => tracing::info!(
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] queued until writer readiness"
-        ),
-        IntakeAdmission::Local(_) | IntakeAdmission::Transient(..) => {}
-    }
 }

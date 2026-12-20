@@ -4,7 +4,7 @@ CONSTANTS InitialRows, AdmissionSource, AdmissionPane
 
 AdmissionInit ==
     /\ Init /\ mode = "turn" /\ src = AdmissionSource /\ mbx = "idle" /\ nat = AdmissionPane
-    /\ old = "none" /\ obsOk /\ ~twin /\ screen = "ok" /\ draft = "none" /\ ~twinPend
+    /\ old = "none" /\ obsOk /\ ~twin /\ screen = "ok" /\ ~twinPend
     /\ ~stale /\ ~acct /\ row \in InitialRows /\ ~ep /\ ~leak
 AdmissionDone == pastes = 1 /\ UNCHANGED vars
 AdmissionNext == DriveIdle \/ DriveStartBusy \/ DriveIdleBusyPane \/ AdmissionDone

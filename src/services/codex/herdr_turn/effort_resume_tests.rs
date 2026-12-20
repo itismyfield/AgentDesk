@@ -4,7 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::services::codex::herdr_turn::restart_intent::EffortResume;
 use crate::services::session_host;
 
-fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
+pub(super) fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
     Some(EffortResume {
         operation: "effort-operation".into(),
         native_session: native.into(),
@@ -82,6 +82,28 @@ async fn effort_resume_without_its_boundary_never_launches_fresh() {
     let row = retired();
     let bare = launch_owing(&row, false, owed("any-thread", &nonce(&row), false));
     assert!(bare.is_err(), "no O cursor proves the ended thread");
+}
+
+#[tokio::test]
+async fn restart_greeting_can_start_fresh_when_idle_resume_has_no_boundary() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let source = ended_source(false, false);
+    let row = retired();
+    let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false))
+        .expect("the greeting can recover without resuming an uncaptured tail");
+    assert!(!launch.resume);
+    assert!(launch.expected_native_session_id.is_none());
+}
+
+#[tokio::test]
+async fn restart_greeting_resumes_under_its_own_operation_despite_idle_resume() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let source = ended_source(true, false);
+    let row = retired();
+    let launch = launch_owing(&row, true, owed(&source.session_id, &nonce(&row), false)).unwrap();
+    assert!(launch.resume);
+    assert_eq!(launch.expected_native_session_id, Some(source.session_id));
+    assert_eq!(launch.resume_start.unwrap().operation, "restart-operation");
 }
 
 /// The pane command `fresh_launch` prepares for a resume incarnation: the rendered argv resumes

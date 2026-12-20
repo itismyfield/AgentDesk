@@ -2211,43 +2211,50 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\"}'",
-    "description": "Start a headless agent turn from the agent primary mailbox/session. Returns 409 conflict when another turn is already active for that agent mailbox, when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still holds the channel (reason=external_turn_active), when a confirmed turn-mode channel's transcript shows a direct turn running (reason=external_turn_active) or reads as neither idle nor busy (reason=turn_activity_unknown), or when another turn's durable inflight row holds the channel by the time this turn would create its own. A 409 never starts the turn; use turn/deliver to queue the input instead.",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
+    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
     "error_example": {
       "request": {
         "body": {
-          "prompt": "do it"
+          "channel_id": "123456789012345678",
+          "new_session": true,
+          "origin_id": "daily-2026-12-20",
+          "prompt": "Summarize today's pending tasks.",
+          "source": "wake-watch"
         },
         "path": {
           "id": "family-counsel"
         }
       },
       "response": {
-        "error": "agent mailbox is busy for channel example-id-19d-03",
+        "error": "Could not confirm session termination",
         "ok": false,
-        "status": "conflict"
+        "retryable": true,
+        "session_cleared": false,
+        "status": "clear_unconfirmed"
       },
       "scenario": "error",
-      "status": 409
+      "status": 503
     },
     "example": {
       "request": {
         "body": {
-          "metadata": {
-            "target_key": "obujang",
-            "trigger_source": "launchd:family-profile-probe"
-          },
-          "prompt": "오부장 probe slot 도달. memento recall 후 gap 탐지하고 DM 전송",
-          "source": "system"
+          "channel_id": "123456789012345678",
+          "new_session": true,
+          "origin_id": "daily-2026-12-20",
+          "prompt": "Summarize today's pending tasks.",
+          "source": "wake-watch"
         },
         "path": {
           "id": "family-counsel"
         }
       },
       "response": {
+        "channel_id": "123456789012345678",
         "ok": true,
+        "session_cleared": true,
         "status": "started",
-        "turn_id": "discord:example-id-19d-03:example-id-19d-17"
+        "turn_id": "discord:123456789012345678:9823456789012345678"
       },
       "scenario": "happy",
       "status": 200
@@ -2255,7 +2262,7 @@
     "method": "POST",
     "params": {
       "channel_id": {
-        "description": "Optional channel override; must be one of the agent's bound channels (403 otherwise)",
+        "description": "Discord channel or thread ID. Public, private and news threads inherit access, role, workspace and provider from the bound parent. Archived or locked threads stay closed.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -2272,20 +2279,26 @@
         "required": false,
         "type": "object"
       },
+      "new_session": {
+        "description": "Defaults to false. Clear the target in place before starting, using the same reset as /clear. This creates no thread and preserves a thread's parent session. A confirmed reset adds session_cleared=true to the response.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "origin_id": {
-        "description": "Optional accepted-input id (max 256 chars, any source). Stored at metadata.human_input.origin_id (400 origin_id_conflict when metadata already names another); the started execution's receipt names it for GET input-result",
+        "description": "Optional input identifier up to 256 bytes, stored in metadata.human_input.origin_id. Ordinary retries on the same channel or thread reuse the existing turn_id, including when new_session is true. Use a different origin_id for a new input. Conflicting IDs return 400.",
         "location": "body",
         "required": false,
         "type": "string"
       },
       "prompt": {
-        "description": "Instruction to execute in the headless turn",
+        "description": "Instruction to execute. Long prompts retain their full length and the standard dangerous phrase filter applies.",
         "location": "body",
         "required": true,
         "type": "string"
       },
       "provider": {
-        "description": "Optional provider override (claude or codex); runs on that provider's bound channel",
+        "description": "Optional provider override (claude, codex or antigravity) matching the target binding.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -4976,6 +4989,13 @@
     },
     "method": "GET",
     "path": "/api/rate-limits",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Report one Claude or Codex profile using the server bearer token. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. Returns 204 on acceptance or replay.",
+    "method": "POST",
+    "path": "/api/rate-limits/ingest",
     "subcategory": "analytics"
   },
   {
@@ -7714,7 +7734,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required, target_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -7812,10 +7832,16 @@
         "required": true,
         "type": "string"
       },
-      "target": {
-        "description": "{channel_id}: the agent's channel or a thread under it",
+      "record_only": {
+        "description": "true: record the choice and opinions for GET only and never send them to a session",
         "location": "body",
-        "required": true,
+        "required": false,
+        "type": "boolean"
+      },
+      "target": {
+        "description": "{channel_id}: the agent's channel or a thread under it; optional when record_only",
+        "location": "body",
+        "required": false,
         "type": "object"
       },
       "title": {
@@ -7829,7 +7855,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -7884,6 +7910,7 @@
           }
         ],
         "publication": "disabled",
+        "record_only": false,
         "ref": "deploy-window",
         "request_id": "00000000-0000-4000-8000-000000000002",
         "selected_at": null,

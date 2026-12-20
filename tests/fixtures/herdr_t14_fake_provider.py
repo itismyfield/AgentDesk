@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import select
 import shlex
 import subprocess
@@ -60,6 +61,12 @@ def wait_dialog_release(path):
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
+def record_input(prompt, **fields):
+    frame = re.search(r"^\[User: ", prompt, re.MULTILINE)
+    current = prompt[frame.start():] if frame else prompt
+    append(CASE / "provider-inputs.jsonl", dict(fields, pid=os.getpid(), at=stamp(), prompt=prompt, current=current))
+    return current
+
 if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")
@@ -74,6 +81,7 @@ if PROVIDER == "antigravity":
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable), "at": stamp()})
     steps = json.loads((CASE / "script.json").read_text())["steps"]
     session = str(uuid.uuid4())
+    pending = None
     for line in sys.stdin:
         frame = json.loads(line)
         method = frame["method"]
@@ -81,11 +89,26 @@ if PROVIDER == "antigravity":
             result = {"protocolVersion": 1, "agentCapabilities": {}}
         elif method == "session/new":
             result = {"sessionId": session}
+        elif method == "session/cancel":
+            assert frame["params"]["sessionId"] == session and pending is not None
+            print(json.dumps({"jsonrpc": "2.0", "id": pending, "result": {"stopReason": "cancelled"}}), flush=True)
+            pending = None
+            continue
         else:
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             prompt = frame["params"]["prompt"][0]["text"]
-            append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
-            answer = next(step["answer"] for marker, step in steps.items() if marker in prompt)
+            current = record_input(prompt)
+            step = next(step for marker, step in steps.items() if marker in current)
+            if "hold_tool" in step:
+                assert pending is None
+                pending = frame["id"]
+                update = {"sessionUpdate": "tool_call", "toolCallId": step["hold_tool"], "kind": "execute",
+                          "status": "in_progress", "title": step["hold_tool"]}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": session, "update": update}}), flush=True)
+                atomic(CASE / step["hold_tool"], {"session": session, "prompt": pending})
+                continue
+            answer = step["answer"]
             update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": session, "update": update}}), flush=True)
@@ -221,7 +244,7 @@ def hook(event, extra):
 def startup():
     if PROVIDER == "codex":
         append(source, {"timestamp": stamp(), "type": "session_meta", "payload": {
-            "id": session, "session_id": session, "cwd": os.getcwd(), "originator": "codex-tui",
+            "id": session, "session_id": session, "timestamp": stamp(), "cwd": os.getcwd(), "originator": "codex-tui",
             "cli_version": "0.160.0", "source": "cli"}})
     else:
         with open(source, "xb") as f:
@@ -240,6 +263,45 @@ def ready(answer=""):
         text = answer + "\r\n" + line + "\r\n❯ \r\n" + line + "\r\n  🤖 Opus(H) │ 7% │ MCP: 2"
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
 
+def background_turn(modal):
+    wait_file(CASE / "background")
+    turn = str(uuid.uuid4())
+    def message(role, text, stop=None):
+        body = {"role": role, "content": text}
+        if role == "assistant":
+            body.update(id=str(uuid.uuid4()), stop_reason=stop, content=[{"type": "text", "text": text}])
+        append(source, {"timestamp": stamp(), "sessionId": session, "type": role,
+            "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
+    message("user", "<task-notification>background complete</task-notification>")
+    message("assistant", "working9884")
+    ready("✻ Working… (esc to interrupt)")
+    atomic(CASE / "streaming.json", {"turn": turn})
+    if modal:
+        os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
+        atomic(CASE / "blocked.json", {"turn": turn})
+        wait_dialog_release(CASE / "release")
+        ready("✻ Working… (esc to interrupt)")
+    frame = bytearray()
+    while not (CASE / "finish-background").exists():
+        if not select.select([0], [], [], 0.025)[0]:
+            continue
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise EOFError("background stdin")
+        frame.extend(chunk)
+        if frame.endswith(b"\x1b[201~\r"):
+            prompt = bytes(frame[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()
+            frame.clear()
+            record_input(prompt, turn=turn)
+            message("user", prompt)
+            hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
+    message("assistant", "done9884", "end_turn")
+    for subtype in ("stop_hook_summary", "turn_duration"):
+        append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})
+    hook("Stop", {"stop_hook_active": False, "last_assistant_message": "done9884"})
+    ready("done9884")
+    atomic(CASE / "idle.json", {"turn": turn})
+
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)
 try:
@@ -254,6 +316,7 @@ try:
     raw = bytearray()
     seq = 0
     bracket = False
+    absorbing = False
     while scripted or seq < 3:
         if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
             prompt = args[-1]
@@ -271,9 +334,9 @@ try:
             prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
         if scripted:
-            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
-            steps = [value for _, value in sorted((prompt.index(marker), value)
-                for marker, value in script["steps"].items() if marker in prompt)]
+            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
+            steps = [value for _, value in sorted((current.index(marker), value)
+                for marker, value in script["steps"].items() if marker in current)]
             step = steps[0] if steps else {}
             if len(steps) > 1:
                 step = dict(step, answer="\n".join(item["answer"] for item in steps))
@@ -283,12 +346,21 @@ try:
         raw.clear()
         if not scripted and PROVIDER == "codex" and seq == 1:
             startup()
-        turn = str(uuid.uuid4())
-        if PROVIDER == "claude":
+        if absorbing:
+            for row in [
+                {"type": "queue-operation", "operation": "enqueue", "content": prompt},
+                {"type": "queue-operation", "operation": "remove", "content": prompt, "reason": "absorbed_mid_turn"},
+                {"type": "attachment", "uuid": str(uuid.uuid4()), "attachment": {
+                    "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": "human"}}},
+            ]:
+                append(source, dict(row, timestamp=stamp(), sessionId=session))
+        else:
+            turn = str(uuid.uuid4())
+        if PROVIDER == "claude" and not absorbing:
             append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": turn,
                 "message": {"role": "user", "content": prompt}})
             direct = {"prompt": prompt, "prompt_id": turn}
-        else:
+        elif PROVIDER == "codex":
             for record in [
                 {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
                 {"type": "turn_context", "payload": {"turn_id": turn}},
@@ -302,7 +374,11 @@ try:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
-            hook("UserPromptSubmit", direct)
+            if not absorbing:
+                if step.get("pause_before_hook"):
+                    wait_file(CASE / "release")
+                hook("UserPromptSubmit", direct)
+            absorbing = False
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
             if "exit" in step:
                 raise SystemExit(step["exit"])
@@ -343,6 +419,9 @@ try:
                 if step.get("wait_dialog"):
                     atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
+                if step.get("absorb_next"):
+                    absorbing = True
+                    continue
                 (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
         else:
             if seq == 2:
@@ -380,6 +459,11 @@ try:
             append(source, complete)
         if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
+            if "move_after_stop" in step:
+                destination = (ROOT / step["move_after_stop"]).resolve(strict=True)
+                assert destination.is_relative_to(ROOT)
+                os.chdir(destination)
+                atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
@@ -401,6 +485,8 @@ try:
             atomic(CASE / "restored.json", {"turn": turn})
             continue
         ready(answer)
+        if scripted and step.get("background"):
+            background_turn(step.get("background_dialog"))
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:
         extra = os.read(0, 1)

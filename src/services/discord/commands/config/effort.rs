@@ -138,24 +138,6 @@ pub(in crate::services::discord) async fn herdr_now(
         .is_herdr()
 }
 
-/// A Herdr Codex TUI channel of its own boot entry: `/effort` ends its exact execution and
-/// resumes the thread. `herdr` is [`herdr_now`]'s answer.
-pub(in crate::services::discord) fn herdr_codex(
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    herdr: bool,
-) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Codex)
-        && herdr
-        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
 fn not_local(provider: &ProviderKind) -> String {
     format!(
         "/effort는 로컬 {} TUI 채널에서만 저장할 수 있습니다.",

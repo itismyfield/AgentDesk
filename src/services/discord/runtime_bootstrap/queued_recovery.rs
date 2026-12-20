@@ -15,6 +15,21 @@ mod s2a_tests;
 #[path = "queued_recovery_held.rs"]
 mod held;
 
+#[cfg(unix)]
+fn owner_channels(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    mut files: Vec<ChannelId>,
+) -> Vec<ChannelId> {
+    if !crate::services::provider_hosting::provider_tui_hosting_driver_available(provider) {
+        return Vec::new();
+    }
+    if let Some(native) = shared.restart.native_channel_owners.get() {
+        files.extend(native.recovery_channels().map(ChannelId::new));
+    }
+    files
+}
+
 pub(in crate::services::discord) fn register_candidates(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -31,13 +46,7 @@ pub(in crate::services::discord) fn register_candidates(
         .collect();
     candidates.extend(queues.into_iter().map(|id| (id, RestartWork::Queue)));
     #[cfg(unix)]
-    if let Some(native) = shared.restart.native_channel_owners.get() {
-        candidates.extend(
-            native
-                .recovery_channels()
-                .map(|id| (ChannelId::new(id), RestartWork::Owner)),
-        );
-    }
+    let owners = owner_channels(shared, provider, owners);
     candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
     candidates.extend(
         load_pending_dispatch_markers(provider, &shared.token_hash)
@@ -112,28 +121,16 @@ pub(super) async fn restore_queued_and_inflight_work(
     // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
     {
-        let channels: std::collections::HashSet<_> =
-            crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)
-                .into_iter()
-                .chain(
-                    shared
-                        .restart
-                        .native_channel_owners
-                        .get()
-                        .into_iter()
-                        .flat_map(|owners| owners.recovery_channels())
-                        .map(ChannelId::new),
-                )
-                .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
-                .collect();
+        let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
+        let channels: std::collections::HashSet<_> = owner_channels(shared, provider, files)
+            .into_iter()
+            .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
+            .collect();
+        let owners = shared.restart.native_channel_owners.get();
         let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
             *provider == ProviderKind::Claude
                 && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
-                    || shared
-                        .restart
-                        .native_channel_owners
-                        .get()
-                        .is_some_and(|owners| owners.knows(channel.get())))
+                    || owners.is_some_and(|owners| owners.knows(channel.get())))
         });
         let recover = |channel| async move {
             super::super::router::message_handler::owner_recover(shared, channel).await;
@@ -425,19 +422,11 @@ async fn restore_and_hold(
         stale_cards_to_delete.extend(uninstalled);
     }
 
-    // Inputs held by a person's draft get their pane protection and release watch back.
-    let live_queue_ids = collect_live_queue_message_ids(shared).await;
-    super::followup::rewatch_draft_holds(shared, provider, &live_queue_ids);
-
     // P1-2: Warn about legacy queue files that cannot be restored
     warn_legacy_pending_queue_files(provider);
 
     (stale_cards_to_delete, held.into_values().collect())
 }
-
-#[cfg(all(test, unix))]
-#[path = "queued_recovery_draft_tests.rs"]
-mod draft_tests;
 
 #[cfg(all(test, unix))]
 #[path = "queued_recovery_consent_tests.rs"]

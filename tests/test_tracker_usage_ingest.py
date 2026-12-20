@@ -1,0 +1,201 @@
+import importlib.util
+import json
+import plistlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "tracker_usage_ingest", Path(__file__).resolve().parents[1] / "scripts" / "tracker_usage_ingest.py"
+)
+OBSERVED = 1700000000007
+adapter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adapter)
+
+
+class TrackerUsageIngest(unittest.TestCase):
+    def test_mapped_accounts_only_preserve_observed_keys_percentages_and_timestamps(self):
+        snapshot = {
+            "schemaVersion": 1,
+            "providers": {
+                "fixture-a": {"providerId": "claude_code", "capturedAtMillis": 1700000000001,
+                              "windows": [{"key": "session", "remainingPct": 99.75,
+                                           "resetsAtMillis": 1700000000005},
+                                          {"key": "weekly_opus", "remainingPct": None},
+                                          {"key": "unrecognized", "remainingPct": 35}]},
+                "fixture-b": {"providerId": "claude_code", "capturedAtMillis": 1700000000002,
+                              "windows": [{"key": "weekly", "remainingPct": 0}]},
+                "fixture-c": {"providerId": "codex", "capturedAtMillis": 1700000000003,
+                              "windows": [{"key": "weekly", "remainingPct": 100}]},
+                "unmapped": {"providerId": "codex"},
+                "not-supported": {"providerId": "antigravity"},
+                "all-unmeasured": {"providerId": "codex", "capturedAtMillis": 1700000000004,
+                                   "windows": [{"key": "weekly", "remainingPct": None}]},
+            },
+        }
+        mapping = {"fixture-a": ["claude", "first"], "fixture-b": ["claude", "second"],
+                   "fixture-c": ["codex", "default"], "disconnected": ["claude", "third"],
+                   "all-unmeasured": ["codex", "not_measured"]}
+        expected = [
+            {"provider": "claude", "profile_id": "first", "captured_at_millis": 1700000000001,
+             "windows": [{"key": "session", "remaining_pct": 99.75, "resets_at_millis": 1700000000005},
+                         {"key": "weekly_opus", "remaining_pct": None, "resets_at_millis": None}]},
+            {"provider": "claude", "profile_id": "second", "captured_at_millis": 1700000000002,
+             "windows": [{"key": "weekly", "remaining_pct": 0, "resets_at_millis": None}]},
+            {"provider": "codex", "profile_id": "default", "captured_at_millis": 1700000000003,
+             "windows": [{"key": "weekly", "remaining_pct": 100, "resets_at_millis": None}]},
+        ]
+        for row in expected:
+            row["observed_at_millis"] = OBSERVED
+        expected.extend([
+            {"provider": "claude", "profile_id": "third", "observed_at_millis": OBSERVED,
+             "available": False},
+            {"provider": "codex", "profile_id": "not_measured", "observed_at_millis": OBSERVED,
+             "available": False},
+        ])
+        for form in (plistlib.FMT_BINARY, plistlib.FMT_XML):
+            raw = plistlib.dumps({"menubar.lastKnownSnapshot": json.dumps(snapshot).encode(),
+                                  "menuBarUsageHistoryV1": b"never inspected"}, fmt=form)
+            self.assertEqual(adapter.payloads(raw, mapping, OBSERVED), expected)
+
+    def test_no_ambiguous_target(self):
+        for mapping in (
+            {"one": ["claude", "default"], "two": ["claude", "default"]},
+            {"one": ["agy", "default"]},
+            {},
+        ):
+            with self.assertRaises(ValueError):
+                adapter.payloads(None, mapping, OBSERVED)
+
+    def test_unavailable_reports_only_known_targets(self):
+        mapping = {"expected": ["claude", "default"]}
+        unavailable = [{"provider": "claude", "profile_id": "default",
+                        "observed_at_millis": OBSERVED, "available": False}]
+        for data in (b'{"schemaVersion":1,"providers":{"not_mapped":{"providerId":"agy"}}}',
+                     b'{"schemaVersion":2,"providers":{}}', b"42",
+                     '{"schemaVersion":1,"providers":{}}', b"bad json"):
+            raw = plistlib.dumps({"menubar.lastKnownSnapshot": data})
+            self.assertEqual(adapter.payloads(raw, mapping, OBSERVED), unavailable)
+        self.assertEqual(adapter.payloads(None, mapping, OBSERVED), unavailable)
+        self.assertEqual(adapter.payloads(b"bad plist", mapping, OBSERVED), unavailable)
+
+    def test_capture_freshness_boundary(self):
+        mapping = {"expected": ["codex", "default"]}
+        for stamp, reset, valid in ((OBSERVED, None, True), (OBSERVED + 1, None, False),
+                                    (OBSERVED - 1_799_999, None, True), (OBSERVED - 1_800_000, None, False),
+                                    (OBSERVED, OBSERVED, False)):
+            raw = plistlib.dumps({"menubar.lastKnownSnapshot": json.dumps({
+                "schemaVersion": 1,
+                "providers": {"expected": {"providerId": "codex", "capturedAtMillis": stamp,
+                                           "windows": [{"key": "weekly", "remainingPct": 80, "resetsAtMillis": reset}]}},
+            }).encode()})
+            row, = adapter.payloads(raw, mapping, OBSERVED)
+            self.assertEqual(row.get("available", True), valid)
+            self.assertEqual(row.get("captured_at_millis"), stamp if valid else None)
+
+    def test_transport_keeps_bearer_out_of_redirects(self):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append((self.path, self.headers["Authorization"]))
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(307)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                self.assertEqual(adapter.post_snapshots(base, "synthetic", [{}]), 1)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(requests, [("/api/rate-limits/ingest", "Bearer synthetic")])
+        with self.assertRaises(ValueError):
+            adapter.post_snapshots("http://example.invalid", "synthetic", [{}])
+
+    def test_command_posts_only_the_generic_snapshot(self):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append((self.path, self.headers["Authorization"],
+                                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        captured = time.time_ns() // 1_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            snapshot, mapping, token = (scratch / name for name in ("source", "mapping", "token"))
+            snapshot.write_bytes(plistlib.dumps({
+                "menubar.lastKnownSnapshot": json.dumps({
+                    "schemaVersion": 1,
+                    "providers": {"source-only": {
+                        "providerId": "codex", "capturedAtMillis": captured,
+                        "windows": [{"key": "weekly", "remainingPct": 95.5}],
+                    }},
+                }).encode(),
+            }, fmt=plistlib.FMT_BINARY))
+            mapping.write_text('{"source-only":["codex","work"]}')
+            token.write_text("synthetic")
+            token.chmod(0o600)
+            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+                worker = threading.Thread(target=server.serve_forever)
+                worker.start()
+                try:
+                    command = [sys.executable, spec.origin, "--plist", str(snapshot),
+                               "--mapping", str(mapping), "--token-file", str(token),
+                               "--server", f"http://127.0.0.1:{server.server_port}"]
+                    first = subprocess.run(command, capture_output=True, timeout=10)
+                    saved = snapshot.rename(scratch / "saved")
+                    missing = subprocess.run(command, capture_output=True, timeout=10)
+                    saved.rename(snapshot)
+                    restored = subprocess.run(command, capture_output=True, timeout=10)
+                    mapping.rename(scratch / "saved-map")
+                    no_map = subprocess.run(command, capture_output=True, timeout=10)
+                finally:
+                    server.shutdown()
+                    worker.join()
+            for result in (first, missing, restored):
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(no_map.returncode, 1, no_map.stderr)
+        observations = [request[2].pop("observed_at_millis") for request in requests]
+        self.assertGreaterEqual(observations[0], captured)
+        self.assertLess(observations[0], observations[1])
+        self.assertLess(observations[1], observations[2])
+        measured = {"provider": "codex", "profile_id": "work", "captured_at_millis": captured,
+                    "windows": [{"key": "weekly", "remaining_pct": 95.5, "resets_at_millis": None}]}
+        unavailable = {"provider": "codex", "profile_id": "work", "available": False}
+        self.assertEqual(requests, [
+            ("/api/rate-limits/ingest", "Bearer synthetic", body)
+            for body in (measured, unavailable, measured)
+        ])
+
+    def test_token_file_requires_private_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "token"
+            path.write_text("synthetic\n")
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                adapter.read_token(path)
+            path.chmod(0o600)
+            self.assertEqual(adapter.read_token(path), "synthetic")
+
+
+if __name__ == "__main__":
+    unittest.main()

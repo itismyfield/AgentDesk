@@ -112,6 +112,35 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     db.drop().await;
 }
 
+#[tokio::test]
+async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (capability, scope) = ("requester-hash", (7, 7));
+    let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
+        "options": [{"label": "Proceed"}, {"label": "Pause"}]});
+    let ask: Ask = serde_json::from_value(body.clone()).unwrap();
+    let (id, ..) = store(&pool, &ask, scope, capability).await.unwrap();
+    let before = json!(["a", 7, "r", "t", "", ask.stored_options().unwrap()]);
+    sqlx::query("UPDATE decision_requests SET payload_sha256 = $1")
+        .bind(hex::encode(Sha256::digest(before.to_string().as_bytes())))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (same, created, _) = store(&pool, &ask, scope, capability).await.unwrap();
+    assert_eq!((same, created), (id, false));
+    let mut record_only = body;
+    record_only["record_only"] = json!(true);
+    let record_only: Ask = serde_json::from_value(record_only).unwrap();
+    assert!(matches!(
+        store(&pool, &record_only, scope, capability).await,
+        Err(AskError::Conflict)
+    ));
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 mod forum {
     use std::sync::{Arc, Mutex};
@@ -144,6 +173,7 @@ mod forum {
 
     #[derive(Default)]
     struct Forum {
+        name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
         locked: bool,
@@ -169,7 +199,7 @@ mod forum {
         let mut channel = serenity::GuildChannel::default();
         channel.id = serenity::ChannelId::new(id);
         channel.guild_id = serenity::GuildId::new(GUILD);
-        channel.name = "decision".into();
+        channel.name = forum.name.unwrap_or("decision").into();
         channel.kind = kind;
         channel.parent_id = Some(serenity::ChannelId::new(parent));
         channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
@@ -325,7 +355,10 @@ mod forum {
                     "/api/v10/channels/{id}/threads/archived/public",
                     get(async || Json(json!({"threads": [], "members": [], "has_more": false}))),
                 )
-                .route("/api/v10/channels/{id}/threads", post(create_post))
+                .route(
+                    &format!("/api/v10/channels/{FORUM}/threads"),
+                    post(create_post),
+                )
                 .route("/api/v10/channels/{id}/messages", get(history).post(send))
                 .route(
                     "/api/v10/channels/{id}/messages/{message}",
@@ -376,13 +409,20 @@ mod forum {
         }
 
         async fn ask(&self) -> Uuid {
-            let ask: Ask = serde_json::from_value(json!({
+            self.ask_with(json!({})).await
+        }
+
+        async fn ask_with(&self, extra: Value) -> Uuid {
+            let mut body = json!({
                 "agent_id": "asker", "target": {"channel_id": CHILD.to_string()}, "ref": "r1",
                 "title": "배포", "context": "배경",
                 "options": [{"label": "진행", "recommendation_percent": 70},
                             {"label": "축소", "recommendation_percent": 30}],
-            }))
-            .unwrap();
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            let ask: Ask = serde_json::from_value(body).unwrap();
             let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
             stored.unwrap().0
         }
@@ -485,6 +525,37 @@ mod forum {
             "message": message_json(starter, discord_mock::BOT_ID, ""),
         }))
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_posts_to_registered_custom_forum_pg() {
+        use super::super::runtime::DecisionRuntime;
+
+        let rig = Rig::new().await;
+        let name = "게임-결정";
+        rig.mock.lock().unwrap().name = Some(name);
+        let http = rig.registry.announce().await.unwrap();
+        discord::decision_forums::resolve_or_create(
+            &rig.pool,
+            &http,
+            &Default::default(),
+            serenity::GuildId::new(GUILD),
+            serenity::ChannelId::new(CATEGORY),
+            name,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let id = rig.ask().await;
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let receipt = rig.read(id).await.publication;
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        assert_eq!(receipt.forum_id, Some(FORUM.to_string()));
+        assert_eq!(receipt.forum_thread_id.as_deref(), Some("800"));
+        rig.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -785,6 +856,50 @@ mod forum {
         assert_eq!(reference, opinion.to_string());
         rig.sweep().await;
         assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_record_only_answer_is_kept_for_get_and_never_reaches_a_session_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask_with(json!({"record_only": true})).await;
+        rig.sweep().await;
+        rig.says(OWNER, "의견 하나");
+        rig.sweep().await;
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        let open = rig.read(id).await;
+        assert_eq!(open.lifecycle, Lifecycle::Open);
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        rig.sweep().await;
+        rig.sweep().await;
+
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        assert!(
+            decisions::unsettled(&rig.pool, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let shown = requests::load_owned(&rig.pool, id, CAPABILITY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (shown.lifecycle, shown.selected_option, shown.delivery),
+            (Lifecycle::Closed, Some(2), None)
+        );
+        assert_eq!(shown.opinions[0]["text"], "의견 하나", "{}", shown.opinions);
+        let text = rig.starter().0;
+        assert!(
+            text.contains("선택: 2. 축소") && text.contains("기록됨"),
+            "{text}"
+        );
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!((forum.archived, forum.locked), (true, true));
+        }
+        assert!(rig.drain().await.is_empty());
         rig.close().await;
     }
 }

@@ -207,6 +207,7 @@ fn status(request: &RequestRow) -> String {
     let chosen = (request.selected_option.zip(request.selected_at)).map(|(ordinal, at)| {
         let label = (request.options.get(ordinal as usize - 1)).map_or("", |o| o.label.as_str());
         let delivery = match request.delivery.as_deref() {
+            _ if request.record_only => "기록됨",
             Some("delivered") => "세션에 전달됨",
             Some("failed" | "closing") => "세션에 전달하지 못함",
             Some("unknown_closed") => "전달 여부 확인 불가",

@@ -432,12 +432,7 @@ impl SharedData {
             use inflight::clear_store::identity::clear_episode_with;
             let mut anchor = None;
             let stage = |current: &inflight::InflightTurnState| {
-                if provider != &ProviderKind::Claude
-                    || current
-                        .hosted_execution_nonce
-                        .as_deref()
-                        .is_none_or(str::is_empty)
-                {
+                if provider != &ProviderKind::Claude || current.native_execution().is_none() {
                     return true;
                 }
                 current.channel_id == channel

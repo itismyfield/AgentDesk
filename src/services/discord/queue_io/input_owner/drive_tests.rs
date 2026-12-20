@@ -1141,7 +1141,7 @@ async fn a_leaf_that_gives_up_before_any_key_past_the_due_refuses_the_input() {
 /// A Busy leaf's order: owner consent before C-s, then the payload commit. A due that came first
 /// sends no key at all; a first key approved before it delivers even if the due passes after C-s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
+async fn the_due_is_judged_before_paste_and_never_after_an_approved_first_key() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();
     for (channel, ready_at, delivered) in [(7_272_794, 11_000, false), (7_272_804, 10_999, true)] {
@@ -1158,13 +1158,11 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
                     "owner_refused",
                 )));
             }
+            owner_input::start_payload().unwrap();
             owner_input::keyed();
-            k.fetch_add(1, Ordering::SeqCst); // C-s parks the person's draft
-            n.store(11_000, Ordering::SeqCst); // the due passes between C-s and the payload
-            if owner_input::start_payload().is_err() {
-                return Ok(Completion::Failed("stash_failed".into()));
-            }
-            k.fetch_add(2, Ordering::SeqCst); // body and Enter
+            k.fetch_add(1, Ordering::SeqCst);
+            n.store(11_000, Ordering::SeqCst);
+            k.fetch_add(1, Ordering::SeqCst);
             Ok(Completion::Submitted)
         });
         let clock = Arc::new(move || now.load(Ordering::SeqCst) as u64);
@@ -1180,7 +1178,7 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
             delivered,
             "{ran:?} {after}"
         );
-        assert_eq!(sent, if delivered { 3 } else { 0 }, "{after}");
+        assert_eq!(sent, if delivered { 2 } else { 0 }, "{after}");
         assert_eq!(
             refused.map_or(0, Vec::len),
             usize::from(!delivered),

@@ -155,8 +155,6 @@ pub enum Hold {
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
     #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
-    #[cfg(any(unix, test, feature = "test-support"))]
-    Draft,
 }
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
@@ -166,7 +164,7 @@ const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대�
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
         Self::Uploads,
@@ -175,7 +173,6 @@ impl Hold {
         Self::ScreenContention,
         Self::OwnerChange,
         Self::Dialog,
-        Self::Draft,
     ];
 
     pub fn notice(self) -> String {
@@ -188,7 +185,7 @@ impl Hold {
 
     pub fn waits_for_person(self) -> bool {
         #[cfg(any(unix, test, feature = "test-support"))]
-        return matches!(self, Self::Dialog | Self::Modal | Self::Draft);
+        return matches!(self, Self::Dialog | Self::Modal);
         #[cfg(not(any(unix, test, feature = "test-support")))]
         false
     }
@@ -209,7 +206,6 @@ impl Hold {
             Cause::SessionSwitch => Some(Self::SessionSwitch),
             Cause::RestartRecovery => Some(Self::RestartRecovery),
             Cause::Uploads => Some(Self::Uploads),
-            Cause::DraftUnproven => Some(Self::Draft),
             Cause::Dialog => Some(Self::Dialog),
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
@@ -465,11 +461,9 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
     };
-    let tui = matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && select(provider, true, Some(channel)).driver == ProviderSessionDriver::TuiHosting;
-    match tui {
-        true => super::origin::Execution::LocalTui,
-        false => super::origin::Execution::NonTuiProvider,
+    match select(provider, true, Some(channel)).driver {
+        ProviderSessionDriver::TuiHosting => super::origin::Execution::LocalTui,
+        ProviderSessionDriver::LegacyPrompt => super::origin::Execution::NonTuiProvider,
     }
 }
 
@@ -501,12 +495,10 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
     if cfg!(unix) && adopts() && local {
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            shared, provider, channel,
-        );
+        let persistence = shared.queue_persistence_context(provider, channel);
         handle.v2_ensure_channel(&persistence, channel).await?;
     }
-    installed(handle).await
+    Ok(local && installed(handle).await?)
 }
 
 /// Whether the owner takes a start on this target; it reads only and never adopts or admits.

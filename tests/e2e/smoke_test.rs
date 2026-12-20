@@ -685,6 +685,13 @@ mod fake_discord {
         results
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_clear_preserves_reference_and_rotates_session_pg() {
+        for provider in ["claude", "codex"] {
+            await_within(Scenario::clear_and_turn(provider), WAIT_CAP).await;
+        }
+    }
+
     #[tokio::test]
     async fn i9743_split_reply_recovers_lost_tail_once() {
         let (first, last) = ("a".repeat(1980), "b".repeat(30));
@@ -890,6 +897,43 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_upgrade_mid_turn_delivers_once_pg() {
+        claude_upgrade_mid_turn("upgrade").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_upgrade_mid_turn_new_thread_pg() {
+        claude_upgrade_mid_turn("upgrade-thread").await;
+    }
+
+    async fn claude_upgrade_mid_turn(name: &str) {
+        await_within(
+            async {
+                let mut test = Scenario::start_with(
+                    "claude",
+                    name,
+                    json!({"before-upgrade":{"stream":"upgrade-started","answer":"upgrade-finished"}}),
+                    executable().with_file_name("previous").join("agentdesk"),
+                )
+                .await;
+                let event = test.send("before-upgrade");
+                test.visible("upgrade-started").await;
+                let before = test.drain_and_upgrade().await;
+                test.release();
+                test.visible("upgrade-finished").await;
+                test.until("turn summary", || test.summaries() > 0).await;
+                test.assert_inputs(&["before-upgrade"]);
+                assert_eq!(test.count("upgrade-started"), 1);
+                assert_eq!(test.count("upgrade-finished"), 1);
+                assert_eq!(test.summaries(), 1);
+                test.upgrade_completed(&event, &before).await;
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("claude").await;
     }
@@ -897,6 +941,11 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("codex").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_restart_reuses_live_worktree_and_input_once_pg() {
+        await_within(Scenario::restart_with_changed_worktree(), WAIT_CAP).await;
     }
 
     async fn herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs(provider: &'static str) {
@@ -942,6 +991,84 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_three_inputs_pg() {
+        background_inputs_9884(&["second9884", "third9884"], false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_idle_after_modal_wake_pg() {
+        background_inputs_9884(&[], true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_first_http_input_after_restart_pg() {
+        await_within(Scenario::idle_first_http_input(), WAIT_CAP).await;
+    }
+
+    async fn background_inputs_9884(followups: &[&str], modal: bool) {
+        use std::fs;
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "background9884",
+                    json!({
+                        "warm9884":{"answer":"ready9884","background":true,"background_dialog":modal},
+                        "next9884":{"answer":"fresh9884"}
+                    }),
+                )
+                .await;
+                let warm = t.send("warm9884");
+                t.completed(&warm).await;
+                let streaming = t.evidence.join("streaming.json");
+                fs::write(t.evidence.join("background"), "").unwrap();
+                if modal {
+                    t.blocked().await;
+                } else {
+                    t.until("provider opened background turn", || streaming.exists()).await;
+                }
+                let script: Value = serde_json::from_slice(&fs::read(t.evidence.join("script.json")).unwrap()).unwrap();
+                let response = Client::builder().no_proxy().build().unwrap()
+                    .post(format!("{}/api/agents/scenario/turn/start", script["endpoint"].as_str().unwrap()))
+                    .json(&json!({"prompt":"wake9884","source":"wake-watch","origin_id":"background9884"}))
+                    .send().await.unwrap();
+                let status = response.status();
+                assert!(status.is_success(), "{status} {}", response.text().await.unwrap());
+                if modal {
+                    t.until("wake refused before first key by approval dialog", || {
+                        fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
+                            .is_ok_and(|log| log.contains("NotSent(\"Modal\")"))
+                    }).await;
+                    t.assert_inputs(&["warm9884"]);
+                    t.release();
+                }
+                let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
+                let mut markers = vec!["warm9884", "wake9884"];
+                for marker in std::iter::once("wake9884").chain(followups.iter().copied()) {
+                    let event = (marker != "wake9884").then(|| t.send(marker));
+                    t.until(marker, || {
+                        t.receipts("inputs").iter().any(|input| {
+                            input["turn"] == turn["turn"] && input["current"].as_str().unwrap().contains(marker)
+                        })
+                    }).await;
+                    if let Some(event) = event {
+                        t.assert_injection_delay(&event, marker);
+                        markers.push(marker);
+                    }
+                }
+                fs::write(t.evidence.join("finish-background"), "").unwrap();
+                t.until("background stop", || t.evidence.join("idle.json").exists()).await;
+                let next = t.send("next9884");
+                t.visible("fresh9884").await;
+                t.assert_injection_delay(&next, "next9884");
+                markers.push("next9884");
+                t.assert_inputs(&markers);
+                assert_eq!(t.count("successor_owned"), 0);
+            },
+            WAIT_CAP,
+        ).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
         resume_and_busy_replay_deliver_once("claude").await;
     }
@@ -973,6 +1100,49 @@ mod fake_discord {
             t.assert_inputs(&["repeat9379","busy9379"]);
             t.assert_injection_delay(&busy,"busy9379");
         },WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_direct_injection_joins_with_only_plus_pg() {
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "join9284",
+                    json!({
+                        "open9284":{"stream":"working9284","absorb_next":true},
+                        "follow9284":{"stream":"joined9284","answer":"merged9284"}
+                    }),
+                )
+                .await;
+                let first = t.send("open9284");
+                t.visible("working9284").await;
+                let follow = t.send("follow9284");
+                t.visible("joined9284").await;
+                let id = follow["d"]["id"].as_str().unwrap();
+                t.until("follow-up handoff", || {
+                    t.runtime_log()
+                        .lines()
+                        .any(|line| line.contains("owner front handoff") && line.contains(id))
+                })
+                .await;
+                t.until("only joined reaction", || {
+                    t.reactions(&follow).into_iter().collect::<Vec<_>>() == ["➕"]
+                })
+                .await;
+                let follow_id = id.parse::<u64>().unwrap();
+                assert!(
+                    !t.mock.queued.lock().unwrap().contains(&follow_id),
+                    "direct injection must never receive 📬"
+                );
+                t.release();
+                t.visible("merged9284").await;
+                t.completed(&first).await;
+                t.assert_inputs(&["open9284", "follow9284"]);
+                t.assert_injection_delay(&follow, "follow9284");
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1013,8 +1183,9 @@ mod fake_discord {
                     t.until("completed before dialog", || t.summaries() == 1)
                         .await;
                 }
-                t.send("pending9379");
+                let pending = t.send("pending9379");
                 t.visible(notice).await;
+                t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
                 t.visible("unblocked9379").await;
@@ -1047,11 +1218,13 @@ mod fake_discord {
                 let start = std::time::Instant::now();
                 t.send("held9379");
                 let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
-                t.visible(notice).await;
                 let window = Duration::from_secs(10);
                 if provider == "claude" {
+                    t.until_with_expected_delay(notice, window, || t.count(notice) > 0)
+                        .await;
                     assert!(start.elapsed() >= window);
                 } else {
+                    t.visible(notice).await;
                     assert!(start.elapsed() < window);
                     t.until("no injection while the pane is blank", || {
                         t.assert_inputs(&["warm9379"]);
@@ -1116,6 +1289,16 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_cold_thread_http_start_claude_pg() {
+        await_within(Scenario::cold_thread_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_http_start_claude_pg() {
+        await_within(Scenario::idle_channel_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_codex_pg() {
         await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
     }
@@ -1124,6 +1307,128 @@ mod fake_discord {
     async fn fake_discord_herdr_parent_new_thread_agy_pg() {
         await_within(
             Scenario::thread_smoke("antigravity", "new-thread"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    async fn completed_agy_turn() -> Scenario {
+        let t = Scenario::start_for(
+            "antigravity",
+            "agy-clear",
+            json!({"prompt9824":{"answer":"answer9824"}}),
+        )
+        .await;
+        let input = t.send("prompt9824");
+        t.visible("answer9824").await;
+        t.until("agy turn released", || {
+            t.agy_journal(&input)
+                .is_some_and(|state| state["ended"] == "Complete")
+        })
+        .await;
+        t
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_clear_twice_after_completed_turn_pg() {
+        await_within(
+            async {
+                let t = completed_agy_turn().await;
+                let replies = [
+                    t.agy_slash("clear", "fixture-agy-clear").await,
+                    t.agy_slash("clear", "fixture-agy-clear-again").await,
+                ];
+                assert_eq!(
+                    replies,
+                    ["세션을 초기화했어요.\n대기 메시지 0건을 비웠어요."; 2]
+                );
+                t.assert_inputs(&["prompt9824"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_idle_stop_never_claims_a_turn_continues_pg() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        await_within(
+            async {
+                let t = completed_agy_turn().await;
+                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                assert_eq!(idle, "중지할 활성 턴이 없어요.");
+
+                let dir = t.agy_delivery_dir();
+                let permissions = fs::metadata(&dir).unwrap().permissions();
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+                let held = t.agy_slash("stop", "fixture-agy-unverified-stop").await;
+                fs::set_permissions(dir, permissions).unwrap();
+                assert!(held.contains("중지하지 않았어요"), "{held}");
+                assert!(!held.contains("턴은 계속 진행돼요"), "{held}");
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_native_settlement_restart_accepts_announce_once_pg() {
+        await_within(Scenario::agy_owner_restart(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_active_clear_accepts_next_input_and_reports_idle_stop_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    "antigravity",
+                    "agy-clear",
+                    json!({
+                        "first9802":{"hold_tool":"stoppable9802"},
+                        "second9802":{"hold_tool":"clearable9802"},
+                        "after9802":{"answer":"accepted9802"}
+                    }),
+                )
+                .await;
+                let first = t.send("first9802");
+                t.until("active stoppable tool", || {
+                    t.evidence.join("stoppable9802").is_file()
+                })
+                .await;
+                let stop = t.agy_slash("stop", "fixture-agy-first-stop").await;
+                assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
+                t.visible("Antigravity 실행 실패").await;
+                t.until("cancelled turn released", || {
+                    t.agy_journal(&first).is_some_and(|state| {
+                        state["ended"] == "Complete" && state["recorded"]["terminal"] == "Failed"
+                    })
+                })
+                .await;
+                let second = t.send("second9802");
+                t.until("active clearable tool", || {
+                    t.evidence.join("clearable9802").is_file()
+                })
+                .await;
+                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+                t.until("cleared turn has no open custody", || {
+                    t.agy_journal(&second).is_some_and(|state| {
+                        matches!(state["ended"].as_str(), Some("Cleared" | "Complete"))
+                    })
+                })
+                .await;
+                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                assert!(idle.starts_with("중지할 활성 턴이 없어요."), "{idle}");
+                t.send("after9802");
+                t.visible("accepted9802").await;
+                t.assert_inputs(&["first9802", "second9802", "after9802"]);
+                assert_eq!(t.count("accepted9802"), 1);
+                assert_eq!(t.count("15분 이상 응답 없음"), 0);
+            },
             WAIT_CAP,
         )
         .await;
