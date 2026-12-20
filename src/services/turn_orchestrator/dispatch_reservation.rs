@@ -451,8 +451,8 @@ pub(super) fn restart_drain_legacy(
     persistence: &QueuePersistenceContext,
 ) -> RestartDrainResult {
     state.last_persistence = Some(persistence.clone());
-    let read_only_v2 =
-        pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
+    let read_only_v2 = !super::queued_head::compat::ownerless(&persistence.provider)
+        && pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
             .and_then(|path| std::fs::read_to_string(path).ok())
             .is_some_and(|content| {
                 matches!(
