@@ -2,8 +2,7 @@ use super::SharedData;
 use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
-    OriginalGroup,
+    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, OriginalGroup,
 };
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -24,43 +23,12 @@ impl InflightTurnState {
     }
 }
 
-pub(super) async fn recover_terminated(
-    owner: &crate::services::discord::native_owners::ChannelOwner,
-    channel: u64,
-) -> Result<(), String> {
-    let attempts = {
-        let state = owner.lock().await;
-        state
-            .settlement()
-            .attempts()
-            .filter(|(id, attempt)| {
-                attempt.phase.unresolved()
-                    && state.settlement().native_control_result(id)
-                        == Some(NativeControlResult::Ended)
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>()
-    };
-    if attempts.is_empty() {
-        return Ok(());
-    }
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        &crate::domain::provider::ProviderKind::Claude,
-        channel,
-    )?
-    .ok_or("native terminated projection missing")?;
-    for id in attempts {
-        cancel_owned(owner, &id, &row).await?;
-    }
-    Ok(())
-}
-
-pub async fn cancel_owned(
+pub async fn cancel_owned<'a>(
     store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
-    row: &crate::services::discord::inflight::InflightTurnState,
+    row: impl Into<Option<&'a InflightTurnState>>,
 ) -> Result<(), String> {
-    settle_owned(&mut *store.lock().await, id, row, Settle::Cancelled).await
+    settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
 }
 
 enum Settle {
@@ -85,7 +53,7 @@ impl crate::services::discord::native_owners::ChannelOwner {
                 return Err("closed episode registrations changed".into());
             }
             let _pin = pin()?;
-            settle_owned(&mut state, id, row, Settle::Closed(range)).await?;
+            settle_owned(&mut state, id, Some(row), Settle::Closed(range)).await?;
         }
         (owners.effects().drive)(shared, self, id).await
     }
@@ -134,7 +102,7 @@ pub(super) async fn operator_release(
     settle_owned(
         &mut *owner.lock().await,
         &id,
-        row,
+        Some(row),
         Settle::Operator(hold_bound_notice),
     )
     .await?;
@@ -158,7 +126,7 @@ pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Resu
 async fn settle_owned(
     state: &mut ChannelStore,
     id: &AttemptId,
-    row: &InflightTurnState,
+    row: Option<&InflightTurnState>,
     settle: Settle,
 ) -> Result<(), String> {
     use crate::services::turn_orchestrator::native_settlement::{
@@ -171,11 +139,15 @@ async fn settle_owned(
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let provider = row
-        .provider_kind()
-        .ok_or("native control provider unavailable")?;
-    let row_json = Some(capture_effect_row(row.clone()).map_err(|error| error.to_string())?);
-    let confirmed_at = match (&settle, row.terminal_receipt) {
+    let episode = input
+        .attribution
+        .as_ref()
+        .and_then(|attribution| attribution.owning_episode.as_ref());
+    let row_json = row
+        .map(|row| capture_effect_row(row.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let confirmed_at = match (&settle, row.and_then(|row| row.terminal_receipt)) {
         (Settle::Closed(_), Some(stamp)) => stamp.confirmed_at,
         _ => chrono::Utc::now(),
     };
@@ -208,9 +180,21 @@ async fn settle_owned(
         joined: Vec::new(),
         row: row_json,
         proof: None,
-        origins: crate::services::discord::receipt_settle::receipt_origins(
-            row, &provider, terminal,
-        ),
+        origins: match row {
+            Some(row) => crate::services::discord::receipt_settle::receipt_origins(
+                row,
+                &row.provider_kind()
+                    .ok_or("native control provider unavailable")?,
+                terminal,
+            ),
+            None => serde_json::from_value(
+                episode
+                    .and_then(|episode| episode.extra.get("execution"))
+                    .ok_or("native control row missing")?["input_origin_ids"]
+                    .clone(),
+            )
+            .map_err(|error| error.to_string())?,
+        },
         confirmed_at,
         reason,
     };

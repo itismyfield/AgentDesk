@@ -24,8 +24,8 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt,
-    ReceiptKind, Refusal, StoreError,
+    AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
+    NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
 use std::{future::Future, pin::Pin};
 
@@ -107,6 +107,41 @@ impl Port {
         }
         Ok(matches)
     }
+}
+
+async fn recover_terminated(owner: &ChannelOwner, channel: u64) -> Result<(), String> {
+    let attempts = {
+        let state = owner.lock().await;
+        state
+            .settlement()
+            .attempts()
+            .filter(|(id, attempt)| {
+                attempt.phase.unresolved()
+                    && state.settlement().native_control_result(id)
+                        == Some(NativeControlResult::Ended)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>()
+    };
+    for id in attempts {
+        cancel_captured(owner, &ProviderKind::Claude, channel, &id).await?;
+    }
+    Ok(())
+}
+
+pub async fn cancel_captured(
+    store: &ChannelOwner,
+    provider: &ProviderKind,
+    channel: u64,
+    id: &AttemptId,
+) -> Result<(), String> {
+    let ticket = store
+        .lock()
+        .await
+        .native_ticket(id)
+        .ok_or("native control ticket missing")?;
+    let row = capture_row(provider, channel, &ticket)?;
+    super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
 
 pub(super) fn capture_row(
@@ -570,7 +605,7 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        if let Err(detail) = super::native_control::recover_terminated(&owner, self.channel).await {
+        if let Err(detail) = recover_terminated(&owner, self.channel).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         if let Some(ports) = self
