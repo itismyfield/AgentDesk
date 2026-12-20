@@ -552,7 +552,7 @@ pub(super) async fn handle_text_message(
                         pending_uploads.truncate(taken_upload_count);
                         host_refusal::restore_expiry_uploads(shared, original_channel_id, pending_uploads).await;
                         drop(intake_runtime_transition);
-                        owner.defer_before_submit(reason);
+                        owner.defer_expiry(reason).await;
                         return Ok(IntakeExecution::Executed);
                     }
                     drop(intake_runtime_transition);
