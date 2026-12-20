@@ -7,7 +7,6 @@ import {
   restoreServerDraftTokens,
   serverDraftToLocalDraft,
   type OnboardingDraft,
-  type OnboardingStatusResponse,
 } from "./onboardingDraft";
 
 function makeDraft(overrides: Partial<OnboardingDraft> = {}): OnboardingDraft {
@@ -107,7 +106,7 @@ describe("onboardingDraft", () => {
   });
 
   describe("restoreServerDraftTokens", () => {
-    const emptyStatus: OnboardingStatusResponse = {};
+    const emptyStatus = { owner_id: null, guild_id: null };
 
     it("restores tokens from the local draft when the newer server draft is redacted", () => {
       // #3440 codex round 3 [High]: server newer but tokens cleared, local older
@@ -126,7 +125,7 @@ describe("onboardingDraft", () => {
         notifyToken: "",
       });
 
-      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus, false);
+      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus);
 
       expect(restored.providerBots[0].token).toBe("local-cmd-token");
       expect(restored.announceToken).toBe("local-announce");
@@ -149,24 +148,23 @@ describe("onboardingDraft", () => {
         ],
       });
 
-      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus, false);
+      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus);
 
       expect(restored.providerBots[0].token).toBe("server-keeps");
       expect(restored.providerBots[1].token).toBe("local-2");
     });
 
-    it("falls back to status tokens when local has none on a fresh setup", () => {
+    it("keeps credentials empty when only the redacted server draft is available", () => {
       const serverDraft = makeDraft({
         providerBots: [{ provider: "claude", token: "", botInfo: null }],
+        announceToken: "",
       });
-      const status: OnboardingStatusResponse = {
-        bot_tokens: { provider: "status-cmd", announce: "status-announce" },
-      };
 
-      const restored = restoreServerDraftTokens(serverDraft, null, status, false);
+      const restored = restoreServerDraftTokens(serverDraft, null, { guild_id: "42", owner_id: null });
 
-      expect(restored.providerBots[0].token).toBe("status-cmd");
-      expect(restored.announceToken).toBe("status-announce");
+      expect(restored.providerBots[0].token).toBe("");
+      expect(restored.announceToken).toBe("");
+      expect(restored.selectedGuild).toBe("42");
     });
   });
 });

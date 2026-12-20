@@ -28,7 +28,7 @@ const STATUS_TIE_RANK: Record<DispatchedSession["status"], number> = {
 
 export interface SessionAgentBindingHint {
   agentId: string;
-  channelId: string;
+  channelId: string | null;
   channelName?: string | null;
   counterModelChannelId?: string | null;
   discord_channel_id?: string | null;
@@ -37,7 +37,10 @@ export interface SessionAgentBindingHint {
   discord_channel_cdx?: string | null;
 }
 
-export type RawSessionInput = DispatchedSession & {
+type SessionDisplayDetails = "connected_at" | "name" | "session_info" | "avatar_emoji";
+
+export type RawSessionInput = Omit<DispatchedSession, SessionDisplayDetails> &
+  Partial<Pick<DispatchedSession, SessionDisplayDetails>> & {
   __authoritySeq?: number;
   __ownerSeq?: number;
   __ownerTs?: number;
@@ -123,7 +126,13 @@ function stripInternalFields(session: RawSessionInput): DispatchedSession {
   delete copy.__ownerSeq;
   delete copy.__ownerTs;
   copy.id = canonicalSessionId(copy.id) ?? nonEmpty(copy.session_key) ?? "";
-  return copy;
+  return {
+    ...copy,
+    connected_at: copy.connected_at ?? 0,
+    name: copy.name ?? null,
+    session_info: copy.session_info ?? null,
+    avatar_emoji: copy.avatar_emoji ?? "",
+  };
 }
 
 function mergeTwoRawEntries(left: RawSessionInput, right: RawSessionInput): RawSessionInput {

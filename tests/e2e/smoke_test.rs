@@ -979,6 +979,79 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_three_inputs_pg() {
+        background_inputs_9884(&["second9884", "third9884"], false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_idle_after_modal_wake_pg() {
+        background_inputs_9884(&[], true).await;
+    }
+
+    async fn background_inputs_9884(followups: &[&str], modal: bool) {
+        use std::fs;
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "background9884",
+                    json!({
+                        "warm9884":{"answer":"ready9884","background":true,"background_dialog":modal},
+                        "next9884":{"answer":"fresh9884"}
+                    }),
+                )
+                .await;
+                let warm = t.send("warm9884");
+                t.completed(&warm).await;
+                let streaming = t.evidence.join("streaming.json");
+                fs::write(t.evidence.join("background"), "").unwrap();
+                if modal {
+                    t.blocked().await;
+                } else {
+                    t.until("provider opened background turn", || streaming.exists()).await;
+                }
+                let script: Value = serde_json::from_slice(&fs::read(t.evidence.join("script.json")).unwrap()).unwrap();
+                let response = Client::builder().no_proxy().build().unwrap()
+                    .post(format!("{}/api/agents/scenario/turn/start", script["endpoint"].as_str().unwrap()))
+                    .json(&json!({"prompt":"wake9884","source":"wake-watch","origin_id":"background9884"}))
+                    .send().await.unwrap();
+                let status = response.status();
+                assert!(status.is_success(), "{status} {}", response.text().await.unwrap());
+                if modal {
+                    t.until("wake refused before first key by approval dialog", || {
+                        fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
+                            .is_ok_and(|log| log.contains("NotSent(\"Modal\")"))
+                    }).await;
+                    t.assert_inputs(&["warm9884"]);
+                    t.release();
+                }
+                let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
+                let mut markers = vec!["warm9884", "wake9884"];
+                for marker in std::iter::once("wake9884").chain(followups.iter().copied()) {
+                    let event = (marker != "wake9884").then(|| t.send(marker));
+                    t.until(marker, || {
+                        t.receipts("inputs").iter().any(|input| {
+                            input["turn"] == turn["turn"] && input["prompt"].as_str().unwrap().contains(marker)
+                        })
+                    }).await;
+                    if let Some(event) = event {
+                        t.assert_injection_delay(&event, marker);
+                        markers.push(marker);
+                    }
+                }
+                fs::write(t.evidence.join("finish-background"), "").unwrap();
+                t.until("background stop", || t.evidence.join("idle.json").exists()).await;
+                let next = t.send("next9884");
+                t.visible("fresh9884").await;
+                t.assert_injection_delay(&next, "next9884");
+                markers.push("next9884");
+                t.assert_inputs(&markers);
+                assert_eq!(t.count("successor_owned"), 0);
+            },
+            WAIT_CAP,
+        ).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
         resume_and_busy_replay_deliver_once("claude").await;
     }
@@ -1150,6 +1223,16 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_claude_pg() {
         await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_cold_thread_http_start_claude_pg() {
+        await_within(Scenario::cold_thread_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_http_start_claude_pg() {
+        await_within(Scenario::idle_channel_http_start(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

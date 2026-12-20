@@ -7,12 +7,8 @@ export interface ChecklistItem {
   detail: string;
 }
 
-export interface CompletionChecklistItem {
-  key: string;
-  ok: boolean;
-  label: string;
-  detail: string;
-}
+export type { OnboardingCompletionChecklistItem as CompletionChecklistItem } from "../../api/generated/dashboardResponses";
+import type { OnboardingCompletionChecklistItem as CompletionChecklistItem } from "../../api/generated/dashboardResponses";
 
 export interface StepStatusItem {
   step: number;

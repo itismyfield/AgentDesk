@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::AppState;
@@ -142,11 +142,45 @@ pub async fn list_provider_auth_profiles(
     ))
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderPrimaryProfileResponse {
+    ok: bool,
+    provider: String,
+    primary_profile_id: String,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderLoginStartResponse {
+    profile_id: String,
+    home: String,
+    tmux_session: String,
+    attach: String,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderLoginCompleteResponse {
+    ok: bool,
+    profile_id: String,
+    home: String,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderProfileRemovedResponse {
+    ok: bool,
+    provider: String,
+    profile_id: String,
+    credentials_retained: bool,
+}
+
 /// PUT /api/provider-auth-profiles/{provider}/primary
 pub async fn set_primary_profile(
     Path(provider): Path<String>,
     Json(body): Json<PrimaryProfileBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderPrimaryProfileResponse>> {
     let kind = intern_provider(&provider).map_err(profile_error)?;
     let profile_id = body
         .profile_id
@@ -159,21 +193,18 @@ pub async fn set_primary_profile(
     }
     repository::set_provider_primary_profile(kind.as_str(), profile_id)
         .map_err(|error| AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Config, error))?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "provider": kind.as_str(),
-            "primary_profile_id": profile_id,
-        })),
-    ))
+    Ok(Json(ProviderPrimaryProfileResponse {
+        ok: true,
+        provider: kind.as_str().to_string(),
+        primary_profile_id: profile_id.to_string(),
+    }))
 }
 
 /// POST /api/provider-auth-profiles/{provider}/login-start
 pub async fn login_start(
     Path(provider): Path<String>,
     body: Option<Json<LoginStartBody>>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderLoginStartResponse>> {
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let kind = intern_provider(&provider).map_err(profile_error)?;
     if !extra_account_login_supported(&kind) {
@@ -227,22 +258,19 @@ pub async fn login_start(
         "provider extra-account login started"
     );
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "profile_id": profile_id,
-            "home": home.display().to_string(),
-            "tmux_session": session,
-            "attach": format!("tmux attach -t {session}"),
-        })),
-    ))
+    Ok(Json(ProviderLoginStartResponse {
+        profile_id,
+        home: home.display().to_string(),
+        attach: format!("tmux attach -t {session}"),
+        tmux_session: session,
+    }))
 }
 
 /// POST /api/provider-auth-profiles/{provider}/login-complete
 pub async fn login_complete(
     Path(provider): Path<String>,
     Json(body): Json<LoginCompleteBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderLoginCompleteResponse>> {
     let kind = intern_provider(&provider).map_err(profile_error)?;
     if !extra_account_login_supported(&kind) {
         return Err(profile_error(AuthProfileError::UnsupportedLogin(
@@ -303,14 +331,11 @@ pub async fn login_complete(
         "provider extra-account login completed"
     );
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "profile_id": profile_id,
-            "home": compact_home_for_yaml(&home),
-        })),
-    ))
+    Ok(Json(ProviderLoginCompleteResponse {
+        ok: true,
+        profile_id: profile_id.to_string(),
+        home: compact_home_for_yaml(&home),
+    }))
 }
 
 /// DELETE /api/provider-auth-profiles/{provider}/{profile_id}
@@ -320,7 +345,7 @@ pub async fn login_complete(
 /// separate operator action and must never be the side effect of an UI ×.
 pub async fn remove_profile(
     Path((provider, profile_id)): Path<(String, String)>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderProfileRemovedResponse>> {
     let kind = intern_provider(&provider).map_err(profile_error)?;
     let profile_id = profile_id.trim();
     validate_profile_id(profile_id).map_err(profile_error)?;
@@ -331,15 +356,12 @@ pub async fn remove_profile(
         let _ =
             crate::services::platform::tmux::kill_session(&session, "provider-auth-profile-unlink");
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "provider": kind.as_str(),
-            "profile_id": profile_id,
-            "credentials_retained": true,
-        })),
-    ))
+    Ok(Json(ProviderProfileRemovedResponse {
+        ok: true,
+        provider: kind.as_str().to_string(),
+        profile_id: profile_id.to_string(),
+        credentials_retained: true,
+    }))
 }
 
 /// PATCH /api/agents/{id} auth_profile helper used by agents_crud.
