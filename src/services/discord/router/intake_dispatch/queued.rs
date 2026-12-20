@@ -531,12 +531,18 @@ async fn finish_admitted(
     if owner.dispatch_lease.superseded_by_clear() {
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    match agy_input::with_claim(
+    let origins = owner
+        .original
+        .source_message_queued_generations
+        .iter()
+        .filter(|source| source.origin.as_deref() == Some("http_start"))
+        .filter_map(|source| source.origin_id.clone())
+        .collect();
+    let start = agy_input::with_claim(
         admitted.agy_input,
         Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
-    )
-    .await
-    {
+    );
+    match super::QUEUED_START_ORIGINS.scope(origins, start).await {
         Err(error) => match error.downcast::<super::QueuedTransitionBusyHandoff>() {
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.
