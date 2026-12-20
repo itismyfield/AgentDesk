@@ -637,6 +637,37 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
     ]
 }
 
+#[test]
+fn codex_herdr_bound_session_restores_lost_selector_pg() {
+    use super::super::provider_isolation::restore_live_tui_provider_session_from_binding;
+    use poise::serenity_prelude::ChannelId;
+    let fx = Fixture::admitted("restore-selector");
+    let launcher = fx.launcher(None);
+    let mut source = None;
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        source = fx.answer(&nonce);
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    let (sid, _) = source.unwrap();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let shared = stop_runtime(&fx);
+    let key = format!("codex/{TOKEN}/{NODE}:{}", fx.logical());
+    let recovered = fx
+        .rt
+        .block_on(restore_live_tui_provider_session_from_binding(
+            &shared,
+            ChannelId::new(CHANNEL),
+            &ProviderKind::Codex,
+            Some(fx.logical()),
+            Some(&key),
+            None,
+        ));
+    assert_eq!(recovered.map(|(id, _)| id), Some(sid));
+}
+
 /// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
 fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
     if wait_for(&fx.finished, "the follow-up", || {

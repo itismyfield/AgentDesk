@@ -85,6 +85,7 @@ adk-discord services::discord::inflight::wave_a_cleanup_tests::invalidate_stale_
 adk-discord services::discord::inflight::wave_a_cleanup_tests::invalidate_stale_generation_revalidates_row_under_lock | removed | #8705 6범주 밖. 제거된 구 진행 행의 세대와 복원 표식을 합성하던 내부 계약이다. 재시작 정산은 native_result_settles_once_across_restart_without_a_row_pg에서 검사한다.
 adk-discord services::discord::outbound::manual_delivery::manual_v3_delivery_tests::a_custody_notice_under_a_long_root_is_one_provider_bot_post | removed | #8705 구 행 복사와 재시작 경고 발송을 폐기했다. native_result_settles_once_across_restart_without_a_row_pg가 재시작 시 원본별 정산을 검사한다.
 adk-discord services::discord::outbound::raw_output::tests::recovered_body_delivery_preserves_source_without_waiting_for_journal | removed | #8705 구 행으로 재시작 응답을 재생하던 경로를 폐기했다. 재전송 경계는 writer가 소유하고 native_result_settles_once_across_restart_without_a_row_pg가 원본 정산을 검사한다.
+adk-discord services::discord::placeholder_live_events::tests::status_panel_marker_uses_snapshot_before_codex_task_projection | removed | i9636-codex-parity-c (landing train): test removed by the item, justification row restored at assembly
 adk-discord services::discord::placeholder_sweeper::abandon_guard::* | removed | #8705 6범주 밖. 삭제된 행 기반 패널 회수와 abandon 요청 저장소에 한정된 시험이다.
 adk-discord services::discord::placeholder_sweeper::is_message_still_placeholder_tests::* | removed | #8705 6범주 밖. 삭제된 행 기반 패널 회수와 abandon 요청 저장소에 한정된 시험이다.
 adk-discord services::discord::placeholder_sweeper::probe_classification_tests::* | removed | #8705 6범주 밖. 삭제된 행 기반 패널 회수와 abandon 요청 저장소에 한정된 시험이다.
