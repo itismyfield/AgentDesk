@@ -98,7 +98,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
 | [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
@@ -907,14 +907,14 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Post a Decision request from a JSON body in its category's Decision forum
+- `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 - `get` — Read one Decision request
 - `reply` — Post a follow-up that mentions the operator under the request
 - `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
 
-Post a Decision request from a JSON body in its category's Decision forum
+Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 
 Usage: `agentdesk decision ask [OPTIONS]`
 
