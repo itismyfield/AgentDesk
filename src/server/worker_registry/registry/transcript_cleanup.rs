@@ -11,6 +11,7 @@ use uuid::Uuid;
 mod kernel;
 
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+pub(super) use kernel::MAX_AGE;
 use kernel::TranscriptProtection;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
@@ -238,6 +239,41 @@ mod tests {
         let local = format!("/fixture/rollout-2026-01-01-{id}.jsonl");
         assert_eq!(foreign_windows_rollout_id(&local), None);
     }
+    #[tokio::test]
+    async fn long_disconnected_session_no_longer_protects_its_expired_rollout_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let [closed, recent_closed, open] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        for (key, status, days, id) in [
+            ("retention-closed", "disconnected", 31, closed),
+            ("retention-recent-closed", "disconnected", 2, recent_closed),
+            ("retention-open", "idle", 60, open),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at, raw_provider_session_id)
+                 VALUES ($1, 'codex', $2, NOW() - make_interval(days => $3), NOW() - make_interval(days => 90), $4)",
+            )
+            .bind(key)
+            .bind(status)
+            .bind(days)
+            .bind(id.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let held = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT)
+            .await
+            .unwrap();
+        assert!(!held.contains(&closed));
+        assert!(held.contains(&recent_closed) && held.contains(&open));
+        let bound = crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool)
+            .await
+            .unwrap();
+        assert!(bound.contains(&closed.to_string()));
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn foreign_codex_row_and_live_agy_do_not_block_other_expired_artifacts_pg() {
         use std::fs;
