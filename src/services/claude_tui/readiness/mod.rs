@@ -857,20 +857,7 @@ pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     }
 }
 
-/// A complete empty input box is draft evidence even when the status footer is clipped.
-pub fn empty_draft(capture: &str) -> bool {
-    matches!(
-        super::busy_inject::screen::input_box(capture),
-        super::busy_inject::screen::Composer::Empty
-    )
-}
-pub(crate) fn watch_draft(session: &str, path: Option<&Path>) {
-    watch(session, path, true);
-}
 pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
-    watch(session, path, false);
-}
-fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
     #[cfg(unix)]
     {
         let session = session.to_owned();
@@ -879,17 +866,9 @@ fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
             use super::busy_inject::Screen;
             let path = path.as_deref();
             if observe(&session, path).is_some()
-                && super::host_input::observe_draft(&session)
+                && super::host_input::capture_legacy(&session)
                     .as_deref()
-                    .is_none_or(|capture| {
-                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
-                        !idle::focus_modal(capture)
-                            && (!draft_required
-                                || matches!(
-                                    composer_owner_in_session(&session, capture),
-                                    ComposerOwner::Empty | ComposerOwner::Unread
-                                ))
-                    })
+                    .is_none_or(|capture| !idle::focus_modal(capture))
             {
                 Screen::Ready
             } else {
@@ -898,7 +877,7 @@ fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
         }));
     }
     #[cfg(not(unix))]
-    let _ = (session, path, draft_required);
+    let _ = (session, path);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

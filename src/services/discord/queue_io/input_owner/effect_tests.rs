@@ -209,7 +209,7 @@ fn drafted_pane(composer: &str, chip: Option<&str>) -> tempfile::TempDir {
         "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n",
     )
     .unwrap();
-    let script = busy_inject::FAKE_STASH_TUI
+    let script = busy_inject::FAKE_TUI
         .replace("@D@", &dir.path().display().to_string())
         .replace("@T@", &path("transcript.jsonl").display().to_string());
     std::fs::write(path("tmux"), script).unwrap();
@@ -238,22 +238,14 @@ fn drafted_pane(composer: &str, chip: Option<&str>) -> tempfile::TempDir {
     dir
 }
 
-/// A draft beside an image chip, which C-s cannot be proven to keep, gets one paste, one Enter, no
-/// C-s and one notice for its original; a parkable draft is parked and owes none.
 #[test]
-fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
+fn an_owned_paste_appends_to_existing_input_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     const DRAFT: &str = "half typed private words";
     let chip = format!("{DRAFT} [Image #1]");
-    for (at, chip, keys, notices) in [
-        (1, Some(chip.as_str()), vec!["paste", "Enter"], 1),
-        (2, None, vec!["C-s", "paste", "Enter"], 0),
-    ] {
+    for (at, chip) in [(1, Some(chip.as_str())), (2, None)] {
         let dir = drafted_pane(DRAFT, chip);
         let session = format!("owned-draft-{at}");
-        let raised = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let counted = raised.clone();
-        let applied_at_notice = dir.path().join("applied");
         let nonce = busy_inject::fresh_nonce();
         let leaf = BusyClaude {
             probe_guard: None,
@@ -278,27 +270,17 @@ fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
             name: "ann".into(),
             nonce: nonce.clone(),
             text: "owned question".into(),
-            draft_notice: Some(Box::new(move || {
-                counted
-                    .lock()
-                    .unwrap()
-                    .push(std::fs::read_to_string(applied_at_notice).unwrap());
-            })),
         }
         .leaf();
         let frame = busy_inject::frame("discord", "200", "ann", &nonce, "owned question");
-        let expected = match chip {
-            None => Completion::Submitted,
-            Some(_) => Completion::WriteUncertain("contaminated_submit".into()),
-        };
+        let expected = Completion::WriteUncertain("contaminated_submit".into());
         assert_eq!(leaf(frame).unwrap(), expected, "{chip:?}");
-        let captures = std::fs::read_to_string(dir.path().join("cap.n")).unwrap();
-        assert_eq!(captures.trim(), "1", "{chip:?}");
         let applied = std::fs::read_to_string(dir.path().join("applied")).unwrap();
-        assert_eq!(applied.lines().collect::<Vec<_>>(), keys, "{chip:?}");
-        let raised = raised.lock().unwrap();
-        assert_eq!(raised.len(), notices, "{chip:?}");
-        assert!(raised.iter().all(|at_post| at_post == &applied), "{chip:?}");
+        assert_eq!(
+            applied.lines().collect::<Vec<_>>(),
+            ["paste", "Enter"],
+            "{chip:?}"
+        );
     }
 }
 
@@ -781,15 +763,6 @@ fn send_proof_and_hold_are_independent_of_display_text() {
     assert_eq!(uncertain.proof(), Refusal::Unknown);
     assert_eq!(Hold::from_refusal(uncertain.proof()), None);
     assert_eq!(Failure::from(detail).proof(), Refusal::Unknown);
-
-    let failed = Completion::Failed("the draft could not be parked".into())
-        .for_handoff()
-        .unwrap_err();
-    assert_eq!(failed.proof(), Refusal::BeforeContent);
-    assert!(failed.proof().surely_unsent());
-    assert!(!failed.proof().no_key());
-    assert_eq!(Hold::from_refusal(failed.proof()), None);
-    assert_eq!(failed.as_str(), "Failed(\"the draft could not be parked\")");
 }
 
 #[test]
@@ -818,7 +791,6 @@ fn claude_busy_waiting_for_the_modal_uses_the_dialog_hold() {
         name: "tester".into(),
         nonce: "busy-dialog".into(),
         text: "input".into(),
-        draft_notice: None,
     }
     .leaf();
     let frame = busy_inject::frame("discord", "7", "tester", "busy-dialog", "input");

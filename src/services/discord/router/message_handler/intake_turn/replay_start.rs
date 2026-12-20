@@ -190,7 +190,6 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         (channel, id, 0),
         &state.source_message_ids,
         elapsed,
-        None,
     );
     let reason = match error.as_str() {
         "session_mismatch" => "세션 불일치(상주 릴레이 전환 대기)",

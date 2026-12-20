@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use super::{TmuxHost, tmux_key_name};
@@ -82,25 +82,6 @@ impl TmuxHost {
                 tmux::classify_has_session_output(&out)
                     == crate::services::session_host::SessionPresence::Missing
             })
-    }
-
-    pub(crate) fn capture_draft_with(
-        &self,
-        program: impl AsRef<std::ffi::OsStr>,
-        session: &str,
-        timeout: Duration,
-    ) -> Option<String> {
-        use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
-        let mut command = runtime_command(program).ok()?;
-        let args = ["capture-pane", "-p", "-e", "-t", session, "-S", "-80"];
-        tmux::input_command(&mut command, &args).ok()?;
-        command.stdin(Stdio::null());
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        configure_child_process_group(&mut command);
-        let child = command.spawn().ok()?;
-        let output = wait_with_output_timeout(child, timeout, "tmux capture-pane -e").ok()?;
-        let text = || String::from_utf8_lossy(&output.stdout).into_owned();
-        output.status.success().then(text)
     }
 
     pub(crate) fn run_submission(&self, args: &[&str]) -> Result<Output, String> {

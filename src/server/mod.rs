@@ -372,8 +372,6 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     let now = chrono::Utc::now().timestamp();
     crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool, now).await;
-    // Keeps the activation-path throttle from redundantly re-reading the cache.
-    crate::services::provider_usage::snapshots::mark_snapshots_refreshed(now);
 }
 
 #[cfg(test)]

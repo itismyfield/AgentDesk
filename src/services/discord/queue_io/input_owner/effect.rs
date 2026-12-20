@@ -31,8 +31,6 @@ pub enum Completion {
     /// No key reached the pane and no later look can supply its evidence: the owner drops the
     /// input with one notice. Only the leaf answers this; `run` reports it as a NotSent.
     Refused(NoKey),
-    /// C-s went but no content: a person's draft may be parked.
-    Failed(String),
     /// Content may have reached the pane; it is never sent again.
     WriteUncertain(String),
 }
@@ -56,7 +54,6 @@ impl Completion {
         match self {
             Self::Submitted => Ok(()),
             Self::NotSent(reason) => Err(Failure::veto(reason)),
-            Self::Failed(detail) => Err(Failure::failed(detail)),
             other => Err(format!("{other:?}").into()),
         }
     }
@@ -193,7 +190,6 @@ pub(super) async fn run_with_owner(
     }
     crate::logging::intake_timing::settle(match &completion {
         Completion::Submitted => None,
-        Completion::Failed(_) => Some(crate::logging::intake_timing::Outcome::Failed),
         _ => Some(crate::logging::intake_timing::Outcome::Uncertain),
     });
     Ok(match completion {
@@ -209,9 +205,6 @@ pub(super) async fn run_with_owner(
 pub(super) fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
-
-/// Raises the original's notice if its draft could not be parked.
-pub type DraftNotice = Box<dyn FnOnce() + Send>;
 
 /// Leaves a read of the Claude pane that refused under a screen Enter may not submit on, so its
 /// recovery wakes the drive.
@@ -269,7 +262,6 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold, herdr: bool)
     }
 }
 
-/// An idle Claude tmux pane: main's warm submission, whose stash the owner scope admits.
 pub fn idle_claude(
     pane: busy_inject::BusyTarget,
     session: String,
@@ -277,7 +269,7 @@ pub fn idle_claude(
     receipt: Arc<crate::services::provider::CancelToken>,
 ) -> Leaf {
     use crate::services::claude_tui::{
-        guarded_outcome::SubmissionError, host_input, input::PreparationHold, readiness,
+        guarded_outcome::SubmissionError, input::PreparationHold, readiness,
     };
     Box::new(move |frame| {
         crate::services::claude_tui::guarded_outcome::with_receipt_sink(Some(&receipt), || {
@@ -312,12 +304,10 @@ pub fn idle_claude(
                 }
                 Err(SubmissionError::Held(hold))
                     if hold.waits_for_idle_evidence()
-                        && host_input::observe_draft(&session).as_deref().is_some_and(
-                            |capture| {
-                                !readiness::idle::focus_modal(capture)
-                                    && readiness::empty_draft(capture)
-                            },
-                        ) =>
+                        && crate::services::session_host::TmuxHost
+                            .capture_bounded(&session, -80, std::time::Duration::from_secs(5))
+                            .as_deref()
+                            .is_some_and(|capture| !readiness::idle::focus_modal(capture)) =>
                 {
                     Ok(Completion::ReadinessHeld(preparation_detail(
                         &hold, "held", false,

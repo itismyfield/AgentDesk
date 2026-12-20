@@ -10,8 +10,7 @@ pub(crate) struct Stopped {
     pub(crate) error: String,
     pub(crate) unproven: Option<Unproven>,
 }
-const TIMEOUT: &str =
-    "timeout waiting for claude tui current Idle/SessionStart evidence and empty composer";
+const TIMEOUT: &str = "timeout waiting for claude tui current Idle/SessionStart evidence";
 
 impl From<String> for Stopped {
     fn from(error: String) -> Self {

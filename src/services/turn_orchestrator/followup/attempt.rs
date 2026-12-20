@@ -40,10 +40,6 @@ pub async fn requeue_claude_tui_followup_pre_submit_timeout(
         )
     };
 
-    let held = inflight_state
-        .tmux_session_name
-        .as_deref()
-        .filter(|session| crate::services::claude_tui::composer_lock::draft_guarded(session));
     let mut sources = inflight_state.source_message_ids.clone();
     sources.push(inflight_state.user_msg_id);
     let retry_decision = match super::super::busy_followup_retry_store::record_attempt(
@@ -55,7 +51,6 @@ pub async fn requeue_claude_tui_followup_pre_submit_timeout(
         ),
         &sources,
         attempt.cost,
-        held,
     ) {
         Ok(decision) => decision,
 
@@ -67,7 +62,7 @@ pub async fn requeue_claude_tui_followup_pre_submit_timeout(
                 "busy follow-up retry budget not recorded; preserving inflight without requeue"
             );
             return FollowupRequeueOutcome {
-                preparation_held: held.is_some(),
+                preparation_held: false,
                 requeued: false,
                 retry_capped: false,
                 notice_message_id,
@@ -177,12 +172,8 @@ pub async fn requeue_claude_tui_followup_pre_submit_timeout(
         }
     }
 
-    if let Some(session) = held.filter(|_| retry_present_or_accepted) {
-        let (shared, provider) = (shared_owned.clone(), provider.clone());
-        watch_draft_release(shared, provider, channel_id, session.to_string());
-    }
     FollowupRequeueOutcome {
-        preparation_held: held.is_some(),
+        preparation_held: false,
         requeued: retry_present_or_accepted,
         retry_capped: retry_decision.capped,
         notice_message_id,
