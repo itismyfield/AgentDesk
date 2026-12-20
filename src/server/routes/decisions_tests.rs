@@ -269,3 +269,41 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(root.path(), pool.clone());
+    let mine = "ab".repeat(32);
+    let post = ("POST", "/api/decisions");
+    let mut body = ask_body("질문");
+    body.as_object_mut().unwrap().remove("target");
+
+    let (status, refused) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "target_required");
+    assert_eq!(count(&pool, REQUESTS).await, 0);
+
+    body["record_only"] = json!(true);
+    let (status, asked) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    let path = format!("/api/decisions/{}", asked["request_id"].as_str().unwrap());
+    let (status, shown) = call(&app, ("GET", path.as_str()), Some(&mine), &json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(
+        (&shown["record_only"], &shown["target_channel_id"]),
+        (&json!(true), &json!(CHANNEL))
+    );
+    pool.close().await;
+    db.drop().await;
+}
