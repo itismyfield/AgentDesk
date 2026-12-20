@@ -761,12 +761,12 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
     let expected = json!({
         "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
         "discord_thread_id": null, "effective_execution_mode": "thread",
-        "execution_compatibility": "legacy_fresh", "execution_mode": null, "id": "golden",
-        "in_flight_run_id": null, "last_result": null, "last_run_at": null,
-        "name": "daily", "next_due_at": null, "pause_reason": null,
+        "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
+        "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
         "script_ref": "daily.js", "status": "enabled",
-        "updated_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
     });
     assert_eq!(
         serde_json::to_string(&get_view(&state, "golden").await).unwrap(),

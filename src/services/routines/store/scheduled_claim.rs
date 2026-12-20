@@ -5,6 +5,13 @@ use sqlx::{Postgres, Transaction};
 use super::{ClaimedRoutineRun, RoutineClaimCandidate, RoutineStore};
 
 type PlacementCandidate = (String, Option<String>, Option<String>);
+type DueRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
 
 impl RoutineStore {
     /// Claim due routines in a short transaction.
@@ -36,7 +43,7 @@ impl RoutineStore {
         let (mut ids, mut agents, mut modes) = (Vec::new(), Vec::new(), Vec::new());
         let mut cursor: Option<(DateTime<Utc>, DateTime<Utc>, String)> = None;
         while ids.len() < limit as usize {
-            let page: Vec<(String, Option<String>, Option<String>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            let page: Vec<DueRow> = sqlx::query_as(
                 "SELECT id, agent_id, execution_mode, next_due_at, created_at FROM routines WHERE status = 'enabled'
                  AND next_due_at <= NOW() AND in_flight_run_id IS NULL
                  AND (expires_at IS NULL OR expires_at > clock_timestamp())
