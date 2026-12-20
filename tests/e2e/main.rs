@@ -1278,9 +1278,9 @@ mod scenario {
             test
         }
 
-        pub(crate) async fn clear_after_receipt() {
+        pub(crate) async fn clear_after_receipt(provider: &'static str, via_api: bool) {
             let mut test = Self::start_for(
-                "claude",
+                provider,
                 "clear",
                 json!({
                     "held9054":{"stream":"running9054","answer":"old9054"},
@@ -1294,7 +1294,25 @@ mod scenario {
             })
             .await;
             test.restart().await;
-            test.send("!clear");
+            if via_api {
+                let origin = test.health_url.strip_suffix("/api/health").unwrap();
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .post(format!("{origin}/api/channels/{}/clear", test.channel))
+                    .header(reqwest::header::ORIGIN, origin)
+                    .json(&json!({"provider":provider,"reason":"restart clear regression"}))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body: Value = response.json().await.unwrap();
+                assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+                assert_eq!(body["cleared"], true, "{body}");
+            } else {
+                test.send("!clear");
+            }
             test.visible("세션을 초기화했어요.").await;
             assert!(
                 !test
