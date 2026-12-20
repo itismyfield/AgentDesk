@@ -558,9 +558,11 @@ pub fn codex_received_in(
             && let Ok(record) = serde_json::from_slice(&line)
             && let Some((text, _, Some(received))) = append::complete(&record)
             && received == turn
+            && let Some((header, _)) = super::parse(&text)
+            && !header.nonce.is_empty()
             && entries
                 .iter()
-                .any(|e| e.offset <= offset && e.hash == hash(&text))
+                .any(|e| e.id == header.nonce && e.offset <= offset && e.hash == hash(&text))
         {
             return Ok(true);
         }

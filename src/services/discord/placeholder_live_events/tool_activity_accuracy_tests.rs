@@ -134,8 +134,12 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
     for value in [
         json!({"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"spawn-1","arguments":"{\"message\":\"PRIVATE_PROMPT\"}"}}),
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"spawn-1","output":"{\"agent_id\":\"agent-1\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"spawn-2","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"spawn-2","output":"{\"agent_id\":\"agent-2\"}"}}),
         json!({"type":"response_item","payload":{"type":"function_call","name":"wait_agent","call_id":"wait-1","arguments":"{\"ids\":[\"agent-1\"]}"}}),
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"wait-1","output":"{\"status\":{\"agent-1\":{\"completed\":\"PRIVATE_RESULT\"}},\"timed_out\":false}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"wait_agent","call_id":"wait-2","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"wait-2","output":"{\"status\":{\"agent-2\":{\"errored\":\"PRIVATE_ERROR\"}}}"}}),
     ] {
         let payload = &value["payload"];
         let id = payload["call_id"].as_str().unwrap();
@@ -159,6 +163,13 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
             ring.apply(event, None);
         }
         live.push_status_events(channel, events);
+        if id == "wait-1" && payload["type"] == "function_call_output" {
+            let panel = live.render_status_panel(channel, &provider, 1_700_000_000);
+            assert!(
+                panel.contains("Subagents") && !panel.contains("PRIVATE_"),
+                "{panel}"
+            );
+        }
         if id == "spawn-1" && payload["type"] == "function_call_output" {
             let panel = live.render_status_panel(channel, &provider, 1_700_000_000);
             let footer = live
@@ -184,7 +195,10 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
         .block
         .unwrap();
     assert!(
-        footer.contains("Subagents") && footer.contains('✓') && !footer.contains("PRIVATE_"),
+        footer.contains("Subagents")
+            && footer.contains('✓')
+            && footer.contains('✗')
+            && !footer.contains("PRIVATE_"),
         "{footer}"
     );
     assert!(
