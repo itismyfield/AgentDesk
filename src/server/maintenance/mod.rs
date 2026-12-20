@@ -412,6 +412,7 @@ impl MaintenanceJobStore for PgMaintenanceJobStore {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MaintenanceJobStatus {
@@ -422,6 +423,7 @@ pub(crate) struct MaintenanceJobStatus {
     state: MaintenanceJobState,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceScheduleStatus {
@@ -430,6 +432,7 @@ struct MaintenanceScheduleStatus {
     startup_stagger_ms: i64,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceJobState {
