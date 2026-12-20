@@ -61,3 +61,40 @@ fn historical_input_rejects_replaced_paths_and_symlinks() {
     input.source_file.1 = std::fs::metadata(&input.output_path).unwrap().ino();
     assert!(!historical_input_verified(&linked));
 }
+
+#[test]
+fn drain_restart_native_pin_authorizes_only_its_tmux_execution() {
+    use crate::domain::human_input::native_source::Execution;
+    use crate::domain::lifecycle::InflightRestartMode;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+
+    let (_directory, mut row) = fixture();
+    row.restart_mode = Some(InflightRestartMode::DrainRestart);
+    row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    row.tmux_session_name = Some("historical-pane".into());
+    row.session_id = Some("historical-session".into());
+    assert!(historical_input_verified(&row));
+    let expected = Some(Execution::Tmux {
+        owner: "historical-pane",
+        nonce: "historical-incarnation",
+    });
+    let projected = row.clone().native_projection();
+    assert_eq!(projected.native_execution(), expected);
+    assert_eq!(
+        projected.output_path,
+        Some(
+            row.native_stop_user_pin
+                .as_ref()
+                .unwrap()
+                .input
+                .output_path
+                .clone()
+        )
+    );
+
+    let mut successor = row.clone();
+    successor.turn_nonce = Some("episode-B".into());
+    assert_ne!(successor.native_projection().native_execution(), expected);
+    row.tmux_execution_nonce = Some("other-incarnation".into());
+    assert_ne!(row.native_projection().native_execution(), expected);
+}

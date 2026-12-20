@@ -215,7 +215,7 @@ impl Fixture {
     }
 
     async fn pass(&self) {
-        run_stall_watchdog_pass(&self.registry, &PROVIDER).await;
+        Box::pin(run_stall_watchdog_pass(&self.registry, &PROVIDER)).await;
     }
 
     fn archive_count(&self) -> usize {
@@ -347,13 +347,34 @@ fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    completed_idle_row_releases_front(7_807_704, true, false).await;
-    completed_idle_row_releases_front(7_807_705, false, false).await;
-    completed_idle_row_releases_front(7_807_706, true, true).await;
+    for (channel, o_owned, host) in [
+        (7_807_704, true, None),
+        (7_807_705, false, None),
+        (7_807_706, true, Some("herdr")),
+        (7_807_707, true, Some("tmux")),
+        (7_807_708, true, Some("tmux-drain")),
+    ] {
+        completed_idle_row_releases_front(channel, o_owned, host).await;
+    }
+
+    let fx = Fixture::new(7_807_709, false, true, Some("delivered")).await;
+    let (mut malformed, _) = completed_row(&fx, "delivered");
+    malformed.tmux_execution_nonce = Some(String::new());
+    inflight::save_inflight_state(&malformed).unwrap();
+    fx.pass().await;
+    assert_eq!(fx.row().unwrap().user_msg_id, malformed.user_msg_id);
 }
 
 #[cfg(unix)]
-async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: bool) {
+async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Option<&str>) {
+    use discord::busy_followup_retry_store as retry;
+    use discord::runtime_store::set_process_generation_for_tests;
+    struct ResetGeneration;
+    impl Drop for ResetGeneration {
+        fn drop(&mut self) {
+            set_process_generation_for_tests(None);
+        }
+    }
     use crate::services::discord::outbound::delivery_record::{
         DeliveredCommit, write_delivered_frontier,
     };
@@ -373,8 +394,25 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
     let _legacy =
         (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
     let (mut completed, generation) = completed_row(&fx, answer);
-    if native {
-        completed.hosted_execution_nonce = Some("native-watchdog".into());
+    let _reset = (host == Some("tmux-drain")).then(|| {
+        set_process_generation_for_tests(Some(6));
+        completed.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
+        completed.restart_generation = Some(5);
+        ResetGeneration
+    });
+    if let Some(host) = host {
+        if host == "herdr" {
+            completed.hosted_execution_nonce = Some("native-watchdog".into());
+        } else {
+            completed.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
+        }
+        retry::bind_notice_if_absent(
+            &PROVIDER,
+            channel,
+            completed.user_msg_id,
+            completed.current_msg_id,
+        )
+        .unwrap();
         inflight::save_inflight_state(&completed).unwrap();
     }
     let session = completed.tmux_session_name.clone().unwrap();
@@ -514,11 +552,16 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
         .expect("the durable row blocks the front");
     await_within(fx.pass(), WAIT_CAP).await;
     assert_eq!(fx.row().unwrap().user_msg_id, completed.user_msg_id);
-    let waiting = mailbox
-        .v2_request(|slot| slot.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    assert_eq!(waiting["items"][0]["message_id"], next);
+    if host.is_some() {
+        assert_eq!(
+            retry::load(&PROVIDER, channel.get(), completed.user_msg_id)
+                .unwrap()
+                .notice_message_id,
+            completed.current_msg_id
+        );
+    }
+    let waiting = discord::mailbox_queue_snapshots(&fx.shared).await;
+    assert_eq!(waiting[&channel][0].message_id.get(), next);
     assert!(starts.try_recv().is_err());
 
     deliver_through(end);
@@ -540,13 +583,14 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
             channel.get(),
             completed.current_msg_id,
         ),
-        native
+        host.is_some()
     );
-    let queue = mailbox
-        .v2_request(|slot| slot.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    assert_eq!(queue["items"].as_array().unwrap().len(), 0);
+    assert!(retry::load(&PROVIDER, channel.get(), completed.user_msg_id).is_none());
+    assert!(
+        !discord::mailbox_queue_snapshots(&fx.shared)
+            .await
+            .contains_key(&channel)
+    );
 
     use discord::tmux::tmux_watcher::terminal_relay_plan::{
         TerminalRelayPlanContext, TerminalRelayPlanLocals, TerminalRelayPlanOutcome,
@@ -607,13 +651,10 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
             monitor_auto_turn_synthetic_msg_id: &mut None,
             monitor_auto_turn_ledger_generation: &mut None,
         };
+        let relay = Box::pin(run_terminal_relay_plan(&context, locals, &mut state));
         assert!(
             matches!(
-                await_within(
-                    run_terminal_relay_plan(&context, locals, &mut state),
-                    WAIT_CAP
-                )
-                .await,
+                await_within(relay, WAIT_CAP).await,
                 TerminalRelayPlanOutcome::ContinueWatcherLoop
             ),
             "the covered frame must bypass all sending and finalization"
@@ -623,10 +664,9 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
     assert!(starts.try_recv().is_err());
     let kept = fx.row().unwrap();
     assert_eq!(kept.user_msg_id, next);
-    assert_eq!(
-        kept.save_generation,
-        before.as_ref().unwrap().save_generation
-    );
+    let successor = before.as_ref().unwrap();
+    assert_eq!(kept.turn_nonce, successor.turn_nonce);
+    assert_eq!(kept.last_offset, successor.last_offset);
     assert!(kept.full_response.is_empty());
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",

@@ -51,8 +51,7 @@ fn activate(
 async fn reserve(
     shared: &Arc<SharedData>,
     channel: u64,
-    logical: &str,
-    nonce: &str,
+    target: serde_json::Value,
     session: &str,
     path: &Path,
 ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
@@ -78,7 +77,7 @@ async fn reserve(
     let intent = Intent::Primary(episode).attribution(&[message.to_string()]);
     let attempt = serde_json::from_value(json!({
         "nonce":"cold-attempt","provider":"claude",
-        "target":{"host":"herdr","owner":logical,"root":"test-socket","execution_nonce":nonce},
+        "target":target,
         "source":{"kind":"pre_source","expected_session_id":session,"expected_transcript":path,"binding_watermark":null}
     }))
     .unwrap();
@@ -116,8 +115,8 @@ fn launch(root: &Path, channel: u64) -> (String, String, String, PathBuf) {
         execution_nonce: nonce.clone(),
         tmux_session: logical.clone(),
         channel_id: Some(channel),
-        owner_runtime_root: "cold-source-runtime".into(),
-        host: None,
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
+        host: binding_context::stable_host_identity(),
         expected_native_session_id: Some(session.clone()),
         launch_mode: "fresh".into(),
         provider_root: Some(projects),
@@ -160,12 +159,13 @@ fn write_transcript(path: &Path, session: &str) {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_pool(crate::config::TestRuntimeRootGuard::new(), None).await
+        Self::for_host(crate::config::TestRuntimeRootGuard::new(), None, "herdr").await
     }
 
-    async fn with_pool(
+    async fn for_host(
         root: crate::config::TestRuntimeRootGuard,
         pool: Option<sqlx::PgPool>,
+        host: &str,
     ) -> Self {
         let base = root.path().canonicalize().unwrap();
         let singleton =
@@ -174,8 +174,13 @@ impl Fixture {
         let bindings = BindingRoot::enter(Some(root.path()));
         let channel = 81_489_971;
         let (logical, nonce, session, path) = launch(root.path(), channel);
-        let (mailbox, key, original) =
-            reserve(&shared, channel, &logical, &nonce, &session, &path).await;
+        let target_root = match host {
+            "tmux" => session_host::current_tmux_owner_marker(),
+            _ => "test-socket".to_owned(),
+        };
+        let target =
+            json!({"host": host, "owner": logical, "root": target_root, "execution_nonce": nonce});
+        let (mailbox, key, original) = reserve(&shared, channel, target, &session, &path).await;
         let owner = shared
             .restart
             .native_channel_owners
@@ -757,8 +762,7 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
     let (mailbox, key, original) = reserve(
         &shared,
         channel,
-        "old-cold",
-        "old-execution",
+        json!({"host":"herdr","owner":"old-cold","root":"test-socket","execution_nonce":"old-execution"}),
         "old-session",
         &path,
     )
@@ -915,7 +919,14 @@ mod activation {
         channel: u64,
     ) -> (PathBuf, RestoredRecord, RestoredRecord) {
         let (logical, nonce, session, path) = launch(base, channel);
-        let (mailbox, key, _) = reserve(shared, channel, &logical, &nonce, &session, &path).await;
+        let (mailbox, key, _) = reserve(
+            shared,
+            channel,
+            json!({"host":"herdr","owner":logical,"root":"test-socket","execution_nonce":nonce}),
+            &session,
+            &path,
+        )
+        .await;
         let id = ChannelId::new(channel);
         let (queue, namespace) =
             v2_queue(&persistence_context(shared, &ProviderKind::Claude, id), id).unwrap();
@@ -938,7 +949,8 @@ mod activation {
             .unwrap();
         let ticket = history.native_ticket(&namespace, &key).unwrap();
         let bindings = ChannelBindingLog::new(channel, ShadowProvider::Claude);
-        let pin = verified_pin(&ticket, &bindings).unwrap();
+        let events = bindings.binding_history(channel).unwrap();
+        let (pin, _) = verified_pin(&ticket, &events).unwrap();
         let early = history.native_boot_record(&namespace, &ticket).unwrap();
         history.note_native_any_key(&namespace, &ticket).unwrap();
         write_transcript(&path, &session);
