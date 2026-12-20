@@ -228,7 +228,7 @@ impl DiscordMockState {
     }
 
     pub(crate) fn seed_history_message(&self, message: Value) {
-        let channel = message["channel_id"]
+        let channel: u64 = message["channel_id"]
             .as_str()
             .and_then(|id| id.parse().ok())
             .expect("history message channel");
