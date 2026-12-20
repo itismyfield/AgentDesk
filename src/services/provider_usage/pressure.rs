@@ -262,7 +262,7 @@ pub fn evaluate_provider_pressure(
         Some(deadline)
             if !snapshot.available
                 || now.saturating_mul(1000) >= deadline
-                || now < snapshot.fetched_at
+                || snapshot.fetched_at.saturating_sub(now) > 30
                 || snapshot
                     .pressure_buckets
                     .iter()

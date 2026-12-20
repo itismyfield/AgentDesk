@@ -36,7 +36,7 @@ AS $$
     FROM (
         SELECT r.*,
             CASE WHEN r.source = 'external'
-                THEN NOT r.available OR now_millis / 1000 < r.fetched_at
+                THEN NOT r.available OR r.captured_at_millis - now_millis > 30000
                      OR now_millis - r.captured_at_millis >= r.stale_sec * 1000
                      OR NOT EXISTS (
                          SELECT 1 FROM jsonb_array_elements(r.data::JSONB->'buckets') AS b(value)

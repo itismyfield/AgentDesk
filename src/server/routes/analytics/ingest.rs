@@ -11,6 +11,7 @@ use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::error::{AppError, ErrorCode};
 use crate::services::provider_auth_profile::validate_profile_id;
 
+const MAX_FUTURE_SKEW_MILLIS: i64 = 30_000;
 const MAX_AGE_MILLIS: i64 = 1_800_000;
 
 #[derive(Deserialize)]
@@ -82,39 +83,33 @@ impl Snapshot {
             {
                 return Err(AppError::bad_request("invalid or duplicate usage window"));
             }
-            measured |= window.remaining_pct.is_some();
-            let utilization = window.remaining_pct.map(|pct| {
-                if pct > 0.0 {
-                    (100.0 - pct).min(100.0f64.next_down())
-                } else {
-                    100.0
-                }
-            });
-            let used = utilization.map(|pct| {
-                if self.provider == "codex" {
-                    pct.round() as i64
-                } else {
-                    pct.floor() as i64
-                }
-            });
-            let remaining = used.map(|used| {
-                if used == 100 && window.remaining_pct.is_some_and(|pct| pct > 0.0) {
-                    1
-                } else {
-                    100 - used
-                }
-            });
-            buckets.push(json!({
+            let mut bucket = json!({
                 "name": name,
                 "key": window.key,
                 "limit": 100,
-                "used": used,
-                "remaining": remaining,
-                "utilization": utilization,
+                "used": null,
+                "remaining": null,
                 "remaining_pct": window.remaining_pct,
                 "reset": window.resets_at_millis.map(|ms| ms / 1000),
                 "resets_at_millis": window.resets_at_millis
-            }));
+            });
+            if let Some(remaining) = window.remaining_pct {
+                measured = true;
+                let utilization = if remaining == 0.0 {
+                    100.0
+                } else {
+                    (100.0 - remaining).min(100.0f64.next_down())
+                };
+                let used = if self.provider == "codex" {
+                    utilization.round()
+                } else {
+                    utilization.floor()
+                } as i64;
+                bucket["utilization"] = json!(utilization);
+                bucket["used"] = json!(used);
+                bucket["remaining"] = json!((100 - used).max(i64::from(remaining > 0.0)));
+            }
+            buckets.push(bucket);
         }
         if !measured {
             return Err(AppError::bad_request(
@@ -127,10 +122,7 @@ impl Snapshot {
 }
 
 fn fresh(stamp: i64, now: i64) -> bool {
-    stamp > 0
-        && now
-            .checked_sub(stamp)
-            .is_some_and(|age| (0..MAX_AGE_MILLIS).contains(&age))
+    stamp > 0 && (-MAX_FUTURE_SKEW_MILLIS..MAX_AGE_MILLIS).contains(&now.saturating_sub(stamp))
 }
 
 pub(in crate::server::routes) async fn ingest(
@@ -166,30 +158,23 @@ pub(in crate::server::routes) async fn ingest(
             "postgres pool unavailable",
         )
     })?;
-    let result = sqlx::query(
-        "INSERT INTO rate_limit_cache_external
-           (provider, profile_id, data, captured_at_millis, observed_at_millis, available)
-         VALUES ($1, $2, $3, $4, $5, $3 IS NOT NULL)
-         ON CONFLICT (provider, profile_id)
-         DO UPDATE SET data = COALESCE(EXCLUDED.data, rate_limit_cache_external.data),
-                       captured_at_millis = COALESCE(EXCLUDED.captured_at_millis, rate_limit_cache_external.captured_at_millis),
-                       observed_at_millis = EXCLUDED.observed_at_millis,
-                       available = EXCLUDED.available
-         WHERE EXCLUDED.observed_at_millis > rate_limit_cache_external.observed_at_millis
-           AND (NOT EXCLUDED.available OR rate_limit_cache_external.captured_at_millis IS NULL
-                OR EXCLUDED.captured_at_millis > rate_limit_cache_external.captured_at_millis
-                OR (EXCLUDED.captured_at_millis = rate_limit_cache_external.captured_at_millis
-                    AND EXCLUDED.data = rate_limit_cache_external.data))",
+    let stored = super::analytics_service::api_usage::store_external_usage_pg(
+        pool,
+        &snapshot.provider,
+        &snapshot.profile_id,
+        data,
+        snapshot.captured_at_millis,
+        snapshot.observed_at_millis,
     )
-    .bind(&snapshot.provider)
-    .bind(&snapshot.profile_id)
-    .bind(data)
-    .bind(snapshot.captured_at_millis)
-    .bind(snapshot.observed_at_millis)
-    .execute(pool)
     .await
-    .map_err(|_| AppError::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Database, "usage snapshot was not stored"))?;
-    if result.rows_affected() != 0 {
+    .map_err(|_| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "usage snapshot was not stored",
+        )
+    })?;
+    if stored {
         crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(pool).await;
     }
     Ok(StatusCode::NO_CONTENT)

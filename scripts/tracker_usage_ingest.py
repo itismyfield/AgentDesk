@@ -36,7 +36,7 @@ def timestamp(value):
     return value
 
 
-def windows_for(account, provider):
+def windows_for(account, provider, captured):
     windows = account["windows"]
     if not isinstance(windows, list) or not windows:
         raise ValueError("missing windows")
@@ -51,6 +51,8 @@ def windows_for(account, provider):
             continue
         if pct is not None and (type(pct) not in (int, float) or not 0 <= pct <= 100):
             raise ValueError("invalid remaining percentage")
+        if pct is not None and reset is not None and reset <= captured:
+            raise ValueError("window expired before capture")
         result[key] = {"key": key, "remaining_pct": pct,
                        "resets_at_millis": timestamp(reset) if reset is not None else None}
     if not any(row["remaining_pct"] is not None for row in result.values()):
@@ -101,7 +103,7 @@ def payloads(raw, mapping, observed):
             captured = timestamp(account["capturedAtMillis"])
             if not 0 <= observed - captured < 1_800_000:
                 raise ValueError("capture outside the freshness window")
-            report.update(captured_at_millis=captured, windows=windows_for(account, provider))
+            report.update(captured_at_millis=captured, windows=windows_for(account, provider, captured))
         except (ValueError, KeyError, TypeError, AttributeError):
             report["available"] = False
         result.append(report)

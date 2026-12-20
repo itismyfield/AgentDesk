@@ -9,7 +9,7 @@
         <string>/absolute/path/to/python3</string>
         <string>/absolute/path/to/AgentDesk/scripts/tracker_usage_ingest.py</string>
         <string>--plist</string>
-        <string>/Users/USERNAME/Library/Containers/com.jocoding.aiLimitsTracker/Data/Library/Preferences/com.jocoding.aiLimitsTracker.plist</string>
+        <string>/absolute/path/to/home/Library/Containers/com.jocoding.aiLimitsTracker/Data/Library/Preferences/com.jocoding.aiLimitsTracker.plist</string>
         <string>--mapping</string>
         <string>/absolute/private/path/to/tracker-account-map.json</string>
         <string>--token-file</string>

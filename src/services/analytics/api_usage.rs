@@ -2,6 +2,39 @@ use super::dto::RateLimitsResponse;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
+pub async fn store_external_usage_pg(
+    pool: &PgPool,
+    provider: &str,
+    profile_id: &str,
+    data: Option<Value>,
+    captured_at_millis: Option<i64>,
+    observed_at_millis: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO rate_limit_cache_external
+           (provider, profile_id, data, captured_at_millis, observed_at_millis, available)
+         VALUES ($1, $2, $3::JSONB, $4, $5, $3::JSONB IS NOT NULL)
+         ON CONFLICT (provider, profile_id)
+         DO UPDATE SET data = COALESCE(EXCLUDED.data, rate_limit_cache_external.data),
+                       captured_at_millis = COALESCE(EXCLUDED.captured_at_millis, rate_limit_cache_external.captured_at_millis),
+                       observed_at_millis = EXCLUDED.observed_at_millis,
+                       available = EXCLUDED.available
+         WHERE EXCLUDED.observed_at_millis > rate_limit_cache_external.observed_at_millis
+           AND (NOT EXCLUDED.available OR rate_limit_cache_external.captured_at_millis IS NULL
+                OR EXCLUDED.captured_at_millis > rate_limit_cache_external.captured_at_millis
+                OR (EXCLUDED.captured_at_millis = rate_limit_cache_external.captured_at_millis
+                    AND EXCLUDED.data = rate_limit_cache_external.data))",
+    )
+    .bind(provider)
+    .bind(profile_id)
+    .bind(data)
+    .bind(captured_at_millis)
+    .bind(observed_at_millis)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() != 0)
+}
+
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
     RateLimitsResponse {
         providers: build_rate_limit_provider_payloads_pg(pool, now).await,
