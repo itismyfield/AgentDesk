@@ -36,6 +36,7 @@ mod store;
 pub mod anchor_completion;
 pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
+const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
@@ -54,6 +55,7 @@ enum_labels!(
         QueuedMerged => "queued_merged",
         QueuedReconcile => "queued_reconcile",
         Pending => "pending",
+        Joined => "joined",
         Completed => "completed",
         Failed => "failed",
         Stopped => "stopped",
@@ -98,6 +100,7 @@ impl TurnViewState {
             "queued_merged" => Some(Self::QueuedMerged),
             "queued_reconcile" => Some(Self::QueuedReconcile),
             "pending" => Some(Self::Pending),
+            "joined" => Some(Self::Joined),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "stopped" => Some(Self::Stopped),
