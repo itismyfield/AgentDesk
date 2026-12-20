@@ -20,11 +20,6 @@
 //    predicate". The fallback sleep handles the case where the notify
 //    backend never delivers.
 //
-// Cross-platform: `notify = "7"` uses FSEvents on macOS and inotify on
-// Linux; both deliver Modify events on plain append writes which is what
-// the wrappers do via `RotatingJsonlWriter::write_line` → `writeln!` →
-// `flush()`. We do *not* require Modify(Data) specifically — any
-// `Modify(_)` / `Create(_)` / `Remove(_)` is treated as a wake-up.
 
 use std::path::PathBuf;
 use std::sync::Arc;

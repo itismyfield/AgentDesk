@@ -28,7 +28,6 @@ server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
 
 [High-risk recovery: Accepted turn lifetime regressions]
-accepted_turn_tests
 child_exit_tests
 services::process::stream_child::stream_queue::tests
 services::process::process_group_tests

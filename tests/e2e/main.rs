@@ -511,18 +511,16 @@ mod scenario {
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
                     }
-                    if self.first_sent.get().is_none() {
-                        let writers = &health["tui_o_writer_readiness"];
-                        let channel = self.channel.to_string();
-                        if !writers.as_array().is_some_and(|rows| {
-                            rows.iter().any(|row| {
-                                row["channel_id"] == channel
-                                    && row["provider"] == self.provider
-                                    && row["accepts"] == true
-                            })
-                        }) {
-                            return Err(format!("waiting for {channel} intake: {writers}"));
-                        }
+                    let writers = &health["tui_o_writer_readiness"];
+                    let channel = self.channel.to_string();
+                    if !writers.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["channel_id"] == channel
+                                && row["provider"] == self.provider
+                                && row["accepts"] == true
+                        })
+                    }) {
+                        return Err(format!("waiting for {channel} intake: {writers}"));
                     }
                     Ok(())
                 },
@@ -1230,12 +1228,12 @@ mod scenario {
             let inputs = self.receipts("inputs");
             let mut actual = Vec::new();
             for input in &inputs {
-                let prompt = input["prompt"].as_str().unwrap();
+                let body = input["user_input"].as_str().unwrap();
                 let mut matches: Vec<_> = markers
                     .iter()
-                    .flat_map(|&m| prompt.match_indices(m))
+                    .flat_map(|&m| body.match_indices(m))
                     .collect();
-                assert!(!matches.is_empty(), "{prompt}");
+                assert!(!matches.is_empty(), "{input}");
                 matches.sort_unstable();
                 actual.extend(matches.into_iter().map(|(_, m)| m));
             }
@@ -1266,7 +1264,11 @@ mod scenario {
             let input = self
                 .receipts("inputs")
                 .into_iter()
-                .find(|input| input["prompt"].as_str().is_some_and(|p| p.contains(marker)))
+                .find(|input| {
+                    input["user_input"]
+                        .as_str()
+                        .is_some_and(|p| p.contains(marker))
+                })
                 .unwrap();
             let sent: chrono::DateTime<chrono::Utc> =
                 serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
