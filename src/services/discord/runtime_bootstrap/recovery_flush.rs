@@ -38,12 +38,9 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     let startup_doctor_started_for_restore = startup_doctor_started.clone();
     let health_registry_for_startup_doctor = health_registry_for_setup.clone();
     tokio::spawn(async move {
-        let is_utility_bot = {
-            let s = shared_for_tmux2.settings.read().await;
-            s.agent.is_some()
-        };
+        let is_utility_bot = shared_for_tmux2.settings.read().await.agent.is_some();
         if is_utility_bot {
-            restore_pending_starts(&shared_for_tmux2);
+            restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
             mark_reconcile_complete(&shared_for_tmux2);
         } else {
             // #429: Recover restart-gap messages first so new user input gets queued
