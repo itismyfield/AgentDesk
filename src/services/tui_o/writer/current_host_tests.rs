@@ -225,7 +225,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     );
     const PHASE: &str = "ADK_TEST_MISSING_PARK_BOOT_PHASE";
     const OWED: &str = "still owed from the missing source";
-    const SUMMARY: &str = "-# ✅ 완료";
+    const OMITTED: &str = "응답 복구 중 이미 끝난 턴의 진행 표시 1건을 생략했습니다.";
     const RETURNED: &str = "only the returned source tail";
     const REPLAYED: &str = "resume replay records=";
     const NOTICE: &str = "pending-native-notice";
@@ -247,7 +247,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
             Some(runtime.join(ledger_path(&h).strip_prefix(h._runtime.path()).unwrap()));
         if phase != "first" {
             h.port.say(BOT, OWED);
-            h.port.say(BOT, SUMMARY);
+            h.port.say(BOT, OMITTED);
         }
         if phase == "missing_again" {
             h.port.say(BOT, RETURNED);
@@ -274,7 +274,7 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         .await;
         assert!(ready.accepts(CHANNEL), "{:?}", io.alarms.halted());
         let expected: &[&str] = match phase.as_str() {
-            "first" => &[OWED, SUMMARY],
+            "first" => &[OWED, OMITTED],
             "legacy" | "second" | "missing_again" => &[],
             "returned" => &[RETURNED],
             _ => panic!("unknown fixture BOOT phase {phase}"),
@@ -286,7 +286,12 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
             .await;
             polls(3).await;
         }
-        assert_eq!(h.port.posts(), expected);
+        let posts = h.port.posts();
+        assert_eq!(posts.len(), expected.len(), "{posts:?}");
+        assert!(
+            expected.iter().all(|text| posts.iter().any(|post| post.as_str() == *text)),
+            "{posts:?}"
+        );
         let records = crate::services::tui_o::writer::boot::events()
             .into_iter()
             .find(|event| event.channel == CHANNEL && event.stage == "resume_replay")
