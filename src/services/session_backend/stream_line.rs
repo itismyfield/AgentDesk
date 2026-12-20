@@ -785,13 +785,10 @@ mod tests {
     fn typed_completion_shadow_has_zero_stream_authority_even_on_replay() {
         let (sender, receiver) = mpsc::channel();
         let mut state = StreamLineState::new();
-        let typed =
-            crate::services::task_completion_v1::TaskCompletionV1::codex_background_completed()
-                .encode_canonical()
-                .unwrap();
+        let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
         for _ in 0..4 {
-            assert!(process_stream_line(&typed, &sender, &mut state));
+            assert!(process_stream_line(typed, &sender, &mut state));
         }
 
         assert!(receiver.try_iter().next().is_none());
@@ -814,13 +811,10 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let mut state = StreamLineState::new();
         let legacy = r#"{"type":"system","subtype":"task_notification","task_id":"codex-background-event","status":"completed","summary":"CI green","task_notification_kind":"background"}"#;
-        let typed =
-            crate::services::task_completion_v1::TaskCompletionV1::codex_background_completed()
-                .encode_canonical()
-                .unwrap();
+        let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
         assert!(process_stream_line(legacy, &sender, &mut state));
-        assert!(process_stream_line(&typed, &sender, &mut state));
+        assert!(process_stream_line(typed, &sender, &mut state));
 
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(matches!(
