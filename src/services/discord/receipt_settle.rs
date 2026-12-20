@@ -97,6 +97,7 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     origins: &[String],
     confirmed_at: DateTime<Utc>,
     outcome: TerminalOutcome,
+    clear_cancelled: bool,
 ) -> Result<(), String> {
     let provider = row
         .provider_kind()
@@ -128,9 +129,12 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    crate::db::turns::record_native_turn_receipt(pool, &receipt)
-        .await
-        .map_err(|error| error.to_string())
+    if clear_cancelled {
+        crate::db::turns::record_native_clear_receipt(pool, &receipt).await
+    } else {
+        crate::db::turns::record_native_turn_receipt(pool, &receipt).await
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {

@@ -344,6 +344,7 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
         &[ORIGIN.into()],
         retry_time,
         TerminalOutcome::Completed,
+        false,
     )
     .await
     .unwrap();
@@ -353,6 +354,7 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
         &[ORIGIN.into()],
         retry_time,
         TerminalOutcome::Completed,
+        false,
     )
     .await
     .unwrap();
@@ -367,24 +369,30 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
     assert_eq!(stored.0.timestamp_micros(), start.timestamp_micros());
     assert_eq!((stored.1, stored.2), (confirmed, confirmed));
 
-    for axis in ["session", "started", "terminal", "channel", "provider"] {
+    for axis in [
+        "session", "started", "terminal", "channel", "provider", "origins",
+    ] {
         let mut forged = original.clone();
-        let mut outcome = TerminalOutcome::Completed;
+        forged.terminal_receipt = None;
         match axis {
             "session" => forged.session_key = Some("native-lease-other".into()),
             "started" => forged.started_at = "2026-12-15T08:41:55.123457Z".into(),
-            "terminal" => {
-                outcome = TerminalOutcome::Cancelled;
-                forged.terminal_receipt = None;
-            }
+            "terminal" | "origins" => {}
             "channel" => forged.logical_channel_id = Some(7_340_952),
             "provider" => forged.provider = ProviderKind::Codex.as_str().into(),
             _ => unreachable!(),
         }
         assert!(
-            commit_native_receipt(&pool, &forged, &[axis.into()], confirmed, outcome)
-                .await
-                .is_err(),
+            commit_native_receipt(
+                &pool,
+                &forged,
+                &[if axis == "origins" { "other" } else { ORIGIN }.into()],
+                confirmed,
+                TerminalOutcome::Cancelled,
+                axis != "terminal"
+            )
+            .await
+            .is_err(),
             "{axis}"
         );
     }
