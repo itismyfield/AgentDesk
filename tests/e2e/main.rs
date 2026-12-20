@@ -284,7 +284,7 @@ mod scenario {
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
-            if matches!(name, "new-thread" | "missing-workspace") {
+            if matches!(name, "new-thread" | "missing-workspace" | "agy-clear") {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {

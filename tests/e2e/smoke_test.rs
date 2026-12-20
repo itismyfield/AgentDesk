@@ -1172,7 +1172,7 @@ mod fake_discord {
             async {
                 let t = Scenario::start_for(
                     "antigravity",
-                    "new-thread",
+                    "agy-clear",
                     json!({
                         "first9802":{"hold_tool":"stoppable9802"},
                         "second9802":{"hold_tool":"clearable9802"},
