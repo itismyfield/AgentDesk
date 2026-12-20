@@ -37,7 +37,7 @@ pub(in crate::services::discord) mod mock_support {
             posts
                 .into_iter()
                 .map(|(_, text)| text)
-                .chain(minted.into_values().map(|(_, text)| text))
+                .chain(minted.into_values().map(|message| message.content))
                 .collect()
         }
 
@@ -66,7 +66,7 @@ pub(in crate::services::discord) mod mock_support {
                 .lock()
                 .expect("messages")
                 .values()
-                .map(|(_, text)| text.clone())
+                .map(|message| message.content.clone())
                 .collect()
         }
 
@@ -88,29 +88,23 @@ pub(in crate::services::discord) mod mock_support {
         }
 
         pub(crate) fn visible_delivery_count(&self, text: &str) -> usize {
-            let deleted = self.deleted();
-            self.messages
-                .lock()
-                .expect("messages")
-                .iter()
-                .filter(|(id, (_, content))| content == text && !deleted.contains(id))
-                .count()
+            self.visible_where(|message| message.content == text)
         }
 
         pub(crate) fn visible_in(&self, channel: u64, text: &str) -> usize {
-            let channels = self
-                .message_channels
-                .lock()
-                .expect("message channels")
-                .clone();
+            self.visible_where(|message| message.channel == channel && message.content == text)
+        }
+
+        fn visible_where(
+            &self,
+            wanted: impl Fn(&super::discord_mock::MintedMessage) -> bool,
+        ) -> usize {
             let deleted = self.deleted();
             self.messages
                 .lock()
                 .expect("messages")
                 .iter()
-                .filter(|(id, (_, content))| {
-                    content == text && !deleted.contains(id) && channels.get(id) == Some(&channel)
-                })
+                .filter(|(id, message)| wanted(message) && !deleted.contains(id))
                 .count()
         }
 
@@ -699,7 +693,10 @@ impl RelayE2eHarness {
     /// Every message the mock minted, oldest first, as `(reply_to, latest content)`.
     pub(super) fn messages(&self) -> Vec<(Option<u64>, String)> {
         let messages = self.mock.messages.lock().expect("mock messages");
-        messages.values().cloned().collect()
+        messages
+            .values()
+            .map(|message| (message.reply_to, message.content.clone()))
+            .collect()
     }
 
     /// Requests the mock could not answer. A non-empty list means production

@@ -21,8 +21,14 @@ pub(crate) const USER_ID: u64 = 940_487_400_000_002;
 pub(crate) const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
-/// Minted message id to `(reply_to, latest content)`.
-type MintedMessages = std::collections::BTreeMap<u64, (Option<u64>, String)>;
+#[derive(Clone, Debug)]
+pub(crate) struct MintedMessage {
+    pub(crate) channel: u64,
+    pub(crate) reply_to: Option<u64>,
+    pub(crate) content: String,
+}
+
+type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 #[derive(Debug)]
@@ -93,7 +99,6 @@ pub(crate) struct DiscordMockState {
     /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
-    pub(super) message_channels: Arc<Mutex<std::collections::HashMap<u64, u64>>>,
     /// Every message id a `DELETE` named, in order.
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
@@ -147,7 +152,6 @@ impl DiscordMockState {
             release_held_history: Arc::new(Notify::new()),
             messages: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             channel_posts: Arc::new(Mutex::new(Vec::new())),
-            message_channels: Arc::default(),
             deleted: Arc::new(Mutex::new(Vec::new())),
             delete_refusals: Arc::default(),
             forbid_deletes: Arc::default(),
@@ -410,16 +414,14 @@ fn mint_message(
         .pointer("/message_reference/message_id")
         .and_then(Value::as_str)
         .and_then(|id| id.parse().ok());
-    state
-        .messages
-        .lock()
-        .expect("mock messages")
-        .insert(id, (reply_to, content.to_string()));
-    state
-        .message_channels
-        .lock()
-        .expect("message channels")
-        .insert(id, channel_id);
+    state.messages.lock().expect("mock messages").insert(
+        id,
+        MintedMessage {
+            channel: channel_id,
+            reply_to,
+            content: content.to_string(),
+        },
+    );
     let mut message = discord_message_json(id, content);
     message["channel_id"] = json!(channel_id.to_string());
     message["author"] = discord_user_json(bot, "queue-bot", true);
@@ -702,7 +704,13 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if state.deleted.lock().unwrap().contains(&id) {
+        let foreign = state
+            .messages
+            .lock()
+            .expect("mock messages")
+            .get(&id)
+            .is_some_and(|message| route_channel != Some(message.channel));
+        if foreign || state.deleted.lock().unwrap().contains(&id) {
             let missing = json!({"message": "Unknown Message", "code": 10008});
             return (StatusCode::NOT_FOUND, Json(missing)).into_response();
         }
@@ -729,8 +737,12 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .lock()
                 .expect("mock messages")
                 .entry(id)
-                .or_default()
-                .1 = content.to_string();
+                .or_insert_with(|| MintedMessage {
+                    channel: route_channel.unwrap_or_default(),
+                    reply_to: None,
+                    content: String::new(),
+                })
+                .content = content.to_string();
         }
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
