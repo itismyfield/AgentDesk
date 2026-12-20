@@ -18,8 +18,6 @@ pub(super) enum ThreadHost {
 pub(crate) struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
     parent: ChannelId,
-    pub(crate) archived_or_locked: bool,
-    pub(super) start_name: Option<String>,
     pub(super) channel: ChannelId,
 }
 
@@ -40,23 +38,19 @@ impl ThreadTurnRuntime {
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use poise::serenity_prelude::Channel;
-        let read = channel
+        let observed = match channel
             .to_channel(&http)
             .await
-            .map_err(|error| error.to_string())?;
-        let mut archived_or_locked = false;
-        let observed = match &read {
+            .map_err(|error| error.to_string())?
+        {
             Channel::Guild(guild) if guild.id == channel => {
-                let parent_read = VerifiedSurface::checked_parent(guild);
-                if parent_read == Some(parent.get()) {
-                    archived_or_locked = guild
-                        .thread_metadata
-                        .as_ref()
-                        .is_some_and(|info| info.archived || info.locked);
-                    crate::services::tui_o::cutover::record_discord_channel_read(
-                        channel.get(),
-                        Ok(&read),
-                    )?;
+                let parent_read = VerifiedSurface::checked_parent(&guild);
+                #[cfg(unix)]
+                if *provider == ProviderKind::Antigravity
+                    && parent_read == Some(parent.get())
+                    && let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
+                {
+                    snapshot.record_agy_thread(&guild);
                 }
                 parent_read
             }
@@ -68,8 +62,6 @@ impl ThreadTurnRuntime {
             Self {
                 shared,
                 parent,
-                archived_or_locked,
-                start_name: None,
                 channel,
             },
         ))
@@ -106,46 +98,7 @@ impl ThreadTurnRuntime {
         }
     }
 
-    pub(crate) async fn start_allowed(&mut self) -> Result<bool, ()> {
-        use crate::services::discord::settings::validate_bot_channel_routing;
-        use poise::serenity_prelude::Channel;
-        if crate::config::remote_agents::blocks_local(self.channel.get(), Some(self.parent.get())) {
-            return Ok(false);
-        }
-        let http = self.shared.serenity_http_or_token_fallback().ok_or(())?;
-        let Channel::Guild(parent) = self.parent.to_channel(&http).await.map_err(|_| ())? else {
-            return Err(());
-        };
-        if parent.id != self.parent {
-            return Err(());
-        }
-        let settings = self.shared.settings.read().await;
-        if settings.provider != self.shared.provider
-            || !super::super::agentdesk_config::thread_inheritance_enabled(
-                self.parent,
-                Some(&parent.name),
-            )
-            || validate_bot_channel_routing(
-                &settings,
-                &self.shared.provider,
-                self.parent,
-                Some(&parent.name),
-                false,
-            )
-            .is_err()
-        {
-            return Ok(false);
-        }
-        self.start_name = Some(
-            super::super::session_runtime::synthetic_thread_channel_name(
-                &parent.name,
-                self.channel,
-            ),
-        );
-        Ok(true)
-    }
-
-    pub(crate) async fn check_ready(&self) -> Result<(), &'static str> {
+    pub(super) async fn host(&self) -> Result<ThreadHost, &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
         let restart = &shared.restart;
@@ -169,14 +122,7 @@ impl ThreadTurnRuntime {
             return Err("thread_output_unready");
         }
         let pool = shared.pg_pool.as_ref().ok_or("thread_owner_unverified")?;
-        self.check_owner(pool).await
-    }
-
-    pub(super) async fn host(&self) -> Result<ThreadHost, &'static str> {
-        self.check_ready().await?;
-        let shared = &self.shared;
-        let channel = self.channel.get();
-        let pool = shared.pg_pool.as_ref().ok_or("thread_owner_unverified")?;
+        self.check_owner(pool).await?;
         let known = {
             let core = shared.core.lock().await;
             core.sessions.get(&self.channel).map(|session| {

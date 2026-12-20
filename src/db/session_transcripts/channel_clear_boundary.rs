@@ -6,17 +6,6 @@ use super::{
     lock_channel_transcript_clear_fence,
 };
 
-tokio::task_local! {
-    static FRESH_CHANNEL: String;
-}
-
-pub async fn without_context_restore<T>(
-    channel_id: String,
-    clear: impl std::future::Future<Output = T>,
-) -> T {
-    FRESH_CHANNEL.scope(channel_id, clear).await
-}
-
 mod model {
     use serde::{Deserialize, Serialize};
     use std::path::PathBuf;
@@ -50,7 +39,6 @@ macro_rules! pending_context {
     () => {
         "(boundary.recent_context->'clear_generation' = to_jsonb(boundary.clear_generation)
           OR (boundary.clear_generation = 1 AND NOT (boundary.recent_context ? 'clear_generation')))
-         AND NOT (boundary.recent_context ? 'skip_restore')
          AND NOT EXISTS (
              SELECT 1 FROM session_transcripts AS later
              WHERE later.channel_id = boundary.channel_id AND later.channel_context
@@ -101,14 +89,8 @@ pub(crate) async fn record_native_context_boundary_tx(
 async fn persist_context_boundary_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     channel_id: &str,
-    mut context: serde_json::Value,
+    context: serde_json::Value,
 ) -> Result<()> {
-    if FRESH_CHANNEL
-        .try_with(|id| id == channel_id)
-        .unwrap_or(false)
-    {
-        context["skip_restore"] = serde_json::Value::Bool(true);
-    }
     sqlx::query(concat!(
         "WITH frontier AS (
              SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' <> 'resume_failed' AS clearing

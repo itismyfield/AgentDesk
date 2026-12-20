@@ -120,7 +120,6 @@ pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_fo
 pub(crate) use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
-pub(crate) use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;

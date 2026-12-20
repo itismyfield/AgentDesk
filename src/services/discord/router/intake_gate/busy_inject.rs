@@ -463,4 +463,4 @@ mod tests {
 pub(in crate::services::discord::router) mod payload_tests;
 
 #[cfg(unix)]
-pub(in crate::services::discord::router) mod acp_steer;
+mod acp_steer;

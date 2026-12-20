@@ -503,51 +503,35 @@ fn queue_entry(
     reply: Option<&ReplyObligation>,
 ) -> (Intervention, String) {
     let reservation = router::reserve_headless_turn();
-    let source = ADMITTED_DELIVERY
-        .try_with(|_| agy_input::QUEUED_ORIGIN)
-        .ok();
-    let intervention = soft_input(
-        reservation.user_msg_id(),
-        UserId::new(request.author_id),
-        request.text.clone(),
-        request.metadata.as_ref(),
-        source,
-        reply.map(ReplyObligation::contract),
-    );
-    (intervention, reservation.turn_id(request.channel_id))
-}
-
-pub(in crate::services::discord) fn soft_input(
-    message_id: serenity::MessageId,
-    author_id: UserId,
-    text: String,
-    metadata: Option<&serde_json::Value>,
-    origin: Option<&str>,
-    reply_context: Option<String>,
-) -> Intervention {
+    let message_id = reservation.user_msg_id();
     let generation = crate::services::discord::runtime_store::process_generation();
     let mut source = SourceMessageQueuedGeneration::user_instruction(message_id, generation);
-    source.origin_id = metadata
+    source.origin_id = request
+        .metadata
+        .as_ref()
         .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
-    source.origin = origin.map(str::to_owned);
-    Intervention {
-        author_id,
+    if ADMITTED_DELIVERY.try_with(|_| ()).is_ok() {
+        source.origin = Some(agy_input::QUEUED_ORIGIN.into());
+    }
+    let intervention = Intervention {
+        author_id: UserId::new(request.author_id),
         author_is_bot: false,
         message_id,
         queued_generation: generation,
         source_message_ids: vec![message_id],
         source_message_queued_generations: vec![source],
         source_text_segments: Vec::new(),
-        text,
+        text: request.text.clone(),
         mode: InterventionMode::Soft,
         created_at: Instant::now(),
-        reply_context,
+        reply_context: reply.map(ReplyObligation::contract),
         has_reply_boundary: false,
         merge_consecutive: false,
         pending_uploads: Vec::new(),
-    }
+    };
+    (intervention, reservation.turn_id(request.channel_id))
 }
 
 pub async fn deliver_human_input(

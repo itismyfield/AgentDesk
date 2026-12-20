@@ -39,9 +39,6 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
-tokio::task_local! {
-    pub(super) static QUEUED_START_ORIGINS: Vec<String>;
-}
 mod writer_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;

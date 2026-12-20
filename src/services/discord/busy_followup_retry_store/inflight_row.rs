@@ -14,5 +14,4 @@ pub trait FollowupRetryRow: Sync {
     fn followup_merge_consecutive(&self) -> bool;
     fn followup_pending_uploads(&self) -> &PendingUploads;
     fn followup_preserve_on_cancel(&self) -> bool;
-    fn followup_origin_id(&self) -> Option<&str>;
 }

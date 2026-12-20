@@ -743,22 +743,18 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_304, true).await;
     let pane = InjectPane::new(f.channel, "external");
-    use crate::services::turn_orchestrator::test_support;
-    let channel = poise::serenity_prelude::ChannelId::new(f.channel);
-    let request = json!({"prompt":ENVELOPE,"source":"imessage","origin_id":"busy-notice"});
-    test_support::fail_queue_saves(channel, 10);
-    let (status, body) = f.call("turn/start", &request, false).await;
-    test_support::queue_save_faults(channel, true);
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(f.notices().await.is_empty());
-    let (status, body) = f.call("turn/start", &request, false).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "queued");
-    assert_eq!(f.call("turn/start", &request, false).await, (status, body));
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
+    let (status, body) = f
+        .call(
+            "turn/start",
+            &json!({"prompt":ENVELOPE,"source":"imessage"}),
+            false,
+        )
         .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
     assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
     assert!(pane.keys().is_empty());
+    assert!(f.notices().await.is_empty());
     drop(pane);
     f.close().await;
 }

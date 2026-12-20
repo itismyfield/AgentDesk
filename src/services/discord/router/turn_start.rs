@@ -22,17 +22,10 @@ pub(crate) struct HeadlessTurnReservation {
     pub(super) placeholder_msg_id: MessageId,
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
-    pub(super) http_input: bool,
 }
 
 impl HeadlessTurnReservation {
-    pub(in crate::services::discord) fn http_start(self) -> Self {
-        Self {
-            http_input: true,
-            ..self.behind_queue()
-        }
-    }
-
+    /// Names a new iMessage or Decision admission by its origin (iMessage before its reply episode binds); restored owner fronts keep their ID.
     pub(in crate::services::discord) fn for_input(
         self,
         channel: ChannelId,
@@ -132,7 +125,6 @@ pub(in crate::services::discord) fn owner_headless_turn(
         user_msg_id: message,
         placeholder_msg_id,
         admission,
-        http_input: false,
     }
 }
 
@@ -141,26 +133,6 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         user_msg_id: next_headless_turn_message_id(),
         placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
-        http_input: false,
-    }
-}
-
-#[derive(Debug)]
-pub(in crate::services::discord) enum ClaimBusy {
-    Transition(u64),
-    Mailbox(u64),
-}
-
-impl From<ClaimBusy> for HeadlessTurnStartError {
-    fn from(busy: ClaimBusy) -> Self {
-        Self::Conflict(match busy {
-            ClaimBusy::Transition(channel) => {
-                let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT
-                    .as_secs();
-                format!("session transition stayed busy for {wait} seconds on channel {channel}")
-            }
-            ClaimBusy::Mailbox(channel) => format!("agent mailbox is busy for channel {channel}"),
-        })
     }
 }
 
@@ -174,13 +146,15 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     reservation: &HeadlessTurnReservation,
     (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
-) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), ClaimBusy> {
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), HeadlessTurnStartError> {
     let channel = channel_id.get();
-    let transition = shared
-        .session_transition_locks
-        .acquire(channel_id)
-        .await
-        .map_err(|_| ClaimBusy::Transition(channel))?;
+    let transition = shared.session_transition_locks.acquire(channel_id).await;
+    let transition = transition.map_err(|_| {
+        let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT.as_secs();
+        let error =
+            format!("session transition stayed busy for {wait} seconds on channel {channel}");
+        HeadlessTurnStartError::Conflict(error)
+    })?;
     let cancel_token = Arc::new(CancelToken::new());
     cancel_token.native_stop.receipt_sink().arm_first_key();
     let (token, message) = (cancel_token.clone(), reservation.user_msg_id);
@@ -198,7 +172,8 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     };
     let with_identity = crate::services::agent_recovery::admission::with_turn_identity;
     if !with_identity(provider, role_id, claim).await {
-        return Err(ClaimBusy::Mailbox(channel));
+        let error = format!("agent mailbox is busy for channel {channel}");
+        return Err(HeadlessTurnStartError::Conflict(error));
     }
     Ok((transition, cancel_token))
 }

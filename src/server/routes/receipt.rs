@@ -19,7 +19,7 @@ mod single_flight;
 use super::AppState;
 use crate::error::{AppError, AppResult};
 use crate::receipt;
-pub(super) use single_flight::KeyedLocks;
+use single_flight::KeyedLocks;
 
 #[derive(Debug, Deserialize)]
 pub struct ReceiptQuery {

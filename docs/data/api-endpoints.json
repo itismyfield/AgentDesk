@@ -2211,50 +2211,43 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
-    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\"}'",
+    "description": "Start a headless agent turn from the agent primary mailbox/session. Returns 409 conflict when another turn is already active for that agent mailbox, when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still holds the channel (reason=external_turn_active), when a confirmed turn-mode channel's transcript shows a direct turn running (reason=external_turn_active) or reads as neither idle nor busy (reason=turn_activity_unknown), or when another turn's durable inflight row holds the channel by the time this turn would create its own. A 409 never starts the turn; use turn/deliver to queue the input instead.",
     "error_example": {
       "request": {
         "body": {
-          "channel_id": "123456789012345678",
-          "new_session": true,
-          "origin_id": "daily-2026-12-20",
-          "prompt": "Summarize today's pending tasks.",
-          "source": "wake-watch"
+          "prompt": "do it"
         },
         "path": {
           "id": "family-counsel"
         }
       },
       "response": {
-        "error": "Could not confirm session termination",
+        "error": "agent mailbox is busy for channel example-id-19d-03",
         "ok": false,
-        "retryable": true,
-        "session_cleared": false,
-        "status": "clear_unconfirmed"
+        "status": "conflict"
       },
       "scenario": "error",
-      "status": 503
+      "status": 409
     },
     "example": {
       "request": {
         "body": {
-          "channel_id": "123456789012345678",
-          "new_session": true,
-          "origin_id": "daily-2026-12-20",
-          "prompt": "Summarize today's pending tasks.",
-          "source": "wake-watch"
+          "metadata": {
+            "target_key": "obujang",
+            "trigger_source": "launchd:family-profile-probe"
+          },
+          "prompt": "오부장 probe slot 도달. memento recall 후 gap 탐지하고 DM 전송",
+          "source": "system"
         },
         "path": {
           "id": "family-counsel"
         }
       },
       "response": {
-        "channel_id": "123456789012345678",
         "ok": true,
-        "session_cleared": true,
         "status": "started",
-        "turn_id": "discord:123456789012345678:9823456789012345678"
+        "turn_id": "discord:example-id-19d-03:example-id-19d-17"
       },
       "scenario": "happy",
       "status": 200
@@ -2262,7 +2255,7 @@
     "method": "POST",
     "params": {
       "channel_id": {
-        "description": "Discord channel or thread ID. Public, private and news threads inherit access, role, workspace and provider from the bound parent. Archived or locked threads stay closed.",
+        "description": "Optional channel override; must be one of the agent's bound channels (403 otherwise)",
         "location": "body",
         "required": false,
         "type": "string"
@@ -2279,26 +2272,20 @@
         "required": false,
         "type": "object"
       },
-      "new_session": {
-        "description": "Defaults to false. Clear the target in place before starting, using the same reset as /clear. This creates no thread and preserves a thread's parent session. A confirmed reset adds session_cleared=true to the response.",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
-      },
       "origin_id": {
-        "description": "Optional input identifier up to 256 bytes, stored in metadata.human_input.origin_id. Ordinary retries on the same channel or thread reuse the existing turn_id, including when new_session is true. Use a different origin_id for a new input. Conflicting IDs return 400.",
+        "description": "Optional accepted-input id (max 256 chars, any source). Stored at metadata.human_input.origin_id (400 origin_id_conflict when metadata already names another); the started execution's receipt names it for GET input-result",
         "location": "body",
         "required": false,
         "type": "string"
       },
       "prompt": {
-        "description": "Instruction to execute. Long prompts retain their full length and the standard dangerous phrase filter applies.",
+        "description": "Instruction to execute in the headless turn",
         "location": "body",
         "required": true,
         "type": "string"
       },
       "provider": {
-        "description": "Optional provider override (claude, codex or antigravity) matching the target binding.",
+        "description": "Optional provider override (claude or codex); runs on that provider's bound channel",
         "location": "body",
         "required": false,
         "type": "string"

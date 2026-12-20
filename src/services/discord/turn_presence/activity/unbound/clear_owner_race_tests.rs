@@ -548,33 +548,26 @@ async fn a2_turn_start_route_requires_foreign_owner_then_starts_once_pg() {
     .await;
     let guard = ProviderGuard::new(fixture.rig.channel.get());
     let mut turn = ProviderTurn::arm(fixture.rig.channel.get());
-    let (status, body) = post_start(&fixture.app, "a2-route").await;
-    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "queued");
-    let [source] = fixture.disk_ids()[..] else {
-        panic!("expected one durable queued start");
-    };
-    assert_eq!(
-        body["turn_id"],
-        format!("discord:{}:{source}", fixture.rig.channel)
-    );
+    let (blocked, body) = post_start(&fixture.app, "a2-route").await;
+    assert_eq!(blocked, axum::http::StatusCode::CONFLICT, "{body}");
     assert!(
         INPUT_EFFECT_PROBE.lock().unwrap().is_some(),
         "missing owner entered a provider"
     );
     fixture.produce_owners().await;
-    crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
-        &fixture.rig.shared,
-        &fixture.provider,
-        fixture.rig.channel,
-        "idle_queue_backstop",
-    )
-    .await;
+    let (started, body) = post_start(&fixture.app, "a2-route").await;
+    assert_eq!(started, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "started");
+    let source = inflight::load_inflight_state(&fixture.provider, fixture.rig.channel.get())
+        .unwrap()
+        .user_msg_id;
     turn.wait(&fixture, source).await;
-    let (again, replay) = post_start(&fixture.app, "a2-route").await;
-    assert_eq!(again, status, "{replay}");
-    assert_eq!(replay["status"], "started");
-    assert_eq!(replay["turn_id"], body["turn_id"]);
+    assert_eq!(
+        body["turn_id"],
+        format!("discord:{}:{source}", fixture.rig.channel)
+    );
+    let (again, refused) = post_start(&fixture.app, "a2-route").await;
+    assert_eq!(again, axum::http::StatusCode::CONFLICT, "{refused}");
     turn.finish();
     fixture.assert_finished().await;
     assert_eq!(guard.0.load(Ordering::SeqCst), 0);

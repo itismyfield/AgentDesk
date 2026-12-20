@@ -124,15 +124,6 @@ impl InputOrigin {
     ) -> Option<(u64, String)> {
         Self::imessage_identity(channel, source, metadata)
             .or_else(|| Self::decision_identity(channel, source, metadata))
-            .or_else(|| {
-                let metadata = metadata?;
-                if metadata.get("routine_id").is_some() {
-                    return None;
-                }
-                let key = metadata.pointer("/human_input/origin_id")?.as_str()?.trim();
-                (!key.is_empty() && !key.starts_with("dlg:"))
-                    .then(|| Self::hashed_identity(b"http-start-origin:", channel, key, "start"))
-            })
     }
 
     #[cfg(any(test, feature = "test-support"))]

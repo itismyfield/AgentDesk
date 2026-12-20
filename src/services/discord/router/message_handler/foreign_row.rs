@@ -37,33 +37,19 @@ fn held_by_another_turn(
     true
 }
 
-#[derive(Debug)]
-pub(super) enum Headless<T> {
-    Proceed(T),
-    Queued,
-}
-
+/// Headless start: unwinds this turn's claim and answers Conflict, so the caller keeps the input.
+/// A row kept marked for its receipt is recorded and removed first, then the create retried.
 pub(super) async fn admit_headless(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
     cancel_token: &Arc<CancelToken>,
     mut created: Result<(), CreateNewInflightError>,
-    http_input: bool,
-) -> Result<Headless<bool>, HeadlessTurnStartError> {
+) -> Result<bool, HeadlessTurnStartError> {
     if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = crate::services::discord::inflight::save_inflight_state_create_new(state);
-    }
-    if http_input && let Err(CreateNewInflightError::Internal(error)) = &created {
-        crate::services::discord::mailbox_finish::unwind_unstarted_turn(
-            shared,
-            ChannelId::new(state.channel_id),
-            cancel_token,
-        )
-        .await;
-        return Err(HeadlessTurnStartError::Internal(error.clone()));
     }
     let saved = created.is_ok();
     if !held_by_another_turn(created, provider, state) {
@@ -78,13 +64,7 @@ pub(super) async fn admit_headless(
                 "agy iMessage inflight not persisted".into(),
             ));
         }
-        return Ok(Headless::Proceed(saved));
-    }
-    if http_input {
-        defer_foreign(shared, provider, state, cancel_token)
-            .await
-            .map_err(HeadlessTurnStartError::Internal)?;
-        return Ok(Headless::Queued);
+        return Ok(saved);
     }
     let channel = ChannelId::new(state.channel_id);
     crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel, cancel_token)
@@ -113,20 +93,10 @@ pub(super) async fn admit(
     if !held_by_another_turn(created, provider, state) {
         return Ok(true);
     }
-    defer_foreign(shared, provider, state, cancel_token).await?;
-    Ok(false)
-}
-
-async fn defer_foreign(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    state: &InflightTurnState,
-    cancel_token: &Arc<CancelToken>,
-) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
         crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
-        return Ok(());
+        return Ok(false);
     }
     Err(format!(
         "another turn's durable inflight row holds channel {}; retry enqueue refused",
@@ -278,7 +248,7 @@ mod tests {
         );
         state.turn_nonce = token.turn_nonce().map(str::to_owned);
         let created = inflight::save_inflight_state_create_new(&state);
-        let result = admit_headless(&shared, &provider, &state, &token, created, true).await;
+        let result = admit_headless(&shared, &provider, &state, &token, created).await;
         assert!(
             result.is_ok(),
             "headless start refused after restart: {result:?}"

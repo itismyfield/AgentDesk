@@ -14,12 +14,10 @@ fn child(name: &str) -> bool {
     )
 }
 
-pub(crate) struct Host {
-    pub(crate) shared: Arc<SharedData>,
-    pub(crate) registry: Arc<health::HealthRegistry>,
-    pub(crate) pool: sqlx::PgPool,
-    pub(crate) mock: discord_mock::DiscordMockState,
-    terminal_ack: Arc<std::sync::Mutex<Option<String>>>,
+struct Host {
+    shared: Arc<SharedData>,
+    registry: Arc<health::HealthRegistry>,
+    pool: sqlx::PgPool,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -45,12 +43,6 @@ impl Host {
     }
 
     async fn with_provider(channels: &[ChannelId], storage: bool, provider: ProviderKind) -> Self {
-        use crate::app_state::AppState;
-        use crate::services::dispatched_sessions::{
-            HookSessionBody, HookSessionQuery, hook_session_with_query,
-        };
-        use axum::extract::{Query, State};
-
         let root = crate::config::TestRuntimeRootGuard::new();
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
@@ -91,7 +83,7 @@ impl Host {
             .unwrap();
         assert!(version.contains("PostgreSQL"));
         let broadcast_tx = crate::eventbus::new_broadcast();
-        let app_state = AppState::<health::HealthRegistry> {
+        let app_state = crate::app_state::AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
@@ -112,35 +104,39 @@ impl Host {
         } else {
             router
         };
-        let terminal_ack = Arc::new(std::sync::Mutex::new(None));
-        let confirmed = terminal_ack.clone();
-        let app = router
-            .route(
-                "/api/dispatched-sessions/webhook",
-                axum::routing::post(
-                    move |state: State<AppState<health::HealthRegistry>>,
-                          query: Query<HookSessionQuery>,
-                          body: axum::Json<HookSessionBody>| async move {
-                        let terminal = body.status.as_deref() == Some("idle");
-                        let channel = body.channel_id.clone();
-                        let fenced = query.expected_turn_nonce.is_some();
-                        let result = hook_session_with_query(state, query, body).await;
-                        if terminal && fenced && result.is_ok() {
-                            *confirmed.lock().unwrap() = channel;
-                        }
-                        if terminal
-                            && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
-                                == Some("owner")
-                        {
-                            println!("P5_TERMINAL_SNAPSHOT_BARRIER");
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
-                        result
-                    },
-                ),
-            )
-            .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
-            .with_state(app_state);
+        let app =
+            router
+                .route(
+                    "/api/dispatched-sessions/webhook",
+                    axum::routing::post(
+                        |state: axum::extract::State<
+                            crate::app_state::AppState<health::HealthRegistry>,
+                        >,
+                         query: axum::extract::Query<
+                            crate::services::dispatched_sessions::HookSessionQuery,
+                        >,
+                         body: axum::Json<
+                            crate::services::dispatched_sessions::HookSessionBody,
+                        >| async move {
+                            let terminal = body.status.as_deref() == Some("idle");
+                            let result =
+                                crate::services::dispatched_sessions::hook_session_with_query(
+                                    state, query, body,
+                                )
+                                .await;
+                            if terminal
+                                && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
+                                    == Some("owner")
+                            {
+                                println!("P5_TERMINAL_SNAPSHOT_BARRIER");
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                            result
+                        },
+                    ),
+                )
+                .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
+                .with_state(app_state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -149,7 +145,7 @@ impl Host {
         for &channel in channels {
             mock.allow_guild_channel(channel.get(), &Self::channel_name(&provider, channel));
         }
-        let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
+        let (proxy, gateway, discord) = discord_mock::start(mock).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let registry = Arc::new(health::HealthRegistry::new());
         registry
@@ -197,8 +193,6 @@ impl Host {
             shared,
             registry,
             pool,
-            mock,
-            terminal_ack,
             servers: vec![server, discord],
             calls,
             channels: channels.to_vec(),
@@ -210,161 +204,6 @@ impl Host {
         }
     }
 
-    pub(crate) async fn with_thread(
-        parent: ChannelId,
-        thread: ChannelId,
-        provider: ProviderKind,
-    ) -> Self {
-        let mut host = Self::with_provider(&[parent], true, provider.clone()).await;
-        let name = provider.as_str();
-        let binding = serde_json::json!({
-            "server": {}, "data": {"dir":"data"},
-            "agents": [{"id":"thread-start-agent","name":"Thread fixture","provider":name,
-                "channels":{(name):{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
-                    "workspace":host._workspace.path(),"thread_inherit":true}}}]
-        });
-        std::fs::write(
-            host._workspace.path().join("fixture.yaml"),
-            binding.to_string(),
-        )
-        .unwrap();
-        assert!(settings::resolve_workspace(parent, None).is_some());
-        host.mock
-            .park_first_placeholder
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        std::fs::write(
-            host._workspace.path().join("tmux"),
-            "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        crate::services::platform::binary_resolver::runtime_command("tmux").unwrap();
-        host.mock.add_thread(thread.get(), parent.get());
-        host.channels.push(thread);
-        host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
-        host.shared
-            .bot_connected
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        host
-    }
-
-    pub(crate) fn hold_managed_row(&self, channel: ChannelId) {
-        let row = InflightTurnState::new(
-            self.shared.provider.clone(),
-            channel.get(),
-            None,
-            7,
-            9747999,
-            0,
-            "previous input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
-    }
-
-    pub(crate) async fn assert_managed_row_preserved(&self, channel: ChannelId) {
-        let row = crate::services::discord::inflight::load_inflight_state_read_only(
-            &self.shared.provider,
-            channel.get(),
-        )
-        .unwrap();
-        assert_eq!(row.user_msg_id, 9747999);
-        assert!(
-            self.shared
-                .mailbox(channel)
-                .snapshot()
-                .await
-                .cancel_token
-                .is_none()
-        );
-    }
-
-    pub(crate) fn fail_termination(&self) {
-        std::fs::write(
-            self._workspace.path().join("tmux"),
-            "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
-        )
-        .unwrap();
-    }
-
-    pub(crate) fn count_dispatches(channel: ChannelId) {
-        *super::super::provider_dispatch::COUNTED_DISPATCHES
-            .lock()
-            .unwrap() = Some((channel.get(), 0));
-    }
-
-    pub(crate) fn dispatches(channel: ChannelId) -> usize {
-        let (target, count) = super::super::provider_dispatch::COUNTED_DISPATCHES
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap();
-        assert_eq!(target, channel.get());
-        count
-    }
-
-    pub(crate) async fn session(&self, channel: ChannelId) -> Option<String> {
-        self.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&channel)
-            .and_then(|session| session.session_id.clone())
-    }
-
-    pub(crate) fn capture_turn(
-        &self,
-        channel: ChannelId,
-        phase: &str,
-    ) -> impl Future<Output = (String, Option<String>)> {
-        use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
-        use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
-        let response = format!("fixture answer {channel} {phase}");
-        let answer = input_result::set_result(channel.get(), response.clone());
-        let (capture, submitted) = tokio::sync::oneshot::channel();
-        *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
-        let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
-        let (completed, bridge_completed) = tokio::sync::oneshot::channel();
-        *BRIDGE_COMPLETION_PROBE.lock().unwrap() = Some((channel, completed));
-        async move {
-            let _answer = answer;
-            let wait = Duration::from_secs(20);
-            tokio::time::timeout(wait, entered)
-                .await
-                .expect("provider dispatch")
-                .unwrap();
-            let input = submitted.await.unwrap();
-            release.send(()).unwrap();
-            tokio::time::timeout(wait, bridge_completed)
-                .await
-                .expect("bridge completion")
-                .unwrap();
-            let messages = self.mock.delivered_texts();
-            let mut matching = messages.iter().filter(|text| {
-                crate::services::discord::session_banner::relays_body(text, &response)
-            });
-            let Some(wire) = matching.next() else {
-                panic!("missing {response} in {messages:?}");
-            };
-            assert!(
-                matching.next().is_none(),
-                "duplicate {response} in {messages:?}"
-            );
-            assert_eq!(self.mock.post_count(channel.get(), wire), 1, "{response}");
-            assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
-            assert_eq!(
-                self.terminal_ack.lock().unwrap().take(),
-                Some(channel.to_string()),
-                "unconfirmed terminal session update for {response}"
-            );
-            (input.prompt, input.session_id)
-        }
-    }
-
     fn starts(&self) -> usize {
         std::fs::read_to_string(&self.calls)
             .unwrap_or_default()
@@ -372,7 +211,7 @@ impl Host {
             .count()
     }
 
-    pub(crate) async fn close(mut self) {
+    async fn close(mut self) {
         for &channel in &self.channels {
             let provider = &self.shared.provider;
             let name = provider.build_tmux_session_name(&Self::channel_name(provider, channel));

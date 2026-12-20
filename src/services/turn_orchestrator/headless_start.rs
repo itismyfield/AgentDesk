@@ -16,20 +16,6 @@ impl HeadlessTurnStartOutcome {
         }
     }
 
-    pub fn queued(turn_id: String) -> Self {
-        Self {
-            status: HeadlessTurnStartStatus::Queued,
-            ..Self::accepted(turn_id)
-        }
-    }
-
-    pub fn injected(turn_id: String) -> Self {
-        Self {
-            status: HeadlessTurnStartStatus::Injected,
-            ..Self::accepted(turn_id)
-        }
-    }
-
     pub fn started(turn_id: String, owned_session_key: Option<String>) -> Self {
         Self {
             turn_id,
@@ -52,8 +38,6 @@ enum_labels!(
     pub enum HeadlessTurnStartStatus {
         // Owner admission stays dormant until its production ingress is wired.
         Accepted => "accepted",
-        Queued => "queued",
-        Injected => "injected",
         Started => "started",
         Consumed => "consumed",
     }
@@ -64,7 +48,7 @@ impl HeadlessTurnStartStatus {
     pub fn is_accepted(self) -> bool {
         match self {
             Self::Accepted => true,
-            Self::Started | Self::Consumed | Self::Queued | Self::Injected => false,
+            Self::Started | Self::Consumed => false,
         }
     }
 }

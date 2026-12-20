@@ -314,16 +314,15 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = queued.persistence_error.is_none()
-        && (queued.enqueued
-            || queued.merged
-            || matches!(
-                queued.refusal_reason,
-                Some(
-                    crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                        | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-                )
-            ));
+    let accepted = queued.enqueued
+        || queued.merged
+        || matches!(
+            queued.refusal_reason,
+            Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
+            )
+        );
     if accepted {
         super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
             .await;

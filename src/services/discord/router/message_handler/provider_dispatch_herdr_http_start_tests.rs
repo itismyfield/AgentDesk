@@ -617,11 +617,8 @@ fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() 
         let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
-        let send = || call_source(&app, "start", "receipt-busy-origin", "wake-watch");
-        let (accepted, replay) = tokio::join!(send(), send());
+        let accepted = call_source(&app, "start", "receipt-busy-origin", "wake-watch").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        assert_eq!(accepted.1["status"], "accepted");
-        assert_eq!(accepted, replay);
         assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
     });
 }
