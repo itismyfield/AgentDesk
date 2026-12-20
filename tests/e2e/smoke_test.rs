@@ -1103,6 +1103,35 @@ mod fake_discord {
         resume_and_busy_replay_deliver_once("codex").await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_placed_clear_pg() {
+        use adk_runtime::services::session_host::herdr::pane_probe::PROVIDER_WINDOW;
+        await_within(
+            async {
+                let t = Scenario::start_for("codex", "placed9636", json!({})).await;
+                t.send("original9636");
+                adk_test_support::test_support::wait::poll_within(
+                    async || {
+                        t.assert_handled();
+                        t.runtime_log()
+                            .contains("evidence: Err(")
+                            .then_some(())
+                            .ok_or_else(|| "launch evidence still pending".to_string())
+                    },
+                    PROVIDER_WINDOW + Duration::from_secs(12),
+                    "placed without launch evidence",
+                )
+                .await
+                .unwrap();
+                t.send("!clear");
+                t.visible("세션을 초기화했어요.").await;
+                assert!(t.receipts("inputs").is_empty());
+            },
+            WAIT_CAP + PROVIDER_WINDOW,
+        )
+        .await;
+    }
+
     async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
         await_within(async{
             let t=Scenario::start_for(provider,"duplicate",json!({

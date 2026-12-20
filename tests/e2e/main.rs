@@ -255,6 +255,20 @@ mod scenario {
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
                 .replace("__PROVIDER__", &json!(kind).to_string());
+            let script = if name == "placed9636" {
+                fs::write(
+                    r.join("bin/probe.py"),
+                    script.replace("pathlib.Path(sys.argv[0]).name", "PROVIDER"),
+                )
+                .unwrap();
+                r#"#!/bin/sh
+if [ -n "$HERDR_PANE_ID" ]; then exit 73; fi
+exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
+"#
+                .to_string()
+            } else {
+                script
+            };
             fs::write(&provider, script).unwrap();
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();

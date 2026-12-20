@@ -120,7 +120,7 @@ impl IntakeRig {
         // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
         // a Codex start runs on its own Codex pane, and when true is the routine executor's.
         let (start, fresh) = (start.is_some(), start == Some(true));
-        let codex = bot == ProviderKind::Codex && start;
+        let codex = bot == ProviderKind::Codex && (start || busy);
         let trace = Trace::default();
         tracing_subscriber::fmt()
             .with_ansi(false)
@@ -199,7 +199,7 @@ impl IntakeRig {
         fs::create_dir(&workspace).unwrap();
         let (renderer, sid) = match codex {
             true => (
-                super::super::codex_tests::codex_renderer_in(&f, &name, true, Some(&workspace)),
+                super::super::codex_tests::codex_renderer_in(&f, &name, !busy, Some(&workspace)),
                 native_read::codex::execution_proof(&name, id),
             ),
             false => {

@@ -610,7 +610,8 @@ async fn terminate_with_scope(
     }
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
-        && provider == ProviderKind::Claude
+        && crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())
+            .is_some()
         && (never_started.is_some() || proof == ExplicitProof::Clear);
     // A never-started proof is unavailable while any turn holds the channel.
     if (never_started.is_some() || placed_pending) && turn.is_some() {
