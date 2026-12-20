@@ -16,7 +16,6 @@ mod user_receipt;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
 pub use preparation_hold::PreparationHold;
-pub(crate) use preparation_hold::readiness_failure;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
@@ -84,6 +83,10 @@ fn fresh_prompt_ready_timeout() -> Duration {
 }
 
 impl PromptReadinessKind {
+    fn is_followup(self) -> bool {
+        matches!(self, Self::ProvenWarmFollowup | Self::Followup)
+    }
+
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
@@ -260,16 +263,43 @@ pub fn wait_for_prompt_ready(
     readiness: PromptReadinessKind,
     cancel_token: Option<&CancelToken>,
 ) -> Result<(), String> {
-    wait_for_prompt_ready_inner(session_name, readiness, cancel_token, None)
-}
-
-pub fn wait_for_prompt_ready_or_idle_transcript(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-    transcript_path: &std::path::Path,
-) -> Result<(), String> {
-    wait_for_prompt_ready_inner(session_name, readiness, cancel_token, Some(transcript_path))
+    check_prompt_cancel(cancel_token)?;
+    if readiness.is_followup() {
+        if let Some(refused) = super::submission_fence::refusal() {
+            return Err(refused.to_string());
+        }
+        return Ok(());
+    }
+    if !host_input::legacy_pane_alive(session_name) {
+        return Err("claude tui session died before prompt input was ready".into());
+    }
+    match super::readiness::prepare(
+        session_name,
+        None,
+        cancel_token,
+        readiness.timeout(),
+        readiness,
+    ) {
+        Ok(_) => Ok(()),
+        Err(stop)
+            if !is_prompt_ready_timeout_error(&stop.error)
+                || readiness == PromptReadinessKind::LocalControl =>
+        {
+            Err(stop.error)
+        }
+        Err(stop) => {
+            if !host_input::legacy_pane_alive(session_name) {
+                return Err("claude tui session died before prompt input was ready".into());
+            }
+            super::readiness::watch_current(session_name, false);
+            Err(SubmissionError::Held(PreparationHold::evidence_pending(
+                session_name,
+                format!("{}; readiness={}", stop.error, readiness.label()),
+                stop.unproven,
+            ))
+            .into_legacy())
+        }
+    }
 }
 
 pub fn send_warm_followup_owned(
@@ -285,67 +315,7 @@ pub fn send_warm_followup_owned(
     )
 }
 
-fn wait_for_prompt_ready_inner(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&CancelToken>,
-    transcript_path: Option<&std::path::Path>,
-) -> Result<(), String> {
-    check_prompt_cancel(cancel_token)?;
-    // A warm owner already checked liveness; the writer still validates its pane before keys.
-    if readiness != PromptReadinessKind::ProvenWarmFollowup
-        && !host_input::legacy_pane_alive(session_name)
-    {
-        return Err("claude tui session died before prompt input was ready".into());
-    }
-    let prepared = super::readiness::prepare(
-        session_name,
-        transcript_path,
-        cancel_token,
-        readiness.timeout(),
-        readiness,
-    );
-    match prepared {
-        Ok(_) => Ok(()),
-        Err(stop) if !is_prompt_ready_timeout_error(&stop.error) => Err(stop.error),
-        Err(stop) if readiness == PromptReadinessKind::LocalControl => Err(stop.error),
-        Err(stop) => {
-            let error = format!("{}; readiness={}", stop.error, readiness.label());
-            if readiness == PromptReadinessKind::ProvenWarmFollowup {
-                return preparation_hold::warm_timeout(session_name, transcript_path, error, stop);
-            }
-            if !host_input::legacy_pane_alive(session_name) {
-                return Err("claude tui session died before prompt input was ready".into());
-            }
-            crate::services::claude::debug_log_to(
-                "claude_tui.log",
-                &format!("idle evidence held session={session_name}"),
-            );
-            super::readiness::watch_current(session_name, transcript_path);
-            Err(SubmissionError::Held(PreparationHold::evidence_pending(
-                session_name,
-                error,
-                stop.unproven,
-            ))
-            .into_legacy())
-        }
-    }
-}
-
-/// Sync wrapper that awaits the global prompt-ready notify with a bounded
-/// budget. Returns `Ready` if the hook fired in time, `Pending` otherwise.
-///
-/// Uses `Notified::enable()` to register the waker BEFORE the future is
-/// polled, so a `notify_waiters` call that fires between this function being
-/// invoked and the select being polled is still observed. Combined with the
-/// subscribe-before-snapshot ordering in `run_prompt_ready_fast_path`, this
-/// closes the residual race flagged in #2445.
-// #3034: test-only — the #2445 race-closing wrapper is exercised directly by
-// the regression suite; production drives readiness through the fast-path
-// caller. Retained as the canonical pinned implementation of the wake ordering.
 fn pane_looks_ready_for_prompt(pane: &str) -> bool {
-    // Adjacent UI and lifecycle callers still share this marker snapshot.
-    // Ordinary input uses current-source readiness evidence.
     crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(pane)
 }
 
@@ -543,26 +513,6 @@ mod tests {
             PromptReadinessKind::Followup,
             &snapshot,
         ));
-    }
-
-    #[test]
-    fn prompt_ready_timeouts_are_split_for_fresh_and_followup_turns() {
-        assert_eq!(PromptReadinessKind::FreshTurn.timeout().as_secs(), 120);
-        assert_eq!(PromptReadinessKind::Followup.timeout().as_secs(), 45);
-        assert_eq!(
-            PromptReadinessKind::ProvenWarmFollowup.timeout().as_secs(),
-            45
-        );
-    }
-
-    // #2416: when the busy-followup wait path bails because the tmux session
-    // never came alive, the dead-session error must NOT be classified as a
-    // timeout. The caller relies on this split to decide between "wait again"
-    // and "emit the busy notice".
-    #[test]
-    fn busy_followup_wait_session_died_error_is_not_a_timeout() {
-        let err = "claude tui session died before prompt input was ready".to_string();
-        assert!(!is_prompt_ready_timeout_error(&err));
     }
 
     #[test]

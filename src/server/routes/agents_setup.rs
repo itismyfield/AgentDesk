@@ -1,7 +1,6 @@
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -665,25 +664,11 @@ impl RollbackAction {
 
 async fn db_planned_status(state: &AppState, ctx: &SetupContext) -> Result<PlannedStatus, String> {
     let pool = state.pg_pool_ref().ok_or(respond::POOL_UNAVAILABLE)?;
-    let row = sqlx::query(
-        "SELECT provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             FROM agents
-             WHERE id = $1",
-    )
-    .bind(&ctx.agent_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("query agent '{}': {error}", ctx.agent_id))?;
-
-    let Some(row) = row else {
+    let Some(bindings) = crate::db::agents::load_agent_channel_bindings_pg(pool, &ctx.agent_id)
+        .await
+        .map_err(|error| format!("query agent '{}': {error}", ctx.agent_id))?
+    else {
         return Ok(PlannedStatus::Planned);
-    };
-    let bindings = crate::db::agents::AgentChannelBindings {
-        provider: row.try_get("provider").ok().flatten(),
-        discord_channel_id: row.try_get("discord_channel_id").ok().flatten(),
-        discord_channel_alt: row.try_get("discord_channel_alt").ok().flatten(),
-        discord_channel_cc: row.try_get("discord_channel_cc").ok().flatten(),
-        discord_channel_cdx: row.try_get("discord_channel_cdx").ok().flatten(),
     };
     let provider_matches = bindings.provider.as_deref().unwrap_or("claude") == ctx.provider;
     let channel = bindings.channel_for_provider(Some(&ctx.provider));

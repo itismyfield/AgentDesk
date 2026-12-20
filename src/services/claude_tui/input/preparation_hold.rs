@@ -23,16 +23,6 @@ pub struct PreparationHold {
 impl PreparationHold {
     pub const IDLE_EVIDENCE_PENDING: &str = "idle_evidence_pending";
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
-    pub const OWNER_READINESS_DEADLINE: &str = "readiness_deadline";
-    pub const TURN_RUNNING: &str = "turn_running";
-
-    pub fn waits_for_idle_evidence(&self) -> bool {
-        self.may_requeue()
-            && self.reason == Self::IDLE_EVIDENCE_PENDING
-            && !self.modal
-            && self.unproven.is_none()
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn before_for_test(session: &str, reason: &'static str, detail: String) -> Self {
         Self::before(session, reason, detail)
@@ -80,34 +70,6 @@ impl PreparationHold {
     pub fn may_requeue(&self) -> bool {
         self.phase == EffectPhase::BeforePayload
     }
-}
-
-pub(super) fn warm_timeout(
-    session: &str,
-    path: Option<&std::path::Path>,
-    error: String,
-    stop: super::super::readiness::Stopped,
-) -> Result<(), String> {
-    use super::super::readiness;
-    const PANE_DIED: &str = "claude tui session died before prompt input was ready";
-    let hold = || PreparationHold::evidence_pending(session, error, stop.unproven);
-    if !host_input::legacy_pane_alive(session) {
-        return Err(PANE_DIED.into());
-    }
-    readiness::watch_current(session, path);
-    Err(SubmissionError::Held(hold()).into_legacy())
-}
-
-pub(crate) fn readiness_failure(session: &str, error: String) -> SubmissionError {
-    for reason in [
-        PreparationHold::OWNER_READINESS_DEADLINE,
-        PreparationHold::TURN_RUNNING,
-    ] {
-        if error == reason {
-            return SubmissionError::Held(PreparationHold::before(session, reason, error));
-        }
-    }
-    guarded_outcome::readiness_error(session, error)
 }
 
 #[cfg(unix)]

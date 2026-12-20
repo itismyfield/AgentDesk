@@ -6,7 +6,7 @@ use crate::domain::session_identity::SessionIdentity;
 use crate::services::discord::session_notice;
 use crate::services::provider::ProviderKind;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 
 fn eligible(message: OutboxMessage<'_>) -> bool {
     matches!(
@@ -87,13 +87,7 @@ async fn provider_hint(
     }
     let mut selected = None;
     for row in rows {
-        let bindings = AgentChannelBindings {
-            provider: row.try_get("provider")?,
-            discord_channel_id: row.try_get("discord_channel_id")?,
-            discord_channel_alt: row.try_get("discord_channel_alt")?,
-            discord_channel_cc: row.try_get("discord_channel_cc")?,
-            discord_channel_cdx: row.try_get("discord_channel_cdx")?,
-        };
+        let bindings = AgentChannelBindings::from_row(&row)?;
         let Some(provider) = bindings.provider_for_channel(|bound| bound == channel) else {
             return Ok(None);
         };

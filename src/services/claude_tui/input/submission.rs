@@ -6,7 +6,7 @@ use crate::services::claude_tui::busy_inject::{self, Outcome, Timing, stash};
 #[cfg(unix)]
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, StopCause};
 #[cfg(unix)]
-use crate::services::claude_tui::{composer_lock, submission_fence};
+use crate::services::claude_tui::{composer_lock, readiness, submission_fence};
 #[cfg(unix)]
 use crate::services::tui_input::submission::Refusal;
 #[cfg(not(unix))]
@@ -41,7 +41,7 @@ pub(super) fn send_inner(
             return SubmissionError::from_run(run);
         }
         wait_for_prompt_ready(session, readiness, cancel)
-            .map_err(|error| preparation_hold::readiness_failure(session, error))?;
+            .map_err(|error| guarded_outcome::readiness_error(session, error))?;
         submit(session, prompt, &text, readiness, cancel, control)
     })
 }
@@ -78,7 +78,7 @@ fn submit(
         text,
         cancel,
         timing: &busy_inject::TIMING,
-        warm: readiness == PromptReadinessKind::ProvenWarmFollowup,
+        warm: readiness.is_followup(),
         channel: scope.as_ref().map(|(_, context)| context.channel),
         control,
     };
@@ -156,17 +156,18 @@ fn run(
         let Ok(pane) = busy_inject::BusyTarget::with_program(session, "tmux".into()) else {
             return InputRun::Refused(InputRefusal::IdentityMismatch);
         };
-        if let Err(veto) = super::super::readiness::idle::before_paste(&pane) {
-            super::super::readiness::watch_current(session, None);
+        if let Err(veto) = readiness::idle::before_paste(&pane) {
+            readiness::watch_current(session, request.warm);
             modal.set(veto == busy_inject::Veto::Modal);
             return refused(Refusal::NotReady);
         }
-        let Some(proof) = super::super::readiness::observe(session, None) else {
-            super::super::readiness::watch_current(session, None);
-            return refused(Refusal::NotReady);
+        let reservation = if request.warm {
+            readiness::reserve_followup(session, None)
+        } else {
+            readiness::observe(session, None).and_then(readiness::reserve)
         };
-        let Some(reservation) = super::super::readiness::reserve(proof) else {
-            super::super::readiness::watch_current(session, None);
+        let Some(reservation) = reservation else {
+            readiness::watch_current(session, request.warm);
             return refused(Refusal::NotReady);
         };
         if let Err(error) = reservation.reserve_thread_body(request.channel, request.warm) {
@@ -180,7 +181,7 @@ fn run(
         }
         // A stop that took the writer token's gate first leaves the pane without a key.
         if !reservation.current() {
-            super::super::readiness::watch_current(session, None);
+            readiness::watch_current(session, request.warm);
             reservation.not_sent();
             return refused(Refusal::NotReady);
         }

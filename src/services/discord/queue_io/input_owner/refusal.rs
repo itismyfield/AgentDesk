@@ -13,7 +13,6 @@ pub enum Cause {
     SourceAuthorityBusy,
     FrontChanged,
     TurnChanged,
-    TurnReroute,
     TurnUnknown,
     PaneMoved,
     OwnerRefused,
