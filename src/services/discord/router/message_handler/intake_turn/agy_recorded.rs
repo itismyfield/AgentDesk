@@ -534,7 +534,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-        recorded_sealed_exit(true, Some(100_000_833_900_004), None).await;
+        Box::pin(recorded_sealed_exit(true, Some(100_000_833_900_004), None)).await;
         let metadata = serde_json::json!({"human_input":{"origin_id":"acp-http-steer"}});
         let (id, _) =
             crate::services::discord::queue_io::input_owner::origin::InputOrigin::stable_identity(
@@ -543,7 +543,7 @@ mod tests {
                 Some(&metadata),
             )
             .unwrap();
-        recorded_sealed_exit(true, Some(id), None).await;
+        Box::pin(recorded_sealed_exit(true, Some(id), None)).await;
     }
 
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
@@ -879,7 +879,7 @@ mod tests {
             use crate::services::discord::health::HealthRegistry;
             use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
             use crate::services::tui_o::store::agy_spool::ImessageSource;
-            assert!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await.is_none());
+            assert!(Box::pin(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person)).await.is_none());
             let admitted = Admitted::new(
                 WriterSelection {
                     root: root.path().to_owned(),
@@ -892,14 +892,13 @@ mod tests {
                 user.get(),
                 ReplyObligation::new(pool.clone(), "steering-fixture"),
             );
-            ADMITTED_DELIVERY.scope(admitted, async {
+            Box::pin(ADMITTED_DELIVERY.scope(admitted, async {
                 for _ in 0..2 {
-                    assert!(matches!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await,
+                    assert!(matches!(Box::pin(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person)).await,
                         Some(crate::domain::human_input::HumanInputDelivery::Injected { turn_id: Some(id) })
                             if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
                 }
-            }).await;
-
+            })).await;
         }
         let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
         if let Err(error) = controller.accept(send(
