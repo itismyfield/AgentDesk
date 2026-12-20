@@ -492,7 +492,7 @@ fn launched_with(name: &str, session: &str, fast: Option<bool>) {
     let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
         tmux_session_name: name.to_string(),
         working_dir: std::env::temp_dir(),
-        claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv("claude"),
+        claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path("claude"),
         agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
         hook_endpoint: "http://127.0.0.1:9".to_string(),
         session_id: session.to_string(),

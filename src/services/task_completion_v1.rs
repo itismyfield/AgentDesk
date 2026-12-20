@@ -6,7 +6,7 @@
 use icu_properties::props::{BidiControl, DefaultIgnorableCodePoint, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointSetData};
 use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -14,7 +14,6 @@ const TYPE_LITERAL: &str = "system";
 const SUBTYPE_LITERAL: &str = "task_completion";
 const SCHEMA_LITERAL: &str = "task_completion.v1";
 const CODEX_PRODUCER_LITERAL: &str = "agentdesk.codex_tmux_wrapper";
-const CODEX_BACKGROUND_TASK_ID: &str = "codex-background-event";
 const MAX_ID_BYTES: usize = 256;
 const REQUIRED_FIELDS: [&str; 8] = [
     "type",
@@ -27,39 +26,33 @@ const REQUIRED_FIELDS: [&str; 8] = [
     "tool_use_id",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskCompletionKind {
     Background,
     Subagent,
     MonitorAutoTurn,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskCompletionStatus {
     Completed,
     Failed,
     Killed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskCompletionProducer {
-    #[serde(rename = "agentdesk.codex_tmux_wrapper")]
     CodexTmuxWrapper,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TaskId(String);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolUseId(String);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskCompletionV1 {
-    #[serde(rename = "type")]
     frame_type: &'static str,
     subtype: &'static str,
     schema: &'static str,
@@ -68,25 +61,6 @@ pub struct TaskCompletionV1 {
     status: TaskCompletionStatus,
     task_id: TaskId,
     tool_use_id: Option<ToolUseId>,
-}
-
-impl TaskCompletionV1 {
-    pub fn codex_background_completed() -> Self {
-        Self {
-            frame_type: TYPE_LITERAL,
-            subtype: SUBTYPE_LITERAL,
-            schema: SCHEMA_LITERAL,
-            producer: TaskCompletionProducer::CodexTmuxWrapper,
-            kind: TaskCompletionKind::Background,
-            status: TaskCompletionStatus::Completed,
-            task_id: TaskId(CODEX_BACKGROUND_TASK_ID.to_string()),
-            tool_use_id: None,
-        }
-    }
-
-    pub fn encode_canonical(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,9 +389,7 @@ mod tests {
     use serde_json::Value;
 
     fn canonical() -> String {
-        TaskCompletionV1::codex_background_completed()
-            .encode_canonical()
-            .unwrap()
+        r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#.to_owned()
     }
 
     fn assert_rejected(raw: &str) {
@@ -434,18 +406,18 @@ mod tests {
     }
 
     #[test]
-    fn canonical_round_trip_and_field_permutation() {
-        let frame = TaskCompletionV1::codex_background_completed();
-        assert_eq!(
-            admit_raw(&frame.encode_canonical().unwrap()),
-            TaskCompletionV1Admission::TypedCandidate(frame)
-        );
+    fn historical_frame_and_field_permutation_are_admitted() {
+        let frame = admit_raw(&canonical());
         assert!(matches!(
-            admit_raw(
-                r#"{"tool_use_id":null,"task_id":"codex-background-event","status":"completed","kind":"background","producer":"agentdesk.codex_tmux_wrapper","schema":"task_completion.v1","subtype":"task_completion","type":"system"}"#
-            ),
+            frame,
             TaskCompletionV1Admission::TypedCandidate(_)
         ));
+        assert_eq!(
+            frame,
+            admit_raw(
+                r#"{"tool_use_id":null,"task_id":"codex-background-event","status":"completed","kind":"background","producer":"agentdesk.codex_tmux_wrapper","schema":"task_completion.v1","subtype":"task_completion","type":"system"}"#
+            )
+        );
     }
 
     #[test]
