@@ -8,12 +8,12 @@ use tokio::sync::Mutex as AsyncMutex;
 /// Async locks keyed by a resolved period for the token-analytics and receipt
 /// collectors; idle locks are dropped so the map only holds keys in use.
 #[derive(Default)]
-pub(super) struct KeyedLocks {
+pub(in crate::server::routes) struct KeyedLocks {
     locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
 
 impl KeyedLocks {
-    fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {
+    pub(in crate::server::routes) fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         // Clones only happen under this map lock, so a count of 1 means no task
         // holds or waits on that lock and a later caller can start a fresh one.

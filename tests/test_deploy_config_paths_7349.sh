@@ -14,7 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SOURCE = Path(sys.argv[1]).read_text()
+DEPLOY = Path(sys.argv[1])
+SOURCE = DEPLOY.read_text() + "\n".join(
+    (DEPLOY.parent / "lib" / f"deploy_{name}.sh").read_text()
+    for name in ("sign_config", "pg_tunnel")
+)
 REPO_ROOT = Path(sys.argv[2])
 SMOKE_SOURCE = (REPO_ROOT / "scripts/e2e/post_deploy_smoke.sh").read_text()
 

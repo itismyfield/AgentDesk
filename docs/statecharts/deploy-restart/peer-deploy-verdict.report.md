@@ -43,8 +43,8 @@ stateDiagram-v2
 
 | 진입 | 호출 경로 |
 |---|---|
-| 스키마 변경 전 peer 선행 | `scripts/deploy-release.sh:3200` → `:2260` 준비 → `:2204` 순서 결정 → `:2219` peer 순회 |
-| 일반 클러스터 마무리 | `scripts/deploy-release.sh`의 `_finish_cluster_stage_with_smoke` 호출 → `scripts/lib/deploy_smoke_order.sh:10` → `scripts/deploy-release.sh:2248` 마무리 → `:2252` peer 순회 |
-| 두 경로의 공통 직접 호출 | `scripts/deploy-release.sh:2076` peer 한 대 배포 → `:2049` 관찰 시작 → `scripts/lib/deploy_peer_verdict.sh:216` probe |
+| 스키마 변경 전 peer 선행 | `scripts/deploy-release.sh` → `scripts/lib/deploy_schema_order.sh`의 `_prepare_release_migrations` → `_run_schema_peers_first` → `scripts/lib/deploy_peers.sh`의 `_deploy_to_all_peers` |
+| 일반 클러스터 마무리 | `scripts/deploy-release.sh` → `scripts/lib/deploy_smoke_order.sh`의 `_finish_cluster_stage_with_smoke` → `scripts/lib/deploy_schema_order.sh`의 `_finish_cluster_stage` → `scripts/lib/deploy_peers.sh`의 `_deploy_to_all_peers` |
+| 두 경로의 공통 직접 호출 | `scripts/lib/deploy_peers.sh`의 `_deploy_to_all_peers` → `_deploy_to_one_peer` → `scripts/lib/deploy_peer_verdict.sh`의 `_wait_for_peer_deploy_verdict` → `_probe_peer_deploy_state` |
 
 회귀 시험의 `old-reader` 행은 success marker와 목표 SHA가 일치하며 기준선이 `none`이다. 일반 readiness의 reader 적용이 빠지면 차단 사유가 남고 keep-new는 기준선 검사에서 거절하므로, 행의 성공 조건을 충족할 수 없다.

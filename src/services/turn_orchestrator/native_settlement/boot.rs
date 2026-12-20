@@ -467,7 +467,7 @@ pub fn claims_projection(
     token_hash: &str,
     channel: u64,
     episode: (u64, u64, &str),
-    execution: Option<&str>,
+    execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
 ) -> Result<bool, StoreError> {
     if token_hash.is_empty()
         || !token_hash

@@ -51,7 +51,7 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | continuity 도구 | `scripts/e2e/post_deploy_relay_continuity.py:618`: tmux 전후 identity·watcher reattach·재시작 후 Discord 표식·mailbox; :683 실제 실행/필수 E-9·E-19/timeout/idle/session 보존 | 네 신규 단언 없음. 조건부 deploy E-50/51 호출과 별개 도구 |
 | E-63 | `E-63-input-order-across-restart.yaml:17`, :101: A/B의 최종 순서·각 1회·idle | 입력이 pane에 이미 들어갔는지 관측하지 않는다고 명시. 90초 hold(:39)·300초 wait는 주입 SLA가 아님 |
 | E-14 | `E-14-claude-tui-thread-stale-reattach.yaml:9`: 기존 thread ID 필요 | fresh 첫 메시지/기본 node의 cold start가 아님 |
-| driver | `scripts/e2e/run_tui_relay.py:1073`의 단언 registry에는 네 신규 operation 없음. :5486은 fail 0이면 exit 0 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
+| driver | 조사 당시 단언 목록에 네 신규 operation이 없었다. 현재 목록은 `scripts/e2e/tui_relay/assertion_registry.py`의 `ASSERTION_OPTIONS`에 있다. `scripts/e2e/run_tui_relay.py`의 `main`은 요약의 실패 건수가 0이면 종료 코드 0을 반환한다 | empty/skip을 상시 PASS로 쓰지 않는 wrapper 필요. 기존 `feature_accounting.py:34` 재사용 |
 | host API | `src/db/session_evidence.rs:8`에는 host 없음; :64는 thread 제외. `herdr.py:187`은 channel/provider/bound/pane/nonce 확인 | thread host는 새 exact identity join 필요. 세션 이름/기존 session-evidence API만으로 해결 불가 |
 
 위 YAML들의 경로는 `tests/e2e/tui_relay/scenarios/`, Python child는 `scripts/e2e/tui_relay/`다.
@@ -497,8 +497,8 @@ report identity 불일치는 오류로 중단한다. native turn·usage·scenari
 
 현재 `scripts/e2e/tui_relay/lease.py:15`는 실제 채널이 아닌 cell 문자열로 키를 만들고,
 :34의 read 후 :41의 O_TRUNC open 사이 경합이 있다. TTL 1시간 뒤 살아 있는 run을 탈취할 수 있고,
-:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `run_tui_relay.py:5416`과
-`post_deploy_turn_smoke.py:428`이 이를 사용한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
+:50의 unconditional unlink도 후계 소유자를 지울 수 있다. `scripts/e2e/run_tui_relay.py`의 `main`과
+`scripts/e2e/post_deploy_turn_smoke.py`의 `cell_reset`이 모두 `lease.acquire`를 호출한다. **현재 파일을 안전한 channel lease로 재사용하지 않는다.**
 이 일반/운영 경로의 기존 결함은 main 좌표로 고정한 후속이다. #8120이 TTL 강제 회수·패턴 kill·
 운영 root 삭제를 추가하며 범위를 넓히지 않는다.
 

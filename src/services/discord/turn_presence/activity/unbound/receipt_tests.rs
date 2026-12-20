@@ -267,8 +267,7 @@ async fn reset_releases_watcher_and_starts_one_provider_turn_pg() {
         body["turn_id"],
         format!("discord:{parent}:{}", row.user_msg_id)
     );
-    let (again, refused) = post_start(&app, agent).await;
-    assert_eq!(again, axum::http::StatusCode::CONFLICT, "{refused}");
+    assert_eq!(post_start(&app, agent).await, (status, body));
     turn.finish(&pool).await;
     assert!(
         mock.unhandled.lock().unwrap().is_empty(),
