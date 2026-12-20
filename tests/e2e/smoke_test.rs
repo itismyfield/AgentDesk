@@ -896,7 +896,7 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_upgrade_mid_turn_new_thread_pg() {
-        claude_upgrade_mid_turn("new-thread").await;
+        claude_upgrade_mid_turn("upgrade-thread").await;
     }
 
     async fn claude_upgrade_mid_turn(name: &str) {
@@ -911,7 +911,7 @@ mod fake_discord {
                 .await;
                 let event = test.send("before-upgrade");
                 test.visible("upgrade-started").await;
-                test.drain_and_upgrade().await;
+                let before = test.drain_and_upgrade().await;
                 test.release();
                 test.visible("upgrade-finished").await;
                 test.until("turn summary", || test.summaries() > 0).await;
@@ -919,7 +919,7 @@ mod fake_discord {
                 assert_eq!(test.count("upgrade-started"), 1);
                 assert_eq!(test.count("upgrade-finished"), 1);
                 assert_eq!(test.summaries(), 1);
-                test.upgrade_completed(&event).await;
+                test.upgrade_completed(&event, &before).await;
             },
             WAIT_CAP,
         )
