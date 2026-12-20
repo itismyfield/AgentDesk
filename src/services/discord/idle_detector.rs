@@ -533,36 +533,37 @@ async fn fetch_last_heartbeat(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<DateTime<Utc>> {
-    let provider_name = provider.as_str().to_string();
-    let thread_channel_id = channel_id.get().to_string();
-
-    if let Some(pool) = shared.pg_pool.as_ref() {
-        let pool = pool.clone();
-        let result: Result<Option<DateTime<Utc>>, sqlx::Error> =
-            sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-                "SELECT last_heartbeat
-             FROM sessions
-             WHERE provider = $1 AND thread_channel_id = $2
-             ORDER BY COALESCE(last_heartbeat, created_at) DESC
-             LIMIT 1",
-            )
-            .bind(&provider_name)
-            .bind(&thread_channel_id)
-            .fetch_optional(&pool)
-            .await
-            .map(|row| row.flatten());
-        match result {
-            Ok(value) => return value,
-            Err(error) => {
-                tracing::debug!(
-                    "idle-detector: pg heartbeat lookup failed for channel {}: {error}",
-                    channel_id.get()
-                );
-            }
+    let pool = shared.pg_pool.as_ref()?;
+    match load_channel_heartbeat(pool, provider, channel_id).await {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::debug!(
+                "idle-detector: pg heartbeat lookup failed for channel {}: {error}",
+                channel_id.get()
+            );
+            None
         }
     }
+}
 
-    None
+async fn load_channel_heartbeat(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT last_heartbeat
+         FROM sessions
+         WHERE provider = $1
+           AND (thread_channel_id = $2 OR (thread_channel_id IS NULL AND channel_id = $2))
+         ORDER BY COALESCE(last_heartbeat, created_at) DESC
+         LIMIT 1",
+    )
+    .bind(provider.as_str())
+    .bind(channel.get().to_string())
+    .fetch_optional(pool)
+    .await
+    .map(Option::flatten)
 }
 
 #[cfg(test)]
@@ -681,6 +682,53 @@ mod tests {
             assert_eq!(actual, expected);
             assert_eq!((heartbeat_reads.get(), transcript_reads.get()), reads);
         }
+    }
+
+    #[tokio::test]
+    async fn agy_parent_heartbeat_prevents_a_false_long_turn_idle_banner_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let now = Utc::now();
+        for (key, provider, channel, thread, age) in [
+            ("parent", "antigravity", "700", None, 14),
+            ("sibling", "antigravity", "700", Some("701"), 1),
+            ("different-provider", "claude", "700", None, 1),
+        ] {
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, channel_id, thread_channel_id, last_heartbeat)
+                 VALUES ($1,$2,'turn_active',$3,$4,$5)",
+            )
+            .bind(key)
+            .bind(provider)
+            .bind(channel)
+            .bind(thread)
+            .bind(now - chrono::Duration::minutes(age))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let heartbeat =
+            load_channel_heartbeat(&pool, &ProviderKind::Antigravity, ChannelId::new(700))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!((now - heartbeat).num_minutes(), 14);
+        let fallback = std::cell::Cell::new(false);
+        let classification = classify_with_evidence(
+            true,
+            false,
+            Some(now - chrono::Duration::minutes(20)),
+            now,
+            || std::future::ready(Some(heartbeat)),
+            || {
+                fallback.set(true);
+                std::future::ready(None)
+            },
+        )
+        .await;
+        assert_eq!(classification, ActiveAndFresh);
+        assert!(!classification.registers());
+        assert!(!fallback.get());
     }
 
     /// Writes `(minutes ago, row)` records to `path` with their timestamps.

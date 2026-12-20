@@ -74,6 +74,7 @@ if PROVIDER == "antigravity":
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable), "at": stamp()})
     steps = json.loads((CASE / "script.json").read_text())["steps"]
     session = str(uuid.uuid4())
+    pending = None
     for line in sys.stdin:
         frame = json.loads(line)
         method = frame["method"]
@@ -81,11 +82,26 @@ if PROVIDER == "antigravity":
             result = {"protocolVersion": 1, "agentCapabilities": {}}
         elif method == "session/new":
             result = {"sessionId": session}
+        elif method == "session/cancel":
+            assert frame["params"]["sessionId"] == session and pending is not None
+            print(json.dumps({"jsonrpc": "2.0", "id": pending, "result": {"stopReason": "cancelled"}}), flush=True)
+            pending = None
+            continue
         else:
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             prompt = frame["params"]["prompt"][0]["text"]
             append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
-            answer = next(step["answer"] for marker, step in steps.items() if marker in prompt)
+            step = next(step for marker, step in steps.items() if marker in prompt)
+            if "hold_tool" in step:
+                assert pending is None
+                pending = frame["id"]
+                update = {"sessionUpdate": "tool_call", "toolCallId": step["hold_tool"], "kind": "execute",
+                          "status": "in_progress", "title": step["hold_tool"]}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": session, "update": update}}), flush=True)
+                atomic(CASE / step["hold_tool"], {"session": session, "prompt": pending})
+                continue
+            answer = step["answer"]
             update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": session, "update": update}}), flush=True)
@@ -359,6 +375,8 @@ try:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
+            if step.get("pause_before_hook"):
+                wait_file(CASE / "release")
             hook("UserPromptSubmit", direct)
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
             if "exit" in step:
@@ -437,6 +455,11 @@ try:
             append(source, complete)
         if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
+            if "move_after_stop" in step:
+                destination = (ROOT / step["move_after_stop"]).resolve(strict=True)
+                assert destination.is_relative_to(ROOT)
+                os.chdir(destination)
+                atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})

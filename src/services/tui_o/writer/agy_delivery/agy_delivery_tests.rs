@@ -103,8 +103,9 @@ impl Fixture {
 
 #[derive(Default)]
 pub(super) struct Wire {
-    pub(super) messages: Mutex<Vec<Evidence>>,
-    calls: Arc<AtomicUsize>,
+    alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
+    pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
+    calls: AtomicUsize,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
@@ -127,6 +128,10 @@ impl Wire {
 }
 
 impl Transport for Wire {
+    fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
+        self.alarms.clone()
+    }
+
     fn bot(&self) -> Option<NonZeroU64> {
         Some(id(9))
     }
@@ -165,7 +170,7 @@ impl Transport for Wire {
 
     async fn history_before(
         &self,
-        _channel: u64,
+        channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
         let messages = self.messages.lock().unwrap();
@@ -173,7 +178,7 @@ impl Transport for Wire {
         newest_first.sort_by_key(|item| std::cmp::Reverse(item.id));
         Ok(newest_first
             .into_iter()
-            .filter(|item| before.is_none_or(|id| item.id < id))
+            .filter(|item| item.channel == channel && before.is_none_or(|id| item.id < id))
             .take(HISTORY_PAGE)
             .map(|item| Evidence {
                 id: item.id,
@@ -405,7 +410,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(_)
+        Progress::UnconfirmedPost(_)
     ));
     drop(replay);
     drop(store);
@@ -653,7 +658,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
-        Progress::Held(_)
+        Progress::UnconfirmedPost(UnconfirmedPost { serial, is_card: true, .. }) if serial == 1 << 62
     ));
     assert_eq!(
         live.queue(revision("final card\n"), true).unwrap(),
@@ -755,15 +760,100 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
 }
 
 #[tokio::test]
+async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::{holds_recorded, survey};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let wire = Wire::default();
+    let turn = |id_num| TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(id_num),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    let old = turn(101);
+    let next = turn(102);
+    let execution = Uuid::new_v4();
+    let successor = Uuid::new_v4();
+    let card = |ordinal, text: &str| RenderedActivity {
+        ordinal,
+        piece: 0,
+        body_offset: 0,
+        payload: text.into(),
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, old, (execution, &[], None), None)
+            .unwrap();
+    live.queue(card(0, "published"), true).unwrap();
+    assert_eq!(
+        live.drain_all(&wire, &Delivery).await.unwrap(),
+        Progress::Complete
+    );
+    live.queue(card(0, "unpublished edit"), true).unwrap();
+    live.queue(card(0, "latest edit"), true).unwrap();
+    live.queue(card(1, "never sent"), true).unwrap();
+    drop(live);
+    let receipt = wire.messages.lock().unwrap()[0].id;
+    drop(
+        LiveReplay::reserve_recorded(root, &gate, epoch, next, (successor, &[], None), None)
+            .unwrap(),
+    );
+    assert!(
+        close_for_clear(root, &gate, epoch + 1, 7, execution)
+            .await
+            .is_err()
+    );
+    assert_eq!(unfinished(root, 7).unwrap().len(), 2);
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
+    let pending = unfinished(root, 7).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!((pending[0].execution, pending[0].lease), (successor, next));
+    assert!(!holds_recorded(root, old.key, execution).unwrap());
+    assert!(holds_recorded(root, next.key, successor).unwrap());
+    assert!(LiveReplay::open_recorded(root, &gate, epoch, old, execution, None).is_err());
+    let state = survey(root, 7)
+        .unwrap()
+        .into_iter()
+        .find(|state| state.lease() == old)
+        .unwrap();
+    assert!(state.cleared() && state.attempt.is_none());
+    let saved = state.live.unwrap();
+    assert_eq!(saved.execution_nonce, execution);
+    assert_eq!(saved.cards.len(), 1);
+    assert_eq!(saved.cards[0].receipt.as_ref().unwrap().message, receipt);
+    assert_eq!(saved.cards[0].payload, "published");
+    assert!(saved.cards[0].pending.is_none() && saved.cards[0].desired.is_none());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg() {
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+    use std::collections::BTreeMap;
 
-    struct Probe(AtomicUsize);
+    #[derive(Default)]
+    struct Probe(Mutex<BTreeMap<u64, (Option<Uuid>, bool)>>);
 
     impl Projection for Probe {
-        async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
-            self.0.fetch_add(1, Ordering::Relaxed);
+        async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
+            let mut sessions = self.0.lock().unwrap();
+            let session = sessions.entry(lease.key.id.get()).or_default();
+            match effect {
+                Effect::SettleSession(execution) => session.0 = execution,
+                Effect::ReleaseLease => session.1 = true,
+            }
             Ok(())
         }
 
@@ -824,10 +914,83 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         execution
     };
     let execution = seal(7, 100);
+    let orphan = Uuid::new_v4();
+    let abandoned = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(102),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    {
+        let mut live = LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            abandoned,
+            (orphan, &[], None),
+            None,
+        )
+        .unwrap();
+        live.queue(
+            crate::services::agy_acp::relay::output::RenderedActivity {
+                ordinal: 0,
+                piece: 0,
+                body_offset: 0,
+                payload: "stranded".into(),
+            },
+            true,
+        )
+        .unwrap();
+    }
+    let another_orphan = Uuid::new_v4();
+    let another = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(103),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    {
+        let mut live = LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            another,
+            (another_orphan, &[], None),
+            None,
+        )
+        .unwrap();
+        live.queue(
+            crate::services::agy_acp::relay::output::RenderedActivity {
+                ordinal: 0,
+                piece: 0,
+                body_offset: 0,
+                payload: "another stranded card".into(),
+            },
+            true,
+        )
+        .unwrap();
+    }
     boot_recovery::scan_before_reap(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
-    let posts = Arc::new(AtomicUsize::new(0));
-    let effects = Probe(AtomicUsize::new(0));
+    let messages = Arc::new(Mutex::new(Vec::<Evidence>::new()));
+    let posted = || {
+        messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                assert_eq!(message.content, super::plan::FAILED_FOOTER);
+                message.channel
+            })
+            .collect::<Vec<_>>()
+    };
+    let effects = Probe::default();
+    let parent_settled = BTreeMap::from([(100, (Some(execution), true))]);
+    let mailbox_active = AtomicBool::new(false);
     let recover = || {
         boot_recovery::recover_pending(
             boot_recovery::RecoveryScope {
@@ -837,12 +1000,29 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 token_hash: "fixture",
             },
             std::future::ready(Some(Wire {
-                calls: posts.clone(),
+                messages: messages.clone(),
                 ..Wire::default()
             })),
             &Delivery,
             &effects,
-            |_| std::future::ready(Ok(None)),
+            (
+                |channel| {
+                    std::future::ready(
+                        if unfinished(root.path(), channel)
+                            .unwrap()
+                            .into_iter()
+                            .filter(|turn| !turn.sealed)
+                            .count()
+                            > 1
+                        {
+                            Err("agy recorded custody names more than one unsealed turn".into())
+                        } else {
+                            Ok(None)
+                        },
+                    )
+                },
+                |_| std::future::ready(Ok(mailbox_active.load(Ordering::Relaxed))),
+            ),
             |_| Ok(None),
         )
     };
@@ -850,16 +1030,95 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         VALUES ('fixture-foreign','antigravity','idle','discord_channel','other-bot','7')")
         .execute(&pool).await.unwrap();
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 0);
+    assert!(posted().is_empty());
+    assert_eq!(unfinished(root.path(), 7).unwrap().len(), 3);
     sqlx::query("DELETE FROM sessions WHERE session_key='fixture-foreign'")
         .execute(&pool)
         .await
         .unwrap();
+    mailbox_active.store(true, Ordering::Relaxed);
+    recover().await;
+    assert_eq!(unfinished(root.path(), 7).unwrap().len(), 3);
+    mailbox_active.store(false, Ordering::Relaxed);
     recover().await;
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert_eq!(posted(), [7]);
+    assert_eq!(*effects.0.lock().unwrap(), parent_settled);
     assert!(idle_clear(root.path(), 7, execution));
+    assert!(idle_clear(root.path(), 7, orphan));
+    assert!(idle_clear(root.path(), 7, another_orphan));
+    assert!(unfinished(root.path(), 7).unwrap().is_empty());
+    assert!(LiveReplay::open_recorded(root.path(), &gate, epoch, abandoned, orphan, None).is_err());
+
+    {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedExecution, HostedOwner, HostedState, SourceRef,
+        };
+
+        let _host = crate::config::session_hosts::force_for_test(Some("agy-boot-fixture"), &[]);
+        let retired = |execution: Uuid| {
+            let owner = HostedOwner {
+                provider: provider.as_str().to_owned(),
+                channel_id: "7".into(),
+                discord_token_hash: "fixture".into(),
+                logical_key: "agy-boot-fixture-session".into(),
+                owner_node: "agy-boot-fixture".into(),
+                runtime_root: root.path().display().to_string(),
+            };
+            let nonce = execution.simple().to_string();
+            let source_ref = SourceRef {
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: owner.logical_key.clone(),
+                runtime_root: owner.runtime_root.clone(),
+                execution_nonce: nonce.clone(),
+                initial_source: None,
+                baseline_event_seq: None,
+            };
+            let mut record = HostedExecution::pending(owner, nonce, source_ref);
+            record.state = HostedState::Retired;
+            serde_json::to_value(record).unwrap()
+        };
+        let write = |raw, nonce| {
+            sqlx::query(
+            "INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,instance_id,hosted_execution,active_turn_nonce)
+             VALUES ('agy-boot-fixture-session','antigravity','turn_active','discord_channel','fixture','7','agy-boot-fixture',$1,$2)
+             ON CONFLICT (session_key) DO UPDATE SET status='turn_active',hosted_execution=EXCLUDED.hosted_execution,active_turn_nonce=EXCLUDED.active_turn_nonce",
+        ).bind(raw).bind(nonce).execute(&pool)
+        };
+        let read = || {
+            sqlx::query_as::<_, (String, Option<String>)>("SELECT status,active_turn_nonce FROM sessions WHERE session_key='agy-boot-fixture-session'").fetch_one(&pool)
+        };
+        let read_active = || async { read().await.unwrap() };
+
+        let mismatched = Uuid::new_v4().to_string();
+        write(retired(orphan), mismatched.clone()).await.unwrap();
+        recover().await;
+        assert_eq!(
+            read_active().await,
+            ("turn_active".into(), Some(mismatched))
+        );
+
+        let old_nonce = abandoned.key.nonce.to_string();
+        write(retired(Uuid::new_v4()), old_nonce.clone())
+            .await
+            .unwrap();
+        recover().await;
+        assert_eq!(
+            read_active().await,
+            ("turn_active".into(), Some(old_nonce.clone()))
+        );
+
+        write(retired(orphan), old_nonce).await.unwrap();
+        recover().await;
+        assert_eq!(read_active().await, ("disconnected".into(), None));
+        assert_eq!(posted(), [7]);
+        assert_eq!(*effects.0.lock().unwrap(), parent_settled);
+        sqlx::query("DELETE FROM sessions WHERE session_key='agy-boot-fixture-session'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
     let child = seal(55, 101);
     let boot = |node: &str| {
@@ -876,31 +1135,33 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let lookups = cutover::test_override::force_channel_lookups();
     let worker = boot("worker");
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    assert_eq!(posted(), [7]);
     cutover::install_channel_lookup(
         provider.as_str(),
         Arc::new(|channel| {
-            assert_eq!(channel, 55);
-            Box::pin(async {
-                Ok(Some(
+            Box::pin(async move {
+                Ok((channel == 55).then(|| {
                     serde_json::from_value(serde_json::json!({
                         "id":"55", "type":11, "parent_id":"50", "name":"thread"
                     }))
-                    .unwrap(),
-                ))
+                    .unwrap()
+                }))
             })
         }),
     );
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert_eq!(posted(), [7]);
+    assert_eq!(*effects.0.lock().unwrap(), parent_settled);
     assert!(!idle_clear(root.path(), 55, child));
     drop(worker);
     let gateway = boot("gateway");
     recover().await;
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 2);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 4);
+    assert_eq!(posted(), [7, 55]);
+    assert_eq!(
+        *effects.0.lock().unwrap(),
+        BTreeMap::from([(100, (Some(execution), true)), (101, (Some(child), true))])
+    );
     assert!(idle_clear(root.path(), 55, child));
     drop(gateway);
     drop(lookups);
@@ -1363,6 +1624,41 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
 }
 
 #[tokio::test]
+async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    let (root, lease, _, plan) = recorded_twenty_chunk_turn();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let health = Arc::new(AlarmHealth::default());
+    let wire = Wire {
+        alarms: Some(AlarmRouter::new(None, None, health.clone())),
+        ..Wire::default()
+    };
+    let effects = Effects::default();
+    effects.session.set(Some(lease));
+    effects.active.set(Some(lease));
+    effects.queued.set(true);
+    let finish = || finish_recorded(root.path(), &gate, epoch, &plan, &wire, &Delivery, &effects);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert!(!finish().await.unwrap());
+    let saved = wire.messages.lock().unwrap().pop().unwrap();
+    assert!(!finish().await.unwrap());
+    assert!(!finish().await.unwrap());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        health.current_at(std::time::Instant::now()),
+        ["tui_o:agy_delivery_unconfirmed_post:7"]
+    );
+    assert_eq!(effects.active.get(), Some(lease));
+    wire.messages.lock().unwrap().push(saved);
+    assert!(finish().await.unwrap());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 21);
+    assert_eq!(wire.messages.lock().unwrap().len(), 21);
+    assert!(health.current_at(std::time::Instant::now()).is_empty());
+    assert_eq!(effects.releases.get(), 1);
+}
+
+#[tokio::test]
 async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     let (root, lease, body, plan) = recorded_twenty_chunk_turn();
     let gate = OwnershipGate::default();
@@ -1596,7 +1892,10 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     wire.history_access_denied.store(true, Ordering::Relaxed);
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(_)
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "history_unavailable",
+            ..
+        })
     ));
     assert_eq!(replay.confirmed_bytes(), 0);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
@@ -1690,7 +1989,10 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason.ends_with("missing ACK")
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "post_acknowledgment_missing",
+            ..
+        })
     ));
     assert!(matches!(
         replay.journal.state().attempt,
@@ -1702,14 +2004,22 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     wire.messages.lock().unwrap()[1].content.insert(1, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason == "agy POST remains unconfirmed"
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "matching_message_missing",
+            ambiguous: false,
+            ..
+        })
     ));
     assert!(replay.journal.state().receipts.is_empty());
     wire.messages.lock().unwrap()[1].content = piece.payload.trim_end().to_owned();
     wire.messages.lock().unwrap().push(echo(1002));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason == "agy POST has ambiguous matching messages"
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "multiple_matching_messages",
+            ambiguous: true,
+            ..
+        })
     ));
     assert!(replay.journal.state().receipts.is_empty());
     wire.messages.lock().unwrap().pop();
@@ -1720,6 +2030,12 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    while replay.journal.state().ended != Some(Stage::Footer) {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
@@ -1727,7 +2043,12 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     );
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason.ends_with("missing ACK")
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            serial: 3,
+            is_card: false,
+            reason: "post_acknowledgment_missing",
+            ..
+        })
     ));
     drop(replay);
     let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
@@ -1765,7 +2086,7 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(_)
+        Progress::UnconfirmedPost(_)
     ));
     drop(replay);
 
@@ -1906,7 +2227,7 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(_)
+        Progress::UnconfirmedPost(_)
     ));
     drop(replay);
     drop(store);
@@ -2334,6 +2655,12 @@ mod pending {
         pending_recovery_cases(&[8], None);
     }
 
+    #[test]
+    fn recorded_turn_past_setup_budget_streams_in_order_keeps_session_active_and_elapsed_footer_pg()
+    {
+        pending_recovery_cases(&[9], None);
+    }
+
     async fn successor_input(
         pool: &sqlx::PgPool,
         root: &Path,
@@ -2353,7 +2680,33 @@ mod pending {
         let epoch = gate.acquired();
         let identity = SessionIdentityKind::DiscordChannel;
         let wire = Wire::default();
-        let provider=agy_acp::Launch {
+        let pause = (case == 9).then(|| tempfile::tempdir_in("/tmp").unwrap());
+        let signal_path = pause.as_ref().map(|dir| dir.path().join("release"));
+        let sequence = signal_path.as_ref().map(|path| {
+            let server = tokio::net::UnixListener::bind(path).unwrap();
+            let script = r#"
+import json, socket, sys
+session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+def reply(frame, **result):
+    print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)), flush=True)
+def update(event, **fields):
+    print(json.dumps(dict(jsonrpc="2.0", method="session/update",
+        params=dict(sessionId=session, update=dict(sessionUpdate=event, **fields)))), flush=True)
+reply(json.loads(input()), protocolVersion=1, agentCapabilities={})
+reply(json.loads(input()), sessionId=session)
+prompt = json.loads(input())
+update("tool_call", toolCallId="long", title="long-tool", kind="execute", status="in_progress")
+with socket.socket(socket.AF_UNIX) as gate:
+    gate.connect(sys.argv[1])
+    gate.recv(1)
+update("tool_call_update", toolCallId="long", status="completed", rawOutput=dict(combinedOutput="fixture-tool-result", exitCode=0))
+update("agent_message_chunk", content=dict(type="text", text="after-budget-answer"))
+reply(prompt, stopReason="end_turn")
+sys.stdin.read()
+"#;
+            (server, script)
+        });
+        let mut provider=agy_acp::Launch {
             program:"/bin/sh".into(),resolution:None,cwd:root.to_owned(),env:vec![],unset_env:vec![],
             args:vec!["-c".into(),r#"
 IFS= read -r init || exit 1
@@ -2371,6 +2724,15 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 IFS= read -r stop
 "#.into()]
         };
+        if let Some((_, script)) = &sequence {
+            provider.args = vec![
+                "-c".into(),
+                format!("exec python3 -u -c '{}'", script),
+                "fixture".into(),
+                signal_path.as_ref().unwrap().display().to_string(),
+            ];
+            provider.args[1].push_str(r#" "$1""#);
+        }
         let prepare = || {
             let plan = RecordedStdio {
                 logical_channel: channel,
@@ -2455,6 +2817,11 @@ IFS= read -r stop
             };
             Box::pin(produce_recorded(
                 ApprovedTurn {
+                    heartbeat_interval: if case == 9 {
+                        Duration::from_millis(150)
+                    } else {
+                        Duration::from_secs(30)
+                    },
                     handoff: None,
                     placement,
                     request: &request,
@@ -2482,6 +2849,86 @@ IFS= read -r stop
         };
         let first = key(channel + 10);
         let next = key(channel + 11);
+        if let Some((server, _)) = sequence {
+            let (launch, running) = start(prepare());
+            let budget = Duration::from_secs(2);
+            record_custody_scan(root, [channel]);
+            let progress = async {
+                let (tool, _) = server.accept().await.unwrap();
+                let status = || async {
+                    sqlx::query_as::<_, (String, chrono::DateTime<chrono::Utc>)>(
+                        "SELECT status, last_heartbeat FROM sessions WHERE channel_id=$1",
+                    )
+                    .bind(&owner.channel_id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+                };
+                let (state, initial) = status().await;
+                assert_eq!(state, "turn_active");
+                tokio::time::sleep(budget).await;
+                let (state, fresh) = status().await;
+                assert_eq!(state, "turn_active");
+                assert!(
+                    fresh > initial,
+                    "open tool must advance heartbeat without output"
+                );
+                assert!(
+                    chrono::Utc::now().signed_duration_since(fresh) < chrono::Duration::minutes(15)
+                );
+                let card_id = {
+                    let messages = wire.messages.lock().unwrap();
+                    assert_eq!(messages.len(), 1);
+                    assert!(
+                        messages[0].content.contains("Bash") && messages[0].content.ends_with('?')
+                    );
+                    messages[0].id
+                };
+                drop(tool);
+                card_id
+            };
+            let (result, card_id) = await_within(
+                async {
+                    tokio::join!(
+                        deliver(launch.clone(), first, None, false, budget),
+                        progress
+                    )
+                },
+                WAIT_CAP,
+            )
+            .await;
+            let plan = result.unwrap();
+            assert_eq!(plan.done_body(), Some("after-budget-answer"));
+            assert!(
+                finish_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    &plan,
+                    &wire,
+                    &Delivery,
+                    &Effects::default()
+                )
+                .await
+                .unwrap()
+            );
+            {
+                let messages = wire.messages.lock().unwrap();
+                let [card, answer, footer] = messages.as_slice() else {
+                    panic!(
+                        "expected a tool card, answer and footer, got {} messages",
+                        messages.len()
+                    );
+                };
+                assert_eq!(card.id, card_id);
+                assert!(card.content.contains("Bash") && card.content.contains('✓'));
+                assert_eq!(answer.content, "after-budget-answer");
+                assert!(footer.content.contains("⏱️") && footer.content.contains("초"));
+            }
+            end(&launch).await;
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
         if case >= 7 {
             let old = prepare();
             let nonce = old.header().execution_nonce;
@@ -2714,6 +3161,7 @@ IFS= read -r stop
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             for (index, create, stale) in [
+                (9_u64, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()}, false),
                 (5_u64, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (6, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),

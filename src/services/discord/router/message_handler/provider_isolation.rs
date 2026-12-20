@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
+use crate::services::discord::session_runtime::{
+    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    restore_cwd::persist_session_cwd_to_db,
+};
 use crate::services::session_host::{
     self, TmuxSourceAuthority, resolve_session_temp_path, with_tmux_source_authority,
 };
@@ -751,6 +754,31 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
+    if conflict.is_none()
+        && let Some(worktree) = resolve_reusable_worktree(
+            shared.pg_pool.as_ref(),
+            &shared.token_hash,
+            provider,
+            worktree_channel_name,
+            channel_id.get(),
+            &canonical,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await
+    {
+        let mut data = shared.core.lock().await;
+        if detect_worktree_conflict(&data.sessions, &canonical, channel_id).is_none() {
+            if let Some(session) = data.sessions.get_mut(&channel_id)
+                && session.worktree.is_none()
+                && session.current_path.as_deref() == Some(current_path.as_str())
+            {
+                current_path.clone_from(&worktree.worktree_path);
+                session.current_path = Some(current_path.clone());
+                session.worktree = Some(worktree);
+            }
+            return ProviderWorktreeIsolationOutcome::default();
+        }
+    }
     let Ok((worktree_path, branch_name)) =
         create_git_worktree(&canonical, worktree_channel_name, provider.as_str())
     else {
@@ -799,6 +827,17 @@ pub(super) async fn ensure_provider_worktree_isolation(
             canonical,
             worktree_path
         );
+    }
+    if let Some(key) = build_adk_session_key(shared, channel_id, provider, None).await {
+        persist_session_cwd_to_db(
+            shared,
+            provider,
+            &key,
+            channel_id,
+            &worktree_path,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
     }
     *current_path = worktree_path;
     ProviderWorktreeIsolationOutcome {
