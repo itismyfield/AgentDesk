@@ -634,7 +634,6 @@ mod kill_tmux_resume_tests {
     ) -> ProviderSessionIds {
         ProviderSessionIds {
             channel_id: None,
-            discord_token_hash: None,
             instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),

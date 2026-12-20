@@ -338,18 +338,23 @@ pub async fn fetch_provider_session_id(
         return Some(found);
     }
 
-    let legacy_key = legacy_session_key_from_namespaced(session_key);
-    let restored = match legacy_key.as_deref() {
-        Some(key) => fetch_provider_session_id_once(key, provider, api_port).await,
-        None => None,
+    let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) else {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=false",
+            session_key,
+            provider.as_str()
+        );
+        return None;
     };
+
+    let restored = fetch_provider_session_id_once(&legacy_key, provider, api_port).await;
     if restored.is_none() {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present={}",
+            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present=true",
             session_key,
-            provider.as_str(),
-            legacy_key.is_some()
+            provider.as_str()
         );
     }
     restored
@@ -385,12 +390,13 @@ async fn fetch_provider_session_id_once(
     // checking `claude_session_id` against `raw_provider_session_id`. Trust that
     // selected field first so a frozen transient Claude transcript cannot shadow
     // the still-growing raw provider session.
-    let field = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
-    let selector = field("session_id")
-        .or_else(|| field("claude_session_id"))
-        .or_else(|| field("raw_provider_session_id"))
+    let selector = json
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .or_else(|| json.get("claude_session_id").and_then(|v| v.as_str()))
+        .or_else(|| json.get("raw_provider_session_id").and_then(|v| v.as_str()))
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(|s| s.to_string());
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(ref selector) = selector {
         tracing::info!(
@@ -400,14 +406,28 @@ async fn fetch_provider_session_id_once(
             provider_session_fingerprint(selector)
         );
     } else {
-        let present = |key: &str| field(key).is_some_and(|value| !value.is_empty());
+        let has_claude_selector = json
+            .get("claude_session_id")
+            .and_then(|v| v.as_str())
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
+        let has_raw_session_id = json
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
+        let has_raw_provider_session_id = json
+            .get("raw_provider_session_id")
+            .and_then(|v| v.as_str())
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
         tracing::info!(
             "  [{ts}] [session-restore] provider session lookup returned no usable selector: key={} provider={} has_claude_selector={} has_session_id={} has_raw_provider_session_id={}",
             session_key,
             provider.as_str(),
-            present("claude_session_id"),
-            present("session_id"),
-            present("raw_provider_session_id")
+            has_claude_selector,
+            has_raw_session_id,
+            has_raw_provider_session_id
         );
     }
     selector

@@ -420,12 +420,6 @@ pub(super) enum CodexTargetError {
     Filesystem(String),
 }
 
-#[derive(Debug)]
-enum CodexTargetFailure {
-    Expired,
-    Other(CodexTargetError),
-}
-
 pub(super) async fn validate_codex_target_off_runtime(
     id: String,
     cwd: String,
@@ -445,19 +439,12 @@ pub(super) async fn validate_codex_target_off_runtime(
             let sessions = home.map(|home| home.join("sessions"));
             match validate_codex_target(&id, &cwd, sessions.as_deref(), now) {
                 Ok(()) => return Ok(()),
-                Err(CodexTargetFailure::Expired) => {
-                    failure = Some(CodexTargetError::TranscriptMissing(expired_transcript(&id)));
-                }
-                Err(CodexTargetFailure::Other(error)) => {
+                Err(error) => {
                     failure.get_or_insert(error);
                 }
             }
         }
-        Err(failure.unwrap_or_else(|| {
-            CodexTargetError::TranscriptMissing(
-                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
-            )
-        }))
+        Err(failure.unwrap_or_else(|| CodexTargetError::TranscriptMissing(expired_transcript(&id))))
     })
     .await
     .map_err(|error| CodexTargetError::Filesystem(format!("transcript lookup failed: {error}")))?
@@ -468,7 +455,7 @@ fn validate_codex_target(
     cwd: &str,
     sessions: Option<&Path>,
     now: SystemTime,
-) -> Result<(), CodexTargetFailure> {
+) -> Result<(), CodexTargetError> {
     use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
     let path =
         prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions).map_err(|reason| {
@@ -484,25 +471,21 @@ fn validate_codex_target(
                     .expired(now)
                 })
                 .flatten();
-            if proof.is_some() {
-                CodexTargetFailure::Expired
-            } else {
-                CodexTargetFailure::Other(CodexTargetError::TranscriptMissing(
-                    "요청한 Codex 트랜스크립트를 하나로 확인하지 못해 이어받지 않았어요.".into(),
-                ))
-            }
+            CodexTargetError::TranscriptMissing(match proof {
+                Some(expired) if expired.path().is_some() => expired_transcript(id),
+                Some(_) => "Codex 트랜스크립트가 없어 세션이 만료됐어요.".into(),
+                None => {
+                    "요청한 Codex 트랜스크립트를 하나로 확인하지 못해 이어받지 않았어요.".into()
+                }
+            })
         })?;
     match transcript_evidence::inspect(&path, now) {
         Ok(Some((_, _, false))) => Ok(()),
-        Ok(Some(_)) => Err(CodexTargetFailure::Expired),
-        Ok(None) => Err(CodexTargetFailure::Other(
-            CodexTargetError::TranscriptMissing(
-                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
-            ),
+        Ok(Some(_)) => Err(CodexTargetError::TranscriptMissing(expired_transcript(id))),
+        Ok(None) => Err(CodexTargetError::TranscriptMissing(
+            "Codex 트랜스크립트가 없어 세션이 만료됐어요.".into(),
         )),
-        Err(error) => Err(CodexTargetFailure::Other(CodexTargetError::Filesystem(
-            error.to_string(),
-        ))),
+        Err(error) => Err(CodexTargetError::Filesystem(error.to_string())),
     }
 }
 

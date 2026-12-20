@@ -28,8 +28,7 @@ pub use self::channel_routing::{
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{
-    correct_session_cwd_to_tmux, persist_session_cwd_to_db, reconcile_recovery_cwd,
-    restore_hosted_cwd, restore_session_cwd_from_db,
+    correct_session_cwd_to_tmux, reconcile_recovery_cwd, restore_session_cwd_from_db,
 };
 pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
@@ -156,20 +155,13 @@ pub async fn auto_restore_session_force(
     // Resolve channel/category before taking the lock for mutation
     let (live_ch_name, cat_name) =
         resolve_channel_category(&serenity_ctx.http, Some(&serenity_ctx.cache), channel_id).await;
-    let (existing_channel_name, current_path, snapshot) = {
+    let (existing_channel_name, has_path) = {
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
             .get(&channel_id)
-            .map(|session| {
-                (
-                    session.channel_name.clone(),
-                    session.current_path.clone(),
-                    Some((session.born_generation, session.selector_generation)),
-                )
-            })
+            .map(|session| (session.channel_name.clone(), session.current_path.is_some()))
             .unwrap_or_default()
     };
-    let has_path = current_path.is_some();
     let restore_ch_name = choose_restore_channel_name(
         existing_channel_name.as_deref(),
         live_ch_name.as_deref(),
@@ -177,7 +169,7 @@ pub async fn auto_restore_session_force(
         channel_id,
     );
     // Read settings first to get provider and runtime restore metadata.
-    let (last_path, provider, hosted_reconciled) = {
+    let (last_path, provider) = {
         let provider = shared.settings.read().await.provider.clone();
         let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
         // Use the effective tmux channel name here so restart recovery keeps
@@ -205,62 +197,88 @@ pub async fn auto_restore_session_force(
         } else {
             None
         };
-        let db_cwd_channel_scoped = restored_cwd.as_ref().is_some_and(|r| r.channel_scoped);
-        let mut db_cwd = restored_cwd.map(|restored| restored.path).filter(|path| {
+        // #3219: capture ownership from the resolver's exact `channel_id = $2`
+        // match BEFORE the path-usability filter — a stale/unusable persisted cwd
+        // does not change WHO owns the row. Only a channel-scoped cwd may outrank
+        // the configured base; a NULL-channel_id legacy fallback returns false and
+        // is never elevated. This flag is preserved across the tmux reconcile
+        // below (reconcile changes a row's cwd value, not its ownership), so an
+        // owned channel whose persisted cwd went stale can still elevate the valid
+        // live worktree the reconcile supplies (the #3216 GAP2 phantom-rotation
+        // case). The final db_cwd is still re-validated by `db_cwd_is_reusable
+        // _worktree` before it can win.
+        let db_cwd_channel_scoped = restored_cwd
+            .as_ref()
+            .map(|r| r.channel_scoped)
+            .unwrap_or(false);
+        // Only a usable path is honored for install into `session.current_path`.
+        let mut db_cwd: Option<String> = restored_cwd.map(|r| r.path).filter(|path| {
             let timing = Span::current("restore_path_probe");
             let usable = !path.is_empty() && session_path_is_usable(path);
             timing.finish(if usable { "usable" } else { "not_usable" });
             usable
         });
 
-        let hosted = restore_hosted_cwd(
-            shared,
-            &provider,
-            channel_id,
-            db_cwd.as_deref(),
-            current_path.as_deref(),
-            configured_path.as_deref(),
-            deadline,
-        )
-        .await;
-        let hosted_reconciled = matches!(&hosted, Ok(Some(_)));
-        match hosted {
-            Ok(Some(path)) => db_cwd = Some(path),
-            Ok(None) => {
-                if let Some(ch) = restore_ch_name.as_ref() {
-                    let tmux_name = provider.build_tmux_session_name(ch);
-                    let timing = Span::current("restore_pane_probe");
-                    let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
-                    timing.finish(if tmux_cwd.is_some() {
-                        "found"
-                    } else {
-                        "unavailable_or_missing"
-                    });
-                    if let Some(path) = reconcile_recovery_cwd(
-                        db_cwd.as_deref(),
-                        tmux_cwd.as_deref(),
-                        tmux_cwd.as_deref().is_some_and(is_managed_worktree_path),
-                        tmux_cwd.as_deref().is_some_and(session_path_is_usable),
-                    ) {
-                        let correction = Span::current("restore_pg_reconcile");
-                        let stored = correct_session_cwd_to_tmux(
-                            shared.pg_pool.as_ref(),
-                            &shared.token_hash,
-                            &provider,
-                            ch,
-                            channel_id.get(),
-                            &path,
-                            deadline,
-                        )
-                        .await;
-                        correction.finish(if stored { "completed" } else { "not_applied" });
-                        if stored {
-                            db_cwd = Some(path);
-                        }
-                    }
-                }
+        // #3216 GAP 2: reconcile the DB cwd against the live tmux pane. The live
+        // pane is the source of truth for where the session actually runs; if the
+        // DB cwd diverged (e.g. a phantom worktree rotation), adopting it would
+        // relaunch `--resume` against a transcript-less path. When a live tmux
+        // session exists and its pane cwd is a real managed/usable worktree that
+        // DIFFERS from the DB cwd, adopt the tmux cwd AND correct the DB row.
+        if let Some(ch) = restore_ch_name.as_ref() {
+            let tmux_name = provider.build_tmux_session_name(ch);
+            let timing = Span::current("restore_pane_probe");
+            let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
+            timing.finish(if tmux_cwd.is_some() {
+                "found"
+            } else {
+                "unavailable_or_missing"
+            });
+            let tmux_cwd_is_managed = tmux_cwd
+                .as_deref()
+                .map(is_managed_worktree_path)
+                .unwrap_or(false);
+            let tmux_cwd_is_usable = tmux_cwd
+                .as_deref()
+                .map(session_path_is_usable)
+                .unwrap_or(false);
+            if let Some(reconciled) = reconcile_recovery_cwd(
+                db_cwd.as_deref(),
+                tmux_cwd.as_deref(),
+                tmux_cwd_is_managed,
+                tmux_cwd_is_usable,
+            ) {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::info!(
+                    "  [{ts}] ↻ #3216 reconciling recovery cwd for channel {}: DB {:?} → live tmux {}",
+                    channel_id,
+                    db_cwd.as_deref(),
+                    reconciled
+                );
+                let correction = Span::current("restore_pg_reconcile");
+                correct_session_cwd_to_tmux(
+                    shared.pg_pool.as_ref(),
+                    &shared.token_hash,
+                    &provider,
+                    ch,
+                    channel_id.get(),
+                    &reconciled,
+                    deadline,
+                )
+                .await;
+                correction.finish("completed");
+                db_cwd = Some(reconciled);
+                // #3219: do NOT recompute channel-ownership here. Reconcile only
+                // changes a row's cwd VALUE, not WHO owns the row, so we preserve
+                // `db_cwd_channel_scoped` from the resolver's bulletproof exact
+                // `channel_id = $2` match. `session_key` is globally unique, so
+                // under a tmux-name collision only the TRUE owner ever gets
+                // `channel_scoped = true` from the resolver; the intruder gets
+                // false and is never elevated into the owner's worktree. (A row
+                // freshly stamped from a NULL legacy row stays non-scoped — its
+                // ownership is ambiguous under collision — so it is not elevated;
+                // it self-heals to an exact match on the next heartbeat.)
             }
-            Err(()) => {}
         }
         let persisted_path = if has_path {
             None
@@ -307,29 +325,19 @@ pub async fn auto_restore_session_force(
             );
         }
 
-        let last_path = if hosted_reconciled {
-            db_cwd
-        } else {
-            select_restored_session_path(configured_path, db_cwd, persisted_path, reusable_worktree)
-        };
-        (last_path, provider, hosted_reconciled)
+        let last_path = select_restored_session_path(
+            configured_path,
+            db_cwd,
+            persisted_path,
+            reusable_worktree,
+        );
+
+        (last_path, provider)
     };
 
     let lock = shared.core.lock();
     let mut data = intake_stage::lock_wait("restore_lock_apply", lock).await;
     if let Some(session) = data.sessions.get_mut(&channel_id) {
-        if hosted_reconciled {
-            if snapshot != Some((session.born_generation, session.selector_generation))
-                || session.current_path != current_path
-            {
-                restore.finish("restore_superseded");
-                return;
-            }
-            if session.current_path != last_path {
-                session.current_path.clone_from(&last_path);
-                session.worktree = None;
-            }
-        }
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
         session.channel_name = restore_ch_name.clone();
@@ -576,40 +584,9 @@ async fn apply_thread_bootstrap(
         }
     };
     session.current_path = Some(effective_path.clone());
-    let created_worktree = session.worktree.is_some();
-    drop(data);
-    if created_worktree {
-        let deadline = crate::utils::bridge_deadline::current();
-        if let Some(pool) = shared.pg_pool.as_ref()
-            && let Some(keys) = restore_cwd::cwd_keys(
-                pool,
-                &shared.token_hash,
-                &provider_kind,
-                &ch,
-                thread_channel_id.get(),
-                deadline,
-            )
-            .await
-        {
-            for key in keys {
-                if persist_session_cwd_to_db(
-                    shared,
-                    &provider_kind,
-                    &key,
-                    thread_channel_id,
-                    &effective_path,
-                    deadline,
-                )
-                .await
-                {
-                    break;
-                }
-            }
-        }
-    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!("  [{ts}] ↻ Bootstrapped thread session: {effective_path}");
-    restore.defer(if created_worktree {
+    restore.defer(if session.worktree.is_some() {
         "created_worktree"
     } else {
         "parent_fallback"
@@ -1127,57 +1104,7 @@ mod worktree_reuse_channel_isolation_tests {
         let phantom = "/home/u/.adk/release/worktrees/claude-reconcile-PHANTOM";
         let live = "/home/u/.adk/release/worktrees/claude-reconcile-LIVE";
 
-        let scoped_key = build_namespaced_session_key(
-            token_hash,
-            &provider,
-            &provider.build_tmux_session_name("scoped-reconcile-chan"),
-        );
-        seed_session(&pool, &scoped_key, Some(&channel_id.to_string()), phantom).await;
-        use poise::serenity_prelude::ChannelId;
-        let selector = uuid::Uuid::new_v4().to_string();
-        sqlx::query("UPDATE sessions SET claude_session_id = $1 WHERE session_key = $2")
-            .bind(&selector)
-            .bind(&scoped_key)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let persist = |channel| {
-            super::restore_cwd::persist_session_cwd_to_db(
-                &shared,
-                &provider,
-                &scoped_key,
-                ChannelId::new(channel),
-                live,
-                None,
-            )
-        };
-        assert!(!persist(channel_id - 1).await);
-        assert!(persist(channel_id).await);
-        assert_eq!(
-            super::restore_cwd::prior_selector_cwd(
-                &shared,
-                ChannelId::new(channel_id),
-                &provider,
-                &scoped_key,
-                &selector
-            )
-            .await
-            .as_deref(),
-            Some(phantom),
-        );
-        assert_eq!(
-            super::restore_cwd::prior_selector_cwd(
-                &shared,
-                ChannelId::new(channel_id),
-                &provider,
-                &scoped_key,
-                "different-selector"
-            )
-            .await,
-            None,
-        );
+        // Legacy NULL-channel_id row pointing at the phantom (transcript-less) cwd.
         seed_session(&pool, &session_key, None, phantom).await;
 
         super::correct_session_cwd_to_tmux(

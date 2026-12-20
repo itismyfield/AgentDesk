@@ -84,23 +84,11 @@ fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
     assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));
     assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
-    assert_eq!(
-        super::retained_expiry_reason("expired_herdr_termination_disabled"),
-        Some("termination_disabled"),
-    );
-    assert_eq!(
-        super::retained_expiry_reason("expired_herdr_not_closed"),
-        Some("live_pane_retained")
-    );
-    assert_eq!(
-        super::retained_expiry_reason("expired_herdr_retirement_changed"),
-        None
-    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn expiry_preparation_expires_only_old_native_sessions() {
+async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_sessions() {
     use super::{EXPIRED, ExpiryTarget, expire_before_resume};
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::ChannelId;
@@ -210,7 +198,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 (&mut session, &mut memento, &mut reason),
             )
             .await;
-            if age_days != Some(8) {
+            if age_days == Some(6) {
                 assert_eq!(result, Ok(false), "{provider:?}");
                 assert_eq!(
                     (session.as_deref(), memento, reason),
@@ -226,123 +214,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> anyhow::Result<()> {
-    use super::{ChannelId, EXPIRED, ExpiryTarget, ProviderKind, expire_before_resume};
-    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
-    use crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd;
-    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
-    use crate::services::session_host::{
-        HostPresence, HostSessionRef, test_support::InjectedPresenceGuard,
-    };
-    use std::time::{Duration, SystemTime};
-
-    let host = crate::config::pin_runtime_host_for_test();
-    let cwd = host.root.path().canonicalize()?;
-    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
-    let dir = claude_project_dir_for_cwd(&cwd, Some(host.claude_home.path()))
-        .map_err(anyhow::Error::msg)?;
-    std::fs::create_dir_all(&dir)?;
-    let [old, fresh, other_old] = [8, 2, 8].map(|days| {
-        let id = uuid::Uuid::new_v4().to_string();
-        let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
-            .unwrap();
-        id
-    });
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let [owner, other] = [9_804_001, 9_804_002].map(ChannelId::new);
-    let logical = format!("fixture-expiry-{}", uuid::Uuid::new_v4());
-    let _missing =
-        InjectedPresenceGuard::set(HostSessionRef::tmux(&logical), HostPresence::Missing);
-    let key = adk_session::build_namespaced_session_key(
-        &shared.token_hash,
-        &ProviderKind::Claude,
-        &logical,
-    );
-    let cwd = cwd.to_str().unwrap();
-    let row = sqlx::query_scalar(
-        "INSERT INTO sessions (session_key, provider, status, channel_id, cwd, claude_session_id)
-         VALUES ($1, 'claude', 'idle', $2, $3, $4) RETURNING id",
-    )
-    .bind(&key)
-    .bind(owner.to_string())
-    .bind(cwd)
-    .bind(&old)
-    .fetch_one(&pool)
-    .await?;
-    let expire = async |channel, key: &str, mut session: Option<String>| {
-        let transition = shared
-            .session_transition_locks
-            .acquire(channel)
-            .await
-            .unwrap();
-        let (mut memento, mut reason) = (true, "resume");
-        let result = expire_before_resume(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            ExpiryTarget {
-                cwd,
-                key: Some(key),
-                logical: Some(&logical),
-                transition: &transition,
-                current: None,
-                queued: None,
-            },
-            (&mut session, &mut memento, &mut reason),
-        )
-        .await;
-        (result, session, memento, reason)
-    };
-    let empty = expire(other, &key, None).await;
-    let active = expire(other, &key, Some(fresh.clone())).await;
-    let memory_only = expire(other, &key, Some(other_old)).await;
-    let expired = expire(owner, &key, Some(old.clone())).await;
-    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, true)
-        .await
-        .map_err(anyhow::Error::msg)?;
-    let replaced = expire(owner, &key, Some(old.clone())).await;
-    let legacy_key = adk_session::build_legacy_session_key(&logical);
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, channel_id, discord_token_hash, cwd, claude_session_id)
-         VALUES ($1, 'claude', 'idle', $2, 'other-bot', $3, $4)",
-    )
-    .bind(&legacy_key)
-    .bind(owner.to_string())
-    .bind(cwd)
-    .bind(&old)
-    .execute(&pool)
-    .await?;
-    let foreign_bot = expire(owner, &legacy_key, None).await;
-    pool.close().await;
-    db.drop().await;
-    assert_eq!(expired, (Ok(true), None, false, EXPIRED));
-    assert_eq!(memory_only, (Ok(true), None, false, EXPIRED));
-    assert_eq!(foreign_bot, (Ok(false), None, true, "resume"));
-    assert_eq!(
-        replaced,
-        (
-            Err("expired_session_selector_changed"),
-            Some(old),
-            true,
-            "resume"
-        )
-    );
-    assert_eq!(
-        [empty, active],
-        [
-            (Ok(false), None, true, "resume"),
-            (Ok(false), Some(fresh), true, "resume")
-        ]
-    );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
+async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
     use super::ExpiryForeground::{Herdr, Tmux};
     use super::{ExpiryForeground, StoredExpiry, recorded_idle};
     use crate::services::claude_tui::activity::processes::Descendants;
@@ -459,7 +331,7 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         let capture = || {
             StoredExpiry::capture(
                 provider.clone(),
-                vec![cwd.display().to_string()],
+                cwd.display().to_string(),
                 native.clone(),
                 poise::serenity_prelude::ChannelId::new(channel),
                 logical.clone(),
@@ -481,21 +353,22 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             assert!(rows.len() > 4 * 1024 * 1024);
         }
         let old = capture().await.unwrap();
-        assert_eq!(old.0[0].1.as_ref().unwrap().path(), path.as_path());
+        assert_eq!(old.0[0].1.path(), Some(path.as_path()));
         check_foreground(&old);
+        fs::remove_file(&path).unwrap();
+        let missing = capture().await.unwrap();
+        assert!(missing.0[0].1.path().is_none());
+        check_foreground(&missing);
         assert!(!recorded_idle(
             &provider,
-            &old,
+            &missing,
             (&logical, channel, "different-execution"),
             Herdr(&|| Some(true)),
         ));
-        let refresh = || {
+        let reappear = || {
             fs::write(&path, &rows).unwrap();
             Some(true)
         };
-        assert!(!recorded_idle(&provider, &old, pane, Herdr(&refresh)));
-        fs::remove_file(&path).unwrap();
-        assert!(capture().await.is_none());
-        assert!(!old.still_expired());
+        assert!(!recorded_idle(&provider, &missing, pane, Herdr(&reappear)));
     }
 }
