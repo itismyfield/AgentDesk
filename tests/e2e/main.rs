@@ -284,6 +284,9 @@ mod scenario {
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
+            if name == "agy-clear" {
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+            }
             if name == "upgrade-thread" {
                 config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
                 config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
@@ -397,10 +400,10 @@ mod scenario {
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
-                cmd.env("RUST_MIN_STACK", "8388608")
-                    .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+                cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }
             cmd.arg("dcserver")
+                .env("RUST_MIN_STACK", "8388608")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
@@ -458,7 +461,7 @@ mod scenario {
             before
         }
 
-        fn runtime_log(&self) -> String {
+        pub(crate) fn runtime_log(&self) -> String {
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
@@ -904,33 +907,51 @@ mod scenario {
             }
         }
 
-        fn reacted(&self, event: &Value, emoji: &str) -> bool {
+        pub(crate) fn reactions(&self, event: &Value) -> std::collections::BTreeSet<String> {
             let id = event["d"]["id"].as_str().unwrap();
-            let suffix = format!("/messages/{id}/reactions/{emoji}/@me");
-            fs::read_to_string(self.evidence.join("fake-discord-events.jsonl"))
-                .unwrap()
+            let prefix = format!("/messages/{id}/reactions/");
+            let mut visible = std::collections::BTreeSet::new();
+            let events =
+                fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+            for row in events
                 .lines()
-                .rev()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .find(|row| {
-                    row["event"]["uri"]
-                        .as_str()
-                        .is_some_and(|uri| uri.ends_with(&suffix))
-                })
-                .is_some_and(|row| row["event"]["method"] == "PUT")
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            {
+                let event = &row["event"];
+                let Some(encoded) = event["uri"]
+                    .as_str()
+                    .and_then(|uri| uri.split_once(&prefix))
+                    .and_then(|(_, tail)| tail.strip_suffix("/@me"))
+                else {
+                    continue;
+                };
+                let emoji = url::form_urlencoded::parse(encoded.as_bytes())
+                    .next()
+                    .unwrap()
+                    .0
+                    .into_owned();
+                if event["method"] == "PUT" {
+                    visible.insert(emoji);
+                } else if event["method"] == "DELETE" {
+                    visible.remove(&emoji);
+                }
+            }
+            visible
         }
 
         pub(crate) async fn completed(&self, event: &Value) {
-            self.until("completion reaction", || self.reacted(event, "%E2%9C%85"))
-                .await;
+            self.until("completion reaction", || {
+                self.reactions(event).contains("✅")
+            })
+            .await;
         }
 
         pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
             poll_within(
                 async || {
                     self.assert_handled();
-                    let done = self.reacted(event, "%E2%9C%85");
-                    let busy = self.reacted(event, "%E2%8F%B3");
+                    let done = self.reactions(event).contains("✅");
+                    let busy = self.reactions(event).contains("⏳");
                     let inflight = self.inflight_path().try_exists().unwrap();
                     if !done || busy || inflight {
                         return Err(format!("done={done} busy={busy} inflight={inflight}"));
@@ -969,17 +990,28 @@ mod scenario {
             event
         }
 
-        pub(crate) async fn agy_slash(&self, step: u8, expected: &str) {
+        pub(crate) fn agy_delivery_dir(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("o_store")
+                .join(self.channel.to_string())
+                .join("agy-delivery")
+        }
+
+        pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {
+            let name = format!("{}.json", event["d"]["id"].as_str().unwrap());
+            serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
+        }
+
+        pub(crate) async fn agy_slash(&self, command: &str, token: &'static str) -> String {
             assert_eq!(self.provider, "antigravity");
             assert_eq!(self.channel, CHANNEL_ID);
-            let (token, command, command_id) = match step {
-                1 => ("fixture-agy-first-stop", "stop", 98021),
-                2 => ("fixture-agy-clear", "clear", 98022),
-                3 => ("fixture-agy-idle-stop", "stop", 98021),
-                _ => panic!("unexpected agy slash step"),
+            let command_id = match command {
+                "stop" => 98021,
+                "clear" => 98022,
+                _ => panic!("unexpected agy slash command"),
             };
-            let now = chrono::Utc::now().timestamp_millis() as u64;
-            let interaction = ((now - 1_420_070_400_000) << 22) | u64::from(step);
+            let interaction = self.mock.message_id();
             let replaced = self.mock.agy_slash.lock().unwrap().insert(
                 token,
                 discord_mock::SlashExchange {
@@ -1005,8 +1037,7 @@ mod scenario {
                 .unwrap();
             let reply = || self.mock.agy_slash.lock().unwrap()[token].reply.clone();
             self.until("agy slash reply", || reply().is_some()).await;
-            let reply = reply().unwrap();
-            assert!(reply.starts_with(expected), "slash step {step}: {reply:?}");
+            reply().unwrap()
         }
 
         pub(crate) async fn start(name: &str, script: Value) -> Self {

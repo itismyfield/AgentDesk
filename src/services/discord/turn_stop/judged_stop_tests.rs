@@ -119,6 +119,18 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 if legacy {
                     continue;
                 }
+                let reply = crate::services::discord::commands::stop::run_slash_stop(
+                    &shared,
+                    &ProviderKind::Claude,
+                    channel,
+                )
+                .await;
+                assert!(
+                    reply.text().contains("턴은 계속 진행돼요"),
+                    "{case}: {}",
+                    reply.text()
+                );
+                reply.finish(&shared, &ProviderKind::Claude, channel).await;
                 assert!(mailbox_holds(&shared, channel, &token).await, "{case}");
                 assert_eq!(tombstone(channel), None, "{case}");
                 assert_eq!(file_state(&row), before, "{case}: no backfill");
