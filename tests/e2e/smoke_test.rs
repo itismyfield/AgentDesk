@@ -927,6 +927,55 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_joins_wake_and_user_inputs_before_claude_finishes_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start(
+                    "restart-join",
+                    json!({"first8705":{"stream":"working8705","join":3,"answer":"finished8705"}}),
+                )
+                .await;
+                let first = t.send("first8705");
+                t.visible("working8705").await;
+                let pid = t.receipts("inputs")[0]["pid"].clone();
+                t.drain().await;
+                t.restart().await;
+                let stream: Value = serde_json::from_slice(
+                    &std::fs::read(t.evidence.join("streaming.json")).unwrap(),
+                )
+                .unwrap();
+                let turn = stream["turn"].as_str().unwrap();
+                let joined = |marker: &str| {
+                    t.receipts("inputs").iter().any(|input| {
+                        input["pid"] == pid
+                            && input["turn"] == turn
+                            && input["prompt"].as_str().unwrap().contains(marker)
+                    })
+                };
+                let wake = t.wake_watch("wake8705").await;
+                t.until("first wake on original turn", || joined("wake8705"))
+                    .await;
+                let user = t.send("user8705");
+                t.until("user input on original turn", || joined("user8705"))
+                    .await;
+                t.assert_injection_delay(&user, "user8705");
+                assert_ne!(wake, t.wake_watch("again8705").await);
+                t.until("second wake on original turn", || joined("again8705"))
+                    .await;
+                t.release();
+                t.visible("finished8705").await;
+                t.upgrade_completed(&first).await;
+                t.completed(&user).await;
+                t.assert_inputs(&["first8705", "wake8705", "user8705", "again8705"]);
+                assert_eq!(t.count("finished8705"), 1);
+                assert_eq!(t.count("successor_owned"), 0);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("claude").await;
     }

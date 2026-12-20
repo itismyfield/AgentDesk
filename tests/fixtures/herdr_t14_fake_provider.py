@@ -232,6 +232,32 @@ def startup():
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
+def read_frame(raw):
+    bracket = False
+    while True:
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise RuntimeError("T14 stdin ended before its three real inputs")
+        raw.extend(chunk)
+        if raw.endswith(b"\x1b[200~"):
+            bracket = True
+        elif raw.endswith(b"\x1b[201~"):
+            bracket = False
+        if chunk != b"\r" or bracket:
+            continue
+        return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
+
+def joined_inputs(turn, count):
+    ready("✻ Working… (esc to interrupt)")
+    for _ in range(count):
+        prompt = read_frame(bytearray())
+        received = stamp()
+        prompt_id = str(uuid.uuid4())
+        append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
+            "message": {"role": "user", "content": prompt}})
+        hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
+        append(CASE / "provider-inputs.jsonl", {"at": received, "pid": os.getpid(), "turn": turn, "prompt": prompt})
+
 def ready(answer=""):
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -253,22 +279,11 @@ try:
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
     seq = 0
-    bracket = False
     while scripted or seq < 3:
         if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
             prompt = args[-1]
         else:
-            chunk = os.read(0, 1)
-            if not chunk:
-                raise RuntimeError("T14 stdin ended before its three real inputs")
-            raw.extend(chunk)
-            if raw.endswith(b"\x1b[200~"):
-                bracket = True
-            elif raw.endswith(b"\x1b[201~"):
-                bracket = False
-            if chunk != b"\r" or bracket:
-                continue
-            prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
+            prompt = read_frame(raw)
         seq += 1
         if scripted:
             append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
@@ -343,6 +358,8 @@ try:
                 if step.get("wait_dialog"):
                     atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
+                if step.get("join"):
+                    joined_inputs(turn, step["join"])
                 (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
         else:
             if seq == 2:

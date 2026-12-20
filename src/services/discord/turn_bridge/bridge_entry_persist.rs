@@ -984,10 +984,8 @@ mod tests {
         bridge
     }
 
-    /// An entry refused because another episode owns the row hands back one notice per turn
-    /// and blocking row, without the prompt, and leaves that row and the mailbox as they were.
     #[tokio::test(flavor = "current_thread")]
-    async fn an_identity_refused_entry_notifies_the_channel_once_and_keeps_the_row() {
+    async fn a_retried_headless_id_preserves_the_owner_without_a_channel_warning() {
         let temp = tempfile::TempDir::new().expect("runtime root");
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -1010,31 +1008,15 @@ mod tests {
         let gateway = std::sync::Arc::new(Default::default());
         let mut bridge = bridge_with(stale, &gateway);
 
-        let mut notices = Vec::new();
         for attempt in 0..3 {
             if attempt == 2 {
-                // A fresh attempt held off by the same row adds no second notice.
                 bridge.inflight_state.started_at = "next-attempt-started-at".to_string();
             }
-            notices.extend(refused_entry_notice(&shared, &mut bridge, &gateway).await);
+            assert_eq!(
+                refused_entry_notice(&shared, &mut bridge, &gateway).await,
+                None
+            );
         }
-
-        assert_eq!(
-            notices.len(),
-            1,
-            "one notice per turn and blocking row: {notices:?}"
-        );
-        assert!(notices[0].contains("시도한 턴: 77648"), "{}", notices[0]);
-        assert!(
-            notices[0].contains("보존한 기존 기록: 턴 77648 (Managed, 시작 "),
-            "{}",
-            notices[0]
-        );
-        assert!(
-            !notices[0].contains("prompt"),
-            "no prompt text: {}",
-            notices[0]
-        );
         assert_eq!(std::fs::read(&path).expect("successor survives"), before);
         let mailbox =
             crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel_id)).await;

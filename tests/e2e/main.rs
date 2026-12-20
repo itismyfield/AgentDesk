@@ -403,7 +403,26 @@ mod scenario {
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn drain_and_upgrade(&mut self) {
+        pub(crate) async fn wake_watch(&self, prompt: &str) -> String {
+            let base = self.health_url.strip_suffix("/api/health").unwrap();
+            let body = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{base}/api/agents/scenario/turn/start"))
+                .json(&json!({"source":"wake-watch","origin_id":"same-monitor","prompt":prompt}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            body["turn_id"].as_str().unwrap().to_owned()
+        }
+
+        pub(crate) async fn drain(&mut self) {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -420,6 +439,10 @@ mod scenario {
                 })
             })
             .await;
+        }
+
+        pub(crate) async fn drain_and_upgrade(&mut self) {
+            self.drain().await;
             let row: Value =
                 serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
             assert_eq!(row["restart_mode"], "drain_restart");
