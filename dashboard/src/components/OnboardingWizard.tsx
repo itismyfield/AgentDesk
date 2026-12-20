@@ -1,3 +1,4 @@
+import type { SelectableOnboardingGuild as Guild } from "./onboardingDraft";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   readOnboardingDraft,
@@ -21,11 +22,6 @@ import {
 
 // ── Types ─────────────────────────────────────────────
 
-interface Guild {
-  id: string;
-  name: string;
-  channels: Array<{ id: string; name: string; category_id?: string }>;
-}
 
 interface Props {
   isKo: boolean;

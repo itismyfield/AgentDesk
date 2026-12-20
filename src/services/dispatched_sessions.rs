@@ -369,6 +369,27 @@ pub struct TmuxOutputQuery {
 const TMUX_OUTPUT_DEFAULT_LINES: i32 = 80;
 const TMUX_OUTPUT_MAX_LINES: i32 = 2000;
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct ForceKillResponse {
+    ok: bool,
+    tmux_killed: bool,
+    inflight_cleared: bool,
+    lifecycle_path: &'static str,
+    queued_remaining: Option<usize>,
+    queue_preserved: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    termination: Option<ForceKillTermination>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct ForceKillTermination {
+    result: &'static str,
+    detail: String,
+}
+
 pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'static>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,

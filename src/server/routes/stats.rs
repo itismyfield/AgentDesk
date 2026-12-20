@@ -1,5 +1,5 @@
-use axum::extract::{Query, State};
-use serde::Deserialize;
+use axum::{Json, extract::{Query, State}};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -88,7 +88,25 @@ async fn load_working_session_rows_pg(
         .collect())
 }
 
-async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DashboardStats {
+    agents: AgentStatusCounts,
+    dispatched_count: i64,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct AgentStatusCounts {
+    total: i64,
+    working: i64,
+    idle: i64,
+    #[serde(rename = "break")]
+    on_break: i64,
+    offline: i64,
+}
+
+async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
     let (agent_rows, session_rows) = tokio::try_join!(
         load_agent_stats_pg(pool),
         load_working_session_rows_pg(pool),
@@ -129,25 +147,19 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
         }
     }
 
-    Ok(json!({
-        "agents": {
-            "total": total,
-            "working": working,
-            "idle": idle,
-            "break": on_break,
-            "offline": offline,
-        },
-        "dispatched_count": dispatched_count,
-    }))
+    Ok(DashboardStats {
+        agents: AgentStatusCounts { total, working, idle, on_break, offline },
+        dispatched_count,
+    })
 }
 
 /// GET /api/stats
-pub async fn get_stats(State(state): State<AppState>) -> AppResult<Reply> {
+pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<DashboardStats>> {
     let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     let body = get_stats_pg(pool)
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-    Ok(ok(body))
+    Ok(Json(body))
 }
 
 /// GET /api/stats/memento
@@ -280,7 +292,7 @@ pub(super) mod memento_feedback_stats_pg_tests {
         let (stats, statements) = count_statements(get_stats_pg(&pool)).await;
         assert_eq!(statements, 2);
         assert_eq!(
-            stats.expect("get stats"),
+            serde_json::to_value(stats.expect("get stats")).unwrap(),
             serde_json::json!({
                 "agents": {
                     "total": 2,

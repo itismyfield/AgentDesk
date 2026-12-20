@@ -14,9 +14,9 @@ mod channel;
 mod provider;
 
 pub use channel::{
-    ChannelsBody, ChannelsQuery, ValidateTokenBody, channels, channels_post, validate_token,
+    ChannelsBody, ChannelsQuery, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody, channels, channels_post, validate_token,
 };
-pub use provider::{CheckProviderBody, GeneratePromptBody, check_provider, generate_prompt};
+pub use provider::{CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse, OnboardingProviderCheckResponse, check_provider, generate_prompt};
 
 use std::{
     collections::BTreeMap,
@@ -579,6 +579,7 @@ pub struct ChannelMapping {
     pub category: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ChannelResolutionKind {
@@ -601,6 +602,7 @@ struct ResolvedChannelMapping {
 }
 
 enum_labels!(
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum OnboardingRerunPolicy {
@@ -621,6 +623,7 @@ impl OnboardingRerunPolicy {
 }
 
 enum_labels!(
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum OnboardingCompletionStage {
@@ -631,6 +634,7 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OnboardingCompletionChannelState {
     role_id: String,
@@ -641,6 +645,7 @@ struct OnboardingCompletionChannelState {
     resolution: ChannelResolutionKind,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OnboardingCompletionState {
     request_fingerprint: String,
@@ -891,6 +896,68 @@ fn onboarding_rerun_policy_value(
     })
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingCompleteResponse {
+    ok: bool,
+    provider: String,
+    partial_apply: bool,
+    retry_recommended: bool,
+    completion_state: Option<OnboardingCompletionState>,
+    rerun_policy: OnboardingCompletionPolicy,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflicts: Option<Vec<String>>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents_created: Option<usize>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channels_created: Option<usize>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checklist: Option<Vec<OnboardingCompletionChecklistItem>>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifacts: Option<OnboardingCompletionArtifacts>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingCompletionPolicy {
+    applied: OnboardingRerunPolicy,
+    explicit: bool,
+    supported: [OnboardingRerunPolicy; 2],
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingCompletionChecklistItem {
+    key: &'static str,
+    ok: bool,
+    label: &'static str,
+    detail: String,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingCompletionArtifacts {
+    settings: serde_json::Value,
+    channel_mappings: Vec<OnboardingCompletionChannelState>,
+}
+
+struct OnboardingCompletionDetails {
+    agents_created: usize,
+    channels_created: usize,
+    checklist: Vec<OnboardingCompletionChecklistItem>,
+    artifacts: OnboardingCompletionArtifacts,
+}
+
+type CompleteReply = (StatusCode, Box<OnboardingCompleteResponse>);
+
 #[allow(clippy::too_many_arguments)]
 fn completion_response(
     status: StatusCode,
@@ -901,41 +968,30 @@ fn completion_response(
     completion_state: Option<&OnboardingCompletionState>,
     error: Option<String>,
     conflicts: Vec<String>,
-    mut extra: serde_json::Map<String, serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    extra.insert("ok".to_string(), json!(ok));
-    extra.insert("provider".to_string(), json!(provider));
-    extra.insert(
-        "partial_apply".to_string(),
-        json!(
-            completion_state
-                .map(|state| state.partial_apply)
-                .unwrap_or(false)
-        ),
-    );
-    extra.insert(
-        "retry_recommended".to_string(),
-        json!(
-            completion_state
-                .map(|state| state.retry_recommended)
-                .unwrap_or(false)
-        ),
-    );
-    extra.insert(
-        "completion_state".to_string(),
-        onboarding_completion_state_value(completion_state),
-    );
-    extra.insert(
-        "rerun_policy".to_string(),
-        onboarding_rerun_policy_value(rerun_policy, explicit_rerun_policy),
-    );
-    if let Some(error) = error {
-        extra.insert("error".to_string(), json!(error));
-    }
-    if !conflicts.is_empty() {
-        extra.insert("conflicts".to_string(), json!(conflicts));
-    }
-    (status, serde_json::Value::Object(extra))
+    details: Option<OnboardingCompletionDetails>,
+) -> CompleteReply {
+    let (agents_created, channels_created, checklist, artifacts) = match details {
+        Some(details) => (Some(details.agents_created), Some(details.channels_created), Some(details.checklist), Some(details.artifacts)),
+        None => (None, None, None, None),
+    };
+    (status, Box::new(OnboardingCompleteResponse {
+        ok,
+        provider: provider.to_owned(),
+        partial_apply: completion_state.is_some_and(|state| state.partial_apply),
+        retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
+        completion_state: completion_state.cloned(),
+        rerun_policy: OnboardingCompletionPolicy {
+            applied: rerun_policy,
+            explicit: explicit_rerun_policy,
+            supported: [OnboardingRerunPolicy::ReuseExisting, OnboardingRerunPolicy::ReplaceExisting],
+        },
+        error,
+        conflicts: (!conflicts.is_empty()).then_some(conflicts),
+        agents_created,
+        channels_created,
+        checklist,
+        artifacts,
+    }))
 }
 
 fn normalized_optional_text(value: Option<&str>) -> Option<String> {
@@ -1886,9 +1942,9 @@ async fn persist_onboarding_pg(
 pub async fn complete<R>(
     state: &AppState<R>,
     body: CompleteBody,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> (StatusCode, Json<Box<OnboardingCompleteResponse>>) {
     let (status, response) =
-        complete_with_options(state, &body, &CompleteExecutionOptions::default()).await;
+        complete_response_with_options(state, &body, &CompleteExecutionOptions::default()).await;
     (status, Json(response))
 }
 
@@ -1909,7 +1965,7 @@ impl<'a> CompleteErrorContext<'a> {
         completion_state: Option<&OnboardingCompletionState>,
         error: Option<String>,
         conflicts: Vec<String>,
-    ) -> (StatusCode, serde_json::Value) {
+    ) -> CompleteReply {
         completion_response(
             status,
             false,
@@ -1919,7 +1975,7 @@ impl<'a> CompleteErrorContext<'a> {
             completion_state,
             error,
             conflicts,
-            serde_json::Map::new(),
+            None,
         )
     }
 }
@@ -1932,7 +1988,7 @@ fn fail_and_persist_completion_state(
     root: &Path,
     completion_state: &mut OnboardingCompletionState,
     error: String,
-) -> (StatusCode, serde_json::Value) {
+) -> CompleteReply {
     completion_state.last_error = Some(error);
     let _ = save_onboarding_completion_state(root, completion_state);
     ctx.error(
@@ -1950,7 +2006,7 @@ fn fail_and_persist_completion_state(
 fn validate_complete_request(
     body: &CompleteBody,
     provider: &str,
-) -> Result<(OnboardingRerunPolicy, bool, String), (StatusCode, serde_json::Value)> {
+) -> Result<(OnboardingRerunPolicy, bool, String), CompleteReply> {
     let bad_request = |rerun_policy, explicit, error: String| {
         completion_response(
             StatusCode::BAD_REQUEST,
@@ -1961,7 +2017,7 @@ fn validate_complete_request(
             None,
             Some(error),
             Vec::new(),
-            serde_json::Map::new(),
+            None,
         )
     };
 
@@ -2024,7 +2080,7 @@ fn validate_complete_request(
 /// root path or a ready-to-return INTERNAL_SERVER_ERROR response.
 fn prepare_complete_runtime_root(
     ctx: &CompleteErrorContext<'_>,
-) -> Result<PathBuf, (StatusCode, serde_json::Value)> {
+) -> Result<PathBuf, CompleteReply> {
     let Some(root) = crate::config::runtime_root() else {
         return Err(ctx.error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2051,7 +2107,7 @@ fn load_existing_completion_for_request(
     ctx: &CompleteErrorContext<'_>,
     root: &Path,
     request_fingerprint: &str,
-) -> Result<Option<OnboardingCompletionState>, (StatusCode, serde_json::Value)> {
+) -> Result<Option<OnboardingCompletionState>, CompleteReply> {
     let existing_completion_state = match load_onboarding_completion_state(root) {
         Ok(state) => state,
         Err(error) => {
@@ -2091,7 +2147,7 @@ async fn resolve_complete_channels(
     discord_token: &str,
     existing_completion_state: Option<&OnboardingCompletionState>,
     checkpoint_state: Option<&OnboardingCompletionState>,
-) -> Result<Vec<ResolvedChannelMapping>, (StatusCode, serde_json::Value)> {
+) -> Result<Vec<ResolvedChannelMapping>, CompleteReply> {
     let client = reqwest::Client::new();
     let mut resolved_channels = Vec::with_capacity(body.channels.len());
     for mapping in &body.channels {
@@ -2147,7 +2203,7 @@ fn persist_complete_filesystem_artifacts(
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
     completion_state: &mut OnboardingCompletionState,
-) -> Result<serde_json::Value, (StatusCode, serde_json::Value)> {
+) -> Result<serde_json::Value, CompleteReply> {
     let config_dir = crate::runtime_layout::config_dir(root);
     if let Err(error) = std::fs::create_dir_all(&config_dir) {
         return Err(fail_and_persist_completion_state(
@@ -2255,11 +2311,11 @@ fn persist_complete_filesystem_artifacts(
     Ok(settings_report)
 }
 
-async fn complete_with_options<R>(
+async fn complete_response_with_options<R>(
     state: &AppState<R>,
     body: &CompleteBody,
     options: &CompleteExecutionOptions,
-) -> (StatusCode, serde_json::Value) {
+) -> CompleteReply {
     let mut body = channel::apply_runtime_config_defaults(state, body);
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
@@ -2499,52 +2555,38 @@ async fn complete_with_options<R>(
     }
 
     let checklist = vec![
-        json!({
-            "key": "channels",
-            "ok": true,
-            "label": "Discord channels ready",
-            "detail": format!(
+        OnboardingCompletionChecklistItem {
+            key: "channels",
+            ok: true,
+            label: "Discord channels ready",
+            detail: format!(
                 "{} channel mappings resolved ({} created, {} reused, {} checkpointed)",
                 resolved_channels.len(),
                 channels_created,
                 resolved_channels.len().saturating_sub(channels_created + checkpoint_reused),
                 checkpoint_reused,
             ),
-        }),
-        json!({
-            "key": "settings",
-            "ok": true,
-            "label": "Settings persisted",
-            "detail": format!(
+        },
+        OnboardingCompletionChecklistItem {
+            key: "settings",
+            ok: true,
+            label: "Settings persisted",
+            detail: format!(
                 "agentdesk config, credentials, and {} workspaces verified",
                 resolved_channels.len()
             ),
-        }),
+        },
     ];
 
-    let mut extra = serde_json::Map::new();
-    extra.insert("agents_created".to_string(), json!(resolved_channels.len()));
-    extra.insert("channels_created".to_string(), json!(channels_created));
-    extra.insert("checklist".to_string(), json!(checklist));
-    extra.insert(
-        "artifacts".to_string(),
-        json!({
-            "settings": settings_report,
-            "channel_mappings": resolved_channels
-                .iter()
-                .map(|mapping| {
-                    json!({
-                        "role_id": mapping.role_id,
-                        "channel_id": mapping.channel_id,
-                        "channel_name": mapping.channel_name,
-                        "requested_channel_name": mapping.requested_channel_name,
-                        "created": mapping.created,
-                        "resolution": mapping.resolution,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        }),
-    );
+    let details = OnboardingCompletionDetails {
+        agents_created: resolved_channels.len(),
+        channels_created,
+        checklist,
+        artifacts: OnboardingCompletionArtifacts {
+            settings: settings_report,
+            channel_mappings: completion_state.channels.clone(),
+        },
+    };
 
     completion_response(
         StatusCode::OK,
@@ -2555,7 +2597,7 @@ async fn complete_with_options<R>(
         Some(&completion_state),
         None,
         Vec::new(),
-        extra,
+        Some(details),
     )
 }
 

@@ -16,7 +16,7 @@ use crate::server::dto::agents::{
 };
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json,
     mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
@@ -369,16 +369,16 @@ pub async fn agent_skills(
 pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDispatchedSessionsResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
     let guild_id = state
         .config
         .onboarding
         .effective_guild_id(&state.config.discord);
-    match load_agent_dispatched_sessions_pg_json(pool, &id, guild_id).await {
+    match load_agent_dispatched_sessions_pg(pool, &id, guild_id).await {
         Ok(sessions) => Ok((
             StatusCode::OK,
-            Json(json!(AgentDispatchedSessionsResponse { sessions })),
+            Json(AgentDispatchedSessionsResponse { sessions }),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(e)) => {

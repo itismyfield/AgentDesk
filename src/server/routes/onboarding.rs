@@ -34,34 +34,34 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<Value>)> {
     service::draft_delete().await
 }
 
-pub async fn validate_token(body: Json<service::ValidateTokenBody>) -> (StatusCode, Json<Value>) {
+pub async fn validate_token(body: Json<service::ValidateTokenBody>) -> (StatusCode, Json<service::OnboardingValidateTokenResponse>) {
     service::validate_token(body.0).await
 }
 
 pub async fn channels(
     Query(query): Query<service::ChannelsQuery>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<service::OnboardingChannelsResponse>)> {
     service::channels(query).await
 }
 
 pub async fn channels_post(
     body: Json<service::ChannelsBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<service::OnboardingChannelsResponse>)> {
     service::channels_post(body.0).await
 }
 
 pub async fn complete(
     state: State<AppState>,
     body: Json<service::CompleteBody>,
-) -> (StatusCode, Json<Value>) {
+) -> (StatusCode, Json<Box<service::OnboardingCompleteResponse>>) {
     service::complete(&state, body.0).await
 }
 
-pub async fn check_provider(body: Json<service::CheckProviderBody>) -> (StatusCode, Json<Value>) {
+pub async fn check_provider(body: Json<service::CheckProviderBody>) -> (StatusCode, Json<service::OnboardingProviderCheckResponse>) {
     service::check_provider(body.0).await
 }
 
-pub async fn generate_prompt(body: Json<service::GeneratePromptBody>) -> (StatusCode, Json<Value>) {
+pub async fn generate_prompt(body: Json<service::GeneratePromptBody>) -> (StatusCode, Json<service::OnboardingPromptResponse>) {
     service::generate_prompt(body.0).await
 }
 

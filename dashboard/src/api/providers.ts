@@ -3,7 +3,6 @@ import { z } from "zod";
 import type {
   PendingProviderLogin,
   ProviderAuthProfilesResponse,
-  ProviderLoginStartResponse,
 } from "../components/settings/SettingsProvidersModel";
 import { loginAttachInstruction } from "../components/settings/SettingsProvidersModel";
 
@@ -54,7 +53,7 @@ export async function startProviderAuthLogin(
   providerId: string,
   profileId?: string,
 ): Promise<PendingProviderLogin> {
-  const body = await requestUnchecked<ProviderLoginStartResponse>(
+  const body = await request(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-start`,
     {
       method: "POST",
@@ -62,6 +61,7 @@ export async function startProviderAuthLogin(
       body: JSON.stringify(profileId ? { profile_id: profileId } : {}),
       maxRetries: 0,
     },
+    "ProviderLoginStartResponse",
   );
   return {
     providerId,
@@ -76,33 +76,34 @@ export async function completeProviderAuthLogin(
   providerId: string,
   profileId: string,
   home?: string,
-): Promise<{ ok: boolean; profile_id: string; home: string }> {
-  return requestUnchecked(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-complete`, {
+) {
+  return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-complete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId, home }),
-  });
+  }, "ProviderLoginCompleteResponse");
 }
 
 export async function removeProviderAuthProfile(
   providerId: string,
   profileId: string,
-): Promise<{ ok: boolean; credentials_retained: boolean }> {
-  return requestUnchecked(
+) {
+  return request(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/${encodeURIComponent(profileId)}`,
     { method: "DELETE" },
+    "ProviderProfileRemovedResponse",
   );
 }
 
 export async function setProviderAuthPrimaryProfile(
   providerId: string,
   profileId: string,
-): Promise<{ ok: boolean; primary_profile_id: string }> {
-  return requestUnchecked(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/primary`, {
+) {
+  return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/primary`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId }),
-  });
+  }, "ProviderPrimaryProfileResponse");
 }
 
 export function selectableCatalogIds(

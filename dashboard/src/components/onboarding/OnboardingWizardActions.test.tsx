@@ -148,3 +148,20 @@ it("sends the tab token on every wizard action and still renders the server's fa
   expect(setAgents.mock.calls.at(-1)![0]([{ id: "a1", prompt: "" }])).toEqual([{ id: "a1", prompt: "generated" }]);
   expect(args.setError).toHaveBeenLastCalledWith(expect.stringMatching(/^discord apply failed Setup was partially applied/));
 });
+
+it("only offers Discord channels with a selectable ID and name", async () => {
+  const channels = [
+    { id: null, name: "unknown", category_id: null },
+    { id: "42", name: null, category_id: null },
+    { id: "43", name: "general", category_id: null },
+  ];
+  fetchMock.mockResolvedValue({ ok: true, status: 200,
+    json: async () => ({ guilds: [{ id: "guild", name: "Guild", channels }] }),
+  });
+  const setGuilds = vi.fn();
+  await render({ setGuilds });
+  await act(async () => { await actions.fetchChannels(); });
+  expect(setGuilds).toHaveBeenLastCalledWith([
+    { id: "guild", name: "Guild", channels: [channels[2]] },
+  ]);
+});

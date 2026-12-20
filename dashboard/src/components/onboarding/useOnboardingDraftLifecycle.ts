@@ -19,21 +19,14 @@ import {
   type ProviderBotEntry,
   type OnboardingDraft,
   type OnboardingResumeState,
-  type OnboardingStatusResponse,
+  type SelectableOnboardingGuild,
   type ProviderStatus,
 } from "../onboardingDraft";
-import { ApiRequestError, request, requestWithErrorBody } from "../../api/httpClient";
-import { BOT_PROVIDERS } from "./providerConfig";
+import { ApiRequestError, request } from "../../api/httpClient";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 type Tr = (ko: string, en: string) => string;
-
-interface Guild {
-  id: string;
-  name: string;
-  channels: Array<{ id: string; name: string; category_id?: string }>;
-}
 
 interface UseOnboardingDraftLifecycleArgs {
   agents: AgentDef[];
@@ -73,7 +66,7 @@ interface UseOnboardingDraftLifecycleArgs {
   setDraftSyncReady: Setter<boolean>;
   setError: Setter<string>;
   setExpandedAgent: Setter<string | null>;
-  setGuilds: Setter<Guild[]>;
+  setGuilds: Setter<SelectableOnboardingGuild[]>;
   setHasExistingSetup: Setter<boolean>;
   setNotifyBotInfo: Setter<BotInfo | null>;
   setNotifyToken: Setter<string>;
@@ -266,7 +259,7 @@ export function useOnboardingDraftLifecycle({
     async function loadInitialState() {
       try {
         const [statusData, draftData] = await Promise.all([
-          requestWithErrorBody<OnboardingStatusResponse>("/api/onboarding/status", { maxRetries: 0, shareInflight: false }),
+          request("/api/onboarding/status", { maxRetries: 0, shareInflight: false, suppressErrorToast: true }, "OnboardingConnectionStatus"),
           request("/api/onboarding/draft", {
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
           }, draftResponse).catch((error: unknown) => {
@@ -277,16 +270,7 @@ export function useOnboardingDraftLifecycle({
         if (cancelled) return;
 
         const serverDraft = serverDraftToLocalDraft(draftData?.draft);
-        const serverHasExistingSetup = statusData.setup_mode
-          ? statusData.setup_mode === "rerun"
-          : Boolean(
-              statusData.owner_id ||
-                statusData.guild_id ||
-                statusData.bot_tokens?.provider ||
-                statusData.bot_tokens?.announce ||
-                statusData.bot_tokens?.notify ||
-                statusData.bot_tokens?.provider2,
-            );
+        const serverHasExistingSetup = statusData.setup_mode === "rerun";
         const preferredDraft = pickPreferredOnboardingDraft(
           initialDraftRef.current,
           serverDraft,
@@ -302,13 +286,10 @@ export function useOnboardingDraftLifecycle({
 
           let draftToApply = preferredDraft;
           if (preferredDraft === serverDraft) {
-            // A redacted server draft must not blank out the locally held raw
-            // tokens; restore them from the local draft first, status second.
             draftToApply = restoreServerDraftTokens(
               serverDraft,
               initialDraftRef.current,
               statusData,
-              serverHasExistingSetup,
             );
           }
 
@@ -332,38 +313,6 @@ export function useOnboardingDraftLifecycle({
         suppressNextServerDraftSyncRef.current = true;
         if (statusData.owner_id) setOwnerId(statusData.owner_id);
         if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
-        const providerToken = statusData.bot_tokens?.provider;
-        const provider2Token = statusData.bot_tokens?.provider2;
-        if (!serverHasExistingSetup && providerToken) {
-          setProviderBots((prev) => {
-            const copy = [...prev];
-            copy[0] = {
-              ...copy[0],
-              provider: statusData.bot_providers?.provider ?? copy[0].provider,
-              token: providerToken,
-            };
-            return copy;
-          });
-        }
-        if (!serverHasExistingSetup && provider2Token) {
-          setProviderBots((prev) => [
-            ...prev,
-            {
-              provider:
-                statusData.bot_providers?.provider2 ??
-                BOT_PROVIDERS.find((provider) => provider !== prev[0].provider) ??
-                "codex",
-              token: provider2Token,
-              botInfo: null,
-            },
-          ]);
-        }
-        if (!serverHasExistingSetup && statusData.bot_tokens?.announce) {
-          setAnnounceToken(statusData.bot_tokens.announce);
-        }
-        if (!serverHasExistingSetup && statusData.bot_tokens?.notify) {
-          setNotifyToken(statusData.bot_tokens.notify);
-        }
         if (nextResumeState === "partial_apply") {
           setError(
             tr(
