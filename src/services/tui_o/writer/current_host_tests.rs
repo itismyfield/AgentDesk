@@ -289,7 +289,9 @@ async fn missing_parked_source_skips_replay_and_warning_after_restart() {
         let posts = h.port.posts();
         assert_eq!(posts.len(), expected.len(), "{posts:?}");
         assert!(
-            expected.iter().all(|text| posts.iter().any(|post| post.as_str() == *text)),
+            expected
+                .iter()
+                .all(|text| posts.iter().any(|post| post.as_str() == *text)),
             "{posts:?}"
         );
         let records = crate::services::tui_o::writer::boot::events()

@@ -247,8 +247,7 @@ impl Reserved {
             .posts()
             .into_iter()
             .filter(|post| {
-                post != "-# ✅ 완료"
-                    && !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시 ")
+                post != "-# ✅ 완료" && !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시 ")
             })
             .collect()
     }

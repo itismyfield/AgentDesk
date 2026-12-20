@@ -212,10 +212,8 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     let (harness, path, bindings) = live_card_fixture(channel);
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("mac-mini"),
-        &[(channel, "mac-mini")],
-    );
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
         harness._runtime.path(),
