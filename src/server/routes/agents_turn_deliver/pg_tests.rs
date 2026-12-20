@@ -147,9 +147,12 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         for target in [thread, parent] {
             let marker = if target == thread { prompt } else { old_marker };
             let old_session = host.session(target).await.expect("previous session");
-            let fresh = json!({"channel_id":target.to_string(), "new_session":true,
-            "prompt":"fresh-context-9747", "source":"wake-watch","origin_id":"reset-in-place"})
-            .to_string();
+            let mut fresh = json!({"channel_id":target.to_string(), "new_session":true,
+            "prompt":"fresh-context-9747", "source":"wake-watch","origin_id":"reset-in-place"});
+            if index == 0 && target == parent {
+                fresh["metadata"] = json!({"routine_id":"fixture-routine"});
+            }
+            let fresh = fresh.to_string();
             HeadlessHost::count_dispatches(target);
             let capture = host.capture_turn(target, "reset");
             let (first, second) = tokio::join!(post(&app, &uri, &fresh), post(&app, &uri, &fresh));
@@ -236,6 +239,62 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             assert_eq!(HeadlessHost::dispatches(parent), 0);
         }
         if index == 0 {
+            HeadlessHost::count_dispatches(parent);
+            let _parent_active =
+                claim_kinded(&host.shared, parent.get(), ActiveTurnKind::UserOrAgent).await;
+            let routine = |origin: &str, options: Value| {
+                let mut request = json!({
+                    "channel_id":parent.to_string(), "prompt":"routine queue check",
+                    "source":"wake-watch", "origin_id":origin,
+                    "metadata":{"routine_id":"fixture-routine", "event":"fixture-ready"},
+                });
+                request["metadata"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(options.as_object().unwrap().clone());
+                request.to_string()
+            };
+            let tagged = routine("tagged-queued", json!({}));
+            let (first, second) =
+                tokio::join!(post(&app, &uri, &tagged), post(&app, &uri, &tagged));
+            assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+            assert_eq!(first.1["status"], "queued");
+            assert_eq!(first, second);
+            for (origin, options) in [
+                ("silent-unavailable", json!({"silent":true})),
+                ("delivery-bot-unavailable", json!({"delivery_bot":"notify"})),
+            ] {
+                let refused = post(&app, &uri, &routine(origin, options)).await;
+                assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
+            }
+            test_support::fail_queue_saves(parent, 10);
+            let failed = post(&app, &uri, &routine("routine-save-failed", json!({}))).await;
+            test_support::queue_save_faults(parent, true);
+            assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
+            let mailbox =
+                crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(parent)
+                    .unwrap();
+            let snapshot = mailbox.snapshot().await;
+            let mut items = snapshot.intervention_queue.iter();
+            let item = items.next().unwrap();
+            let context = item.reply_context.as_deref().unwrap();
+            assert!(context.contains("source: wake-watch"), "{context}");
+            assert!(context.contains("fixture-ready"), "{context}");
+            assert!(items.next().is_none());
+            assert_eq!(HeadlessHost::dispatches(parent), 0);
+            let captured = host.capture_turn(parent, "routine-queued");
+            crate::services::discord::health::end_turn(&host.shared, parent.get()).await;
+            let kicked =
+                crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
+                    &host.shared,
+                    &provider,
+                    parent,
+                    "routine tagged HTTP regression",
+                );
+            let (_, (submitted, _)) = tokio::join!(kicked, captured);
+            assert!(submitted.contains("fixture-ready"), "{submitted}");
+            assert!(submitted.contains("routine queue check"), "{submitted}");
+
             HeadlessHost::count_dispatches(parent);
             host.fail_termination();
             let invalid = json!({"channel_id":parent.to_string(),"prompt":"must not start","new_session":true});

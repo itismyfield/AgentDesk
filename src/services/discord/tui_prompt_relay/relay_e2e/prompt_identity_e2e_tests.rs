@@ -25,7 +25,7 @@ impl super::discord_mock::DiscordMockState {
             .lock()
             .expect("messages")
             .iter()
-            .map(|(id, (_, text))| (*id, text.clone()))
+            .map(|(id, message)| (*id, message.content.clone()))
             .collect()
     }
 
@@ -193,9 +193,9 @@ async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str, place
                 .lock()
                 .expect("mock messages")
                 .values()
-                .any(|(_, content)| {
-                    !matches!(content.as_str(), "..." | "⠋ 계속 처리 중")
-                        && content.contains(&wanted)
+                .any(|message| {
+                    !matches!(message.content.as_str(), "..." | "⠋ 계속 처리 중")
+                        && message.content.contains(&wanted)
                 })
         })
     })

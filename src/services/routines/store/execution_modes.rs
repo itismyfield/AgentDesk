@@ -31,7 +31,7 @@ impl RoutineStore {
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit, agent_id, discord_thread_id
+                    headless_failure_notice_limit, agent_id, discord_thread_id, wake_on_check, expires_at
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
@@ -103,26 +103,30 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    pub(in crate::services::routines) async fn run_has_quickjs_runner(
+    pub(in crate::services::routines) async fn run_script_flags(
         &self,
         claimed: &ClaimedRoutineRun,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool, bool)> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
                 .bind(&claimed.run_id)
                 .fetch_one(&*self.pool)
                 .await?;
         let spec = spec.unwrap_or_default();
+        let wake = spec["wake_on_check"] == true;
+        let has_deadline = !spec["expires_at"].is_null();
         if claimed.script_ref.is_empty()
             || spec["execution_mode"] == "headless"
             || super::super::action::retired_target(&spec)
+            || (wake && spec["scheduled_start"] != true)
         {
-            return Ok(false);
+            return Ok((false, wake, has_deadline));
         }
-        Ok(match spec.get("runner") {
+        let has_runner = match spec.get("runner") {
             None | Some(Value::Null) => true,
             Some(runner) => RunnerSpec::deserialize(runner).is_ok(),
-        })
+        };
+        Ok((has_runner, wake, has_deadline))
     }
 
     pub async fn load_provider_choices(

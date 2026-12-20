@@ -1,10 +1,19 @@
 stateDiagram-v2
     [*] --> Due
-    Due --> Claimed: claim due or manual run
+    Due --> Claimed: claim due locally on selected node or manual run
+    Due --> Expired: deadline reached without an in-flight run
     Claimed --> Terminal: window or quiet gate skips check
     Claimed --> Terminal: script completes or reports no new input
     Claimed --> Prepared: channel target or new routine thread
     Claimed --> Terminal: failure or expired claim
     Prepared --> Terminal: atomically enqueue Announce and commit checkpoint
     Prepared --> Terminal: rollback or interruption without outbox input
+    Prepared --> Locked: wake-watch settlement locks run
+    Locked --> Staged: clock before deadline; stage Announce in savepoint
+    Locked --> Expired: clock at or past deadline
+    Staged --> Expired: fresh clock at or past deadline; rollback savepoint
+    Staged --> Accepted: fresh clock before deadline
+    Accepted --> Terminal: rollback before commit; no visible input
+    Accepted --> Completed: commit Announce and pause one-shot together
+    Completed --> Sent: ordinary outbox may send after the deadline
     Terminal --> Due: next run

@@ -81,6 +81,10 @@ impl ClusterRuntime {
         }
     }
 
+    pub fn is_clustered(&self) -> bool {
+        self.enabled
+    }
+
     pub fn instance_id(&self) -> &str {
         &self.instance_id
     }
