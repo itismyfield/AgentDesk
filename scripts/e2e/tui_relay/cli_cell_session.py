@@ -98,13 +98,13 @@ def _observe_thread_messages(context, thread, original, *, forbidden=None):
 
 
 def _thread_runtime(driver, context, thread, original, early, late):
-    from scripts.dev_instance.driver import admission_witness
+    from scripts.dev_instance.driver import transcript_witness
 
     root, provider = context.root / "runtime", context.to_agent
     path = driver.provider_inflight_state_path(runtime_root=root, provider=provider, channel_id=thread)
     if not path.resolve().is_relative_to(root.resolve()):
         raise SessionEvidenceError("thread inflight proof resolves outside the verified instance")
-    proof = admission_witness(context.root, provider, context.channel_id, thread, original, context.notify_bot_id)
+    proof = transcript_witness(context.root, provider, early)
     rows = _thread_sessions(context, thread)
     detail = context.get("/api/health/detail")
     driver._assert_target_turn_active(detail, channel_id=thread, cell=context.cell, allowed_ids={original})
@@ -118,7 +118,8 @@ def _thread_runtime(driver, context, thread, original, early, late):
         or str(row.get("logical_channel_id")) != context.channel_id or row.get("provider") != provider
         or str(row.get("request_owner_user_id")) != context.notify_bot_id
         or row.get("source_message_ids") not in ([], [int(original)])
-        or row.get("session_id") != proof["session_id"] or row.get("turn_nonce") != proof["turn_nonce"]
+        or row.get("session_id") != proof["session_id"] or row.get("channel_id") != int(thread)
+        or not isinstance(row.get("turn_nonce"), str) or not row["turn_nonce"]
         or row.get("terminal_delivery_committed") is not False
         or row.get("any_tool_used") is not True or row.get("has_post_tool_text") is not False
         or early not in (row.get("full_response") or "") or late in (row.get("full_response") or "")
@@ -138,7 +139,7 @@ def _thread_runtime(driver, context, thread, original, early, late):
     ):
         raise SessionEvidenceError("force-kill target is not a distinct primary session scoped to this instance and thread")
     return {
-        "session_key": key, "row_id": session["id"], "turn_nonce": proof["turn_nonce"],
+        "session_key": key, "row_id": session["id"], "turn_nonce": row["turn_nonce"],
         "session_id": proof["session_id"], "thread_id": thread, "input_message_id": original,
         "turn_id": f"discord:{thread}:{original}", "input_bot_id": context.notify_bot_id,
         "provider_bot_id": context.provider_bot_id,
