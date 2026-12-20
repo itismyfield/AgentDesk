@@ -1038,7 +1038,7 @@ mod native_redesign_red {
     #[tokio::test]
     async fn pending_native_turn_settles_after_same_file_session_start_and_stop_pg() {
         use crate::services::tui_o::writer::binding::{
-            BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+            bound_source, BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
         };
         use sha2::Digest;
 
@@ -1063,12 +1063,11 @@ mod native_redesign_red {
                 fixture.ticket.source.as_ref().unwrap().file[0],
                 ("fixture-pane", "incarnation-1"),
                 |event| {
-                    let BindingRecord::Bound {
-                        new: BindingTarget::Source(source),
-                        ..
-                    } = &event.record
-                    else {
-                        unreachable!()
+                    let source = bound_source(&event).unwrap();
+                    let row = |seq, record| BindingEvent { seq, record, ..event.clone() };
+                    let pending = BindingTarget::Pending {
+                        payload_session_id: source.session_id.clone(),
+                        payload_transcript_path: source.path.clone(),
                     };
                     let bound = |new, cause, old, hook_event: &str| BindingRecord::Bound {
                         old,
@@ -1081,41 +1080,17 @@ mod native_redesign_red {
                             reclaims: false,
                         },
                     };
-                    let repin = |seq, cause, hook| BindingEvent {
-                        seq,
-                        record: bound(
-                            BindingTarget::Source(source.clone()),
-                            cause,
-                            Some(source.clone()),
-                            hook,
-                        ),
-                        ..event.clone()
+                    let source_target = || BindingTarget::Source(source.clone());
+                    let repin = |seq, cause, hook| {
+                        row(seq, bound(source_target(), cause, Some(source.clone()), hook))
                     };
                     let mut startup = repin(3, BindingCause::Startup, "session_start");
                     if between_executions {
                         startup.execution_nonce = "other-incarnation".into();
                     }
                     vec![
-                        BindingEvent {
-                            record: bound(
-                                BindingTarget::Pending {
-                                    payload_session_id: source.session_id.clone(),
-                                    payload_transcript_path: source.path.clone(),
-                                },
-                                BindingCause::Startup,
-                                None,
-                                "",
-                            ),
-                            ..event.clone()
-                        },
-                        BindingEvent {
-                            seq: 2,
-                            record: BindingRecord::Resolved {
-                                resolves_seq: 1,
-                                source: source.clone(),
-                            },
-                            ..event.clone()
-                        },
+                        row(1, bound(pending, BindingCause::Startup, None, "")),
+                        row(2, BindingRecord::Resolved { resolves_seq: 1, source: source.clone() }),
                         startup,
                         repin(4, BindingCause::SameSessionVerified, "stop"),
                     ]
