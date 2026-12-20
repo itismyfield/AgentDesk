@@ -1,6 +1,7 @@
-"""One allowed-bot Discord turn for an admitted instance; no runtime lifecycle authority."""
+"""Allowed-bot Discord turns for an admitted instance; no runtime lifecycle authority."""
 import argparse
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
+from datetime import datetime, timezone
 import http.client
 import importlib
 import json
@@ -83,8 +84,8 @@ def observation_seconds(manifest, provider='claude'):
     return 300 if provider in ('claude', 'codex') and f'{provider}_login' in manifest else 120
 
 
-def instance_log(manifest):
-    root, limit = Path(manifest['root']), 8*1024*1024
+@contextmanager
+def open_instance_log(root):
     parent, name = _open_parent(root, 'logs/dcserver.stdout.log', private=True)
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -92,9 +93,15 @@ def instance_log(manifest):
             metadata = os.fstat(source.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1:
                 raise InstanceError('instance diagnostic log must be an owned single regular file')
-            data = source.read(limit+1)
+            yield source
     finally:
         os.close(parent)
+
+
+def instance_log(manifest):
+    limit = 8*1024*1024
+    with open_instance_log(Path(manifest['root'])) as source:
+        data = source.read(limit+1)
     if len(data) > limit:
         raise InstanceError('instance diagnostic snapshot exceeds its bound')
     return data
@@ -215,22 +222,48 @@ def run_agy(admitted, deadline, client_factory, summary):
     return summary
 
 
-def codex_transcript_persisted(manifest, thread, message, marker, deadline):
+def herdr_launch_log(root, log, offset, start, channel, session_key):
+    log.seek(offset)
+    data = log.read(8*1024*1024 + 1)
+    if len(data) > 8*1024*1024:
+        raise InstanceError('instance launch log exceeds its bound')
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode(errors='replace'))
+    pattern = (r'(?m)^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
+               r'(?:[\w]+::)+herdr::launch_host: (herdr launch evidence pane=[\w.:%-]+ probed=Ok\(ExpectedExecution '
+               r'\{ binding_provider: "claude", binding_nonce: "([0-9a-f]{32})")')
+    matches = {}
+    for match in re.finditer(pattern, text):
+        nonce = match[2]
+        try:
+            context = read_json(root / 'runtime/binding_contexts/claude' / (nonce + '.json'))
+            created = datetime.fromisoformat(context['created_at'].replace('Z', '+00:00'))
+            if (context.get('schema') == 1 and context.get('host') == root.name and start <= created <= datetime.now(timezone.utc)
+                    and context.get('execution_nonce') == nonce and context.get('provider') == 'claude'
+                    and context.get('owner_runtime_root') == str(root) and context.get('channel_id') == int(channel)
+                    and session_key.rpartition(':')[1:] == (':', context.get('tmux_session'))):
+                matches[nonce] = re.sub(r'pane=[^ ]+', 'pane=<redacted>', match[1]) + ', … })'
+        except (InstanceError, KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def api_turn_witness(manifest, provider, target, message, marker, deadline):
     url = manifest['api']['self_url']
     if url != f"http://127.0.0.1:{manifest['api']['port']}":
-        return False
-    page = request_json(url + '/api/agents/codex/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
+        return None
+    page = request_json(url + f'/api/agents/{provider}/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
     rows = page.get('transcripts')
-    if page.get('agent_id') != 'codex' or type(rows) is not list or len(rows) > 10:
-        return False
-    turn_id = f'discord:{thread}:{message}'
+    if page.get('agent_id') != provider or type(rows) is not list or len(rows) > 10:
+        return None
+    turn_id = f'discord:{target}:{message}'
     exact = [row for row in rows if type(row) is dict and row.get('turn_id') == turn_id]
     if len(exact) != 1:
-        return False
+        return None
     row = exact[0]
-    return (row.get('channel_id') == thread and row.get('provider') == 'codex'
-            and all(type(row.get(field)) is str and marker in row[field]
-                    for field in ('user_message', 'assistant_message')))
+    if (type(row.get('session_key')) is str and row['session_key'] and row.get('channel_id') == target and row.get('provider') == provider
+            and all(type(row.get(field)) is str and marker in row[field] for field in ('user_message', 'assistant_message'))):
+        return {'turn_id': turn_id, 'session_key': row['session_key']}
+    return None
 
 
 def completion_check_mark(row):
@@ -242,116 +275,151 @@ def completion_check_mark(row):
         for reaction in reactions)
 
 
-def codex_response_ids(assertions, rows, bot, thread, message, marker):
+def response_ids(assertions, rows, bot, target, message, marker):
     return list(dict.fromkeys(
         response_id for row in rows
-        if row.get('channel_id') == thread and type(row.get('author')) is dict
+        if row.get('channel_id') == target and type(row.get('author')) is dict
         and row['author'].get('bot') is True and row['author'].get('id') == bot
         and marker in (assertions.author_relay_body(row, bot) or '')
         and int(response_id := snowflake(row.get('id'))) > int(message)))
 
 
-def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None, busy_wake=False):
-    if provider not in ('claude','codex','agy') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
-        return {'status':'UNEVALUABLE(identity)','transmissions':0}
+def run(base, instance_id, provider, timeout, *, input_target=None, identity_request=None, rest_factory=None, busy_wake=False):
+    if input_target is None:
+        input_target = 'channel' if provider == 'agy' else 'thread'
+    refused = {'status':'UNEVALUABLE(identity)','transmissions':0,'input_target':input_target}
+    if (provider not in ('claude','codex','agy') or input_target not in ('thread', 'channel', 'both')
+            or (busy_wake and input_target != 'thread')
+            or (provider == 'agy' and input_target != 'channel') or type(timeout) not in (int,float)
+            or not math.isfinite(timeout) or not 0<timeout<=600):
+        return refused
     deadline = time.monotonic()+timeout
     try:
         admitted = admit(base,instance_id,deadline,request=identity_request)
     except IdentityRefused as error:
         print(f"instance identity admission refused: {error}", file=sys.stderr)
-        return {'status':'UNEVALUABLE(identity)','transmissions':0}
+        return refused
     manifest = admitted.manifest
     profile_name = AGY_ACP_PROFILE if provider == "agy" else "tui-live"
     if manifest["profile"]["name"] != profile_name:
-        return {"status": "UNEVALUABLE(identity)", "transmissions": 0}
+        return refused
     if provider == 'codex' and 'codex_login' not in manifest:
-        return {'status':'UNEVALUABLE(codex_login)','provider':'codex','transmissions':0}
-    deadline = min(deadline,time.monotonic()+min(MAX_OBSERVE_SECONDS,observation_seconds(manifest, provider)))
+        return {**refused,'status':'UNEVALUABLE(codex_login)','provider':'codex'}
+    window = min(MAX_OBSERVE_SECONDS, observation_seconds(manifest, provider))
     summary = {'status':'UNEVALUABLE(observation)','input_source':'allowed_bot','human_input_coverage':False,
-               'instance_id':instance_id,'nonce':admitted.run['nonce'],'head':manifest['head'],
+               'instance_id':instance_id,'input_target':input_target,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
     if provider == "codex":
         summary["provider"] = provider
     if provider == "agy":
         try:
-            return run_agy(admitted, deadline, rest_factory or discord_rest.Client, summary)
+            return run_agy(admitted, min(deadline, time.monotonic()+window), rest_factory or discord_rest.Client, summary)
         except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             return dict(summary, observation_error=repr(error))
+
+    def observe(target):
+        return observe_input(admitted, provider, min(deadline, time.monotonic()+window),
+                             rest_factory or discord_rest.Client, target, busy_wake, identity_request)
+
+    if input_target == 'both':
+        channel = observe('channel')
+        thread = observe('thread') if time.monotonic() < deadline else {
+            'status':'UNEVALUABLE(timeout)', 'transmissions':0, 'transmission_attempts':0}
+        counts = channel['transmissions'], thread['transmissions']
+        summary.update(observations={'channel':channel, 'thread':thread},
+                       status=thread['status'] if channel['status'] == 'OBSERVED' else channel['status'],
+                       transmissions=None if None in counts else sum(counts),
+                       transmission_attempts=channel['transmission_attempts'] + thread['transmission_attempts'])
+    else:
+        summary.update(observe(input_target))
+    if f'{provider}_login' in manifest:
+        try:summary['log_capture'] = preserve_instance_log(manifest, provider)
+        except (InstanceError, OSError, ValueError, TypeError) as error:
+            summary['log_capture'] = {'status': 'REFUSED', 'observation_error': repr(error)}
+    return summary
+
+
+def observe_input(admitted, provider, deadline, client_factory, input_target, busy_wake, identity_request):
+    manifest, instance_id = admitted.manifest, admitted.run['instance_id']
+    summary = {'status':'UNEVALUABLE(observation)', 'transmissions':0, 'transmission_attempts':0}
+    root, bots = Path(manifest['root']), manifest['profile']['bots']
+    direct = input_target == 'channel'
+    if direct:
+        summary['status'] = 'UNEVALUABLE(admission)'
+    require_launch = direct and provider == 'claude' and manifest['profile']['features'].get('herdr_claude')
     try:
-        with load_assertions(manifest['profile']['bots']) as assertions:
-            client = (rest_factory or discord_rest.Client)(admitted,deadline)
+        with load_assertions(bots) as assertions, (open_instance_log(root) if require_launch else nullcontext()) as log:
+            client = client_factory(admitted, deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
-            summary['transmission_attempts']=1
-            thread = client.create_thread(parent,'adk-test-'+instance_id)
-            summary.update(thread_id=thread,transmissions=1)
+            if direct:
+                target = client.select_parent(provider)
+                summary.update(channel_id=target, herdr_launch_log=None)
+            else:
+                summary['transmission_attempts'] = 1
+                target = client.create_thread(parent, 'adk-test-'+instance_id)
+                summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
-            summary['transmission_attempts']=2
             prompt = f'Reply with exactly: {marker}'
             if busy_wake:
                 prompt = f'Post {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
-            message = client.send_prompt(thread,f'DISPATCH:{instance_id}\n{prompt}')
-            summary.update(message_id=message,transmissions=2)
+                second = 'ADK_WAKE_'+uuid.uuid4().hex
+            offset = log.seek(0, os.SEEK_END) if log else None
+            start = datetime.now(timezone.utc)
+            summary['transmission_attempts'] += 1
+            message = client.send_prompt(target, f'DISPATCH:{instance_id}\n{prompt}')
+            summary.update(message_id=message, transmissions=summary['transmission_attempts'])
+            witness = turn = wake = None
             window = assertions.Window(setup_marker_id=message)
-            witness = wake = None
-            second = 'ADK_WAKE_'+uuid.uuid4().hex
             while time.monotonic()<deadline:
-                rows = client.messages(thread, message)
-                if rows and not witness:
-                    witness = admission_witness(manifest, provider, parent, thread, message, marker)
-                if provider == 'codex' and not busy_wake:
-                    responses = codex_response_ids(assertions, rows, manifest['profile']['bots'][provider],
-                                                   thread, message, marker)
-                    if witness and responses:
-                        try:
-                            complete = (completion_check_mark(client.message(thread, message))
-                                        and codex_transcript_persisted(manifest, thread, message, marker, deadline))
-                        except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
-                            summary["observation_error"] = repr(error)
-                            complete = False
-                        if complete and time.monotonic() < deadline:
-                            summary.pop('observation_error', None)
-                            summary.update(status='OBSERVED', admission=witness, response_ids=responses,
-                                           completion_mark='✅', transcript_persisted=True)
-                            return summary
-                else:
+                rows = client.messages(target, message)
+                if rows and not direct and not witness:
+                    witness = admission_witness(manifest, provider, parent, target, message, marker)
+                if provider == 'claude' or busy_wake:
                     for row in rows:window.add(row)
-                    try:
-                        assertions.provider_text_present(window,needle=marker,author_id=manifest['profile']['bots'][provider])
-                        if witness and busy_wake:
-                            if wake is None:
-                                current = admit(base, instance_id, deadline, request=identity_request)
-                                if current.run != admitted.run or not active_request(witness, marker):
-                                    return summary
-                                summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
-                                wake = inject_wake(manifest, provider, thread, second, deadline)
-                                summary.update(transmissions=3, api_input_id=wake)
-                            times = handoffs(manifest, thread, {message, wake}, direct=True)
-                            if 'handoffs_ms' not in summary:
-                                if not active_request(witness, marker):
-                                    return summary
-                                if len(times) != 2:
-                                    time.sleep(min(1.0,max(0,deadline-time.monotonic())))
-                                    continue
+                    rows = window.messages
+                responses = response_ids(assertions, rows, bots[provider], target, message, marker)
+                if busy_wake:
+                    if witness and responses:
+                        if wake is None:
+                            current = admit(root.parent, instance_id, deadline, request=identity_request)
+                            if current.run != admitted.run or not active_request(witness, marker):
+                                return summary
+                            summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
+                            wake = inject_wake(manifest, provider, target, second, deadline)
+                            summary.update(transmissions=3, api_input_id=wake)
+                        times = handoffs(manifest, target, {message, wake}, direct=True)
+                        if 'handoffs_ms' not in summary:
+                            if not active_request(witness, marker):
+                                return summary
+                            if len(times) == 2:
                                 if times[wake] < summary['api_started_ms']:
                                     return summary
                                 summary.update(handoffs_ms=times, owner_front_held=0)
-                            assertions.provider_text_present(window,needle=second,author_id=manifest['profile']['bots'][provider])
-                        if witness:
-                            summary.update(status='OBSERVED',admission=witness,
-                                response_ids=[str(row['id']) for row in window.messages
-                                              if str(row.get('author',{}).get('id'))==manifest['profile']['bots'][provider]
-                                              and marker in (row.get('content') or '')])
+                        if 'handoffs_ms' in summary and response_ids(assertions, rows, bots[provider], target, message, second):
+                            summary.update(status='OBSERVED', admission=witness, response_ids=responses)
                             return summary
-                    except assertions.AssertionError:pass
+                else:
+                    try:
+                        if not turn and (direct or (witness and responses)):
+                            turn = api_turn_witness(manifest, provider, target, message, marker, deadline)
+                        if direct and turn:
+                            summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
+                            if log:
+                                summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, target, turn['session_key'])
+                            summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
+                        if (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
+                                and (provider != 'codex' or completion_check_mark(client.message(target, message)))
+                                and time.monotonic() < deadline):
+                            if witness:summary['admission'] = witness
+                            if provider == 'codex':summary['completion_mark'] = '✅'
+                            summary.pop('observation_error', None)
+                            summary.update(status='OBSERVED', transcript_persisted=True, response_ids=responses)
+                            return summary
+                    except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
+                        summary['observation_error'] = repr(error)
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
     except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException) as error:
-        summary.update(transmissions=None, observation_error=repr(error))
-    finally:
-        if f'{provider}_login' in manifest:
-            try:summary['log_capture'] = preserve_instance_log(manifest, provider)
-            except (InstanceError, OSError, ValueError, TypeError) as error:
-                summary['log_capture'] = {'status': 'REFUSED', 'observation_error': repr(error)}
-    # No DELETE/archive: public threads auto-archive without broader bot permissions.
+        summary.update(status='UNEVALUABLE(observation)', transmissions=None, observation_error=repr(error))
     return summary
 
 
@@ -451,14 +519,16 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    parser = Parser(description='Observe one isolated instance Discord turn')
+    parser = Parser(description='Observe isolated instance Discord turns')
     parser.add_argument('--busy-wake',action='store_true')
     parser.add_argument('--instance',required=True)
     parser.add_argument('--provider',choices=('claude','codex','agy'),required=True)
+    parser.add_argument('--input-target', choices=('thread', 'channel', 'both'))
     parser.add_argument('--timeout',type=float,default=MAX_OBSERVE_SECONDS)
     try:
         args = parser.parse_args(argv)
-        result=run(safe_absolute(Path.home()/'.adk/dev/instances'),args.instance,args.provider,args.timeout,busy_wake=args.busy_wake)
+        result=run(safe_absolute(Path.home()/'.adk/dev/instances'),args.instance,args.provider,args.timeout,
+                   input_target=args.input_target,busy_wake=args.busy_wake)
     except (InstanceError,OSError,ValueError):result={'status':'UNEVALUABLE(identity)','transmissions':0}
     print(json.dumps(result,sort_keys=True))
     return 0 if result['status']=='OBSERVED' else 3
