@@ -74,6 +74,7 @@ mod scenario {
     pub(crate) struct Scenario {
         pub(crate) root: tempfile::TempDir,
         pub(crate) evidence: PathBuf,
+        busy_inject: bool,
         started: std::time::Instant,
         provider: &'static str,
         channel: u64,
@@ -353,6 +354,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let (origin, _, transport) = discord_mock::start(mock.clone()).await;
             let mut test = Self {
                 started,
+                busy_inject: name == "owned9636",
                 provider: kind,
                 channel: CHANNEL_ID,
                 first_sent: Default::default(),
@@ -415,6 +417,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
             cmd.env("RUST_MIN_STACK", "8388608");
+            if self.busy_inject {
+                cmd.env("ADK_BUSY_INJECT_DISCORD_CHANNELS", self.channel.to_string());
+            }
             if self.provider == "antigravity" {
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }

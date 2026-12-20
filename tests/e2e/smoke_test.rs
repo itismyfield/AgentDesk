@@ -1077,11 +1077,7 @@ mod fake_discord {
                 )
                 .await;
                 t.send("warm9636");
-                t.until("warm turn delivered", || {
-                    std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
-                        .is_ok_and(|log| log.contains("Response sent"))
-                })
-                .await;
+                t.visible("ready9636").await;
                 std::fs::write(t.evidence.join("background"), "").unwrap();
                 t.until("native turn", || t.evidence.join("streaming.json").exists())
                     .await;
@@ -1093,7 +1089,12 @@ mod fake_discord {
                 t.send("!stop");
                 t.until("Escape", || !t.receipts("interrupts").is_empty())
                     .await;
-                assert_eq!(t.receipts("interrupts").len(), 1);
+                let interrupted = t.receipts("interrupts");
+                let absorbed: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(t.evidence.join("absorbed.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(interrupted, [absorbed]);
                 t.assert_inputs(&["warm9636", "busy9636"]);
             },
             WAIT_CAP,
@@ -1103,20 +1104,25 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_placed_clear_pg() {
+        use adk_runtime::services::session_host::herdr::pane_probe::PROVIDER_WINDOW;
         await_within(
             async {
                 let t = Scenario::start_for("codex", "placed9636", json!({})).await;
                 t.send("original9636");
-                t.until("placed without launch evidence", || {
-                    std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
-                        .is_ok_and(|log| log.contains("evidence: Err("))
-                })
+                t.until_with_expected_delay(
+                    "placed without launch evidence",
+                    PROVIDER_WINDOW,
+                    || {
+                        std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
+                            .is_ok_and(|log| log.contains("evidence: Err("))
+                    },
+                )
                 .await;
                 t.send("!clear");
                 t.visible("세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
             },
-            WAIT_CAP,
+            WAIT_CAP + PROVIDER_WINDOW,
         )
         .await;
     }
