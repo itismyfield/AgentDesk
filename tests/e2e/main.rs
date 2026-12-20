@@ -281,6 +281,9 @@ mod scenario {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
             }
+            if name == "clear" {
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+            }
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
@@ -309,7 +312,11 @@ mod scenario {
             }
             if matches!(
                 name,
-                "new-thread" | "upgrade-thread" | "missing-workspace" | "agy-clear"
+                "new-thread"
+                    | "upgrade-thread"
+                    | "missing-workspace"
+                    | "agy-owner-restart"
+                    | "agy-clear"
             ) {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
@@ -729,6 +736,59 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        pub(crate) async fn agy_owner_restart() {
+            use crate::mock_support::{BOT_ID, discord_user_json};
+            use adk_engine::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-owner-restart",
+                json!({"wake9901": {"answer": "relay9901"}}),
+            )
+            .await;
+            t.server.take();
+            {
+                let path = t.root.path();
+                let announce = adk_runtime::runtime_layout::credential_token_path(path, "announce");
+                fs::create_dir_all(announce.parent().unwrap()).unwrap();
+                fs::write(announce, "fake-announce").unwrap();
+                let owned =
+                    adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+                let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
+                let root = ActivationRoot::activate_with(
+                    &owned,
+                    path,
+                    &format!("antigravity/{hash}"),
+                    |_| Ok(()),
+                )
+                .unwrap();
+                drop(root.open(t.channel).unwrap());
+                assert!(root.channels().unwrap().contains(&t.channel));
+            }
+            t.restart().await;
+            let id = t.mock.message_id();
+            let mut message =
+                discord_mock::history_message_json(id, &format!("<@{BOT_ID}> wake9901"), true);
+            message["author"] = discord_user_json(BOT_ID + 2, "announce", true);
+            message["mentions"] = json!([discord_user_json(BOT_ID, "provider", true)]);
+            t.dispatch_input(message);
+            let refusal = "이 입력은 전달되지 않은 것을 확인해";
+            t.until("ACP reply after restart or retained-input notice", || {
+                t.count("relay9901") > 0 || t.count(refusal) > 0
+            })
+            .await;
+            assert_eq!(t.count(refusal), 0);
+            assert_eq!(t.count("relay9901"), 1);
+            t.assert_inputs(&["wake9901"]);
+            let stage = format!("intake_stage msg_id={id} stage=owner_actor ");
+            t.until("receipt for ACP rather than the native input owner", || {
+                t.runtime_log()
+                    .lines()
+                    .any(|line| line.contains(&stage) && line.contains("result=not_owned"))
+            })
+            .await;
+        }
+
         pub(crate) async fn idle_first_http_input() {
             let mut t = Self::start(
                 "idle-first-http",
@@ -1076,10 +1136,16 @@ mod scenario {
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
+            self.dispatch_input(discord_mock::history_message_json(
+                self.mock.message_id(),
+                marker,
+                false,
+            ))
+        }
+
+        fn dispatch_input(&self, mut message: Value) -> Value {
             let now = chrono::Utc::now();
             self.first_sent.get_or_init(|| now);
-            let id = self.mock.message_id();
-            let mut message = discord_mock::history_message_json(id, marker, false);
             message["channel_id"] = json!(self.channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
@@ -1171,6 +1237,73 @@ mod scenario {
                 test.channel = THREAD_ID;
             }
             test
+        }
+
+        pub(crate) async fn clear_and_turn(provider: &'static str) {
+            let test = Self::start_for(
+                provider,
+                "clear",
+                json!({
+                    "before9054":{"answer":"prior9054"},
+                    "after9054":{"answer":"fresh9054"}
+                }),
+            )
+            .await;
+            let origin = test.health_url.strip_suffix("/api/health").unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let mut inputs = Vec::new();
+            for (marker, reply) in [("before9054", "prior9054"), ("after9054", "fresh9054")] {
+                if !inputs.is_empty() {
+                    test.send("!clear");
+                    test.visible("세션을 초기화했어요.").await;
+                }
+                test.send(marker);
+                test.visible(reply).await;
+                let input = test.receipts("inputs").pop().unwrap();
+                assert!(input["prompt"].as_str().unwrap().contains(marker));
+                let id = input["session_id"].as_str().unwrap();
+                poll_within(
+                    async || {
+                        let evidence = client
+                            .get(format!(
+                                "{origin}/api/agents/{}/session-evidence",
+                                test.channel
+                            ))
+                            .header(reqwest::header::ORIGIN, origin)
+                            .send()
+                            .await
+                            .unwrap()
+                            .error_for_status()
+                            .unwrap()
+                            .json::<Value>()
+                            .await
+                            .unwrap();
+                        (evidence["raw_provider_session_id"] == id)
+                            .then_some(())
+                            .ok_or_else(|| format!("{marker} expected {id}, observed {evidence}"))
+                    },
+                    Duration::from_secs(12),
+                    "native session evidence",
+                )
+                .await
+                .unwrap();
+                inputs.push(input);
+            }
+            let [prior, fresh] = inputs.as_slice() else {
+                unreachable!()
+            };
+            assert_ne!(prior["session_id"], fresh["session_id"]);
+            assert_eq!(fresh["seq"], 1);
+            let path = PathBuf::from(prior["source"].as_str().unwrap());
+            assert!(path.is_file());
+            let id = prior["session_id"].as_str().unwrap();
+            let reference =
+                format!("[직전 세션 provider={provider} session_id={id} path={path:?}]");
+            assert!(
+                fresh["prompt"].as_str().unwrap().contains(&reference),
+                "{fresh}"
+            );
+            test.assert_handled();
         }
 
         pub(crate) async fn restart_with_changed_worktree() {

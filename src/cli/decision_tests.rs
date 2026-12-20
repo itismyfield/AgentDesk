@@ -170,3 +170,25 @@ fn decision_asks_that_race_for_a_new_capability_agree_on_one() {
         );
     }
 }
+
+#[test]
+fn decision_record_only_ask_without_target_is_scoped_but_a_blank_target_is_not() {
+    let root = tempfile::tempdir().unwrap();
+    let body = |target: Option<serde_json::Value>, record_only: bool| {
+        let mut body = json!({"agent_id": "asker", "ref": "r1", "record_only": record_only});
+        if let Some(target) = target {
+            body["target"] = target;
+        }
+        body
+    };
+    let sent = |body: &serde_json::Value| ask(root.path(), body, |_| Ok(())).is_ok();
+    assert!(sent(&body(None, true)));
+    assert!(sent(&body(Some(serde_json::Value::Null), true)));
+    for refused in [
+        body(Some(json!({"channel_id": " "})), true),
+        body(Some(json!({})), true),
+        body(None, false),
+    ] {
+        assert!(!sent(&refused), "{refused}");
+    }
+}

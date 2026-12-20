@@ -890,8 +890,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             248,
             &["enum:public.agent_quality_event_type:agy_delivery_unconfirmed_post"],
         ),
+        (249, &["not_null_column:decision_requests.record_only"]),
         (
-            249,
+            250,
             &[
                 "column:routines.wake_on_check",
                 "column:routines.one_shot",

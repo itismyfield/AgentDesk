@@ -685,6 +685,13 @@ mod fake_discord {
         results
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_clear_preserves_reference_and_rotates_session_pg() {
+        for provider in ["claude", "codex"] {
+            await_within(Scenario::clear_and_turn(provider), WAIT_CAP).await;
+        }
+    }
+
     #[tokio::test]
     async fn i9743_split_reply_recovers_lost_tail_once() {
         let (first, last) = ("a".repeat(1980), "b".repeat(30));
@@ -1366,6 +1373,11 @@ mod fake_discord {
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_native_settlement_restart_accepts_announce_once_pg() {
+        await_within(Scenario::agy_owner_restart(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

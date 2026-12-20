@@ -390,9 +390,9 @@ mod work_dispatch {
 
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-        for executed in [false, true] {
+        for variant in 0..3 {
             let home = tempfile::tempdir().unwrap();
-            let output = herdr::child_command(path, T2_CHANNEL + u64::from(executed), home.path())
+            let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
                 .output()
                 .unwrap();
@@ -403,7 +403,7 @@ mod work_dispatch {
                     && stdout.lines().any(|line| line.starts_with(
                         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
                     )),
-                "T2 executed={executed}: {}\n{stdout}\n{stderr}",
+                "T2 variant={variant}: {}\n{stdout}\n{stderr}",
                 output.status
             );
         }
@@ -419,7 +419,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!([T2_CHANNEL, T2_CHANNEL + 1].contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 3).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -429,8 +429,182 @@ mod work_dispatch {
             .on_thread_start(install)
             .build()
             .unwrap()
-            .block_on(queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1));
+            .block_on(async {
+                if channel == T2_CHANNEL + 2 {
+                    restarted_unresolved_clear(&rig, channel).await;
+                } else {
+                    queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1).await;
+                }
+            });
         true
+    }
+
+    async fn restarted_unresolved_clear(
+        rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
+        channel: u64,
+    ) {
+        use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
+        use crate::services::discord::{
+            commands::clear_channel_session_state, host_teardown_gate::test_support::channel_key,
+            krx_session_host_test_host::herdr_termination_rig as herdr,
+            turn_finalizer::native_effects::execution_context,
+        };
+        use crate::services::turn_orchestrator::persisted_holds_input;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+        let fixture =
+            CompletionFixture::in_runtime(TestRuntimeRootGuard::with_isolated_config()).await;
+        std::fs::create_dir_all(&fixture.root).unwrap();
+        let runtime = fixture._runtime.path().canonicalize().unwrap();
+        let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 1);
+        let readiness = crate::services::tui_o::writer::host::process_readiness();
+        let _hosted = readiness.claim_for_test(channel);
+        let logical = "AgentDesk-claude-restarted-clear";
+        let locator = channel_key(&shared, logical);
+        let _switches = rig
+            .bind(
+                &fixture.pool,
+                &shared.token_hash,
+                &locator,
+                herdr::HostedState::Bound,
+            )
+            .await;
+        let pane = rig
+            .record(&shared.token_hash, &locator)
+            .location
+            .unwrap()
+            .pane_id;
+        sqlx::query(
+            "UPDATE sessions SET claude_session_id = 'native', raw_provider_session_id = 'native',
+             claude_session_id_recorded_at = NOW() WHERE session_key = $1",
+        )
+        .bind(&locator)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        let transcript = fixture.root.join("restarted-source.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let (dev, ino) =
+            crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
+        let source = crate::domain::human_input::native_source::Source {
+            target: json!({
+                "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+            }),
+            provider: "claude".into(),
+            session_id: "native".into(),
+            transcript,
+            file: [dev, ino],
+            offset: 0,
+            binding_watermark: None,
+        };
+        let message = channel + 1;
+        let mut input = inflight::InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            7,
+            message,
+            0,
+            "smoke input".into(),
+            Some("native".into()),
+            Some(logical.into()),
+            Some(source.transcript.display().to_string()),
+            None,
+            0,
+        );
+        input.session_key = Some(locator.clone());
+        let context = execution_context(&input);
+        let (attempt, reservation) = r3_reserve_at(
+            &shared,
+            channel,
+            (message, "smoke input", Some(context)),
+            "restarted-clear",
+            &source,
+            true,
+            true,
+        )
+        .await;
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        owners
+            .bind_source_for_tests(channel, &attempt, source, 1)
+            .await
+            .unwrap();
+        r3_keyed(&shared, channel, &attempt, &reservation).await;
+        let refused: crate::services::turn_orchestrator::PendingQueueItem =
+            serde_json::from_value(json!({
+                "author_id": 7, "message_id": message + 1, "channel_id": channel,
+                "text": "refused input", "queued_generation": 1,
+            }))
+            .unwrap();
+        shared
+            .mailbox(ChannelId::new(channel))
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                assert!(owner.enqueue(&refused).map_err(String::from)?);
+                let front = owner.front().ok_or("refused front missing")?;
+                owner.grant_front(&front)?;
+                owner
+                    .claim_turn(front.1.message_id, &front)
+                    .ok_or("refused claim missing")?;
+                let number = owner.claim_number();
+                owner
+                    .start_failed(
+                        &front,
+                        number,
+                        std::slice::from_ref(&front.1),
+                        None,
+                        crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind::ProviderUnsupported,
+                        "fixture refusal",
+                    )?
+                    .map(drop)
+                    .ok_or_else(|| "refusal not committed".to_owned())
+            })
+            .await
+            .unwrap();
+        let token = shared.token_hash.clone();
+        let held = || persisted_holds_input(&ProviderKind::Claude, &token).unwrap();
+        assert_eq!(held().get(&channel), Some(&Some(true)));
+        drop(shared);
+        let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
+
+        let http = Arc::new(poise::serenity_prelude::Http::new(""));
+        let report = await_within(
+            clear_channel_session_state(
+                &http,
+                &shared,
+                &ProviderKind::Claude,
+                ChannelId::new(channel),
+                "/clear",
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        assert_eq!(
+            rig.writes(),
+            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
+        );
+        let owner = shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .existing(channel)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&attempt)
+                .unwrap()
+                .phase
+                .unresolved()
+        );
+        assert!(matches!(held().get(&channel), None | Some(Some(false))));
     }
 
     async fn queued_t2_clear(
