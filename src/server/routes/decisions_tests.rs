@@ -331,8 +331,6 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"], "target_required");
     assert_eq!(count(&pool, REQUESTS).await, 0);
-    pool.close().await;
-    db.drop().await;
 
     body["record_only"] = json!(true);
     let (status, asked) = call(&app, post, Some(&mine), &body).await;
