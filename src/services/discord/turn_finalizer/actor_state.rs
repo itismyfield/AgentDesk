@@ -134,7 +134,7 @@ pub enum FinalizeMsg {
         provider: ProviderKind,
         event: TerminalEvent,
         ctx: FinalizeContext,
-        evidence: TerminalEvidence,
+        evidence: Box<TerminalEvidence>,
         shared: Arc<SharedData>,
         ack: oneshot::Sender<FinalizeOutcome>,
     },
@@ -143,6 +143,8 @@ pub enum FinalizeMsg {
         shared: Arc<SharedData>,
         ack: oneshot::Sender<PolicyCloseOutcome>,
     },
+    #[cfg(unix)]
+    QueryHealthPending(oneshot::Sender<std::collections::HashSet<ChannelId>>),
     QueryWatcherPending {
         channel_id: ChannelId,
         generation: u64,

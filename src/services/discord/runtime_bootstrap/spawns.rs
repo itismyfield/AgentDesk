@@ -42,6 +42,12 @@ fn capture_reachability_watcher_incarnation(
         .by_tmux_session
         .get(tmux_session_name)
         .map(|handle| Arc::clone(&handle.cancel));
+    if cancel
+        .as_ref()
+        .is_some_and(|token| token.load(Ordering::Acquire))
+    {
+        return None;
+    }
     let snapshot = binding.output_path.as_deref().map(|transcript_path| {
         observation::capture_watcher_incarnation(
             std::path::Path::new(transcript_path),
@@ -153,6 +159,19 @@ fn observe_reachability_watcher(
         snapshot,
     } = capture;
     let channel = binding.owner_channel_id;
+    let captured_token = cancel.as_ref().map(Arc::as_ptr);
+    if watchers.channel_binding(&channel).as_ref() != Some(&binding)
+        || cancel
+            .as_ref()
+            .is_some_and(|token| token.load(Ordering::Acquire))
+        || watchers
+            .by_tmux_session
+            .get(&binding.tmux_session_name)
+            .map(|handle| Arc::as_ptr(&handle.cancel))
+            != captured_token
+    {
+        return;
+    }
     let observe = || {
         use ReachabilityObservationFailure::*;
         let snapshot = snapshot.ok_or(MissingTranscript)?;
@@ -166,7 +185,11 @@ fn observe_reachability_watcher(
             observed_at_epoch_ms,
             || {
                 capture_reachability_watcher_incarnation(watchers, &binding.tmux_session_name)
-                    .and_then(|capture| capture.snapshot.and_then(Result::ok))
+                    .filter(|current| {
+                        current.binding == binding
+                            && current.cancel.as_ref().map(Arc::as_ptr) == captured_token
+                    })
+                    .and_then(|current| current.snapshot.and_then(Result::ok))
             },
         ))
     };
@@ -821,5 +844,25 @@ mod reachability_tests {
         register(first, session, &transcript);
         tick(5);
         tick(5);
+
+        let cancelled = capture_reachability_watcher_incarnation(&watchers, session).unwrap();
+        cancelled
+            .cancel
+            .as_ref()
+            .unwrap()
+            .store(true, Ordering::Release);
+        assert!(capture_reachability_watcher_incarnation(&watchers, session).is_none());
+        assert!(watchers.remove(&first).is_some());
+        register(first, session, &transcript);
+        let old_count = count.load(Ordering::Relaxed);
+        observe_reachability_watcher(&watchers, &provider, cancelled, &mut failures);
+        assert_eq!(count.load(Ordering::Relaxed), old_count);
+
+        let handed_off = capture_reachability_watcher_incarnation(&watchers, session).unwrap();
+        let removed = watchers.remove(&first).unwrap();
+        register(first, session, &transcript);
+        assert!(!removed.1.cancel.load(Ordering::Acquire));
+        observe_reachability_watcher(&watchers, &provider, handed_off, &mut failures);
+        assert_eq!(count.load(Ordering::Relaxed), old_count);
     }
 }

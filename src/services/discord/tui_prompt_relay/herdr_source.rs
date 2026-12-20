@@ -148,20 +148,6 @@ fn agent_agrees(agent: Option<String>, source: Option<&SourceId>) -> Option<bool
     agent.map(|agent| source.is_some_and(|source| source.session_id == agent))
 }
 
-/// Whether `logical` on Herdr channel `channel` runs the source its admitted execution last logged;
-/// that pane's relay is the Herdr path's, so a watcher missing there is not registry drift.
-pub(in crate::services::discord) fn admitted_herdr_source_is_live(
-    channel: u64,
-    logical: &str,
-) -> bool {
-    if !session_host::thread_host::runs_herdr(channel) {
-        return false;
-    }
-    dedupe::herdr_listing(logical).is_some_and(|(nonce, admitted)| {
-        admitted && dedupe::admitted_herdr_source_at(channel, logical, &nonce)
-    })
-}
-
 /// Attaches launch `nonce`'s native session only for its own matched Pending execution; the row turns
 /// Bound once the log names this execution's source, so a cold start or old-source resume waits.
 pub(in crate::services::discord) async fn attach_launched_herdr_source(

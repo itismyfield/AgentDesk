@@ -474,7 +474,7 @@ pub(super) fn claims_projection(
     lineage: uuid::Uuid,
     stamp: Option<&BootStamp>,
     episode: (u64, u64, &str),
-    execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
+    execution: Option<&str>,
 ) -> Result<bool, StoreError> {
     let _unopened = if stamp.is_none() {
         Some(reserve_path(path.to_path_buf())?)
@@ -507,7 +507,7 @@ pub(super) fn claims_projection(
                     stored.generation,
                     stored.turn_nonce.as_str(),
                 ) == episode
-            }) && execution.is_none_or(|exec| attr.key.attempt.target.execution() == Some(exec))
+            }) && execution.is_none_or(|nonce| attr.key.attempt.target.execution_nonce == nonce)
         })
     }))
 }
