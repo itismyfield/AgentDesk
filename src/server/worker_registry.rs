@@ -476,6 +476,154 @@ mod leader_takeover_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::routines::{NewRoutine, RoutineStore};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+    fn routine_store(pool: &sqlx::PgPool) -> RoutineStore {
+        RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(pool.clone()),
+            "UTC",
+            256 * 1024,
+        )
+    }
+
+    async fn attach_due_routine(store: &RoutineStore) -> String {
+        store
+            .attach_routine(NewRoutine {
+                agent_id: None,
+                fallback_agent_id: None,
+                max_retries: Some(0),
+                script_ref: Some("scheduled.js".into()),
+                name: "scheduled".into(),
+                status: None,
+                execution_strategy: "persistent".into(),
+                schedule: Some("0 3 * * *".into()),
+                next_due_at: Some(chrono::Utc::now() - chrono::Duration::minutes(5)),
+                checkpoint: None,
+                discord_thread_id: None,
+                timeout_secs: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn scheduled_claim_requires_leader_for_unassigned_routine_pg() {
+        use crate::config::RuntimeProfile;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let store = routine_store(&pool);
+        let id = attach_due_routine(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("scheduled.js"),
+            r#"agentdesk.routines.register({
+                name: "scheduled",
+                tick(ctx) { return { action: "complete" }; }
+            });"#,
+        )
+        .unwrap();
+        let spec = WORKER_SPECS
+            .into_iter()
+            .find(|spec| spec.id == super::ServerWorkerId::RoutineRuntime)
+            .unwrap();
+        let start = |profile, leader| {
+            let mut config = crate::config::Config::default();
+            config.cluster.runtime_profile = profile;
+            config.routines.enabled = true;
+            config.routines.dir = dir.path().to_owned();
+            config.routines.startup_grace_secs = 0;
+            let mut registry = SupervisedWorkerRegistry::new(
+                config,
+                None,
+                Some(Arc::new(pool.clone())),
+                ClusterRuntime::for_test_with_leader(leader),
+            );
+            registry.start_worker(spec, None).unwrap();
+            registry
+        };
+        let runner = start(RuntimeProfile::Runner, Arc::new(AtomicBool::new(true)));
+        let leader = Arc::new(AtomicBool::new(false));
+        let mut full = start(RuntimeProfile::Full, leader.clone());
+        let scheduled_run = async || {
+            let runs = store.list_runs(&id, 2).await.unwrap();
+            match runs.as_slice() {
+                [] => Err("no scheduled claim".to_string()),
+                [run] => Ok(run.clone()),
+                _ => panic!("duplicate scheduled claims"),
+            }
+        };
+        let early = poll_within(scheduled_run, Duration::from_secs(1), "before leadership").await;
+        assert!(
+            early.is_err(),
+            "runner or follower claimed the due routine: {early:?}"
+        );
+        assert!(!runner.is_started(spec.id));
+        leader.store(true, Ordering::Release);
+        let run = poll_within(scheduled_run, WAIT_CAP, "after leadership")
+            .await
+            .unwrap();
+        assert_eq!(run.run_spec.unwrap()["scheduled_start"], true);
+        let super::WorkerHandle::Tokio { _handle: worker } = full.running.pop().unwrap()._handle
+        else {
+            panic!("expected routine task");
+        };
+        drop(full);
+        await_within(worker, WAIT_CAP).await.unwrap();
+        drop(runner);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn scheduled_claim_during_leader_handoff_creates_one_run_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let other = sqlx::PgPool::connect(&db.database_url).await.unwrap();
+        let old = routine_store(&pool);
+        let new = routine_store(&other);
+        let id = attach_due_routine(&old).await;
+        let mut gate = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE routine_runs IN SHARE MODE")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let overlap = async {
+            poll_within(async || {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'routine_runs'::regclass AND NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+                ).fetch_one(&mut *gate).await.unwrap();
+                blocked.then_some(()).ok_or_else(|| "old leader has not reached insert".to_string())
+            }, WAIT_CAP, "old leader holds the due routine").await.unwrap();
+            let skipped = tokio::time::timeout(Duration::from_secs(3), new.claim_due_runs(1)).await;
+            gate.rollback().await.unwrap();
+            skipped
+                .expect("new leader must skip the locked routine")
+                .unwrap()
+        };
+        let (claimed, skipped) = await_within(
+            async { tokio::join!(old.claim_due_runs(1), overlap) },
+            WAIT_CAP,
+        )
+        .await;
+        let claimed = claimed.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert!(skipped.is_empty());
+        assert!(new.claim_due_runs(1).await.unwrap().is_empty());
+        let runs = new.list_runs(&id, 2).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, claimed[0].run_id);
+        other.close().await;
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn committed_delegation_wakes_idle_publisher_and_stages_one_card_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
@@ -487,7 +635,6 @@ mod leader_takeover_tests {
         };
         use crate::services::agents::input_result::metadata_receipt_origins;
         use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
-        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
         use futures::FutureExt;
 
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
