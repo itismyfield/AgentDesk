@@ -37,32 +37,10 @@ pub(super) async fn register_restored_core(
                 load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get())
                     .await;
 
-            let session = data.sessions.entry(*channel_id).or_insert_with(|| {
-                crate::services::discord::DiscordSession {
-                    session_id: persisted_session_id.clone(),
-                    memento_context_loaded:
-                        crate::services::discord::health::state::session::EngineSession::restored_memento_context_loaded(
-                            false,
-                            None,
-                            persisted_session_id.as_deref(),
-                        ),
-                    selector_generation: 0,
-                    memento_reflected: false,
-                    current_path: None,
-                    history: Vec::new(),
-                    pending_uploads: Vec::new(),
-                    cleared: false,
-                    channel_name: Some(channel_name.clone()),
-                    category_name: None,
-                    channel_id: Some(channel_id.get()),
-
-                    last_active: tokio::time::Instant::now(),
-                    worktree: None,
-
-                    born_generation: crate::services::discord::runtime_store::process_generation(),
-                }
-            });
-
+            let session = session_entry(&mut data.sessions, *channel_id);
+            session
+                .channel_name
+                .get_or_insert_with(|| channel_name.clone());
             if session.session_id.is_none() && persisted_session_id.is_some() {
                 session.restore_provider_session(persisted_session_id.clone());
             }
