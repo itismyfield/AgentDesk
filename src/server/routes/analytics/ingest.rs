@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::app_state::AppState;
 use crate::error::{AppError, ErrorCode};
 use crate::services::provider_auth_profile::validate_profile_id;
 
@@ -134,8 +134,8 @@ fn fresh(stamp: i64, now: i64) -> bool {
             .is_some_and(|age| (0..MAX_AGE_MILLIS).contains(&age))
 }
 
-pub(in crate::server::routes) async fn ingest(
-    State(state): State<AppState>,
+pub(in crate::server::routes) async fn ingest<R: Send + Sync>(
+    State(state): State<AppState<R>>,
     req: Request,
 ) -> Result<StatusCode, AppError> {
     if !req
