@@ -134,8 +134,8 @@ fn fresh(stamp: i64, now: i64) -> bool {
             .is_some_and(|age| (0..MAX_AGE_MILLIS).contains(&age))
 }
 
-pub(in crate::server::routes) async fn ingest<R: Send + Sync>(
-    State(state): State<AppState<R>>,
+pub(in crate::server::routes) async fn ingest(
+    State(state): State<AppState<crate::services::discord::health::HealthRegistry>>,
     req: Request,
 ) -> Result<StatusCode, AppError> {
     if !req
