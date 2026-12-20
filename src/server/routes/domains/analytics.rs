@@ -24,7 +24,9 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/rate-limits", get(analytics::rate_limits))
             .route(
                 "/rate-limits/ingest",
-                post(analytics::ingest::ingest).layer(DefaultBodyLimit::max(4096)),
+                post(analytics::ingest::ingest)
+                    .with_state(state.pg_pool.clone())
+                    .layer(DefaultBodyLimit::max(4096)),
             )
             .route(
                 "/telemetry/latency-range",

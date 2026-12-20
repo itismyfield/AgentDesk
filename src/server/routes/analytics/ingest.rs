@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::app_state::AppState;
 use crate::error::{AppError, ErrorCode};
 use crate::services::provider_auth_profile::validate_profile_id;
 
@@ -135,7 +134,7 @@ fn fresh(stamp: i64, now: i64) -> bool {
 }
 
 pub(in crate::server::routes) async fn ingest(
-    State(state): State<AppState<crate::services::discord::health::HealthRegistry>>,
+    State(pool): State<Option<sqlx::PgPool>>,
     req: Request,
 ) -> Result<StatusCode, AppError> {
     if !req
@@ -150,7 +149,7 @@ pub(in crate::server::routes) async fn ingest(
         ));
     }
 
-    let Json(snapshot) = Json::<Snapshot>::from_request(req, &state)
+    let Json(snapshot) = Json::<Snapshot>::from_request(req, &())
         .await
         .map_err(|error| {
             AppError::new(
@@ -159,9 +158,8 @@ pub(in crate::server::routes) async fn ingest(
                 "invalid usage snapshot body",
             )
         })?;
-    let now = chrono::Utc::now().timestamp_millis();
-    let data = snapshot.validated_payload(now)?;
-    let pool = state.pg_pool_ref().ok_or_else(|| {
+    let data = snapshot.validated_payload(chrono::Utc::now().timestamp_millis())?;
+    let pool = pool.as_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Database,
