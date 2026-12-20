@@ -113,7 +113,7 @@ impl Rig {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
-        shared.settings.write().await.provider = provider;
+        shared.settings.write().await.provider = provider.clone();
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let rest = format!("http://127.0.0.1:{}", api.port);
