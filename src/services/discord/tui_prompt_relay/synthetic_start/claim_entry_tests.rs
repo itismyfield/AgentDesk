@@ -1,13 +1,15 @@
 //! The stale-owner reclaim, reached through the claim entry rather than the
 //! helper: a finished owner must not keep a new TUI-direct turn out.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ::serenity::model::id::MessageId;
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::inflight;
-use crate::services::provider::ProviderKind;
+use crate::services::discord::mailbox_try_start_turn_kinded;
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 
@@ -186,11 +188,24 @@ async fn stale_synthetic_owner_finalized_row_reclaims_for_new_turn() {
         &shared, &provider, channel_id, tmux, "continue", next_id, &lease,
     )
     .await;
-    assert!(claim.claimed);
     assert!(stale_token.cancelled.load(Ordering::Relaxed));
-    let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(snapshot.active_user_message_id, Some(next_id));
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    let current = inflight::load_inflight_state(&provider, channel_id.get()).unwrap();
-    assert_eq!(current.user_msg_id, next_id.get());
+    assert!(
+        !claim.claimed,
+        "a new claim cannot overwrite the committed turn"
+    );
+    let committed = inflight::load_inflight_state(&provider, channel_id.get()).unwrap();
+    assert_eq!(committed.user_msg_id, stale_id.get());
+    assert!(committed.terminal_delivery_committed);
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    assert!(
+        mailbox_try_start_turn_kinded(
+            &shared,
+            channel_id,
+            Arc::new(CancelToken::new()),
+            synthetic_owner(),
+            next_id,
+            ActiveTurnKind::Background,
+        )
+        .await
+    );
 }

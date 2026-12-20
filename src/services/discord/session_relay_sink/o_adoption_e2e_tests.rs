@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::SharedData;
 use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
@@ -15,7 +14,6 @@ const B: u64 = 640031;
 /// Candidate `A` beside Legacy neighbour `B`, each with an empty transcript and an open turn.
 struct Pair {
     root: PathBuf,
-    shared: Arc<SharedData>,
     legs: [Leg; 2],
     io: Arc<TestHost>,
     gate: Arc<OwnershipGate>,
@@ -30,14 +28,13 @@ impl Pair {
             .set("test-token".into())
             .unwrap();
         let registry = Arc::new(HealthRegistry::new());
-        registry.register("claude".into(), shared.clone()).await;
+        registry.register("claude".into(), shared).await;
         let legs = [Leg::new(A, &registry), Leg::new(B, &registry)];
         let io = TestHost::new(legs.iter().map(|leg| (leg.channel, leg.source())));
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
         Self {
             root,
-            shared,
             legs,
             io,
             gate,
@@ -104,6 +101,34 @@ fn assert_released(pair: &Pair) {
     );
     assert!(!pair.init_exists(), "a rejected adoption writes no init");
     assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_intake_blocks_handoff_before_the_first_answer_without_losing_either_delivery() {
+    if !isolated(
+        "adoption::open_intake_blocks_handoff_before_the_first_answer_without_losing_either_delivery",
+    ) {
+        return;
+    }
+    let pair = Pair::new().await;
+    let _candidates =
+        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
+    pair.io.facts.lock().unwrap().open_intake = 1;
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &pair.root)
+        .unwrap()
+        .unwrap();
+    let bindings = pair.io.bindings(A, ShadowProvider::Claude);
+    let facts = pair.io.activation_facts(A, ShadowProvider::Claude).await;
+    assert!(
+        activation::activate(&store, A, facts, &*bindings, || Ok(false), &candidate(A)).is_err()
+    );
+    let hosts = pair.host(&pair.io);
+    for leg in &pair.legs {
+        finish(leg).await;
+    }
+    settle().await;
+    assert_released(&pair);
+    hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 async fn body_during_the_write() {
