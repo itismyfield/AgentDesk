@@ -1207,11 +1207,13 @@ mod fake_discord {
                 let start = std::time::Instant::now();
                 t.send("held9379");
                 let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
-                t.visible(notice).await;
                 let window = Duration::from_secs(10);
                 if provider == "claude" {
+                    t.until_with_expected_delay(notice, window, || t.count(notice) > 0)
+                        .await;
                     assert!(start.elapsed() >= window);
                 } else {
+                    t.visible(notice).await;
                     assert!(start.elapsed() < window);
                     t.until("no injection while the pane is blank", || {
                         t.assert_inputs(&["warm9379"]);

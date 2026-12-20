@@ -2283,6 +2283,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
 - `src/receipt.rs`
+- `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
