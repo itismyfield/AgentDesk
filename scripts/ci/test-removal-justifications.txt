@@ -24,6 +24,7 @@ adk-runtime services::tui_o::store::codex_provenance::p5a2_tests::p5a2_schema1_r
 adk-runtime services::tui_o::store::codex_provenance::submit_floor::tests::s2b1a_strict_old_reader_rejects_schema2_and_unknown_schema1_without_writes | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::ledger::operator_resume_tests::operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::restart_end::tests::failed_first_write_can_be_retried_without_an_end_or_duplicate | removed | keep-essential-tests-1202: 6범주 밖
+adk-runtime services::tui_o::writer::input_facts::tests::a_prompt_inside_an_open_turn_keeps_that_turn | removed | #8748 6범주 밖 — 첫 턴 ID와 내부 이벤트 순서를 고정했다. 연속 입력의 종료와 대기 입력 재개는 분류기 재생 및 Discord 회귀 시험에서 검증한다.
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 agentdesk server::worker_registry::registry::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제

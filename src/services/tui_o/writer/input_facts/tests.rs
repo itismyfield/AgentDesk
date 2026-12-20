@@ -30,14 +30,6 @@ fn append(path: &std::path::Path, records: &[Value]) {
     }
 }
 
-fn user(id: &str, text: &str) -> Value {
-    json!({"type":"user", "uuid":id, "message":{"content":text}})
-}
-
-fn idle() -> Value {
-    json!({"type":"system", "subtype":"turn_duration"})
-}
-
 fn codex(kind: &str, id: &str) -> Value {
     json!({"type":"event_msg", "payload":{"type":kind, "turn_id":id}})
 }
@@ -127,39 +119,4 @@ fn strict_codex_parent_header_rejects_absence_mismatch_child_and_poll_changes() 
         )
         .is_err()
     );
-}
-
-fn shape(event: &Ordered) -> String {
-    let id = |id: &Option<String>| id.clone().unwrap_or_else(|| "-".into());
-    match event {
-        Ordered::Opened { native_turn_id, .. } => format!("opened {}", id(native_turn_id)),
-        Ordered::Closed {
-            native_turn_id,
-            aborted,
-            ..
-        } => format!("closed {} aborted={aborted}", id(native_turn_id)),
-        Ordered::Input { record_key, .. } => format!("input {}", id(record_key)),
-    }
-}
-
-fn shapes(facts: &InputFacts) -> Vec<String> {
-    facts.events().iter().map(shape).collect()
-}
-
-// Input injected while a turn runs joins that turn; only its closer ends it.
-#[test]
-fn a_prompt_inside_an_open_turn_keeps_that_turn() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("parent.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let mut facts = InputFacts::open(binding(&path, ShadowProvider::Claude, 23)).unwrap();
-    append(&path, &[user("a", "first"), user("b", "while busy")]);
-    let open_a = TurnState::Open {
-        native_turn_id: Some("a".into()),
-    };
-    assert_eq!(facts.poll(u64::MAX).unwrap().state, open_a);
-    assert_eq!(shapes(&facts), ["opened a"]);
-    append(&path, &[idle()]);
-    assert_eq!(facts.poll(u64::MAX).unwrap().state, TurnState::Idle);
-    assert_eq!(shapes(&facts), ["closed a aborted=false"]);
 }
