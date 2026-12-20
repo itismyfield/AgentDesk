@@ -390,7 +390,7 @@ mod work_dispatch {
 
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-        for variant in 0..3 {
+        for variant in 0..4 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -419,7 +419,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 3).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 4).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -430,7 +430,7 @@ mod work_dispatch {
             .build()
             .unwrap()
             .block_on(async {
-                if channel == T2_CHANNEL + 2 {
+                if channel >= T2_CHANNEL + 2 {
                     restarted_unresolved_clear(&rig, channel).await;
                 } else {
                     queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1).await;
@@ -564,9 +564,36 @@ mod work_dispatch {
         let token = shared.token_hash.clone();
         let held = || persisted_holds_input(&ProviderKind::Claude, &token).unwrap();
         assert_eq!(held().get(&channel), Some(&Some(true)));
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, discord_turn_id, record_native_turn_receipt,
+        };
+        let turn_id = discord_turn_id(channel, message);
+        let completed = channel == T2_CHANNEL + 3;
+        if completed {
+            record_native_turn_receipt(
+                &fixture.pool,
+                &TurnReceipt {
+                    turn_id: &turn_id,
+                    channel_id: &channel.to_string(),
+                    agent_id: None,
+                    provider: "claude",
+                    session_key: input.session_key.as_deref(),
+                    started_at: Some(&input.started_at),
+                    consumed_origin_ids: &input.input_origin_ids,
+                    outcome: TerminalOutcome::Completed,
+                    confirmed_at: chrono::Utc::now(),
+                },
+            )
+            .await
+            .unwrap();
+        }
         drop(shared);
         let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
 
+        let stamp = runtime.join(format!(
+            "runtime/native-settlement/claude~{token}/{channel}.active"
+        ));
+        assert!(stamp.is_file());
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(
@@ -604,6 +631,13 @@ mod work_dispatch {
                 .phase
                 .unresolved()
         );
+        let outcome: String =
+            sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+                .bind(&turn_id)
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        assert_eq!(outcome, if completed { "completed" } else { "cancelled" });
         assert!(matches!(held().get(&channel), None | Some(Some(false))));
     }
 

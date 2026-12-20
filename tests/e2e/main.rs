@@ -1239,6 +1239,76 @@ mod scenario {
             test
         }
 
+        pub(crate) async fn clear_after_receipt() {
+            use adk_runtime::db::turns::{
+                TerminalOutcome, TurnReceipt, discord_turn_id, record_native_turn_receipt,
+            };
+            let mut test = Self::start_for(
+                "claude",
+                "clear",
+                json!({
+                    "held9054":{"stream":"running9054","wait_dialog":true,"answer":"old9054"},
+                    "next9054":{"answer":"fresh9054"}
+                }),
+            )
+            .await;
+            let event = test.send("held9054");
+            test.until("streaming", || {
+                test.evidence.join("streaming.json").is_file()
+            })
+            .await;
+            test.server.take();
+            let id = event["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
+            let path = test.root.path().join(format!(
+                "runtime/native-settlement/claude~{hash}/{}.json",
+                test.channel
+            ));
+            let snapshot: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let episode = snapshot["state"]["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| &pair[1]["attribution"]["owning_episode"])
+                .find(|episode| episode["user_message_id"] == id)
+                .unwrap();
+            let context = &episode["execution"];
+            let origins: Vec<String> =
+                serde_json::from_value(context["input_origin_ids"].clone()).unwrap();
+            let pool = sqlx::PgPool::connect(&test.database.url).await.unwrap();
+            record_native_turn_receipt(
+                &pool,
+                &TurnReceipt {
+                    turn_id: &discord_turn_id(test.channel, id),
+                    channel_id: &context["logical_channel_id"]
+                        .as_u64()
+                        .unwrap_or(test.channel)
+                        .to_string(),
+                    agent_id: None,
+                    provider: "claude",
+                    session_key: context["session_key"].as_str(),
+                    started_at: context["started_at"].as_str(),
+                    consumed_origin_ids: &origins,
+                    outcome: TerminalOutcome::Completed,
+                    confirmed_at: chrono::Utc::now(),
+                },
+            )
+            .await
+            .unwrap();
+            pool.close().await;
+            test.restart().await;
+            test.send("!clear");
+            test.visible("세션을 초기화했어요.").await;
+            assert!(
+                !test
+                    .runtime_log()
+                    .contains("native turn receipt conflicts with stored execution")
+            );
+            test.send("next9054");
+            test.visible("fresh9054").await;
+            test.assert_inputs(&["held9054", "next9054"]);
+        }
+
         pub(crate) async fn clear_and_turn(provider: &'static str) {
             let test = Self::start_for(
                 provider,
