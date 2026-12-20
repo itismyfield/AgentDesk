@@ -231,7 +231,7 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
 }
 #[cfg(any(test, feature = "test-support"))]
 pub use super::authority::CURRENT_READS;
-pub use super::authority::{check_child_clear, current};
+pub use super::authority::{check_child_clear, current, supports_recovery};
 pub fn local(
     shared: &SharedData,
     record: &HostedExecution,

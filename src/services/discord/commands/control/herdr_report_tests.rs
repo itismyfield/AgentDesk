@@ -19,8 +19,10 @@ fn held_and_partial_herdr_clear_reports_keep_input_discard_and_execution_separat
             "{reply}"
         );
         assert!(!reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
-        assert!(reply.contains("대화는 초기화했어요."), "{reply}");
+        assert!(reply.contains("/clear"), "{reply}");
         assert!(reply.contains("이전 Herdr 실행"), "{reply}");
+        assert!(!reply.contains("provider remains alive"), "{reply}");
+        assert!(!reply.contains("hold fsync failed"), "{reply}");
     }
     let partial = ClearReport {
         execution: Some(ExecutionCleanup::Retired),

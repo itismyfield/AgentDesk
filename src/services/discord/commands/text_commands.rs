@@ -111,8 +111,6 @@ pub(in crate::services::discord) async fn handle_text_command(
                 let _ = msg.reply(&ctx.http, report.excluding(msg.id).reply()).await;
                 anyhow::Ok(())
             };
-            // A failed clear answers with its reason, as `/clear` does: an error returned from
-            // this handler reaches only the event-handler log, never the channel.
             if let Err(error) = cleared.await {
                 tracing::warn!(
                     event = "discord_command_failed",
@@ -123,7 +121,12 @@ pub(in crate::services::discord) async fn handle_text_command(
                     reason = %error,
                     "discord_command_failed"
                 );
-                let _ = msg.reply(&ctx.http, error.to_string()).await;
+                let _ = msg
+                    .reply(
+                        &ctx.http,
+                        super::control::clear_audit::SESSION_CLEAR_FAILED_RESPONSE,
+                    )
+                    .await;
             }
             Ok(true)
         }
