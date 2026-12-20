@@ -186,8 +186,6 @@ pub(in crate::services::discord) async fn delete_stale_queued_placeholder_cards_
     );
 }
 
-pub(in crate::services::discord) use super::super::mailbox_ops::collect_live_queue_message_ids;
-
 /// Queued ids of every channel whose actor answered, and the channels whose actor never did.
 pub(in crate::services::discord) struct LiveQueueObservation {
     pub(in crate::services::discord) ids:

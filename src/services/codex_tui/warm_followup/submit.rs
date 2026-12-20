@@ -1,16 +1,13 @@
 use super::*;
 
-/// Settles the one submit; `None` goes on to tail the rollout. A draft that stayed
-/// in the composer is killed for a relaunch only on a confirmed tmux session.
 #[cfg(unix)]
 pub fn settle_submit(
-    target: &InputTarget,
     tmux_session_name: &str,
     outcome: CodexFollowupPromptSubmitOutcome,
     rollout_path: &Path,
     rollout_len_before_submit: u64,
     prompt: &str,
-    (report_channel_id, cancel_token): (Option<u64>, Option<&std::sync::Arc<CancelToken>>),
+    report_channel_id: Option<u64>,
 ) -> Option<CodexWarmFollowupOutcome> {
     let rollout_len = || {
         std::fs::metadata(rollout_path)
@@ -45,51 +42,6 @@ pub fn settle_submit(
             CodexWarmFollowupOutcome::Fallback(reason)
         }
         CodexFollowupPromptSubmitOutcome::Cancelled => CodexWarmFollowupOutcome::Terminal(Ok(())),
-        CodexFollowupPromptSubmitOutcome::RetrySafeDraft { first, second } => {
-            if !submit_failure_allows_fallback(
-                crate::services::codex_tui::input::prompt_draft_matches(&first, prompt),
-                crate::services::codex_tui::input::prompt_draft_matches(&second, prompt),
-                rollout_len_before_submit,
-                rollout_len(),
-            ) {
-                return Some(CodexWarmFollowupOutcome::Terminal(Err(
-                    "Codex TUI warm follow-up submit was unconfirmed; refusing replay".to_string(),
-                )));
-            }
-            let reason = CodexWarmFallbackReason::SubmitFailed;
-            if let Err(error) = preflight_warm_effect(
-                tmux_session_name,
-                report_channel_id,
-                &CodexLaunchOptions::new(prompt),
-            ) {
-                return Some(CodexWarmFollowupOutcome::Terminal(Err(error)));
-            }
-            let replacement =
-                match Replacement::begin(report_channel_id, tmux_session_name, cancel_token) {
-                    Ok(replacement) => replacement,
-                    Err(error) => return Some(CodexWarmFollowupOutcome::Terminal(Err(error))),
-                };
-            if let Err(error) = host_input::kill_legacy_pane(target, reason.reason_text()) {
-                return Some(CodexWarmFollowupOutcome::Terminal(Err(error)));
-            }
-            if rollout_len() != Some(rollout_len_before_submit) {
-                return Some(CodexWarmFollowupOutcome::Terminal(Err(
-                    "Codex TUI warm follow-up rollout advanced across the pane-kill barrier; refusing replay"
-                        .to_string(),
-                )));
-            }
-            crate::services::tui_prompt_dedupe::remove_discord_originated_prompt(
-                ProviderKind::Codex.as_str(),
-                tmux_session_name,
-                prompt,
-            );
-            log_fallback(
-                tmux_session_name,
-                reason,
-                "draft persisted in two snapshots and rollout stayed unchanged through the pane-kill barrier",
-            );
-            CodexWarmFollowupOutcome::FallbackAfterPaneKill(reason, replacement)
-        }
         CodexFollowupPromptSubmitOutcome::Unconfirmed { error, snapshot } => {
             tracing::error!(
                 tmux_session_name,
@@ -97,7 +49,6 @@ pub fn settle_submit(
                 tmux_pane_alive = snapshot.tmux_pane_alive,
                 capture_available = snapshot.capture_available,
                 composer_marker_detected = snapshot.composer_marker_detected,
-                prompt_draft_detected = snapshot.prompt_draft_detected,
                 "Codex TUI warm follow-up submit unconfirmed; refusing cold replay"
             );
             CodexWarmFollowupOutcome::Terminal(Err(error))
@@ -110,29 +61,6 @@ pub fn settle_submit(
 }
 
 /// Settles one submit for the warm follow-up test mounted in the discord-layer test host.
-#[cfg(any(test, feature = "test-support"))]
-pub fn settle_submit_for_test(
-    target: &InputTarget,
-    tmux_session_name: &str,
-    outcome: CodexFollowupPromptSubmitOutcome,
-    rollout_path: &Path,
-    rollout_len_before_submit: u64,
-    prompt: &str,
-    report: (Option<u64>, Option<&std::sync::Arc<CancelToken>>),
-) -> Option<CodexWarmFollowupOutcome> {
-    settle_submit(
-        target,
-        tmux_session_name,
-        outcome,
-        rollout_path,
-        rollout_len_before_submit,
-        prompt,
-        report,
-    )
-}
-
-/// The clear end and ticket a warm follow-up test installs (KRX-TS): stored under the same pane authority the
-/// production path reads, so upper-crate tests drive the real consumer.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use crate::services::codex_tui::execution_end::attempt;

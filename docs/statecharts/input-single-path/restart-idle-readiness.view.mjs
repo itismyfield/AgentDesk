@@ -13,7 +13,7 @@ export const state = (v) => {
   if (r.phase === "Booting") return "Restarted: new incarnation booting";
   if (q.every((s) => s === "retained")) return "Every input retained (resend asked)";
   if (q.includes("retained")) return "One input retained, next waits";
-  if (r.restored === "floor") return r.draft === "Person" ? "Idle behind the restart floor, person draft" : "Idle behind the restart floor";
+  if (r.restored === "floor") return "Idle behind the restart floor";
   return r.phase === "Running" ? "Running after the floor passed" : "Idle, floor passed";
 };
 export const step = (action) => action;

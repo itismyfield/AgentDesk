@@ -945,13 +945,13 @@ fn deliver(
                         if identity.is_none() {
                             return Err(unobserved());
                         }
-                        let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
+                        let (ready, active) = claude_tui_stop_pane_evidence(&screen);
                         idle.set(Some(idle_evidence::IdleEvidence::new(
                             token,
                             provider,
                             (channel, logical.as_str(), nonce),
                             (&binding, &current),
-                            (evidence.foreground(), ready, active, draft),
+                            (evidence.foreground(), ready, active),
                             phase,
                             &screen,
                         )));

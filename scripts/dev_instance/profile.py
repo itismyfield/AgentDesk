@@ -24,7 +24,7 @@ ENV_FLAGS = {
     "ADK_INTAKE_ROUTING_MODE": {"disabled", "observe", "enforce"},
     "ADK_IMSG_OBLIGATIONS": {"0"},
 }
-CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS", "ADK_BUSY_INJECT_STASH_CHANNELS"}
+CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "capacity_aware", "preferred_node"}
 
 

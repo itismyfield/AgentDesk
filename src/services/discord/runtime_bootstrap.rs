@@ -69,9 +69,8 @@ use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
 #[allow(unused_imports)]
 pub(in crate::services::discord) use self::queued_placeholders::{
-    FilteredQueuedPlaceholders, StalePlaceholderDeleter, collect_live_queue_message_ids,
-    delete_stale_queued_placeholder_cards, delete_stale_queued_placeholder_cards_with,
-    filter_restored_queued_placeholders,
+    FilteredQueuedPlaceholders, StalePlaceholderDeleter, delete_stale_queued_placeholder_cards,
+    delete_stale_queued_placeholder_cards_with, filter_restored_queued_placeholders,
 };
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,

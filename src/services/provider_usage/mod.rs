@@ -33,6 +33,9 @@ mod tests {
             fetched_at,
             unsupported,
             malformed,
+            available: true,
+            external_deadline_millis: None,
+            direct_fallback: None,
         }
     }
 
@@ -103,6 +106,69 @@ mod tests {
         let decision = evaluate_provider_pressure("gemini", Some(&s), 95, 600, 1_050);
         assert_eq!(decision.verdict, PressureVerdict::Allow);
         assert_eq!(decision.reason_code, PressureReasonCode::UnknownUtilization);
+    }
+
+    #[test]
+    fn external_profile_uses_its_own_deadline_and_direct_fallback_without_reload() {
+        let pressure = pressure_snapshot_from_payloads(&[
+            json!({"provider":"codex","profile_id":"work","fetched_at":1_000,
+                "source":"external","captured_at_millis":1_000_400,"stale_sec":1_800,
+                "buckets":[{"limit":100,"used":100,"remaining":1,"utilization":99.8},
+                           {"limit":100,"used":null,"remaining":null,"utilization":null}]}),
+            json!({"provider":"codex","profile_id":"work","fetched_at":2_600,
+                "source":"direct","buckets":[{"limit":100,"used":100,"remaining":0}]}),
+            json!({"provider":"codex","fetched_at":2_600,
+                "source":"direct","buckets":[{"limit":100,"used":100,"remaining":1}]}),
+        ]);
+        let work = pressure.get("codex:work");
+        for (now, pct) in [(969, 100), (970, 99), (999, 99)] {
+            let decision = evaluate_provider_pressure("codex", work, 100, 600, now);
+            assert_eq!(decision.utilization_pct, Some(pct));
+        }
+        let external = evaluate_provider_pressure("codex", work, 100, 600, 2_800);
+        assert_eq!(external.verdict, PressureVerdict::Allow);
+        assert_eq!(external.utilization_pct, Some(99));
+        let fallback = evaluate_provider_pressure("codex", work, 100, 600, 2_801);
+        assert_eq!(fallback.verdict, PressureVerdict::Defer);
+        let other_account =
+            evaluate_provider_pressure("codex", pressure.get("codex"), 100, 600, 2_801);
+        assert_eq!(other_account.utilization_pct, Some(99));
+        assert_eq!(other_account.verdict, PressureVerdict::Allow);
+    }
+
+    #[test]
+    fn external_codex_rounds_usage_and_stops_at_last_measured_reset() {
+        let pressure = pressure_snapshot_from_payloads(&[
+            json!({"provider":"codex","fetched_at":1_000,"source":"external",
+                "captured_at_millis":1_000_000,"stale_sec":1_800,
+                "buckets":[{"limit":100,"used":90,"remaining":11,"utilization":89.5,"reset":1_700},
+                           {"limit":100,"used":null,"utilization":null}]}),
+            json!({"provider":"codex","fetched_at":1_500,"source":"direct",
+                "buckets":[{"limit":100,"used":12,"remaining":88}]}),
+        ]);
+        let account = pressure.get("codex");
+        let before = evaluate_provider_pressure("codex", account, 90, 600, 1_699);
+        assert_eq!(before.utilization_pct, Some(90));
+        assert_eq!(before.verdict, PressureVerdict::Defer);
+        let after = evaluate_provider_pressure("codex", account, 90, 600, 1_700);
+        assert_eq!(after.utilization_pct, Some(12));
+        assert_eq!(after.verdict, PressureVerdict::Allow);
+    }
+
+    #[test]
+    fn unavailable_external_switches_gate_to_same_accounts_direct_sample() {
+        let pressure = pressure_snapshot_from_payloads(&[
+            json!({"provider":"claude","profile_id":"work","fetched_at":1_000,
+                "source":"external","captured_at_millis":1_000_000,"stale_sec":1_800,
+                "available":false,
+                "buckets":[{"limit":100,"used":100,"utilization":100}]}),
+            json!({"provider":"claude","profile_id":"work","fetched_at":1_100,
+                "source":"direct","buckets":[{"limit":100,"used":12}]}),
+        ]);
+        let pressure =
+            evaluate_provider_pressure("claude", pressure.get("claude:work"), 95, 600, 1_200);
+        assert_eq!(pressure.utilization_pct, Some(12));
+        assert_eq!(pressure.verdict, PressureVerdict::Allow);
     }
 
     #[test]
@@ -574,6 +640,9 @@ mod tests {
             fetched_at: 1_000,
             unsupported: false,
             malformed: false,
+            available: true,
+            external_deadline_millis: None,
+            direct_fallback: None,
         };
         let decision = evaluate_provider_pressure("claude", Some(&s), 95, 600, 1_100);
         assert_eq!(decision.verdict, PressureVerdict::Defer);

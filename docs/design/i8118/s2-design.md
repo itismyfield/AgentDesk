@@ -585,7 +585,7 @@ E1~E31 — 판정·입력·생성
 | E15 | turn_teardown_clearance.rs:11 등 | 남김. keyed teardown 보호 유지 |
 | E16 | provider_dispatch.rs:360–371 | 바꿈, 전달만. child·first·fresh를 HerdrTurn에 전달 |
 | E17 | claude/tui_session_launch.rs:91–108 | 바꿈. provider-qualified 생성 gate; Herdr/Hold에서 tmux create 0 |
-| E18 | claude.rs:2602 | 바꿈, 호출만. E17과 같은 생성 gate |
+| E18 | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude.rs#L2602) | 바꿈, 호출만. E17과 같은 생성 gate |
 | E19 | Codex 생성 경계 6곳 | 바꿈, 호출 정합. provider 명시. 신규 Codex child 정책은 S4 |
 | E20 | discord/codex_absence.rs:31 | 남김/S4. 분류와 생성 허가를 혼합하지 않음 |
 | E21 | headless_turn/admission.rs:48–51, headless_turn.rs:993 | 바꿈. checked 관계 선행, Standing 범위 유지 |

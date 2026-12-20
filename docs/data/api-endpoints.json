@@ -4993,6 +4993,13 @@
   },
   {
     "category": "ops",
+    "description": "Report one Claude or Codex profile using the server bearer token. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. Returns 204 on acceptance or replay.",
+    "method": "POST",
+    "path": "/api/rate-limits/ingest",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
     "description": "Usage receipt for period=today|week|month|ratelimit|all (default month). Cached 10 min per period window, then served stale while one background collect refreshes it; `generated_at` (RFC 3339) is when the logs were scanned.",
     "method": "GET",
     "path": "/api/receipt",

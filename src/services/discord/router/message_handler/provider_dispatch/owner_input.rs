@@ -1795,7 +1795,6 @@ fn run(
                 name: r.name,
                 nonce,
                 text: turn.prompt.into(),
-                draft_notice: draft_notice(turn, &r.sources),
             }
             .leaf(),
         ),
@@ -1866,23 +1865,6 @@ fn run(
         attempt: r.attempt,
     };
     submit((&r.mailbox, r.clock), front, prepared, leaf, r.native)
-}
-
-/// Posts the original's one notice that a draft beside its paste may not be kept; the outbox key
-/// is the original's, so a later attempt of it posts nothing.
-fn draft_notice(turn: &StreamingTurn<'_>, sources: &[String]) -> Option<effect::DraftNotice> {
-    let pool = turn.pool?.clone();
-    let runtime = tokio::runtime::Handle::try_current().ok()?;
-    let (provider, channel) = (turn.provider.as_str().to_string(), turn.channel_id);
-    let sources = sources.to_vec();
-    Some(Box::new(move || {
-        runtime.spawn(async move {
-            let post = crate::services::discord::queue_io::retained_notice::draft_unproven;
-            if let Err(error) = post(&pool, &provider, channel, &sources).await {
-                tracing::warn!(channel_id = channel, %error, "draft notice not enqueued");
-            }
-        });
-    }))
 }
 
 #[cfg(test)]

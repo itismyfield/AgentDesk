@@ -24,8 +24,8 @@ test:
 
 # Active Claude usage compact-trigger contract.
 test-active-usage-4631:
-    cargo test --lib claude_compact_trigger::tests
-    cargo test --lib assistant_usage_emits_complete_active_snapshot_before_done
+    cargo test -p adk-runtime --lib claude_compact_trigger::tests
+    cargo test -p adk-runtime --lib assistant_usage_emits_complete_active_snapshot_before_done
 
 # Mutate the Rust framing rules against the golden corpus.
 reachability-mutation-runner:
