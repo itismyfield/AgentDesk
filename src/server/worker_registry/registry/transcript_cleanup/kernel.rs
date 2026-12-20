@@ -718,6 +718,50 @@ mod tests {
     }
 
     #[test]
+    fn expired_subagent_rollout_is_kept_only_while_its_parent_is_protected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join(".codex/sessions/2026/09/27");
+        fs::create_dir_all(&root).unwrap();
+        let held = Uuid::from_u128(40);
+        let gone = Uuid::from_u128(41);
+        let now = SystemTime::now();
+        let rollouts = [
+            (Uuid::from_u128(42), gone, serde_json::Value::Null),
+            (Uuid::from_u128(43), held, serde_json::Value::Null),
+            (Uuid::from_u128(44), gone, serde_json::json!(held)),
+        ]
+        .map(|(id, spawn_parent, parent)| {
+            let path = root.join(format!("rollout-2026-09-27T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": id,
+                    "parent_thread_id": parent,
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": spawn_parent}}},
+                },
+            });
+            fs::write(&path, format!("{header}\n")).unwrap();
+            stamp(&path, now - Duration::from_secs(31 * 86_400));
+            path
+        });
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                both(TranscriptProtection {
+                    ids: HashSet::from([held]),
+                    ..Default::default()
+                })
+            },
+        );
+        assert_eq!(report.codex_deleted_files, 1);
+        assert!(!rollouts[0].exists());
+        assert!(rollouts[1].exists() && rollouts[2].exists());
+    }
+
+    #[test]
     fn an_unknown_guard_snapshot_does_not_retry_for_every_old_file() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
