@@ -178,7 +178,7 @@ fn rehydrate(rig: &Rig, session: &str) {
 #[tokio::test(start_paused = true)]
 async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() {
     use crate::services::discord::queue_io::input_owner::drive;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 9_884_021;
     let message = 9_884_022;
@@ -213,25 +213,11 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
         settled: None,
         notice: None,
         handoff: Arc::new({
-            let (queue, reads, prior) = (queue.clone(), reads.clone(), Arc::new(AtomicU64::new(0)));
+            let (queue, reads) = (queue.clone(), reads.clone());
             move |front| {
-                let (queue, reads, sent, prior) =
-                    (queue.clone(), reads.clone(), sent.clone(), prior.clone());
+                let (queue, reads, sent) = (queue.clone(), reads.clone(), sent.clone());
                 Box::pin(async move {
                     let claim = claim_turn(&queue, message, &front).await?.unwrap();
-                    let current = claim.number();
-                    let previous = prior.swap(current, Ordering::SeqCst);
-                    if previous != 0 {
-                        let attempt = front.clone();
-                        queue
-                            .v2_request(move |slot| {
-                                let owner = slot.as_mut().unwrap();
-                                owner.hold_claimed_front(&attempt, previous)?;
-                                assert!(owner.owns_claim(&attempt, current));
-                                Ok(())
-                            })
-                            .await?;
-                    }
                     let (settled, answer) = tokio::sync::oneshot::channel();
                     let owner = OwnerTurn {
                         mailbox: queue,

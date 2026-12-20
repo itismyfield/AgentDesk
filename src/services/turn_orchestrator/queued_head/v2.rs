@@ -696,15 +696,6 @@ impl Owner {
         self.claim_number == number && self.claimed(front.1.message_id, front)
     }
 
-    #[cfg(unix)]
-    pub fn hold_claimed_front(&mut self, front: &Front, number: u64) -> Result<(), String> {
-        if self.front_grant.is_none() && self.owns_claim(front, number) {
-            self.keep_pre_reserve_episode(front)?;
-            self.hold_front(front)?;
-        }
-        Ok(())
-    }
-
     /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
     /// moved since the claim reserves nothing.
     pub fn reserve_claimed(

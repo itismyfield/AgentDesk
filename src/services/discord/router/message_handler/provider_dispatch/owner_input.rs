@@ -865,7 +865,11 @@ impl OwnerTurn {
         let (front, number) = (self.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.hold_claimed_front(&front, number)
+            if owner.owns_claim(&front, number) {
+                owner.keep_pre_reserve_episode(&front)?;
+                owner.hold_front(&front)?;
+            }
+            Ok(())
         });
         if let Err(error) = hold.await {
             tracing::warn!(message_id = self.front().1.message_id, %error, "expiry claim hold failed");
