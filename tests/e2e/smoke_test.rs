@@ -985,20 +985,23 @@ mod fake_discord {
                 let mut t = Scenario::start(
                     "idle-clear9884",
                     json!({
-                        "old9884":{"stream":"started9884","lost_stop":true,"replay":[
-                            {"at_ms":0,"record":{"type":"system","subtype":"turn_duration"}}
-                        ]},
+                        "first9884":{"answer":"started9884"},
+                        "old9884":{"discard":true},
                         "reset9884":{"answer":"clean9884"}
                     }),
                 )
                 .await;
-                t.send("old9884");
-                t.visible("started9884").await;
+                let first = t.send("first9884");
+                t.completed(&first).await;
+                let old = t.send("old9884");
+                t.until("provider received second input", || {
+                    t.receipts("inputs").len() == 2
+                })
+                .await;
                 t.restart().await;
-                t.release();
-                t.new_session_after_idle_restart().await;
+                t.new_session_after_idle_restart(&old).await;
                 t.visible("clean9884").await;
-                t.assert_inputs(&["old9884", "reset9884"]);
+                t.assert_inputs(&["first9884", "old9884", "reset9884"]);
                 assert_eq!(t.count("clean9884"), 1);
             },
             WAIT_CAP,

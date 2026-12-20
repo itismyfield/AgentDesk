@@ -793,7 +793,7 @@ mod scenario {
                 .await;
         }
 
-        pub(crate) async fn new_session_after_idle_restart(&self) {
+        pub(crate) async fn new_session_after_idle_restart(&self, old: &Value) {
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let base = self.health_url.strip_suffix("/api/health").unwrap();
             let turn = format!("{base}/api/agents/scenario/turn");
@@ -817,7 +817,14 @@ mod scenario {
             )
             .await
             .unwrap();
-            assert!(self.inflight_path().is_file(), "missing residual input");
+            let row: Value = serde_json::from_slice(
+                &fs::read(self.inflight_path()).expect("missing residual input"),
+            )
+            .unwrap();
+            assert_eq!(
+                row["user_msg_id"].to_string(),
+                old["d"]["id"].as_str().unwrap()
+            );
             let response = client
                 .post(format!("{turn}/start"))
                 .json(&json!({"prompt":"reset9884","new_session":true,"source":"wake-watch","origin_id":"reset9884"}))

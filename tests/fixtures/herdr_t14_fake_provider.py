@@ -320,6 +320,9 @@ try:
             assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
             append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
         raw.clear()
+        if scripted and step.get("discard"):
+            ready()
+            continue
         if not scripted and PROVIDER == "codex" and seq == 1:
             startup()
         turn = str(uuid.uuid4())
@@ -417,7 +420,7 @@ try:
             if scripted:
                 complete["timestamp"] = stamp()
             append(source, complete)
-        if scripted and not step.get("lost_stop"):
+        if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
