@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{Row, postgres::PgRow};
 
 use crate::services::agents::serialization::{
-    DispatchedSessionView, agent_skill, build_channel_deeplinks, dedup_dispatched_sessions, dispatched_session_view,
-    timeline_event_json,
+    DispatchedSessionView, agent_skill, build_channel_deeplinks, dedup_dispatched_sessions,
+    dispatched_session_view, timeline_event_json,
 };
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::analytics::routing_audit;

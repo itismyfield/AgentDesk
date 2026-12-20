@@ -132,13 +132,21 @@ pub struct OnboardingValidateTokenResponse {
 
 impl OnboardingValidateTokenResponse {
     fn invalid(error: String) -> Self {
-        Self { valid: false, bot_id: None, bot_name: None, avatar: None, error: Some(error) }
+        Self {
+            valid: false,
+            bot_id: None,
+            bot_name: None,
+            avatar: None,
+            error: Some(error),
+        }
     }
 }
 
 /// POST /api/onboarding/validate-token
 /// Validates a Discord bot token and returns bot info.
-pub async fn validate_token(body: ValidateTokenBody) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
+pub async fn validate_token(
+    body: ValidateTokenBody,
+) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
     let client = reqwest::Client::new();
     let resp = client
         .get("https://discord.com/api/v10/users/@me")
@@ -154,8 +162,16 @@ pub async fn validate_token(body: ValidateTokenBody) -> (StatusCode, Json<Onboar
                 Json(OnboardingValidateTokenResponse {
                     valid: true,
                     bot_id: Some(user.get("id").and_then(|v| v.as_str()).map(str::to_owned)),
-                    bot_name: Some(user.get("username").and_then(|v| v.as_str()).map(str::to_owned)),
-                    avatar: Some(user.get("avatar").and_then(|v| v.as_str()).map(str::to_owned)),
+                    bot_name: Some(
+                        user.get("username")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                    ),
+                    avatar: Some(
+                        user.get("avatar")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                    ),
                     error: None,
                 }),
             )
@@ -164,12 +180,16 @@ pub async fn validate_token(body: ValidateTokenBody) -> (StatusCode, Json<Onboar
             let status = r.status();
             (
                 StatusCode::OK,
-                Json(OnboardingValidateTokenResponse::invalid(format!("Discord API error: {status}"))),
+                Json(OnboardingValidateTokenResponse::invalid(format!(
+                    "Discord API error: {status}"
+                ))),
             )
         }
         Err(e) => (
             StatusCode::OK,
-            Json(OnboardingValidateTokenResponse::invalid(format!("Request failed: {e}"))),
+            Json(OnboardingValidateTokenResponse::invalid(format!(
+                "Request failed: {e}"
+            ))),
         ),
     }
 }
@@ -209,7 +229,9 @@ struct OnboardingChannel {
     category_id: Option<String>,
 }
 
-async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
+async fn load_channels(
+    token: Option<String>,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     // Use provided token or saved token
     let token = token.or_else(saved_onboarding_bot_token);
 
@@ -230,7 +252,10 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<Onb
         _ => {
             return Ok((
                 StatusCode::OK,
-                Json(OnboardingChannelsResponse { guilds: Vec::new(), error: Some("Failed to fetch guilds") }),
+                Json(OnboardingChannelsResponse {
+                    guilds: Vec::new(),
+                    error: Some("Failed to fetch guilds"),
+                }),
             ));
         }
     };
@@ -270,10 +295,20 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<Onb
             })
             .collect();
 
-        result_guilds.push(OnboardingGuild { id: guild_id.to_owned(), name: guild_name.to_owned(), channels: text_channels });
+        result_guilds.push(OnboardingGuild {
+            id: guild_id.to_owned(),
+            name: guild_name.to_owned(),
+            channels: text_channels,
+        });
     }
 
-    Ok((StatusCode::OK, Json(OnboardingChannelsResponse { guilds: result_guilds, error: None })))
+    Ok((
+        StatusCode::OK,
+        Json(OnboardingChannelsResponse {
+            guilds: result_guilds,
+            error: None,
+        }),
+    ))
 }
 
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
@@ -290,13 +325,17 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
 
 /// GET /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels(query: ChannelsQuery) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
+pub async fn channels(
+    query: ChannelsQuery,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     load_channels(query.token).await
 }
 
 /// POST /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token from request body.
-pub async fn channels_post(body: ChannelsBody) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
+pub async fn channels_post(
+    body: ChannelsBody,
+) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     load_channels(body.token).await
 }
 

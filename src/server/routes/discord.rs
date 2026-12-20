@@ -39,7 +39,9 @@ pub struct DiscordBinding {
     source: &'static str,
 }
 
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(d).map(Some)
 }
 
@@ -47,20 +49,40 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Resul
 #[derive(Serialize, Deserialize)]
 pub struct DiscordChannelInfo {
     #[cfg_attr(test, ts(optional))]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     id: Option<Option<String>>,
     #[cfg_attr(test, ts(optional))]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     guild_id: Option<Option<String>>,
     #[cfg_attr(test, ts(optional))]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     name: Option<Option<String>>,
     #[cfg_attr(test, ts(optional))]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     parent_id: Option<Option<String>>,
     #[serde(rename = "type")]
     #[cfg_attr(test, ts(optional))]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     channel_type: Option<Option<u64>>,
     #[serde(flatten)]
     #[cfg_attr(test, ts(skip))]
@@ -72,20 +94,33 @@ pub struct DiscordChannelInfo {
 /// GET /api/discord/bindings
 ///
 /// Reads agent channel bindings from Postgres.
-pub async fn list_bindings(State(state): State<AppState>) -> AppResult<Json<DiscordBindingsResponse>> {
+pub async fn list_bindings(
+    State(state): State<AppState>,
+) -> AppResult<Json<DiscordBindingsResponse>> {
     let mut bindings = Vec::new();
     if let Some(pool) = state.pg_pool_ref() {
         bindings = load_all_agent_channel_bindings_pg(pool)
             .await
             .map_err(|error| AppError::internal(format!("pg query failed: {error}")))?
             .into_iter()
-            .filter(|(_, b)| b.discord_channel_id.is_some() || b.discord_channel_alt.is_some() || b.discord_channel_cc.is_some() || b.discord_channel_cdx.is_some())
+            .filter(|(_, b)| {
+                b.discord_channel_id.is_some()
+                    || b.discord_channel_alt.is_some()
+                    || b.discord_channel_cc.is_some()
+                    || b.discord_channel_cdx.is_some()
+            })
             .map(|(agent_id, b)| DiscordBinding {
-                agent_id, channel_id: b.primary_channel(), counter_model_channel_id: b.counter_model_channel(),
-                provider: b.provider, discord_channel_id: b.discord_channel_id,
-                discord_channel_alt: b.discord_channel_alt, discord_channel_cc: b.discord_channel_cc,
-                discord_channel_cdx: b.discord_channel_cdx, source: "config",
-            }).collect();
+                agent_id,
+                channel_id: b.primary_channel(),
+                counter_model_channel_id: b.counter_model_channel(),
+                provider: b.provider,
+                discord_channel_id: b.discord_channel_id,
+                discord_channel_alt: b.discord_channel_alt,
+                discord_channel_cc: b.discord_channel_cc,
+                discord_channel_cdx: b.discord_channel_cdx,
+                source: "config",
+            })
+            .collect();
     }
     Ok(Json(DiscordBindingsResponse { bindings }))
 }
@@ -506,7 +541,9 @@ fn snowflake_or_none(value: &String) -> Option<String> {
 /// GET /api/discord/channels/:id
 ///
 /// Proxy to Discord REST API — get channel/thread info.
-pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Json<DiscordChannelInfo>> {
+pub async fn channel_info(
+    Path(channel_id_raw): Path<String>,
+) -> AppResult<Json<DiscordChannelInfo>> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let base = discord_api_base_url();
     ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;

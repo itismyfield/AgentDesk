@@ -145,7 +145,9 @@ pub fn timeline_event_json(
 /// session lingered. Using `(channel_id, agent_id)` collapses each agent to one
 /// canonical row per channel even when a legacy session row carries a different
 /// provider snapshot.
-pub fn dedup_dispatched_sessions(resolved: Vec<DispatchedSessionView>) -> Vec<DispatchedSessionView> {
+pub fn dedup_dispatched_sessions(
+    resolved: Vec<DispatchedSessionView>,
+) -> Vec<DispatchedSessionView> {
     fn effective_priority(value: &DispatchedSessionView) -> u8 {
         match value.status.as_str() {
             "working" => 0,
@@ -159,7 +161,10 @@ pub fn dedup_dispatched_sessions(resolved: Vec<DispatchedSessionView>) -> Vec<Di
         std::collections::HashMap::new();
     let mut keep: Vec<bool> = vec![true; resolved.len()];
     for (idx, value) in resolved.iter().enumerate() {
-        let channel = value.channel_id.as_deref().or(value.thread_channel_id.as_deref());
+        let channel = value
+            .channel_id
+            .as_deref()
+            .or(value.thread_channel_id.as_deref());
         if let (Some(cid), Some(aid)) = (channel, value.agent_id.as_deref()) {
             let key = (cid, aid);
             match best_index_for_key.get(&key) {

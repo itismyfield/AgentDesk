@@ -14,9 +14,13 @@ mod channel;
 mod provider;
 
 pub use channel::{
-    ChannelsBody, ChannelsQuery, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody, channels, channels_post, validate_token,
+    ChannelsBody, ChannelsQuery, OnboardingChannelsResponse, OnboardingValidateTokenResponse,
+    ValidateTokenBody, channels, channels_post, validate_token,
 };
-pub use provider::{CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse, OnboardingProviderCheckResponse, check_provider, generate_prompt};
+pub use provider::{
+    CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse,
+    OnboardingProviderCheckResponse, check_provider, generate_prompt,
+};
 
 use std::{
     collections::BTreeMap,
@@ -971,27 +975,38 @@ fn completion_response(
     details: Option<OnboardingCompletionDetails>,
 ) -> CompleteReply {
     let (agents_created, channels_created, checklist, artifacts) = match details {
-        Some(details) => (Some(details.agents_created), Some(details.channels_created), Some(details.checklist), Some(details.artifacts)),
+        Some(details) => (
+            Some(details.agents_created),
+            Some(details.channels_created),
+            Some(details.checklist),
+            Some(details.artifacts),
+        ),
         None => (None, None, None, None),
     };
-    (status, Box::new(OnboardingCompleteResponse {
-        ok,
-        provider: provider.to_owned(),
-        partial_apply: completion_state.is_some_and(|state| state.partial_apply),
-        retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
-        completion_state: completion_state.cloned(),
-        rerun_policy: OnboardingCompletionPolicy {
-            applied: rerun_policy,
-            explicit: explicit_rerun_policy,
-            supported: [OnboardingRerunPolicy::ReuseExisting, OnboardingRerunPolicy::ReplaceExisting],
-        },
-        error,
-        conflicts: (!conflicts.is_empty()).then_some(conflicts),
-        agents_created,
-        channels_created,
-        checklist,
-        artifacts,
-    }))
+    (
+        status,
+        Box::new(OnboardingCompleteResponse {
+            ok,
+            provider: provider.to_owned(),
+            partial_apply: completion_state.is_some_and(|state| state.partial_apply),
+            retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
+            completion_state: completion_state.cloned(),
+            rerun_policy: OnboardingCompletionPolicy {
+                applied: rerun_policy,
+                explicit: explicit_rerun_policy,
+                supported: [
+                    OnboardingRerunPolicy::ReuseExisting,
+                    OnboardingRerunPolicy::ReplaceExisting,
+                ],
+            },
+            error,
+            conflicts: (!conflicts.is_empty()).then_some(conflicts),
+            agents_created,
+            channels_created,
+            checklist,
+            artifacts,
+        }),
+    )
 }
 
 fn normalized_optional_text(value: Option<&str>) -> Option<String> {
@@ -2078,9 +2093,7 @@ fn validate_complete_request(
 
 /// Resolves the runtime root and ensures the runtime layout exists. Returns the
 /// root path or a ready-to-return INTERNAL_SERVER_ERROR response.
-fn prepare_complete_runtime_root(
-    ctx: &CompleteErrorContext<'_>,
-) -> Result<PathBuf, CompleteReply> {
+fn prepare_complete_runtime_root(ctx: &CompleteErrorContext<'_>) -> Result<PathBuf, CompleteReply> {
     let Some(root) = crate::config::runtime_root() else {
         return Err(ctx.error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2563,7 +2576,9 @@ async fn complete_response_with_options<R>(
                 "{} channel mappings resolved ({} created, {} reused, {} checkpointed)",
                 resolved_channels.len(),
                 channels_created,
-                resolved_channels.len().saturating_sub(channels_created + checkpoint_reused),
+                resolved_channels
+                    .len()
+                    .saturating_sub(channels_created + checkpoint_reused),
                 checkpoint_reused,
             ),
         },

@@ -1,4 +1,7 @@
-use axum::{Json, extract::{Query, State}};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
@@ -148,7 +151,13 @@ async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
     }
 
     Ok(DashboardStats {
-        agents: AgentStatusCounts { total, working, idle, on_break, offline },
+        agents: AgentStatusCounts {
+            total,
+            working,
+            idle,
+            on_break,
+            offline,
+        },
         dispatched_count,
     })
 }

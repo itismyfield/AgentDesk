@@ -34,19 +34,25 @@ pub enum OnboardingProviderCheckResponse {
         failure_kind: Option<String>,
         attempts: Vec<String>,
     },
-    Error { error: &'static str },
+    Error {
+        error: &'static str,
+    },
 }
 
 /// POST /api/onboarding/check-provider
 /// Checks if a CLI provider (claude/codex) is installed and authenticated.
-pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
+pub async fn check_provider(
+    body: CheckProviderBody,
+) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
     let cmd = match body.provider.as_str() {
         "claude" => "claude",
         "codex" => "codex",
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(OnboardingProviderCheckResponse::Error { error: "provider must be 'claude' or 'codex'" }),
+                Json(OnboardingProviderCheckResponse::Error {
+                    error: "provider must be 'claude' or 'codex'",
+                }),
             );
         }
     };
@@ -140,7 +146,9 @@ pub struct OnboardingPromptResponse {
 
 /// POST /api/onboarding/generate-prompt
 /// Generates a system prompt for a custom agent using the local CLI.
-pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<OnboardingPromptResponse>) {
+pub async fn generate_prompt(
+    body: GeneratePromptBody,
+) -> (StatusCode, Json<OnboardingPromptResponse>) {
     let provider = prompt_generation_provider(body.provider.as_deref());
 
     let instruction = format!(
@@ -164,7 +172,10 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<Onbo
         if !text.trim().is_empty() {
             return (
                 StatusCode::OK,
-                Json(OnboardingPromptResponse { prompt: text.trim().to_owned(), source: "ai" }),
+                Json(OnboardingPromptResponse {
+                    prompt: text.trim().to_owned(),
+                    source: "ai",
+                }),
             );
         }
     }
@@ -185,7 +196,10 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<Onbo
 
     (
         StatusCode::OK,
-        Json(OnboardingPromptResponse { prompt: fallback, source: "template" }),
+        Json(OnboardingPromptResponse {
+            prompt: fallback,
+            source: "template",
+        }),
     )
 }
 

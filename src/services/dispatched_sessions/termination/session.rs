@@ -268,8 +268,12 @@ async fn legacy_force_kill<R: CancelRegistry>(
     (
         StatusCode::OK,
         Json(json!(ForceKillResponse {
-            ok: true, tmux_killed, inflight_cleared, lifecycle_path: lifecycle.lifecycle_path,
-            queued_remaining: lifecycle.queue_depth, queue_preserved: lifecycle.queue_preserved,
+            ok: true,
+            tmux_killed,
+            inflight_cleared,
+            lifecycle_path: lifecycle.lifecycle_path,
+            queued_remaining: lifecycle.queue_depth,
+            queue_preserved: lifecycle.queue_preserved,
             termination: None,
         })),
     )

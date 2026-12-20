@@ -123,7 +123,9 @@ async fn build_cron_jobs(state: &AppState) -> Vec<CronJob> {
 
 /// GET /api/cron-jobs
 pub async fn list_cron_jobs(State(state): State<AppState>) -> Json<CronJobsResponse> {
-    Json(CronJobsResponse { jobs: build_cron_jobs(&state).await })
+    Json(CronJobsResponse {
+        jobs: build_cron_jobs(&state).await,
+    })
 }
 
 /// GET /api/agents/{id}/cron — agent-specific cron jobs
