@@ -338,6 +338,7 @@ async fn reconcile_terminal_tmux_candidate_pg(
             AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $2
             AND status = $3
+            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') =
                 COALESCE(BTRIM($4::TEXT), '')
             AND last_heartbeat IS NOT DISTINCT FROM $5",
@@ -496,6 +497,9 @@ fn independent_tmux_liveness(session_key: &str, provider: &str) -> IndependentLi
         return IndependentLiveness::RemoteOrInvalid;
     }
 
+    if crate::services::session_host::marker_refusal(&identity.tmux_name).is_some() {
+        return IndependentLiveness::LiveOrAmbiguous;
+    }
     let runtime_kind =
         crate::services::tmux_common::resolve_tmux_runtime_kind_marker(&identity.tmux_name);
     let output_path = resolve_session_temp_path(&identity.tmux_name, "jsonl");
@@ -528,6 +532,7 @@ async fn reconcile_candidate_pg(pool: &PgPool, candidate: &StaleTurnCandidate) -
             AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $3
             AND status = $4
+            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') =
                 COALESCE(BTRIM($5::TEXT), '')
             AND last_heartbeat IS NOT DISTINCT FROM $6
