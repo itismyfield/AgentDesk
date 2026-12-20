@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { request, requestUnchecked } from "./httpClient";
+import { request } from "./httpClient";
 import { machineResourcesSchema } from "./machineResources";
 
 const providerCheck = z.strictObject({
@@ -113,9 +113,10 @@ export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) 
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,
 );
-export const stopNodeSession = (sessionKey: string) => requestUnchecked(
+export const stopNodeSession = (sessionKey: string) => request(
   `/api/sessions/${encodeURIComponent(sessionKey)}/force-kill`,
   { method: "POST", body: JSON.stringify({ retry: false, reason: "Stopped from cluster node panel" }), maxRetries: 0 },
+  "ForceKillResponse",
 );
 
 export function nodeControlUnavailable(node: ClusterNode, localId: string | null | undefined, stale: boolean): string | null {

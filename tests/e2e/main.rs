@@ -715,6 +715,125 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        async fn http_start_and_post(&self, answer: &str) -> String {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
+            let request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (status, body) = poll_within(
+                async || {
+                    self.assert_handled();
+                    let sent = chrono::Utc::now();
+                    let response = client
+                        .post(format!("{origin}/api/agents/scenario/turn/start"))
+                        .header(reqwest::header::ORIGIN, origin)
+                        .json(&request)
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body: Value = response.json().await.unwrap();
+                    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        && body["status"] == "thread_execution_unavailable"
+                        && body["error"] == "thread_output_unready"
+                        && body["retryable"] == true
+                    {
+                        return Err(body.to_string());
+                    }
+                    self.first_sent.get_or_init(|| sent);
+                    Ok((status, body))
+                },
+                Duration::from_secs(12),
+                "HTTP turn/start",
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["channel_id"], request["channel_id"]);
+            let turn = body["turn_id"].as_str().unwrap();
+            assert!(
+                turn.starts_with(&format!("discord:{}:", self.channel)),
+                "{body}"
+            );
+            self.visible(answer).await;
+            assert_eq!(self.count(answer), 1);
+            let events =
+                fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+            let post = events
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|row| {
+                    row["event"]["channel"] == self.channel
+                        && row["event"]["post"]["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(answer))
+                })
+                .expect("answer POST in requested channel");
+            assert!(
+                post["event"]["post"]["message_reference"].is_null(),
+                "{post}"
+            );
+            turn.to_owned()
+        }
+
+        pub(crate) async fn idle_channel_http_start() {
+            let t = Self::start(
+                "idle-http",
+                json!({
+                    "cold9747":{"answer":"channel-ok9747"},
+                    "next9747":{"answer":"followup-ok9747"}
+                }),
+            )
+            .await;
+            t.http_start_and_post("channel-ok9747").await;
+            t.send("next9747");
+            t.visible("followup-ok9747").await;
+            t.assert_inputs(&["cold9747", "next9747"]);
+        }
+
+        pub(crate) async fn cold_thread_http_start() {
+            let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
+            let thread = THREAD_ID.to_string();
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            assert!(
+                !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1)",
+                )
+                .bind(&thread)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                "the initial turn must target a thread without a sessions row"
+            );
+            assert!(t.receipts("inputs").is_empty());
+
+            let turn = t.http_start_and_post("thread-ok9747").await;
+            let (input, answer) = poll_within(
+                async || {
+                    t.assert_handled();
+                    sqlx::query_as::<_, (String, String)>(
+                        "SELECT user_message, assistant_message FROM session_transcripts
+                         WHERE turn_id = $1 AND channel_id = $2 AND provider = 'claude'
+                           AND assistant_message <> ''",
+                    )
+                    .bind(&turn)
+                    .bind(&thread)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+                    .ok_or_else(|| format!("pending Claude transcript for {turn}"))
+                },
+                Duration::from_secs(12),
+                "cold thread turn completion",
+            )
+            .await
+            .unwrap();
+            assert_eq!(input, "cold9747");
+            assert_eq!(answer, "thread-ok9747");
+            t.assert_inputs(&["cold9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn refused_thread() {
             let t = Self::start(
                 "missing-workspace",
@@ -938,6 +1057,141 @@ mod scenario {
                 fresh["prompt"].as_str().unwrap().contains(&reference),
                 "{fresh}"
             );
+            test.assert_handled();
+        }
+
+        pub(crate) async fn restart_with_changed_worktree() {
+            use sqlx::Connection;
+
+            let mut test = Self::configured("changed-worktree", "claude").await;
+            let base = test.root.path().join("work");
+            let relative = "worktrees/i9804-live";
+            let live = test.root.path().join(relative);
+            fs::create_dir_all(live.parent().unwrap()).unwrap();
+            for (args, extra) in [
+                (&["init", "-q"][..], None),
+                (
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit",
+                        "--allow-empty",
+                        "-qm",
+                        "fixture",
+                    ][..],
+                    None,
+                ),
+                (
+                    &["worktree", "add", "-b", "fixture-i9804"][..],
+                    Some(live.as_os_str()),
+                ),
+            ] {
+                let out = Command::new("git")
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", test.root.path().join("home"))
+                    .current_dir(&base)
+                    .args(args)
+                    .args(extra)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let control = json!({
+                "pane_env":"HERDR_PANE_ID",
+                "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+                "agentdesk":executable().canonicalize().unwrap(),
+                "steps":{
+                    "before9804":{"answer":"old-worktree9804","move_after_stop":relative},
+                    "after9804":{"answer":"same-execution9804","pause_before_hook":true}
+                }
+            });
+            fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
+            test.restart().await;
+            let first = test.send("before9804");
+            test.visible("old-worktree9804").await;
+            test.completed(&first).await;
+            let moved = test.evidence.join("moved.json");
+            test.until("same provider changed working directory", || {
+                moved.is_file()
+            })
+            .await;
+            let moved: Value = serde_json::from_slice(&fs::read(moved).unwrap()).unwrap();
+            assert_eq!(moved["cwd"], json!(live));
+            let source = PathBuf::from(moved["source"].as_str().unwrap());
+            assert!(source.starts_with(test.root.path()) && source.is_file());
+            let missing = source
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(
+                    live.to_str()
+                        .unwrap()
+                        .replace(|c: char| !c.is_alphanumeric(), "-"),
+                )
+                .join(source.file_name().unwrap());
+            assert!(!missing.exists());
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new().set_modified(
+                        std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
+                    ),
+                )
+                .unwrap();
+
+            let row = "SELECT cwd, claude_session_id, hosted_execution->>'execution_nonce'
+                FROM sessions WHERE channel_id=$1 AND provider='claude' AND hosted_execution->>'state'='bound'";
+            let channel = test.channel.to_string();
+            let mut db = sqlx::PgConnection::connect(&test.database.url)
+                .await
+                .unwrap();
+            let before: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_ne!(before.0, live.to_str().unwrap());
+            assert_eq!(source.file_stem().unwrap().to_str().unwrap(), before.1);
+            let original = test.receipts("starts");
+            assert_eq!(original.len(), 1);
+            test.restart().await;
+            let after = test.send("after9804");
+            test.until("live pane received post-restart input", || {
+                test.receipts("inputs").len() == 2
+            })
+            .await;
+            let restored: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_eq!(restored, (live.display().to_string(), before.1, before.2));
+            test.release();
+            test.visible("same-execution9804").await;
+            test.completed(&after).await;
+            assert_eq!(test.count("same-execution9804"), 1);
+            test.assert_inputs(&["before9804", "after9804"]);
+            assert_eq!(test.receipts("starts"), original);
+            assert!(
+                test.receipts("inputs")
+                    .iter()
+                    .all(|input| input["pid"] == original[0]["pid"])
+            );
+            for log in ["dcserver.stdout.log", "dcserver.stderr.log"] {
+                let log = fs::read_to_string(test.evidence.join(log)).unwrap();
+                assert!(!log.contains("expired_herdr_not_closed"));
+            }
+            db.close().await.unwrap();
             test.assert_handled();
         }
 

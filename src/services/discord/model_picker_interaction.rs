@@ -106,7 +106,7 @@ fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) ->
     let session_note = if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
     } else {
-        "현재 대화는 유지됩니다. 저장한 모델은 새 세션을 시작할 때 적용됩니다."
+        "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
     };
     match saved_model {
         Some(model) => format!("모델 설정을 `{model}`로 저장했습니다. {session_note}"),

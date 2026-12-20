@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 mod transcript;
 pub use transcript::{
-    Expired, Probe, idle_cleanup_session_is_unoccupied, selected_provider_session,
+    AgeEvidence, Expired, Probe, idle_cleanup_session_is_unoccupied, selected_provider_session,
 };
 pub(crate) use transcript::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,

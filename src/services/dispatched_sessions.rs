@@ -329,7 +329,7 @@ pub async fn update_dispatched_session<R>(
 }
 
 pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
-pub use termination::session::force_kill_cli;
+pub use termination::{ForceKillResponse, session::force_kill_cli};
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -634,6 +634,7 @@ mod kill_tmux_resume_tests {
     ) -> ProviderSessionIds {
         ProviderSessionIds {
             channel_id: None,
+            discord_token_hash: None,
             instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),

@@ -429,7 +429,7 @@ i8328tab1은 답 대상 99건 중 본문·native 턴 일치 87건을 보고했�
 | I6 | HTTP start·deliver | `agents_turn_deliver.rs:137` → OI:713 | **보관**(409 유지) | 기존 |
 | I7 | Decision | `decision_target.rs:52` | **보관**(턴 경계, PG journal) | 기존 |
 | I8 | iMessage | `origin_admission.rs:24` | **바로 주입**(reply_context 이동) | iMessage 답 경로(reply_context) + Discord anchor가 있으면 그것 |
-| I9 | effort 이어가기 | `effort_restart/tmux.rs:359` | **보관**(H6) | 기존 |
+| I9 | effort 이어가기 | `effort_restart/tmux.rs`의 `admit` | **보관**(H6) | 기존 |
 | I10 | 재시작 seed | `restart_seed.rs:95` | **보관**(greeting_permit) | 기존 |
 | I11 | 첨부 대기 | `ingress.rs` Hold::Uploads | **보관**(H4) 뒤 바로 주입 | I1 |
 | I12 | 스레드 입력 | IG:228, 스레드마다 V2 owner | 스레드 채널마다 I1. THREAD-GUARD(IG:870-926)는 명시 보류로 유지 | 스레드 안 자기 메시지 |
