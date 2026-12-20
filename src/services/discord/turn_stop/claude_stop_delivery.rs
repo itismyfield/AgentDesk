@@ -131,13 +131,12 @@ impl ClaudeStopDeliveryDecision {
     }
 }
 
-pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool, bool) {
-    let (ready, active, draft) = super::claude_stop_pane::legacy_evidence(pane);
+pub fn claude_tui_stop_pane_evidence(pane: &str) -> (bool, bool) {
+    let (ready, active) = super::claude_stop_pane::legacy_evidence(pane);
     (
         ready,
         !super::claude_stop_pane::veto(pane)
             && (active || super::claude_stop_pane::foreground_tool_running(pane)),
-        draft,
     )
 }
 
@@ -249,7 +248,7 @@ async fn interrupt_observed_claude_session(
         Some(token) => {
             let Some(reservation) = ClaudeStopDeliveryReservation::claim(token) else {
                 tracing::info!(
-                    "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism=not_probed runtime_kind=not_probed structured_state=not_probed pane_ready=not_probed pane_active=not_probed pane_has_draft=not_probed phase=not_probed decision={}",
+                    "claude turn interrupt decision: provider=claude session={} generation={} reason={} mechanism=not_probed runtime_kind=not_probed structured_state=not_probed pane_ready=not_probed pane_active=not_probed phase=not_probed decision={}",
                     session_name,
                     expected_generation,
                     reason,

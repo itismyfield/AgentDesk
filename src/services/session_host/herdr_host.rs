@@ -36,7 +36,6 @@ pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
         HostKey::Escape => "esc",
         HostKey::CtrlU => "ctrl+u",
         HostKey::CtrlE => "ctrl+e",
-        HostKey::CtrlS => "ctrl+s",
         HostKey::Left => "left",
         HostKey::Right => "right",
         HostKey::Up => "up",

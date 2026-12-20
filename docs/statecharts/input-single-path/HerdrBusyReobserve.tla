@@ -105,7 +105,7 @@ VerifiedClearReevaluatesIdle == <> (r.route = "idle")
 \* Restart/readiness refinement: the same pre-key owner front, no new input or hook needed.
 \* Domains and five two-second looks come from 8222-restart-held-readiness.design.md section 2.
 \* `elapsed` is real time since the first typed hold; `age` is what the stored due allows.
-RHScreenHold == Scenario \in {"tmux-modal-held", "tmux-draft-held"}
+RHScreenHold == Scenario = "tmux-modal-held"
 \* #8280: a live pane with no active turn whose absence is unproven, still busy or idle later.
 \* Production repro after a restart: an idle pane whose Claude binding is not back yet reads Held
 \* (claude_tui/host_input/busy/herdr.rs Context::read), so retire also answers Unproven; it may resolve.
@@ -122,7 +122,7 @@ RHInit == r = [phase |-> IF RHTmux THEN "queued" ELSE "restart",
              ELSE IF Scenario = "tool" THEN "tool"
              ELSE IF Scenario = "stop-context" THEN "stop-context" ELSE "reply",
     fence |-> Scenario \in {"pending", "compact", "continuation"},
-    screen |-> ~RHScreenHold /\ ~RHNoHolderBusy /\ Scenario \notin {"draft", "pane-unreadable"},
+    screen |-> ~RHScreenHold /\ ~RHNoHolderBusy /\ Scenario # "pane-unreadable",
     owned |-> TRUE, gate |-> TRUE, proof |-> FALSE, reserved |-> FALSE, permit |-> FALSE,
     keys |-> 0, refusals |-> 0, notices |-> 0, requeues |-> 0, leafRefused |-> FALSE,
     records |-> 0, recordKey |-> 0, pendingAck |-> FALSE, epoch |-> 0,

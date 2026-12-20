@@ -75,20 +75,6 @@ pub async fn enqueue(
     enqueue_notice(pool, provider, channel, body, reason_code, &key).await
 }
 
-/// The one notice an original owes when its input was pasted beside a draft C-s could not park;
-/// keyed by the original's sources, so a retry of the same original posts nothing more.
-pub async fn draft_unproven(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    sources: &[String],
-) -> Result<i64, String> {
-    let stable = serde_json::to_vec(&(provider, channel, sources)).map_err(|e| e.to_string())?;
-    let key = format!("draft-unproven:{:x}", Sha256::digest(stable));
-    let body = "⚠️ 입력을 전달했지만 작성 중이던 초안은 보존 여부를 확인하지 못했습니다.";
-    enqueue_notice(pool, provider, channel, body, "draft.unproven", &key).await
-}
-
 /// The one notice a carried turn closed without proof its input ran owes; keyed by that turn, so
 /// a repeat close of the same row posts nothing more.
 pub async fn carried_unverified_closed(

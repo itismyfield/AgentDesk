@@ -111,7 +111,7 @@ mod retry_sweep {
             };
             seed(48_885, &legacy(900, 1, 1_000));
             seed(48_886, &legacy(901, 0, 1_000));
-            let capped = BusyFollowupRetryState::charge(None, 902, 300_000, 1_000, None);
+            let capped = BusyFollowupRetryState::charge(None, 902, 300_000, 1_000);
             seed(48_887, &capped);
             fs::write(channel.join("48888.json"), b"{").expect("unreadable record");
             let mut answered = InflightTurnState::new(
