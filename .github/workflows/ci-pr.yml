@@ -405,7 +405,7 @@ jobs:
               - 'src/services/discord/receipt_settle.rs'
               - 'src/services/discord/receipt_settle_tests.rs'
               - 'src/services/discord/recovery_engine.rs'
-              - 'src/services/discord/recovery_engine/**'
+              - 'src/services/discord/recovery_engine/o_cut_recorder.rs'
               - 'src/services/discord/relay_coord.rs'
               - 'src/services/discord/relay_health/**'
               - 'src/services/discord/replace_outcome_policy.rs'
