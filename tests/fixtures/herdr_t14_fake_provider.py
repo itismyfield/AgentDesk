@@ -292,7 +292,7 @@ def background_turn(modal):
         if frame.endswith(b"\x1b[201~\r"):
             prompt = bytes(frame[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()
             frame.clear()
-            append(CASE / "provider-inputs.jsonl", {"turn": turn, "pid": os.getpid(), "at": stamp(), "prompt": prompt})
+            record_input(prompt, turn=turn)
             message("user", prompt)
             hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
     message("assistant", "done9884", "end_turn")
