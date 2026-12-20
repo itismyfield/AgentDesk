@@ -5,7 +5,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use crate::services::discord::health::{
-    HealthRegistry, routine_ports::build_routine_discord_logger,
+    HealthRegistry,
+    routine_ports::{build_routine_discord_logger, routine_target},
 };
 use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -346,7 +347,7 @@ pub(super) async fn is_local_routine(
         return Ok(true);
     }
     let target = routine_target(
-        store,
+        store.pool(),
         registry,
         agent.as_deref(),
         mode.as_deref(),
@@ -354,66 +355,6 @@ pub(super) async fn is_local_routine(
     )
     .await?;
     Ok(target.as_deref() == Some(cluster.instance_id()))
-}
-
-pub(super) async fn routine_target(
-    store: &crate::services::routines::RoutineStore,
-    registry: Option<&HealthRegistry>,
-    agent: Option<&str>,
-    mode: Option<&str>,
-    script_node: Option<&str>,
-) -> anyhow::Result<Option<String>> {
-    use crate::services::routines::provider_choice::{
-        AgentProviderChannels, ProviderChoice, channel_snowflake,
-    };
-    let Some(agent) = agent.filter(|_| mode != Some("script")) else {
-        return Ok(script_node.map(str::to_owned));
-    };
-    let Some(registry) = registry else {
-        return Ok(None);
-    };
-    let channels = match AgentProviderChannels::load(store.pool(), agent).await {
-        Ok(channels) => channels,
-        Err(error) => {
-            tracing::warn!(%error, "routine placement channel unavailable");
-            return Ok(None);
-        }
-    };
-    let Some((route, channel)) = channels
-        .route(agent, &ProviderChoice::default())
-        .ok()
-        .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
-    else {
-        return Ok(None);
-    };
-    let Some(bot_hash) = crate::services::discord::health::routine_ports::routine_bot_hash(
-        registry,
-        &route.provider,
-        channel,
-    )
-    .await
-    else {
-        return Ok(None);
-    };
-    let Some(gateway) = crate::services::discord::registered_gateway_holder(
-        store.pool(),
-        &bot_hash,
-        route.provider.as_str(),
-    )
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(
-        crate::services::cluster::intake_router_hook::routine_execution_target(
-            store.pool(),
-            route.provider.as_str(),
-            &channel.to_string(),
-            &gateway,
-            mode != Some("channel"),
-        )
-        .await?,
-    )
 }
 
 #[derive(sqlx::FromRow)]

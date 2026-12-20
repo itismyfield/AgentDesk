@@ -507,17 +507,11 @@ pub(super) async fn forward_run(
         .filter(|id| !id.trim().is_empty());
     let unavailable = || AppError::conflict("routine execution node unavailable");
     let local = local.ok_or_else(unavailable)?;
-    let target = crate::server::routine_runtime::routine_target(
-        store,
-        state.health_registry.as_deref(),
-        placement.agent_id.as_deref(),
-        placement.execution_mode.as_deref(),
-        Some(local),
-    )
-    .await
-    .map_err(store_error)?
-    .filter(|id| !id.trim().is_empty())
-    .ok_or_else(unavailable)?;
+    let target = super::helpers::run_target(state, store, placement, local)
+        .await
+        .map_err(store_error)?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(unavailable)?;
     if let Err(error) = enforce_receiver_fence(headers, Some(&target), Some(local)) {
         return Ok(Some(error.into_response()));
     }

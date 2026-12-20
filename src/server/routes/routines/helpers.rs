@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::health::routine_ports::{
-    build_routine_discord_logger, routine_bot_http_port,
+    build_routine_discord_logger, routine_bot_http_port, routine_target,
 };
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
@@ -67,6 +67,22 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
     ))
+}
+
+pub(super) async fn run_target(
+    state: &AppState,
+    store: &RoutineStore,
+    placement: &crate::services::routines::store::RunPlacement,
+    local: &str,
+) -> anyhow::Result<Option<String>> {
+    routine_target(
+        store.pool(),
+        state.health_registry.as_deref(),
+        placement.agent_id.as_deref(),
+        placement.execution_mode.as_deref(),
+        Some(local),
+    )
+    .await
 }
 
 pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
