@@ -1013,6 +1013,42 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_direct_injection_joins_with_only_plus_pg() {
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "join9284",
+                    json!({
+                        "open9284":{"stream":"working9284","absorb_next":true},
+                        "follow9284":{"answer":"merged9284"}
+                    }),
+                )
+                .await;
+                let first = t.send("open9284");
+                t.visible("working9284").await;
+                let follow = t.send("follow9284");
+                t.visible("merged9284").await;
+                t.completed(&first).await;
+                t.assert_inputs(&["open9284", "follow9284"]);
+                t.assert_injection_delay(&follow, "follow9284");
+                let id = follow["d"]["id"].as_str().unwrap();
+                t.until("joined reaction", || t.reactions(&follow).contains("➕"))
+                    .await;
+                assert_eq!(t.reactions(&follow).into_iter().collect::<Vec<_>>(), ["➕"]);
+                assert!(
+                    !t.mock
+                        .queued
+                        .lock()
+                        .unwrap()
+                        .contains(&id.parse::<u64>().unwrap())
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_approval_dialog_holds_followup_pg() {
         approval_dialog_holds_followup("claude").await;
     }
