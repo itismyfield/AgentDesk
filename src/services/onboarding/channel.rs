@@ -437,7 +437,7 @@ mod tests {
             let saved = crate::config::load_from_path(&path).unwrap();
             assert_eq!(saved.discord.guild_id.as_deref(), Some(expected));
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
-            result.unwrap();
+            result.map_err(|(status, _)| status).unwrap();
             assert_eq!(
                 saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())

@@ -2718,6 +2718,7 @@ mod role_map_retirement_tests {
             &channels,
             &mut completion,
         )
+        .map_err(|(status, _)| status)
         .unwrap();
         assert!(!legacy.exists(), "onboarding recreated the retired file");
         assert!(report.get("role_map_path").is_none());
@@ -2739,6 +2740,7 @@ mod role_map_retirement_tests {
             &channels,
             &mut completion,
         )
+        .map_err(|(status, _)| status)
         .unwrap();
         assert!(report.get("role_map_path").is_none());
         assert_eq!(
