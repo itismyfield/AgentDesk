@@ -271,6 +271,44 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
 }
 
 #[tokio::test]
+async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(root.path(), pool.clone());
+    let mine = "ab".repeat(32);
+    let mut body = ask_body("화면 선택");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    for images in [
+        json!([{}]),
+        json!([{"file": "/missing.png"}]),
+        json!([{"file": "bm90IGFuIGltYWdl"}]),
+        json!([{"file": "A".repeat(3 * 1024 * 1024)}]),
+        json!([{"file": png, "place": "option:unknown"}]),
+        json!(vec![json!({"file": png}); 5]),
+    ] {
+        body["images"] = images;
+        let (status, reply) = call(&app, ("POST", "/api/decisions"), Some(&mine), &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        for rule in ["4", "MiB", "context", "option:"] {
+            assert!(error.contains(rule), "{error}");
+        }
+    }
+    assert_eq!(count(&pool, REQUESTS).await, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -293,6 +331,8 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"], "target_required");
     assert_eq!(count(&pool, REQUESTS).await, 0);
+    pool.close().await;
+    db.drop().await;
 
     body["record_only"] = json!(true);
     let (status, asked) = call(&app, post, Some(&mine), &body).await;
