@@ -425,8 +425,7 @@ mod scenario {
         }
 
         pub(crate) async fn restart(&mut self) {
-            self.restart_with(executable(), self.first_sent.get().is_none())
-                .await;
+            self.restart_with(executable()).await;
         }
 
         fn inflight_path(&self) -> PathBuf {
@@ -473,7 +472,7 @@ mod scenario {
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
-        async fn restart_with(&mut self, binary: PathBuf, require_writer: bool) {
+        async fn restart_with(&mut self, binary: PathBuf) {
             self.server.take();
             let before = self.mock.ready.load(Ordering::SeqCst);
             let mut server = self.spawn_server(binary);
@@ -519,18 +518,16 @@ mod scenario {
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
                     }
-                    if require_writer {
-                        let writers = &health["tui_o_writer_readiness"];
-                        let channel = self.channel.to_string();
-                        if !writers.as_array().is_some_and(|rows| {
-                            rows.iter().any(|row| {
-                                row["channel_id"] == channel
-                                    && row["provider"] == self.provider
-                                    && row["accepts"] == true
-                            })
-                        }) {
-                            return Err(format!("waiting for {channel} intake: {writers}"));
-                        }
+                    let writers = &health["tui_o_writer_readiness"];
+                    let channel = self.channel.to_string();
+                    if !writers.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["channel_id"] == channel
+                                && row["provider"] == self.provider
+                                && row["accepts"] == true
+                        })
+                    }) {
+                        return Err(format!("waiting for {channel} intake: {writers}"));
                     }
                     Ok(())
                 },
@@ -792,7 +789,7 @@ mod scenario {
             t.completed(&warm).await;
             t.until("warm turn closed", || !t.inflight_path().exists())
                 .await;
-            t.restart_with(executable(), true).await;
+            t.restart_with(executable()).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
             let (id, cwd, session): (i64, String, String) = sqlx::query_as(
@@ -1271,7 +1268,7 @@ mod scenario {
             let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":binary.canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
-            test.restart_with(binary, true).await;
+            test.restart_with(binary).await;
             if matches!(
                 name,
                 "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
@@ -1508,12 +1505,12 @@ mod scenario {
             let inputs = self.receipts("inputs");
             let mut actual = Vec::new();
             for input in &inputs {
-                let prompt = input["current"].as_str().unwrap();
+                let body = input["current"].as_str().unwrap();
                 let mut matches: Vec<_> = markers
                     .iter()
-                    .flat_map(|&m| prompt.match_indices(m))
+                    .flat_map(|&m| body.match_indices(m))
                     .collect();
-                assert!(!matches.is_empty(), "{prompt}");
+                assert!(!matches.is_empty(), "{input}");
                 matches.sort_unstable();
                 actual.extend(matches.into_iter().map(|(_, m)| m));
             }
