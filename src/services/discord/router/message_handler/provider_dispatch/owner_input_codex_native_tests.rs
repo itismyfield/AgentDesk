@@ -178,32 +178,7 @@ async fn a_codex_start_joins_the_busy_turn_once() {
     assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert!(body.contains(PROMPT), "{body}");
-    use discord::turn_stop::{CommandStop, begin_user_stop};
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let stop = || {
-        begin_user_stop(
-            &rig.shared,
-            &ProviderKind::Codex,
-            rig.channel,
-            true,
-            "/stop",
-        )
-    };
-    assert!(!rig.mailbox.has_active_turn().await.unwrap());
-    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
-    append(&row(
-        json!({"type":"response_item","payload":{"type":"message","role":"user",
-        "content":[{"type":"input_text","text":body}],
-        "internal_chat_message_metadata_passthrough":{"turn_id":"native-turn"}}}),
-    ));
-    assert!(
-        matches!(stop().await, CommandStop::Observed(true)),
-        "absorbed input must authorize Escape"
-    );
     append(&answer_for("native-turn", "the pane turn finished"));
-    append(&opening("successor", "another direct input"));
-    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
-    append(&answer_for("successor", "done"));
     tokio::time::sleep(Duration::from_secs(6)).await;
     let delivered = rig.state().await;
     assert_eq!(
@@ -316,4 +291,56 @@ async fn codex_lost_selector_recovers_only_the_live_parent() {
     fs::write(&rig.transcript, parent).unwrap();
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&name);
     assert!(recover().await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_owned_stop_requires_the_receiving_turn() {
+    if !creator_child(concat!(
+        module_path!(),
+        "::codex_owned_stop_requires_the_receiving_turn"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 7_772_224;
+    let rig = IntakeRig::with_bot(channel, true, ProviderKind::Codex).await;
+    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let _gate = crate::services::discord::router::busy_inject_support::open_gate(channel);
+    let append = |rows: &str| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&rig.transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+    };
+    let (drive, mut settled) = rig.drive();
+    append(&opening("native-turn", "typed directly in the pane"));
+    wake(drive);
+    assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+    let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
+    assert!(body.contains(PROMPT), "{body}");
+    use discord::turn_stop::{CommandStop, begin_user_stop};
+    let stop = || {
+        begin_user_stop(
+            &rig.shared,
+            &ProviderKind::Codex,
+            rig.channel,
+            true,
+            "/stop",
+        )
+    };
+    assert!(!rig.mailbox.has_active_turn().await.unwrap());
+    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
+    append(&row(
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"native-turn",
+        "item":{"id":"received9636","type":"UserMessage","content":[{"type":"input_text","text":body}]}}}),
+    ));
+    assert!(
+        matches!(stop().await, CommandStop::Observed(true)),
+        "absorbed input must authorize Escape"
+    );
+    append(&answer_for("native-turn", "the pane turn finished"));
+    append(&opening("successor", "another direct input"));
+    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
+    append(&answer_for("successor", "done"));
 }

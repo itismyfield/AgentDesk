@@ -411,9 +411,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         fn spawn_server(&self, binary: PathBuf) -> Process {
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
+            cmd.env("RUST_MIN_STACK", "8388608");
             if self.provider == "antigravity" {
-                cmd.env("RUST_MIN_STACK", "8388608")
-                    .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+                cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }
             cmd.arg("dcserver")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))

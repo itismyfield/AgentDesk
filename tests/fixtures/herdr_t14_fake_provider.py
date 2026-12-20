@@ -285,6 +285,8 @@ def background_turn(modal):
             append(CASE / "provider-inputs.jsonl", {"turn": turn, "pid": os.getpid(), "at": stamp(), "prompt": prompt})
             message("user", prompt)
             if PROVIDER == "codex":
+                append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn,
+                    "item": {"type": "UserMessage", "id": str(uuid.uuid4()), "content": [{"type": "input_text", "text": prompt}]}}})
                 atomic(CASE / "absorbed.json", {"turn": turn})
             else:
                 hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
