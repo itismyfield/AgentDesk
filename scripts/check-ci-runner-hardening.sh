@@ -38,12 +38,12 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/actions_supply_chain.rb 215f0f58d6f4a13de4fd008ead503a683311ade58e999756cd690921cf4cc1df || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb b1c7aa7469b2c1d512e94b13add868c3690f584c39abcdf21e72f542b0a7d421 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 68091e6c32bd35ae4e2ac6e8222de97252040dccb812867fb0b026f98bc774ef || exit 1
-verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0afac2ff0ffb736ba3c4d15c687539fd0fbf0c8ce7232135912786668287def5 || exit 1
+verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -158,7 +158,8 @@ targets.each do |path, jobs_with_memory|
     end
     expected.concat([specs.fetch("Summarize runner memory"), specs.fetch("Upload runner memory")])
     errors << "#{path}: job #{job_id} must retain exact runner memory observer steps" unless observer_steps == expected
-    errors << "#{path}: job #{job_id} must start memory observation immediately after checkout" unless steps[1] == expected.first
+    start_index = path == main_path || (path == pr_path && job_id == "test_non_lib") ? 2 : 1
+    errors << "#{path}: job #{job_id} must start memory observation immediately after checkout" unless steps[start_index] == expected.first
     errors << "#{path}: job #{job_id} must summarize and upload memory last" unless steps.last(2) == expected.last(2)
   end
 end
@@ -935,8 +936,8 @@ errors.each { |message| warn "#{path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
 end
 
-MAIN_CACHE_SETUP = {"id" => "cache_setup", "timeout-minutes" => 2, "continue-on-error" => true, "uses" => "./.github/actions/sccache-or-nothing"}.freeze
-MAIN_CACHE_FALLBACK = {"name" => "Build uncached after setup timeout", "if" => "steps.cache_setup.outcome == 'failure'", "uses" => MAIN_CACHE_SETUP["uses"], "with" => {"enabled" => "false"}}.freeze
+MAIN_CACHE_SETUP = {"id" => "sccache", "timeout-minutes" => 3, "continue-on-error" => true, "uses" => "./.github/actions/sccache-or-nothing"}.freeze
+MAIN_CACHE_FALLBACK = {"name" => "Build uncached after setup timeout", "if" => "steps.sccache.outcome == 'failure'", "uses" => MAIN_CACHE_SETUP["uses"], "with" => {"enabled" => "false"}}.freeze
 
 def validate_main_lint_and_nextest(main_path, pr_path, nightly_path, memory_json)
 main = cached_yaml(main_path)
@@ -947,7 +948,16 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-expected_concurrency = {"group" => 'ci-main-${{ github.sha }}', "cancel-in-progress" => false}
+depths = {"rust_build" => 2, "rust_tests" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { 0 })
+checkout_pairs = depths.transform_values { |depth| PrNextestWiring.checkout_pair(checkout_action, depth) }
+[[main_path, main_jobs, checkout_pairs], [pr_path, pr_jobs, checkout_pairs.slice("test_non_lib")]].each do |path, jobs, pairs|
+  pairs.each do |job_id, pair|
+    steps = Array(jobs.dig(job_id, "steps"))
+    matches = steps.select { |step| step.is_a?(Hash) && (step["uses"] == checkout_action || step["id"] == "checkout" || step["name"] == "Retry checkout") }
+    errors << "#{path} job #{job_id} must retain the exact bounded checkout and fail-closed retry" unless steps.first(2) == pair && matches == pair
+  end
+end
+expected_concurrency = {"group" => 'ci-main-${{ github.ref }}-${{ github.sha }}', "cancel-in-progress" => false}
 errors << "main must retain its per-SHA concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
 reuse_shape = PrNextestWiring.job_fingerprint(main_jobs["reuse_pr_sweep"])
 errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA
@@ -966,7 +976,7 @@ tests_name = "Non-lib tests and doctests"
   Array(job["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
-    next if step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
+    next if checkout_pairs.fetch(job_id).include?(step) || step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
     label = "job #{job_id} step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
@@ -997,7 +1007,8 @@ if lint.is_a?(Hash)
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
     errors << "#{label} lint steps must not override the Cargo build cap" if steps.any? { |step| step.fetch("env", {}).key?("CARGO_BUILD_JOBS") }
     errors << "#{label} Clippy diff gate must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
-    errors << "#{label} Clippy diff gate requires the base commit checkout" unless steps.first == {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => false}}
+    first_checkout = label == "main" ? checkout_pairs.fetch("lint").first : {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => false}}
+    errors << "#{label} Clippy diff gate requires the base commit checkout" unless steps.first == first_checkout
     toolchain = steps.find { |step| step["name"] == "Install Rust toolchain" }
     errors << "#{label} Clippy diff gate requires the pinned toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
   end
@@ -1012,9 +1023,6 @@ errors << "job test_non_lib must retain the exact non-lib tests and doctests ste
 errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
 if main_jobs["test_non_lib"].is_a?(Hash)
   expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
-  expected_pr["steps"] = test_steps.reject { |step| step == MAIN_CACHE_FALLBACK }.map do |step|
-    step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") ? step.slice("name", "uses") : step
-  end
   errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
 end
 PrNextestWiring.check_fake_e2e(main_jobs, pr_jobs, cached_yaml(PrNextestWiring::FAKE_WORKFLOW), errors)
@@ -1161,46 +1169,38 @@ if action
   end
 end
 
-workflow_jobs = [pr_path, main_path].to_h { |path| [path, cached_yaml(path).fetch("jobs", {})] }
-workflow_jobs.each do |path, jobs|
+{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}.each do |path, bounded|
+  jobs = cached_yaml(path).fetch("jobs", {})
+  bounded.each do |job_id|
+    name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"
+    setup = MAIN_CACHE_SETUP.merge("name" => name)
+    setup["if"] = "runner.environment == 'github-hosted'" if job_id == "rust_build"
+    steps = Array(jobs.dig(job_id, "steps"))
+    matches = steps.select { |step| step.is_a?(Hash) && (step["name"] == name || step["uses"] == local_action) }
+    errors << "#{path} job #{job_id} must retain exactly one #{name.inspect} step using #{local_action} and its fallback" unless matches == [setup, MAIN_CACHE_FALLBACK] && steps.each_cons(2).include?(matches)
+  end
   jobs.each do |job_id, job|
-    Array(job.is_a?(Hash) ? job["steps"] : nil).each do |step|
+    steps = Array(job.is_a?(Hash) ? job["steps"] : nil)
+    steps.each_with_index do |step, index|
       next unless step.is_a?(Hash)
       uses = step["uses"].to_s
       label = "#{path} job #{job_id} step #{(step["name"] || uses).inspect}"
       errors << "#{label} must install sccache through #{local_action}" if uses.downcase.start_with?("mozilla-actions/sccache-action")
-      errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error") && !(path == main_path && %w[rust_build lint test_non_lib scripts].include?(job_id))
-    end
-  end
-end
-
-%w[lint test_non_lib scripts].each do |job_id|
-  expected = {"name" => job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"}
-  steps = Array(workflow_jobs.dig(main_path, job_id, "steps"))
-  matches = steps.select { |step| step.is_a?(Hash) && (step["name"] == expected["name"] || step["uses"] == local_action) }
-  errors << "#{main_path} job #{job_id} must retain exactly one #{expected['name'].inspect} step using #{local_action}" unless matches == [expected.merge(MAIN_CACHE_SETUP), MAIN_CACHE_FALLBACK] && steps.each_cons(2).include?(matches)
-end
-
-workflow_jobs.fetch(pr_path).each do |job_id, job|
-  steps = Array(job.is_a?(Hash) ? job["steps"] : nil)
-  steps.each_with_index do |step, index|
-    next unless step.is_a?(Hash)
-
-    uses = step["uses"].to_s
-    label = "#{pr_path} job #{job_id} step #{(step["name"] || uses).inspect}"
-    next unless uses.downcase.start_with?("taiki-e/install-action") && step.dig("with", "tool").to_s.split(",").any? { |tool| tool.strip.match?(/\Aripgrep(@|\z)/) }
-
-    id = step["id"].to_s
-    errors << "#{label} must set an id and continue-on-error: true so its fallback can run" unless !id.empty? && step["continue-on-error"] == true
-    fallback = steps[index + 1]
-    fallback_run = fallback.is_a?(Hash) ? fallback["run"].to_s : ""
-    unless fallback.is_a?(Hash) && fallback["if"] == "steps.#{id}.outcome != 'success'" && !fallback.key?("continue-on-error") &&
-        fallback_run.include?("apt-get install") && fallback_run.lines.any? { |line| line.strip.match?(warning) }
-      errors << "#{label} must be followed by a warning package-manager fallback gated on steps.#{id}.outcome"
-    end
-    required = steps[(index + 1)..].select { |later| later.is_a?(Hash) && later["run"].to_s.strip == "rg --version" }
-    unless required.any? { |later| !later.key?("if") && !later.key?("continue-on-error") }
-      errors << "#{label} must be followed by an unconditional rg --version step that fails the job when both installs fail"
+      errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error") && !bounded.include?(job_id)
+      next unless uses.downcase.start_with?("taiki-e/install-action") && step.dig("with", "tool").to_s.split(",").any? { |tool| tool.strip.match?(/\Aripgrep(@|\z)/) }
+      id = step["id"].to_s
+      errors << "#{label} must set an id and continue-on-error: true so its fallback can run" unless !id.empty? && step["continue-on-error"] == true
+      errors << "#{label} must cap ripgrep installation at two minutes" if path == main_path && step["timeout-minutes"] != 2
+      fallback = steps[index + 1]
+      fallback_run = fallback.is_a?(Hash) ? fallback["run"].to_s : ""
+      unless fallback.is_a?(Hash) && fallback["if"] == "steps.#{id}.outcome != 'success'" && !fallback.key?("continue-on-error") &&
+          fallback_run.include?("apt-get install") && fallback_run.lines.any? { |line| line.strip.match?(warning) }
+        errors << "#{label} must be followed by a warning package-manager fallback gated on steps.#{id}.outcome"
+      end
+      required = steps[(index + 1)..].select { |later| later.is_a?(Hash) && later["run"].to_s.strip == "rg --version" }
+      unless required.any? { |later| !later.key?("if") && !later.key?("continue-on-error") }
+        errors << "#{label} must be followed by an unconditional rg --version step that fails the job when both installs fail"
+      end
     end
   end
 end

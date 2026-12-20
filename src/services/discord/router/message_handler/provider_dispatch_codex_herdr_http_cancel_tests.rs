@@ -51,7 +51,7 @@ fn cancelled_turn() -> (
 ) {
     let fx = Fixture::admitted("activation-http");
     let _switch = ConfiguredSwitch::on();
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let shared = stop_runtime(&fx);
     let seen = Mutex::new(None);
     let (result, frames) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
@@ -138,7 +138,7 @@ fn a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg() {
     assert_eq!(own_aborts(&frames), 1, "{frames:?}");
     let escape = json!({"pane_id": PANE, "keys": ["esc"]});
     fx.rig.answer("pane.read", screen(READY));
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let (next, messages) = fx.turn(&fx.record(), &fx.ports(&launcher), || {
         reply(&fx, &path, 5, "t2", "둘째")
     });
