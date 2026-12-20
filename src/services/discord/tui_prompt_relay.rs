@@ -558,60 +558,60 @@ fn owner_channel_for_tmux_session(
         .owner_channel_for_tmux_session(tmux_session_name);
     let dedupe_owner =
         crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name);
-    // An idle poll of an admitted Herdr pane's own source is not drift; the Herdr path relays it.
+    let runs_herdr = |channel| {
+        crate::services::session_host::thread_host::execution_for(channel, provider)
+            .endpoint()
+            .is_some()
+    };
     #[cfg(unix)]
     if let (RelayEmissionKind::Poll, None, Some(channel)) =
         (emission_kind, registry_owner, dedupe_owner)
-        && herdr_source::admitted_herdr_source_is_live(channel, tmux_session_name)
+        && ((runs_herdr(channel) && relay_ownership::herdr_source(tmux_session_name))
+            || (provider == &ProviderKind::Codex
+                && relay_ownership::codex_poll_source_retired(channel, tmux_session_name)))
     {
         return None;
     }
-    let resolved = match (emission_kind, registry_owner, dedupe_owner) {
-        (RelayEmissionKind::ObservedPrompt, None, Some(channel))
-            if crate::services::session_host::thread_host::runs_herdr(channel) =>
-        {
-            Some(ChannelId::new(channel))
+    let resolved = resolve_owner_channel_authoritatively(
+        emission_kind,
+        registry_owner,
+        dedupe_owner,
+        runs_herdr,
+    );
+    if let (None, None, Some(dedupe_channel)) = (resolved, registry_owner, dedupe_owner) {
+        let observed_prompt = matches!(emission_kind, RelayEmissionKind::ObservedPrompt);
+        let warn_decision = super::idle_relay_drift::should_emit_drift_warn(tmux_session_name);
+        if warn_decision.emit {
+            tracing::warn!(
+                tmux_session_name = %tmux_session_name,
+                dedupe_channel_id = dedupe_channel,
+                suppressed_count = warn_decision.suppressed_count,
+                drift_age_secs = warn_decision.drift_age_secs,
+                observed_prompt,
+                "observed prompt has no tmux-session→channel registry owner; dropping"
+            );
         }
-        _ => resolve_owner_channel_authoritatively(tmux_session_name, registry_owner, dedupe_owner),
-    };
-    if resolved.is_none() && registry_owner.is_none() && dedupe_owner.is_some() {
-        let emission_count = matches!(emission_kind, RelayEmissionKind::ObservedPrompt) as u64;
         super::idle_relay_drift::on_idle_relay_drift(
             shared,
             provider.clone(),
             tmux_session_name,
-            emission_count,
+            observed_prompt as u64,
         );
     }
     resolved
 }
 
-/// Pure decision core for [`owner_channel_for_tmux_session`], split out so the
-/// registry-single-authority + drift-alert behaviour is unit-testable.
 fn resolve_owner_channel_authoritatively(
-    tmux_session_name: &str,
+    emission_kind: RelayEmissionKind,
     registry_owner: Option<ChannelId>,
     dedupe_owner: Option<u64>,
+    runs_herdr: impl FnOnce(u64) -> bool,
 ) -> Option<ChannelId> {
-    match (registry_owner, dedupe_owner) {
-        (Some(registry_channel), _) => Some(registry_channel),
-        (None, Some(dedupe_channel)) => {
-            // #3018: registry miss + mirror hit == drift; never route from the mirror
-            // (not a reverse authority). #3306: rate-limit this single drift-alert WARN.
-            let warn_decision = super::idle_relay_drift::should_emit_drift_warn(tmux_session_name);
-            if warn_decision.emit {
-                tracing::warn!(
-                    tmux_session_name = %tmux_session_name,
-                    dedupe_channel_id = dedupe_channel,
-                    suppressed_count = warn_decision.suppressed_count,
-                    drift_age_secs = warn_decision.drift_age_secs,
-                    "tmux-session→channel registry miss while dedupe mirror has a mapping; \
-                     treating registry as single authority and dropping (drift alert)"
-                );
-            }
-            None
+    match (emission_kind, registry_owner, dedupe_owner) {
+        (RelayEmissionKind::ObservedPrompt, None, Some(channel)) if runs_herdr(channel) => {
+            Some(ChannelId::new(channel))
         }
-        (None, None) => None,
+        _ => registry_owner,
     }
 }
 

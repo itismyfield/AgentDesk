@@ -952,7 +952,9 @@ mod fake_discord {
                             && input["prompt"].as_str().unwrap().contains(marker)
                     })
                 };
-                let wake = t.wake_watch("wake8705").await;
+                let (wake, retry) =
+                    tokio::join!(t.wake_watch("wake8705"), t.wake_watch("wake8705"));
+                assert_eq!(wake, retry);
                 t.until("first wake on original turn", || joined("wake8705"))
                     .await;
                 let user = t.send("user8705");

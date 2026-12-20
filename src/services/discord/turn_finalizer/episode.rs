@@ -719,7 +719,7 @@ impl TurnFinalizer {
                 provider: provider.clone(),
                 event: event.clone(),
                 ctx,
-                evidence,
+                evidence: Box::new(evidence),
                 shared: shared.clone(),
                 ack,
             })

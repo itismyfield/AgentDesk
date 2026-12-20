@@ -35,7 +35,7 @@ import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
     SmokeConfigError, _channel_id_from_config, channel_is_herdr, load_channel_id_from_config,
 )
-from tui_relay import preflight_evidence  # noqa: E402
+from tui_relay import mailbox_evidence, preflight_evidence  # noqa: E402
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 # platform/tmux.rs log_kill_request; the session token ends at the first space.
@@ -509,7 +509,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
                and cell_driver._mailbox_channel_id(box) == str(channel_id)
                and cell_driver._mailbox_provider(box) == provider]
     if len(targets) != 1 or targets[0].get("has_cancel_token") is not False or (
-            targets[0].get("agent_turn_status") not in cell_driver.IDLE_MAILBOX_STATUSES
+            targets[0].get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
             or targets[0].get("queue_depth") != 0 or targets[0].get("queue_holds_input") is not False):
         raise ValueError("active or unobserved mailbox; !clear refused")
     if runtime_root is not None:

@@ -2540,7 +2540,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         main_lint = "Main lint and non-lib tests"
         test_non_lib = "test_non_lib"
         cases = (
-            (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-ref concurrency"),
+            (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-SHA concurrency"),
             (test_non_lib, None, None, "", "job test_non_lib is missing"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
             (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),

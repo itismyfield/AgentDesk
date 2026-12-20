@@ -18,7 +18,8 @@ use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdictProbe, observe_relay_verdict, relay_verdict_source,
+    RelayVerdictProbe, observe_relay_verdict, reachability_ledger_operand_exists,
+    relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
@@ -33,19 +34,10 @@ use crate::services::discord::relay_health::{
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
-use relay_probe::{
-    RelayPolaritySinks, detail_executor_witness, o_owned_output_channels,
-    reachability_ledger_operand_exists, relay_verdict_probe_operands,
-};
+use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe_operands};
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HealthStatus {
-    Healthy,
-    Degraded,
-    Unhealthy,
-}
+mod status;
+pub use status::HealthStatus;
 
 /// #964 / #1133: per-channel watcher + relay state surfaced via
 /// `GET /api/channels/:id/watcher-state`.
@@ -141,28 +133,6 @@ pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = 
     match &mut cells["alarms"] {
         Value::Array(existing) => existing.extend(alarms),
         slot => *slot = Value::Array(alarms.collect()),
-    }
-}
-
-impl HealthStatus {
-    fn rank(self) -> u8 {
-        match self {
-            Self::Healthy => 0,
-            Self::Degraded => 1,
-            Self::Unhealthy => 2,
-        }
-    }
-
-    pub fn worsen(self, other: Self) -> Self {
-        if self.rank() >= other.rank() {
-            self
-        } else {
-            other
-        }
-    }
-
-    pub fn is_http_ready(self) -> bool {
-        matches!(self, Self::Healthy | Self::Degraded)
     }
 }
 
@@ -621,8 +591,6 @@ async fn build_health_snapshot_inner(
     #[cfg(unix)]
     let composite_governs_polarity = relay_verdict_source().governs_health_polarity();
     #[cfg(unix)]
-    let o_owned_channels = o_owned_output_channels();
-    #[cfg(unix)]
     let observe_channels = include_mailbox_details || composite_governs_polarity;
     #[cfg(not(unix))]
     let observe_channels = include_mailbox_details;
@@ -654,8 +622,6 @@ async fn build_health_snapshot_inner(
                 include_mailbox_details,
                 #[cfg(unix)]
                 composite_governs_polarity,
-                #[cfg(unix)]
-                o_owned_channels: &o_owned_channels,
                 deadline,
             },
             observed_mailboxes,
@@ -990,6 +956,614 @@ mod tests {
                 "the retired axis_b_observation block must never resurface"
             );
         });
+    }
+
+    #[cfg(unix)]
+    async fn retire_mirror(
+        root: &std::path::Path,
+        shared: Arc<crate::services::discord::SharedData>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        name: String,
+    ) -> String {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _bindings = BindingRoot::enter(&root);
+            let binding = runtime_binding_for_tmux_session(&name).unwrap();
+            crate::logging::tests::capture_logs_with_default_filter(|| {
+                let _ = TmuxMirrorEpoch::capture(&name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &shared,
+                        &provider,
+                        &name,
+                        Some(&binding),
+                        (Some(channel.get()), channel.get()),
+                        Some(channel),
+                    );
+            })
+        })
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_relay_abstains_only_without_input_delivery_or_finalizer_work() {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::inflight::RelayOwnerKind;
+        use crate::services::discord::outbound::delivery_record::{
+            DeliveryRecord, DurableLease, delivery_record_path,
+        };
+        use crate::services::discord::turn_finalizer::TurnKey;
+        use crate::services::discord::turn_presence::activity::tests::{
+            BindingRoot, log_turn_source,
+        };
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+        use crate::services::turn_orchestrator::pending_queue_file_path;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let binding_root = BindingRoot::enter(root.path());
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let provider = ProviderKind::Claude;
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("archived-relay-{channel}");
+            record_tmux_host_marker(&name);
+            assert!(
+                shared
+                    .tmux_watchers
+                    .restore_owner_channel_for_tmux_session(&name, channel)
+            );
+            let seed = |provider: &ProviderKind, channel: ChannelId, name: &str, body: &[u8]| {
+                stamp_session_generation_marker(name).unwrap();
+                let nonce = write_spawn_nonce(name).unwrap();
+                let transcript = root
+                    .path()
+                    .join("provider-home")
+                    .join(format!("{name}.jsonl"));
+                std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+                std::fs::write(&transcript, body).unwrap();
+                log_turn_source(provider, channel.get(), name, &nonce, &transcript);
+                transcript
+            };
+            for native in [ProviderKind::Claude, ProviderKind::Codex] {
+                let native_shared = crate::services::discord::make_shared_data_for_tests();
+                let native_registry = HealthRegistry::new();
+                native_registry
+                    .register(native.as_str().to_owned(), native_shared.clone())
+                    .await;
+                let native_channel =
+                    ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+                let native_name = format!("archived-native-{native_channel}");
+                native_shared.mailboxes.handle(native_channel);
+                record_tmux_host_marker(&native_name);
+                let owed = br#"{"type":"assistant","text":"unposted"}"#;
+                let transcript = seed(&native, native_channel, &native_name, owed);
+                assert!(
+                    native_shared
+                        .tmux_watchers
+                        .restore_owner_channel_for_tmux_session(&native_name, native_channel)
+                );
+                assert!(dedupe::runtime_binding_for_tmux_session(&native_name).is_none());
+                TmuxMirrorEpoch::capture(&native_name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &native_shared,
+                        &native,
+                        &native_name,
+                        None,
+                        (None, native_channel.get()),
+                        Some(native_channel),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    native_shared
+                        .tmux_watchers
+                        .owner_channel_for_tmux_session(&native_name),
+                    Some(native_channel)
+                );
+                let snapshot = build_public_health_snapshot(&native_registry).await;
+                let alarm = format!("relay_verdict_unknown_{}_{native_channel}", native.as_str());
+                assert!(snapshot.degraded_reasons.contains(&alarm));
+                assert!(!snapshot.idle_unobserved_relays.contains(&alarm));
+                assert_eq!(std::fs::read(transcript).unwrap(), owed);
+            }
+            let transcript = seed(&provider, channel, &name, b"");
+            let binding = TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.to_string_lossy().into_owned(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some("parent".into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            };
+            check_relay(&registry, channel, "claude", true).await;
+            dedupe::register_tmux_runtime_binding(&name, binding);
+            dedupe::register_tmux_channel(&name, channel.get());
+            retire_mirror(
+                root.path(),
+                shared.clone(),
+                provider.clone(),
+                channel,
+                name.clone(),
+            )
+            .await;
+            assert!(
+                shared
+                    .tmux_watchers
+                    .owner_channel_for_tmux_session(&name)
+                    .is_none()
+            );
+            check_relay(&registry, channel, "claude", false).await;
+
+            let queue = pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
+            std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            std::fs::write(
+                &queue,
+                r#"[{"author_id":7,"message_id":12,"text":"waiting input"}]"#,
+            )
+            .unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::write(&queue, "{incomplete").unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::remove_file(&queue).unwrap();
+
+            let delivery = delivery_record_path(&provider, channel.get()).unwrap();
+            std::fs::create_dir_all(delivery.parent().unwrap()).unwrap();
+            let claimed = DeliveryRecord {
+                delivery_lease: Some(DurableLease {
+                    holder_id: 1,
+                    attempt_id: 1,
+                    range: (0, 8),
+                    deadline_epoch_ms: 100,
+                    holder_generation: 1,
+                }),
+                ..DeliveryRecord::default()
+            };
+            std::fs::write(&delivery, serde_json::to_vec(&claimed).unwrap()).unwrap();
+            check_relay(&registry, channel, "claude", true).await;
+            std::fs::remove_file(&delivery).unwrap();
+
+            shared.turn_finalizer.register_start(
+                TurnKey::new(channel, 12, 1),
+                provider,
+                RelayOwnerKind::Watcher,
+                &shared,
+            );
+            check_relay(&registry, channel, "claude", true).await;
+        });
+        drop(binding_root);
+    }
+
+    #[cfg(unix)]
+    async fn check_relay(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        provider: &str,
+        degraded: bool,
+    ) {
+        let reason = format!("relay_verdict_unknown_{provider}_{channel}");
+        for snapshot in [
+            build_public_health_snapshot(registry).await,
+            build_health_snapshot(registry).await,
+        ] {
+            assert_eq!(
+                snapshot.degraded_reasons.contains(&reason),
+                degraded,
+                "{snapshot:?}"
+            );
+            assert_eq!(
+                snapshot.idle_unobserved_relays.contains(&reason),
+                !degraded,
+                "{snapshot:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    const CODEX_ROLLOUT: &str = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}
+{"type":"event_msg","payload":{"type":"token_count"}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied"}}
+"#;
+
+    #[cfg(unix)]
+    const CLAUDE_TURN: &str = r#"{"type":"assistant","timestamp":"2026-08-17T01:02:03Z","message":{"model":"m","content":[{"type":"text","text":"done"}]}}
+{"type":"result","session_id":"historical-session"}
+"#;
+
+    #[cfg(unix)]
+    fn write_old(path: &std::path::Path, body: &str) {
+        use std::time::{Duration, SystemTime};
+        std::fs::write(path, body).unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn observe_old_relay(
+        provider: &ProviderKind,
+        channel: ChannelId,
+        name: &str,
+        transcript: &std::path::Path,
+        body: &str,
+    ) -> i64 {
+        use crate::services::discord::health::reachability::{
+            ledger::ledger_path,
+            observation::{
+                ReachabilityObservationState, capture_watcher_incarnation, observe_channel_at,
+            },
+        };
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+
+        let generation = stamp_session_generation_marker(name).unwrap();
+        let nonce = write_spawn_nonce(name).unwrap();
+        let ledger = ledger_path(provider, channel.get()).unwrap();
+        let observe = || {
+            let snapshot =
+                capture_watcher_incarnation(transcript, name, generation, Some(nonce.clone()))
+                    .unwrap();
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            observe_channel_at(&ledger, snapshot.clone(), now, || Some(snapshot))
+        };
+        std::fs::write(transcript, b"").unwrap();
+        assert_eq!(observe(), ReachabilityObservationState::Bootstrapped);
+        write_old(transcript, body);
+        assert!(matches!(
+            observe(),
+            ReachabilityObservationState::Recorded {
+                unknown_reason: None,
+                ..
+            }
+        ));
+        generation
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observed_old_relay_with_no_ranges_owed_abstains_but_not_a_rotated_source() {
+        use crate::services::discord::TmuxWatcherHandle;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let completed = "{\"type\":\"turn.completed\"}\n";
+        let claude = "{\"type\":\"result\",\"session_id\":\"historical-session\"}\n";
+        for (provider, turn, next, idle) in [
+            (ProviderKind::Claude, claude, "", true),
+            (ProviderKind::Claude, CLAUDE_TURN, "", false),
+            (ProviderKind::Codex, completed, "", true),
+            (ProviderKind::Codex, CODEX_ROLLOUT, "", true),
+            (
+                ProviderKind::Codex,
+                completed,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"still working"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant"}}"#,
+                false,
+            ),
+        ] {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("historical-relay-{channel}");
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            let mut body = format!("{turn}{next}");
+            if !next.is_empty() {
+                body.push('\n');
+            }
+            observe_old_relay(&provider, channel, &name, &transcript, &body);
+            shared.tmux_watchers.insert(
+                channel,
+                TmuxWatcherHandle {
+                    tmux_session_name: name,
+                    output_path: transcript.to_string_lossy().into_owned(),
+                    paused: Arc::new(false.into()),
+                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
+                    cancel: Arc::new(false.into()),
+                    pause_epoch: Arc::new(0.into()),
+                    turn_delivered: Arc::new(true.into()),
+                    last_heartbeat_ts_ms: Arc::new(0.into()),
+                },
+            );
+            check_relay(&registry, channel, provider.as_str(), !idle).await;
+            if idle {
+                let replacement = root.path().join("replacement.jsonl");
+                write_old(&replacement, &body);
+                std::fs::rename(&replacement, &transcript).unwrap();
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retired_output_needs_full_delivery_and_the_same_completed_source_to_abstain() {
+        use crate::services::discord::outbound::delivery_record::{
+            self, DeliveredCommit, ExactJsonlSourceIdentity,
+        };
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_o::shadow::binding_reader::source_id_for;
+        use crate::services::tui_prompt_dedupe::binding_events::{
+            BindingCause, CauseSource, Proposal, record_pending, record_verified,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _bindings = BindingRoot::enter(root.path());
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        for case in [
+            "gap",
+            "stale-frontier",
+            "other-session",
+            "wrong-generation",
+            "rotated",
+            "corrupt",
+            "delivered",
+            "source-switch",
+            "unresolved",
+            "reused",
+            "reverified",
+            "after-observation",
+            "codex",
+        ] {
+            let (provider, runtime_kind, body) = if case == "codex" {
+                (
+                    ProviderKind::Codex,
+                    RuntimeHandoffKind::CodexTui,
+                    CODEX_ROLLOUT,
+                )
+            } else {
+                (
+                    ProviderKind::Claude,
+                    RuntimeHandoffKind::ClaudeTui,
+                    CLAUDE_TURN,
+                )
+            };
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("retired-{case}-{channel}");
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            record_tmux_host_marker(&name);
+            let binding = |path: &std::path::Path, session: &str, end| TuiRuntimeBinding {
+                runtime_kind,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(session.into()),
+                last_offset: end,
+                relay_last_offset: None,
+            };
+            let receipt = |generation, end| ExactJsonlSourceIdentity {
+                provider: provider.as_str().into(),
+                tmux_session_name: name.clone(),
+                turn_nonce: format!("delivered-{generation}"),
+                range: (u64::from(case == "gap"), end),
+                generation_mtime_ns: generation,
+                offset_authority_channel_id: channel.get(),
+                delivery_channel_id: channel.get(),
+            };
+            let restore = || {
+                assert!(
+                    shared
+                        .tmux_watchers
+                        .restore_owner_channel_for_tmux_session(&name, channel)
+                );
+            };
+            let retire = || {
+                retire_mirror(
+                    root.path(),
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    name.clone(),
+                )
+            };
+            let first = root.path().join(format!("{name}-first.jsonl"));
+            let first_turn = body.replace("historical-session", "first-session");
+            let first_end = first_turn.len() as u64;
+            if case == "reused" {
+                let generation = observe_old_relay(&provider, channel, &name, &first, &first_turn);
+                dedupe::register_tmux_channel(&name, channel.get());
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+                restore();
+                delivery_record::record_historical_pinned_delivery(
+                    &receipt(generation, first_end),
+                    26,
+                )
+                .unwrap();
+                let logs = retire().await;
+                assert!(!logs.contains("WARN"), "{logs}");
+                check_relay(&registry, channel, provider.as_str(), false).await;
+            }
+            let observed = if case == "after-observation" {
+                body.split_inclusive('\n').next().unwrap()
+            } else {
+                body
+            };
+            let generation = observe_old_relay(&provider, channel, &name, &transcript, observed);
+            if observed != body {
+                write_old(&transcript, body);
+            }
+            dedupe::register_tmux_channel(&name, channel.get());
+            let end = body.len() as u64;
+            let current = binding(&transcript, "historical-session", end);
+            if case == "source-switch" {
+                write_old(&first, &first_turn);
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+            }
+            if matches!(case, "reverified" | "unresolved") {
+                let mut proposal = Proposal::for_binding_for_test(
+                    Some(channel.get()),
+                    &name,
+                    &current,
+                    None,
+                    CauseSource::Launch,
+                )
+                .unwrap();
+                if case == "unresolved" {
+                    proposal.session_id = Some("other");
+                    proposal.path = "other.jsonl";
+                }
+                record_pending(&proposal).unwrap();
+                if case == "reverified" {
+                    let source = source_id_for("historical-session", &transcript).unwrap();
+                    record_verified(&proposal, &source).unwrap();
+                    proposal.cause = CauseSource::Hook(BindingCause::SameSessionVerified);
+                    record_verified(&proposal, &source).unwrap();
+                }
+            }
+            dedupe::register_tmux_runtime_binding(&name, current);
+            restore();
+            if matches!(case, "stale-frontier" | "other-session") {
+                delivery_record::write_delivered_frontier(
+                    &provider,
+                    channel.get(),
+                    &name,
+                    DeliveredCommit {
+                        range: (0, end + u64::from(case == "stale-frontier")),
+                        generation_mtime_ns: generation,
+                        attempts: 1,
+                        panel_msg_id: Some(27),
+                        panel_channel_id: Some(channel.get()),
+                    },
+                )
+                .unwrap();
+            }
+            if case != "stale-frontier" {
+                let mut receipt = receipt(generation, end);
+                if case == "other-session" {
+                    receipt.tmux_session_name = format!("{name}-other");
+                }
+                delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
+            }
+            match case {
+                "wrong-generation" => {
+                    stamp_session_generation_marker(&name).unwrap();
+                }
+                "rotated" => {
+                    let replacement = root.path().join("replacement.jsonl");
+                    write_old(&replacement, body);
+                    std::fs::rename(replacement, &transcript).unwrap();
+                }
+                "corrupt" => {
+                    let path =
+                        delivery_record::delivery_record_path(&provider, channel.get()).unwrap();
+                    std::fs::write(path, "{").unwrap();
+                }
+                _ => {}
+            }
+            let logs = retire().await;
+            let settled = matches!(
+                case,
+                "delivered" | "reused" | "reverified" | "after-observation" | "codex"
+            );
+            let owner = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
+            let public = build_public_health_snapshot(&registry).await;
+            let detail = build_health_snapshot(&registry).await;
+            let alarm = format!("relay_verdict_unknown_{}_{channel}", provider.as_str());
+            let outcome = |snapshot: &super::DiscordHealthSnapshot| {
+                (
+                    snapshot.degraded_reasons.contains(&alarm),
+                    snapshot.idle_unobserved_relays.contains(&alarm),
+                )
+            };
+            let expected = (!settled, settled);
+            let restarted = HealthRegistry::new();
+            let fresh = crate::services::discord::make_shared_data_for_tests();
+            fresh.mailboxes.handle(channel);
+            restarted
+                .register(provider.as_str().to_owned(), fresh)
+                .await;
+            let after_restart = build_public_health_snapshot(&restarted).await;
+            let detail_after_restart = build_health_snapshot(&restarted).await;
+            let outcomes = [&public, &detail, &after_restart, &detail_after_restart].map(outcome);
+            assert_eq!(
+                (owner, outcomes),
+                ((!settled).then_some(channel), [expected; 4]),
+                "{case}: {logs}"
+            );
+            if settled {
+                assert!(!logs.contains("WARN"), "{logs}");
+                let report = &detail
+                    .mailboxes
+                    .iter()
+                    .find(|m| m.channel_id == channel.get())
+                    .unwrap()
+                    .reachability;
+                assert_eq!(report.reason, Some("transcript_unresolved"));
+                assert!(report.health_polarity_abstained);
+                if case == "after-observation" {
+                    let archived = transcript.with_extension("archived");
+                    std::fs::rename(&transcript, &archived).unwrap();
+                    std::os::unix::fs::symlink(archived, &transcript).unwrap();
+                } else {
+                    write_spawn_nonce(&name).unwrap();
+                }
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
     }
 
     #[cfg(unix)]

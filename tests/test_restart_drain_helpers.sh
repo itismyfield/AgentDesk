@@ -545,8 +545,8 @@ _restart_sweep_terminal_indexes "$CANONICAL_ROOT" >/dev/null 2>&1
 DEPLOY_SH="$REPO_ROOT/scripts/deploy-release.sh"
 if grep -Fq '"release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"' "$DEPLOY_SH" \
   && grep -Fq '"release" "$ADK_REL" "$RESTART_REQUEST_NONCE" 30' "$DEPLOY_SH" \
-  && ! grep -Eq 'AGENTDESK_RESTART_MARKER_(MIRROR|CONTENDED|WATCHED)' "$DEPLOY_SH" \
-  && ! grep -Eq '\$ADK_REL/runtime/restart_(pending|persisted|cancelled)' "$DEPLOY_SH"; then
+  && ! grep -Eq 'AGENTDESK_RESTART_MARKER_(MIRROR|CONTENDED|WATCHED)' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/"deploy_*.sh \
+  && ! grep -Eq '\$ADK_REL/runtime/restart_(pending|persisted|cancelled)' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/"deploy_*.sh; then
   pass "deploy requests and waits on sole canonical ADK_REL root"
 else
   fail "deploy requests and waits on sole canonical ADK_REL root"
@@ -978,7 +978,7 @@ assert_eq "restart skill timeout does not require phase 2" "1" \
 
 # Self-hosted deploys re-run through a tmux helper whose environment is the tmux
 # server's, so the override must travel in the production helper script itself.
-eval "$(awk '/^_spawn_detached_helper[(][)] [{]$/ { p = 1 } p { print } p && /^}$/ { exit }' "$DEPLOY_SH")"
+eval "$(awk '/^_spawn_detached_helper[(][)] [{]$/ { p = 1 } p { print } p && /^}$/ { exit }' "${DEPLOY_SH%/*}/lib/deploy_lock.sh")"
 declare -F _spawn_detached_helper >/dev/null || fail "production _spawn_detached_helper extracted"
 run_detached_operator_gate() {
   local parent="$1" leftover="$2" case_dir="$S1_TMP/detached-$1-$2" helper

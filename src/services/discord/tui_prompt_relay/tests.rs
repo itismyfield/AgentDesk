@@ -101,7 +101,12 @@ fn registry_is_authoritative_for_owner_channel_resolution() {
         ("tmux-empty", None, None),
     ] {
         assert_eq!(
-            resolve_owner_channel_authoritatively(pane, registry, mirror),
+            resolve_owner_channel_authoritatively(
+                RelayEmissionKind::ObservedPrompt,
+                registry,
+                mirror,
+                |_| false,
+            ),
             registry,
             "{pane}: mirror {mirror:?}"
         );

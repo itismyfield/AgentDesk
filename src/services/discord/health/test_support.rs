@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
+pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
+
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
     TestOverrideGuard, age_file, fingerprint,
 };

@@ -1,8 +1,6 @@
 //! The mailbox half of the health snapshot. Every actor read ends by the request's deadline,
 //! and a read that did not answer is reported, never taken as an idle mailbox.
 
-#[cfg(unix)]
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -139,8 +137,6 @@ pub(super) struct ChannelPass<'a> {
     pub(super) include_mailbox_details: bool,
     #[cfg(unix)]
     pub(super) composite_governs_polarity: bool,
-    #[cfg(unix)]
-    pub(super) o_owned_channels: &'a BTreeSet<u64>,
     pub(super) deadline: Instant,
 }
 
@@ -168,8 +164,6 @@ pub(super) async fn channel_entries<'s>(
         include_mailbox_details,
         #[cfg(unix)]
         composite_governs_polarity,
-        #[cfg(unix)]
-        o_owned_channels,
         deadline,
     } = pass;
     let Sinks {
@@ -192,18 +186,39 @@ pub(super) async fn channel_entries<'s>(
         let session = SessionEnrichment::load(&entry.shared, provider_kind.as_ref(), channel).await;
         loaded.push((channel, snapshot, session));
     }
-    let second = join_all(loaded.iter().map(|(channel, snapshot, session)| {
+    let reads = join_all(loaded.iter().map(|(channel, snapshot, session)| {
         relay_thread_proof_for_channel(
             &entry.shared,
             *channel,
             snapshot.cancel_token.is_some() || session.bridge_active || session.attached,
             Some(deadline),
         )
-    }))
-    .await;
+    }));
+    #[cfg(unix)]
+    let (second, pending_finalizer) = tokio::join!(reads, async {
+        if !loaded.is_empty() {
+            timeout_at(
+                deadline,
+                entry.shared.turn_finalizer.pending_channels_for_health(),
+            )
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        }
+    });
+    #[cfg(not(unix))]
+    let second = reads.await;
     for ((channel, snapshot, session), (relay_thread_proof, failure)) in
         loaded.into_iter().zip(second)
     {
+        #[cfg(unix)]
+        let finalizer_clear = failure.is_none()
+            && pending_finalizer
+                .as_ref()
+                .is_some_and(|pending| !pending.contains(&channel))
+            && entry.shared.relay_settlement_clear(channel);
         if failure.is_some() {
             read_failures.push(MailboxReadFailure::new(
                 &entry.name,
@@ -257,11 +272,14 @@ pub(super) async fn channel_entries<'s>(
                 session: &session,
                 mailbox: snapshot,
                 relay_health: &relay_health,
-                governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
+                governs: composite_governs_polarity,
+                finalizer_clear,
+                deadline,
             },
             e2e_cells,
             &mut relay_polarity,
-        );
+        )
+        .await;
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from

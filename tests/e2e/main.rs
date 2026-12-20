@@ -410,7 +410,7 @@ mod scenario {
                 .build()
                 .unwrap()
                 .post(format!("{base}/api/agents/scenario/turn/start"))
-                .json(&json!({"source":"wake-watch","origin_id":"same-monitor","prompt":prompt}))
+                .json(&json!({"source":"wake-watch","origin_id":format!("same-monitor-{prompt}"),"prompt":prompt}))
                 .send()
                 .await
                 .unwrap()

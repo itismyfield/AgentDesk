@@ -29,7 +29,7 @@
 | Codex | E-51 셀 phase 150초 기본값. T1/T2 각각 75초, clear ACK 20초, AFTER_CLEAR 60초. | `codex-herdr.deadline_s=150` |
 | 공통 | startup recovery·gateway readiness 각 120초, E-35 별도 900초 기본값. 셀 phase는 각 step의 합과 별도로 강제하는 상한이다. | `max_run_s=600`, tick/grace 각 300초, usage 기록 대기 기본 20초. Pipe 및 별도 회전 셀의 고정 릴리스 상한은 정의되어 있지 않다. |
 
-시간 근거는 `scripts/e2e/post_deploy_smoke.sh`의 스모크 제한 설정, 위 E-50/51 YAML의 대기 단계, `scripts/e2e/run_tui_relay.py:357–362`, `scripts/e2e/run_tui_relay.py:5464–5471`, `docs/e2e-continuous/release-host.md:24–53`이다.
+시간 근거는 `scripts/e2e/post_deploy_smoke.sh`의 스모크 제한 설정, 위 E-50/51 YAML의 대기 단계, `scripts/e2e/run_tui_relay.py`의 `parse_args`에서 받는 `--phase-deadline-s`와 `main`의 `_arm_phase_deadline` 호출, `docs/e2e-continuous/release-host.md:24–53`이다.
 
 
 
