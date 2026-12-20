@@ -479,15 +479,8 @@ async fn routine_channel_honors_node_override_without_dispatch_pg() {
 async fn routine_channel_follows_unadopted_live_session_pg() {
     let _config = install(active("8484002"));
     let f = Fixture::new("8484002").await;
-    pg_tests::seed_session_owner(
-        &f.pool,
-        "claude:mac-b:8484002",
-        "claude",
-        &f.channel,
-        "mac-b",
-        "idle",
-    )
-    .await;
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,last_heartbeat) VALUES('claude:mac-b:8484002','claude','idle',$1,'mac-b',NOW())")
+        .bind(&f.channel).execute(&f.pool).await.unwrap();
     let target = routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", false)
         .await
         .unwrap();
