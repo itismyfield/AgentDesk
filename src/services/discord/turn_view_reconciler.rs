@@ -36,6 +36,7 @@ mod store;
 pub mod anchor_completion;
 pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
+const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.

@@ -26,7 +26,6 @@ pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, resul
     );
 }
 
-pub(super) const CONSUMED: &str = "native_consumed";
 impl TurnViewReconciler {
     pub(in crate::services::discord) async fn confirm_joined(
         &self,

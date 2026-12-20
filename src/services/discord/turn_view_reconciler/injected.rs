@@ -161,7 +161,7 @@ impl TurnViewReconciler {
                 owner,
                 identity,
                 TurnViewState::Pending,
-                super::apply::CONSUMED,
+                CONSUMED,
             ))
             .await;
         }
