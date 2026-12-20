@@ -1283,7 +1283,7 @@ mod scenario {
                 "claude",
                 "clear",
                 json!({
-                    "held9054":{"stream":"running9054","wait_dialog":true,"answer":"old9054"},
+                    "held9054":{"stream":"running9054","answer":"old9054"},
                     "next9054":{"answer":"fresh9054"}
                 }),
             )
@@ -1304,6 +1304,14 @@ mod scenario {
             test.send("next9054");
             test.visible("fresh9054").await;
             test.assert_inputs(&["held9054", "next9054"]);
+            let inputs = test.receipts("inputs");
+            let [prior, fresh] = inputs.as_slice() else {
+                panic!("expected one input per session, got {inputs:?}");
+            };
+            assert_ne!(prior["session_id"], fresh["session_id"]);
+            assert_eq!(fresh["seq"], 1);
+            assert_eq!(test.count("fresh9054"), 1);
+            assert_eq!(test.count("old9054"), 0);
         }
 
         pub(crate) async fn clear_and_turn(provider: &'static str) {
