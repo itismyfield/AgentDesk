@@ -1300,9 +1300,6 @@ async fn menu_keeps_the_queued_head_without_any_key_pg() {
         assert_eq!(fixture.queue().await.len(), before.len());
     }
     assert_eq!(fixture.preparation_notices().await, 1);
-    assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-        &fixture.pane.session()
-    ));
 }
 
 /// On a transcript-turn channel an idle pane whose composer cannot be read still takes the
@@ -1341,9 +1338,6 @@ async fn unread_idle_composer_consumes_the_queued_head_without_notice_pg() {
     let after = fixture.queue().await;
     assert_eq!(format!("{after:?}"), format!("{:?}", &before[1..]));
     assert_eq!(fixture.preparation_notices().await, 0);
-    assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
-        &fixture.pane.session()
-    ));
 }
 
 #[cfg(unix)]

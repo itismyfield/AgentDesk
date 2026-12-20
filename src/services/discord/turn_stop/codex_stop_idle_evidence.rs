@@ -14,7 +14,7 @@ const LINE_CHARS: usize = 160;
 const TAIL_BYTES: usize = 2048;
 const RUN_COLLAPSE: usize = 8;
 
-pub(super) type Judged = (Foreground, bool, bool, bool);
+pub(super) type Judged = (Foreground, bool, bool);
 
 pub(super) struct IdleEvidence {
     channel: u64,
@@ -29,7 +29,6 @@ pub(super) struct IdleEvidence {
     veto: bool,
     legacy_active: bool,
     foreground_tool_running: bool,
-    exact_empty_composer: bool,
     phase: &'static str,
     screen_bytes: usize,
     screen_lines: usize,
@@ -63,8 +62,6 @@ impl IdleEvidence {
             veto: pane::veto(screen),
             legacy_active: pane::legacy_evidence(screen).1,
             foreground_tool_running: pane::foreground_tool_running(screen),
-            exact_empty_composer:
-                screen_state::tmux_capture_indicates_claude_tui_exact_empty_composer(screen),
             phase: phase.as_str(),
             screen_bytes: screen.len(),
             screen_lines: screen.lines().count(),
@@ -76,7 +73,7 @@ impl IdleEvidence {
     }
 
     pub(super) fn emit(&self) {
-        let (structured, ready, active, draft) = self.judged;
+        let (structured, ready, active) = self.judged;
         tracing::info!(
             event = "herdr_stop_idle_evidence",
             channel_id = self.channel,
@@ -89,12 +86,10 @@ impl IdleEvidence {
             structured = ?structured,
             ready,
             active,
-            draft,
             modal = self.modal,
             veto = self.veto,
             legacy_active = self.legacy_active,
             foreground_tool_running = self.foreground_tool_running,
-            exact_empty_composer = self.exact_empty_composer,
             phase = self.phase,
             screen_bytes = self.screen_bytes,
             screen_lines = self.screen_lines,

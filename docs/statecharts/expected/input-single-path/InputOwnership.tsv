@@ -3,7 +3,7 @@ input-single-path/InputOwnershipA2b.cfg	InputOwnership	-	-
 input-single-path/InputOwnershipA2bLive.cfg	InputOwnership	-	-
 input-single-path/InputOwnershipA2bReadGone.cfg	InputOwnership	NativeHeldResumes,NoSilentLoss	-
 input-single-path/InputOwnershipA2bReadGoneLive.cfg	InputOwnership	-	NativeHeldRuns
-input-single-path/InputOwnershipA2d1.cfg	InputOwnership	AnswerOnce,DraftToldOnce,NoSilentLoss,NoTimedRetry,StartNotDropped	-
+input-single-path/InputOwnershipA2d1.cfg	InputOwnership	AnswerOnce,NoSilentLoss,NoTimedRetry,StartNotDropped	-
 input-single-path/InputOwnershipA2d2.cfg	InputOwnership	AnswerOnce,HeldResumes,NoSilentLoss,NoSilentLossObserved	-
 input-single-path/InputOwnershipA2d3.cfg	InputOwnership	HeldResumes,NoSilentLoss,NoSilentLossObserved	-
 input-single-path/InputOwnershipA7772.cfg	InputOwnership	-	-
@@ -60,7 +60,7 @@ input-single-path/InputOwnershipFOutside.cfg	InputOwnership	SeenOnce	-
 input-single-path/InputOwnershipHoldCountedBefore.cfg	InputOwnership	HoldNeverCounted	-
 input-single-path/InputOwnershipHoldThenDelivered.cfg	InputOwnership	-	-
 input-single-path/InputOwnershipKnownPersistent.cfg	InputOwnership	-	-
-input-single-path/InputOwnershipMain.cfg	InputOwnership	AnswerOnce,DraftToldOnce,NoRetryRequired,NoSilentLoss,NoSilentLossObserved,NoTimedRetry,StartNotDropped	-
+input-single-path/InputOwnershipMain.cfg	InputOwnership	AnswerOnce,NoRetryRequired,NoSilentLoss,NoSilentLossObserved,NoTimedRetry,StartNotDropped	-
 input-single-path/InputOwnershipOpaqueNoWakeBefore.cfg	InputOwnership	-	FailureEventuallyResolved
 input-single-path/InputOwnershipOpaqueNoWakeEarlyClear.cfg	InputOwnership	-	-
 input-single-path/InputOwnershipOpaqueNoWakeLateClear.cfg	InputOwnership	-	-

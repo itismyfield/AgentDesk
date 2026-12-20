@@ -1,28 +1,21 @@
-// Reader's words for InputPath.tla: one Claude TUI channel where every Discord input goes
-// through the owner line and one drive task (read the composer, C-s, paste, Enter, settle).
 export const title = "One input path for a Claude TUI channel, issue 7272 (landed code + 4f design)";
 
 const busy = (v) => (v.prov === "busy" ? "Claude busy" : "Claude idle");
 const drive = (v) => Object.values(v.drv).find((pc) => pc !== "idle");
 
 export const state = (v) => {
-  const marks = [];
-  if (v.harm === "mixed") marks.push("draft sent with an input");
-  if (v.harm === "lost") marks.push("draft overwritten");
-  const tail = marks.length ? `, ${marks.join(", ")}` : "";
-  if (v.booting) return `Server restarting, line kept on disk${tail}`;
+  if (v.booting) return `Server restarting, line kept on disk`;
   switch (drive(v)) {
-    case "reserved": return `Input taken, composer being read (${busy(v)})${tail}`;
-    case "direct": return `Ready to paste without C-s${tail}`;
-    case "stash": return `Ready to park the draft with C-s${tail}`;
-    case "keyed": return `Keys started, pasting${tail}`;
-    case "pasted": return `Pasted, Enter next${tail}`;
+    case "reserved": return `Input taken, composer being read (${busy(v)})`;
+    case "direct": return `Ready to paste`;
+    case "keyed": return `Keys started, pasting`;
+    case "pasted": return `Pasted, Enter next`;
   }
-  if (v.head === "MayHaveSent") return `Maybe sent, nobody watching it${tail}`;
-  if (v.head === "Unknown") return `Write uncertain, waits for the deadline${tail}`;
+  if (v.head === "MayHaveSent") return `Maybe sent, nobody watching it`;
+  if (v.head === "Unknown") return `Write uncertain, waits for the deadline`;
   if (v.queue.length > 0 || Object.keys(v.queue).length > 0)
-    return v.heldWait ? `Held, waits for the hold to clear${tail}` : `Inputs wait, no drive running (${busy(v)})${tail}`;
-  return `No input waiting (${busy(v)})${tail}`;
+    return v.heldWait ? `Held, waits for the hold to clear` : `Inputs wait, no drive running (${busy(v)})`;
+  return `No input waiting (${busy(v)})`;
 };
 
 export const group = (v) => {
@@ -39,7 +32,7 @@ const labels = {
   DriveFindsNothing: "the drive wakes and finds nothing it may take",
   DriveTakesFront: "the drive takes the first input",
   Prepare: "the drive reads the composer",
-  ArmAndKey: "the attempt is armed (C-s if parking)",
+  ArmAndKey: "the attempt is armed",
   Paste: "the input is pasted",
   WriteUncertain: "the paste or Enter is uncertain",
   Enter: "Enter is applied, settled as sent",
@@ -58,17 +51,11 @@ const labels = {
   Done: null,
 };
 
-const nonEmpty = (set) => (Array.isArray(set) ? set.length : Object.keys(set || {}).length) > 0;
 
 export const step = (action, from, to) => {
   if (action === "Prepare") {
     const pc = Object.values(to.drv).find((p) => p !== "idle");
-    if (pc === "stash") return "the drive sees a draft";
-    if (pc === "direct")
-      return nonEmpty(from.comp)
-        ? "the drive pastes behind text in the composer [unread, or no C-s allowed]"
-        : "the composer reads empty or cannot be read";
-    return "the drive is held [modal, or unread when that holds]";
+    return pc === "direct" ? "paste directly" : "held for a modal";
   }
   return action in labels ? labels[action] : action;
 };

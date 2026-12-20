@@ -5,7 +5,7 @@ use super::{
     prompt_readiness_snapshot_from_capture, submission,
 };
 use crate::services::claude_tui::{
-    composer_lock::{self, ComposerAdmission},
+    composer_lock,
     host_input::{InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
     readiness,
 };
@@ -122,9 +122,6 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
         pane.capture_checked(-80).ok().is_some_and(|screen| {
             !readiness::idle::focus_modal(&screen)
                 && final_prompt_ready(&prompt_readiness_snapshot_from_capture(Some(&screen), true))
-                && readiness::empty_draft(&screen)
-                && composer_lock::composer_admission(logical, || Some(screen))
-                    == ComposerAdmission::Any
         })
     };
     loop {

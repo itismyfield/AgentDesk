@@ -161,7 +161,6 @@ fn only_a_no_key_leaf_result_is_a_no_content_proof() {
     assert!(proves(Outcome::NotSent(Veto::PaneUnavailable)));
     for written in [
         Outcome::Injected,
-        Outcome::Failed(WriteFailure::Stash),
         Outcome::Failed(WriteFailure::Paste),
         Outcome::Failed(WriteFailure::Enter),
     ] {

@@ -736,7 +736,6 @@ fn idle_read(
     match classify(&input, SessionLiveness::Alive, &capture) {
         HostInputOutcome::ReadySameExecution => {}
         HostInputOutcome::Busy => return Err("composer_busy"),
-        HostInputOutcome::PersistentDraft => return Err("composer_draft"),
         _ => return Err("composer_unreadable"),
     }
     let mut file = std::fs::File::open(&source.path).map_err(|_| "source_unreadable")?;
@@ -761,34 +760,27 @@ fn codex_idle_read(
     source: &SourceId,
     before: &PaneReading,
 ) -> Result<Outcome, Held> {
-    use crate::services::codex_tui::input::{self as codex, ComposerContent};
+    use crate::services::codex_tui::input as codex;
 
     let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
-    let content = codex::active_composer_content_in_pane(&screen);
-    if content == ComposerContent::Draft {
-        return Err("composer_draft");
-    }
-    if content == ComposerContent::Unread {
-        let evidence = codex::boxed_composer_evidence(&screen);
-        if !evidence.empty_ready {
-            diagnostics::codex_composer_busy(
-                row,
-                if evidence.boxed {
-                    "boxed"
-                } else {
-                    "unrecognized"
-                },
-                evidence.active,
-                evidence.modal,
-                evidence.draft,
-                || {
-                    let rollout = codex_idle_rollout(source);
-                    let same_execution = &view.read_execution() == before;
-                    (same_execution, rollout.err().unwrap_or("closed_stable"))
-                },
-            );
-            return Err("composer_busy");
-        }
+    let evidence = codex::boxed_composer_evidence(&screen);
+    if !evidence.ready {
+        diagnostics::codex_composer_busy(
+            row,
+            if evidence.boxed {
+                "boxed"
+            } else {
+                "unrecognized"
+            },
+            evidence.active,
+            evidence.modal,
+            || {
+                let rollout = codex_idle_rollout(source);
+                let same_execution = &view.read_execution() == before;
+                (same_execution, rollout.err().unwrap_or("closed_stable"))
+            },
+        );
+        return Err("composer_busy");
     }
     let rollout = codex_idle_rollout(source);
     if &view.read_execution() != before {
