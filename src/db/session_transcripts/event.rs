@@ -155,7 +155,9 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
         let remaining = before_result[turn_start..]
             .iter()
             .filter(|event| is(event, "assistant"))
-            .try_fold(text, |rest, event| rest.strip_prefix(successful_assistant_text(event)?))?;
+            .try_fold(text, |rest, event| {
+                rest.strip_prefix(successful_assistant_text(event)?)
+            })?;
         if !remaining.is_empty() {
             return None;
         }

@@ -558,13 +558,30 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         }
         assert_eq!(terminal["status"], terminal_status, "{origin}: {body}");
         let (summary, artifacts, unresolved, blocked, next) = match origin {
-            "worker-declared-partial" => (Some("Draft ready"), json!(["report.txt"]), json!(["pending review"]), Some(true), Some("Approve the draft")),
+            "worker-declared-partial" => (
+                Some("Draft ready"),
+                json!(["report.txt"]),
+                json!(["pending review"]),
+                Some(true),
+                Some("Approve the draft"),
+            ),
             "worker-partial-alone" => (Some("Not finished"), json!([]), json!([]), None, None),
             "worker-unresolved-alone" => (None, json!([]), json!(["review"]), None, None),
-            _ => (expected.map(|(text, ..)| text), json!([]), json!([]), None, None),
+            _ => (
+                expected.map(|(text, ..)| text),
+                json!([]),
+                json!([]),
+                None,
+                None,
+            ),
         };
-        for (field, value) in [("summary", json!(summary)), ("artifacts", artifacts), ("unresolved_items", unresolved),
-                ("blocked", json!(blocked)), ("next_human_action", json!(next))] {
+        for (field, value) in [
+            ("summary", json!(summary)),
+            ("artifacts", artifacts),
+            ("unresolved_items", unresolved),
+            ("blocked", json!(blocked)),
+            ("next_human_action", json!(next)),
+        ] {
             assert_eq!(terminal.get(field), Some(&value), "{origin}: {body}");
         }
     }

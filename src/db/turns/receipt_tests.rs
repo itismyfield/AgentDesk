@@ -213,8 +213,12 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
         lookup("other-agent", Vec::new()).await.as_deref(),
         Some("discord:9999:1")
     );
-    assert!(find_origin_receipt(&pool, "G-scoped", "receipt-agent", &["9999".into()])
-        .await.unwrap().is_some());
+    assert!(
+        find_origin_receipt(&pool, "G-scoped", "receipt-agent", &["9999".into()])
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(lookup("receipt-agent", vec!["9999".into()]).await, None);
     assert_eq!(lookup("other-agent", vec!["7340".into()]).await, None);
     sqlx::query("UPDATE turns SET agent_id=NULL WHERE turn_id=$1")
