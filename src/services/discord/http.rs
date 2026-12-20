@@ -338,28 +338,24 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
-pub async fn dispatch_v2_edit(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    message: &super::a2ui::DiscordMessage,
-) -> serenity::Result<Message> {
-    super::outbound::raw_output::request(
-        channel_id,
-        http.edit_message(channel_id, message_id, message, Vec::new()),
-    )
-    .await
-}
-
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
-    edit: EditMessage,
+    edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
+    let payload = serde_json::to_value(edit)?;
+    if let Some(content) = payload["content"].as_str() {
+        let len = content.chars().count();
+        if len > DISCORD_CONTENT_HARD_CAP_UNITS {
+            return Err(
+                serenity::ModelError::MessageTooLong(len - DISCORD_CONTENT_HARD_CAP_UNITS).into(),
+            );
+        }
+    }
     super::outbound::raw_output::request(
         channel_id,
-        channel_id.edit_message(http, message_id, edit),
+        http.edit_message(channel_id, message_id, &payload, Vec::new()),
     )
     .await
 }

@@ -207,6 +207,7 @@ dependencies = [
  "adk-discord",
  "adk-engine",
  "adk-runtime",
+ "reqwest",
  "serde_json",
  "serde_yaml",
  "tower-http",
