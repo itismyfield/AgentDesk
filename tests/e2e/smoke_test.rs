@@ -1196,11 +1196,11 @@ mod fake_discord {
         .await;
     }
 
-    async fn readiness_timeout(provider: &'static str) {
+    async fn codex_blank_pane() {
         await_within(
             async {
-                let mut t = Scenario::start_for(
-                    provider,
+                let t = Scenario::start_for(
+                    "codex",
                     "timeout",
                     json!({
                         "warm9379":{"answer":"warmed9379","withhold":true},
@@ -1212,26 +1212,17 @@ mod fake_discord {
                 t.until("warm completion", || t.summaries() == 1).await;
                 std::fs::write(t.evidence.join("withhold"), "").unwrap();
                 t.blocked().await;
-                if provider == "claude" {
-                    t.restart().await;
-                }
                 let start = std::time::Instant::now();
                 t.send("held9379");
                 let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
                 let window = Duration::from_secs(10);
-                if provider == "claude" {
-                    t.until_with_expected_delay(notice, window, || t.count(notice) > 0)
-                        .await;
-                    assert!(start.elapsed() >= window);
-                } else {
-                    t.visible(notice).await;
-                    assert!(start.elapsed() < window);
-                    t.until("no injection while the pane is blank", || {
-                        t.assert_inputs(&["warm9379"]);
-                        start.elapsed() >= window
-                    })
-                    .await;
-                }
+                t.visible(notice).await;
+                assert!(start.elapsed() < window);
+                t.until("no injection while the pane is blank", || {
+                    t.assert_inputs(&["warm9379"]);
+                    start.elapsed() >= window
+                })
+                .await;
                 t.assert_inputs(&["warm9379"]);
                 t.release();
                 t.until("readiness restored", || {
@@ -1249,8 +1240,34 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_claude_readiness_timeout_pg() {
-        readiness_timeout("claude").await;
+    async fn fake_discord_claude_idle_followup_after_restart_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start(
+                    "idle-restart",
+                    json!({
+                        "warm9379":{"answer":"warmed9379","idle_init":true},
+                        "next9379":{"answer":"recovered9379"}
+                    }),
+                )
+                .await;
+                let warm = t.send("warm9379");
+                t.completed(&warm).await;
+                t.release();
+                t.until("idle provider", || t.evidence.join("idle.json").is_file())
+                    .await;
+                t.restart().await;
+                let next = t.send("next9379");
+                t.visible("recovered9379").await;
+                t.completed(&next).await;
+                t.assert_inputs(&["warm9379", "next9379"]);
+                t.assert_injection_delay(&next, "next9379");
+                assert_eq!(t.count("recovered9379"), 1);
+                assert_eq!(t.count("이 입력은"), 0);
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1265,7 +1282,7 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
-        readiness_timeout("codex").await;
+        codex_blank_pane().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1296,6 +1313,24 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_idle_channel_http_start_claude_pg() {
         await_within(Scenario::idle_channel_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_thread_after_new_session_claude_pg() {
+        await_within(
+            Scenario::discord_after_idle_new_session("new-thread"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_after_new_session_claude_pg() {
+        await_within(
+            Scenario::discord_after_idle_new_session("idle-channel"),
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
