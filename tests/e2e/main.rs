@@ -728,6 +728,9 @@ mod scenario {
             t.server.take();
             {
                 let path = t.root.path();
+                let announce = adk_runtime::runtime_layout::credential_token_path(path, "announce");
+                fs::create_dir_all(announce.parent().unwrap()).unwrap();
+                fs::write(announce, "fake-announce").unwrap();
                 let owned =
                     adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
                 let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
