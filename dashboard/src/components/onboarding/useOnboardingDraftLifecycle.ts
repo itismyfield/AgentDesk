@@ -26,7 +26,6 @@ import { ApiRequestError, request } from "../../api/httpClient";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
-type Tr = (ko: string, en: string) => string;
 
 interface UseOnboardingDraftLifecycleArgs {
   agents: AgentDef[];
@@ -78,7 +77,6 @@ interface UseOnboardingDraftLifecycleArgs {
   setStep: Setter<number>;
   step: number;
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
-  tr: Tr;
 }
 
 const draftMutation = z.object({ ok: z.literal(true), available: z.boolean() });
@@ -137,7 +135,6 @@ export function useOnboardingDraftLifecycle({
   setStep,
   step,
   suppressNextServerDraftSyncRef,
-  tr,
 }: UseOnboardingDraftLifecycleArgs) {
   const applyDraft = useCallback(
     (draft: OnboardingDraft) => {
@@ -255,6 +252,9 @@ export function useOnboardingDraftLifecycle({
 
   useEffect(() => {
     let cancelled = false;
+    const partialApplyMessage = isKo
+      ? "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다."
+      : "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.";
 
     async function loadInitialState() {
       try {
@@ -299,28 +299,14 @@ export function useOnboardingDraftLifecycle({
           });
           setHasExistingSetup(serverHasExistingSetup || preferredDraft.hasExistingSetup);
 
-          if (nextResumeState === "partial_apply") {
-            setError(
-              tr(
-                "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다.",
-                "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.",
-              ),
-            );
-          }
+          if (nextResumeState === "partial_apply") setError(partialApplyMessage);
           return;
         }
 
         suppressNextServerDraftSyncRef.current = true;
         if (statusData.owner_id) setOwnerId(statusData.owner_id);
         if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
-        if (nextResumeState === "partial_apply") {
-          setError(
-            tr(
-              "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다.",
-              "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.",
-            ),
-          );
-        }
+        if (nextResumeState === "partial_apply") setError(partialApplyMessage);
       } catch {
         // Ignore initial hydration failures and keep the local state fallback.
       } finally {
@@ -332,7 +318,18 @@ export function useOnboardingDraftLifecycle({
     return () => {
       cancelled = true;
     };
-  }, [applyDraft, initialDraftRef, isKo, setDraftSyncReady, suppressNextServerDraftSyncRef]);
+  }, [
+    applyDraft,
+    initialDraftRef,
+    isKo,
+    setDraftSyncReady,
+    setError,
+    setHasExistingSetup,
+    setOwnerId,
+    setResumeState,
+    setSelectedGuild,
+    suppressNextServerDraftSyncRef,
+  ]);
 
   useEffect(() => {
     if (!draftSyncReady || completionChecklist) return;

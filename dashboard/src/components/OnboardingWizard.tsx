@@ -241,7 +241,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     setStep,
     step,
     suppressNextServerDraftSyncRef,
-    tr,
   });
 
   useEffect(() => {
