@@ -82,7 +82,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
     )
     .bind(CHANNEL)
     .execute(&pool)
@@ -292,6 +292,8 @@ async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
         json!([{}]),
         json!([{"file": "/missing.png"}]),
         json!([{"file": "bm90IGFuIGltYWdl"}]),
+        json!([{"file": "iVBORw0KGgo="}]),
+        json!([{"file": PNG, "caption": "😀".repeat(513)}]),
         json!([{"file": "A".repeat(3 * 1024 * 1024)}]),
         json!([{"file": PNG, "place": "option:unknown"}]),
         json!(vec![json!({"file": PNG}); 5]),
@@ -316,7 +318,7 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
+         VALUES ('decision-asker', 'decision-asker', 'antigravity', $1)",
     )
     .bind(CHANNEL)
     .execute(&pool)
