@@ -36,45 +36,29 @@ pub(in crate::services::discord) async fn native_completion_scope(
     turn_id: &str,
     inflight: &crate::services::discord::inflight::InflightTurnState,
 ) -> (bool, bool) {
-    use crate::services::provider::ProviderKind;
-    let provider = ProviderKind::Claude;
-    let key = inflight.session_key.as_deref();
-    if let Some(key) = key
-        && let Some(pool) = shared.pg_pool.as_ref()
-    {
-        // Startup has no channel names yet. Use the durable channel's primary or promoted alias.
-        let owned = super::super::super::session_locator::owns_completion_key(
-            pool,
-            &shared.token_hash,
-            &provider,
-            channel_id.get(),
-            key,
-        )
-        .await;
-        if !matches!(owned, Ok(None)) {
-            return completion_scope(
-                shared,
-                channel_id,
-                turn_id,
-                inflight,
-                !matches!(owned, Ok(Some(true))),
-            )
-            .await;
-        }
-    }
-    let isolated = resolve_completion_scope(shared, channel_id, &provider, key, inflight).await;
-    completion_scope(shared, channel_id, turn_id, inflight, isolated).await
-}
+    use super::super::super::session_locator::owns_completion_key;
 
-#[cfg(unix)]
-async fn completion_scope(
-    shared: &super::super::super::SharedData,
-    channel_id: poise::serenity_prelude::ChannelId,
-    turn_id: &str,
-    inflight: &crate::services::discord::inflight::InflightTurnState,
-    key_isolated: bool,
-) -> (bool, bool) {
-    let isolated = key_isolated || channel_effects::for_rows(&[Some(inflight)]).suppressed();
+    let key = inflight.session_key.as_deref();
+    let owned = match (key, &shared.pg_pool) {
+        (Some(key), Some(pool)) => {
+            owns_completion_key(
+                pool,
+                &shared.token_hash,
+                &shared.provider,
+                channel_id.get(),
+                key,
+            )
+            .await
+        }
+        _ => Ok(None),
+    };
+    let isolated = match owned {
+        Ok(None) => {
+            resolve_completion_scope(shared, channel_id, &shared.provider, key, inflight).await
+        }
+        Ok(Some(true)) => channel_effects::for_rows(&[Some(inflight)]).suppressed(),
+        Ok(Some(false)) | Err(_) => true,
+    };
     let routine = isolated
         && crate::db::session_transcripts::routine_attempt_owns_turn_pg(
             shared.pg_pool.as_ref(),

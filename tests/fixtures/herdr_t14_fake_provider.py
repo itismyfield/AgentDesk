@@ -244,7 +244,7 @@ def hook(event, extra):
 def startup():
     if PROVIDER == "codex":
         append(source, {"timestamp": stamp(), "type": "session_meta", "payload": {
-            "id": session, "session_id": session, "cwd": os.getcwd(), "originator": "codex-tui",
+            "id": session, "session_id": session, "timestamp": stamp(), "cwd": os.getcwd(), "originator": "codex-tui",
             "cli_version": "0.160.0", "source": "cli"}})
     else:
         with open(source, "xb") as f:
@@ -334,7 +334,7 @@ try:
             prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
         if scripted:
-            body = record_input(prompt, seq=seq)
+            body = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
             steps = [value for _, value in sorted((body.index(marker), value)
                 for marker, value in script["steps"].items() if marker in body)]
             step = steps[0] if steps else {}
