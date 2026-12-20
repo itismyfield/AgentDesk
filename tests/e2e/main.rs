@@ -304,7 +304,7 @@ mod scenario {
                     }
                 }));
             }
-            if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace") {
+            if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace" | "agy-owner-restart") {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
@@ -712,6 +712,50 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        pub(crate) async fn agy_owner_restart() {
+            use crate::mock_support::{BOT_ID, discord_user_json};
+            use adk_engine::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-owner-restart",
+                json!({"wake9901": {"answer": "relay9901"}}),
+            )
+            .await;
+            t.server.take();
+            {
+                let path = t.root.path();
+                let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+                let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
+                let root = ActivationRoot::activate_with(&owned, path, &format!("antigravity/{hash}"), |_| Ok(())).unwrap();
+                drop(root.open(t.channel).unwrap());
+                assert!(root.channels().unwrap().contains(&t.channel));
+            }
+            t.restart().await;
+            let id = t.mock.message_id();
+            let mut message = discord_mock::history_message_json(
+                id,
+                &format!("<@{BOT_ID}> wake9901"),
+                true,
+            );
+            message["author"] = discord_user_json(BOT_ID + 2, "announce", true);
+            message["mentions"] = json!([discord_user_json(BOT_ID, "provider", true)]);
+            t.dispatch_input(message);
+            let refusal = "이 입력은 전달되지 않은 것을 확인해";
+            t.until("ACP reply after restart or retained-input notice", || {
+                t.count("relay9901") > 0 || t.count(refusal) > 0
+            })
+            .await;
+            assert_eq!(t.count(refusal), 0);
+            assert_eq!(t.count("relay9901"), 1);
+            t.assert_inputs(&["wake9901"]);
+            let stage = format!("intake_stage msg_id={id} stage=owner_actor ");
+            t.until("receipt for ACP rather than the native input owner", || {
+                t.runtime_log().lines().any(|line| line.contains(&stage) && line.contains("result=not_owned"))
+            })
+            .await;
+        }
+
         pub(crate) async fn refused_thread() {
             let t = Self::start(
                 "missing-workspace",
@@ -824,10 +868,12 @@ mod scenario {
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
+            self.dispatch_input(discord_mock::history_message_json(self.mock.message_id(), marker, false))
+        }
+
+        fn dispatch_input(&self, mut message: Value) -> Value {
             let now = chrono::Utc::now();
             self.first_sent.get_or_init(|| now);
-            let id = self.mock.message_id();
-            let mut message = discord_mock::history_message_json(id, marker, false);
             message["channel_id"] = json!(self.channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());

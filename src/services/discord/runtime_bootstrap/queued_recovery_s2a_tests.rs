@@ -365,3 +365,48 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         assert_eq!(state["admission_sequence"], 2, "{state}");
     });
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_owners() {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let native = ChannelId::new(6_813_361);
+    let kept = ChannelId::new(6_813_362);
+    let base = root.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
+    let activate = || ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+    {
+        let previous = activate();
+        drop(previous.open(native.get()).unwrap());
+    }
+    let owners = ChannelOwners::new(activate()).unwrap();
+    assert!(owners.recovery_channels().any(|id| id == native.get()));
+    assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+    let (scratch, path) = owner_file(&shared, kept.get()).await;
+    attempted(&scratch, Some(queued(kept.get(), 1)), None).await;
+    let before = std::fs::read(&path).unwrap();
+    register_candidates(&shared, &provider, vec![]);
+    let owner_work = shared.remaining_restart_work(RestartWork::Owner);
+    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    restore_queued_and_inflight_work(&http, &shared, &provider).await;
+    for channel in [native, kept] {
+        assert_eq!(
+            shared.mailbox(channel).v2_request(|slot| Ok(slot.is_some())).await,
+            Ok(false)
+        );
+    }
+    assert!(owner_work.is_empty());
+    let (_, adopted) = crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
+        &shared, &provider, kept,
+    ).await.unwrap();
+    assert!(!adopted);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(shared.restart.native_channel_owners.get().unwrap().knows(native.get()));
+}

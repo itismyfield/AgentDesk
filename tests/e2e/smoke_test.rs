@@ -1167,6 +1167,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_native_settlement_restart_accepts_announce_once_pg() {
+        await_within(Scenario::agy_owner_restart(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
         await_within(Scenario::refused_thread(), WAIT_CAP).await;
     }
