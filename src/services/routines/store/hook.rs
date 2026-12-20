@@ -13,17 +13,50 @@ pub fn hook_token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token))
 }
 
+#[derive(sqlx::FromRow)]
+pub struct RunPlacement {
+    pub agent_id: Option<String>,
+    pub execution_mode: Option<String>,
+    pub wake_on_check: bool,
+    token_hash: Option<String>,
+}
+
 impl RoutineStore {
-    pub async fn claim_hook_run(&self, id: &str, token: &str, key: &str) -> Result<HookClaim> {
+    pub async fn run_placement(
+        &self,
+        id: &str,
+        token: Option<&str>,
+    ) -> Result<Option<RunPlacement>> {
+        let row: Option<RunPlacement> = sqlx::query_as(
+            "SELECT agent_id, execution_mode, wake_on_check, runner #>> '{$adk,hook,tokenSha256}' AS token_hash
+             FROM routines WHERE id = $1 AND (NOT $2 OR (status = 'enabled' AND NOT wake_on_check
+             AND (expires_at IS NULL OR expires_at > clock_timestamp())))"
+        ).bind(id).bind(token.is_some()).fetch_optional(self.pool()).await?;
+        Ok(row.filter(|row| {
+            token.is_none_or(|token| {
+                row.token_hash
+                    .as_deref()
+                    .is_some_and(|hash| constant_time_token_eq(hash, &hook_token_hash(token)))
+            })
+        }))
+    }
+
+    pub async fn claim_hook_run(
+        &self,
+        id: &str,
+        token: &str,
+        key: &str,
+        placement: &RunPlacement,
+    ) -> Result<HookClaim> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, agent_id, fallback_agent_id, max_retries,
                     COALESCE(script_ref, '') AS script_ref, name,
                     execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
-             FROM routines WHERE id = $1 AND status = 'enabled' AND NOT wake_on_check
+             FROM routines WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND status = 'enabled' AND NOT wake_on_check
              AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE",
         )
-        .bind(id).fetch_optional(&mut *tx).await?;
+        .bind(id).bind(&placement.agent_id).bind(&placement.execution_mode).fetch_optional(&mut *tx).await?;
         let Some(row) = row else {
             return Ok(HookClaim::NotFound);
         };
