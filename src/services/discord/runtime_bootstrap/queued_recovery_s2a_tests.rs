@@ -395,7 +395,7 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     register_candidates(&shared, &provider, vec![]);
     let owner_work = shared.remaining_restart_work(RestartWork::Owner);
     let http = Arc::new(serenity::Http::new("Bot test-token"));
-    restore_queued_and_inflight_work(&http, &shared, &provider).await;
+    restore_queued_work(&http, &shared, &provider).await;
     for channel in [native, kept] {
         assert_eq!(
             shared
