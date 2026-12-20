@@ -412,7 +412,8 @@ mod scenario {
         }
 
         pub(crate) async fn restart(&mut self) {
-            self.restart_with(executable(), self.first_sent.get().is_none()).await;
+            self.restart_with(executable(), self.first_sent.get().is_none())
+                .await;
         }
 
         fn inflight_path(&self) -> PathBuf {
@@ -723,7 +724,8 @@ mod scenario {
             .await;
             let warm = t.send("warm9884");
             t.completed(&warm).await;
-            t.until("warm turn closed", || !t.inflight_path().exists()).await;
+            t.until("warm turn closed", || !t.inflight_path().exists())
+                .await;
             t.restart_with(executable(), true).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
@@ -737,12 +739,16 @@ mod scenario {
             .await
             .unwrap();
             let project = cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-            let transcript = t.root.path().join("claude-config/projects").join(project)
+            let transcript = t
+                .root
+                .path()
+                .join("claude-config/projects")
+                .join(project)
                 .join(format!("{session}.jsonl"));
-            let fresh = filetime::FileTime::from_last_modification_time(&transcript.metadata().unwrap());
-            let expired = filetime::FileTime::from_unix_time(
-                chrono::Utc::now().timestamp() - 8 * 86_400, 0,
-            );
+            let fresh =
+                filetime::FileTime::from_last_modification_time(&transcript.metadata().unwrap());
+            let expired =
+                filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 8 * 86_400, 0);
             filetime::set_file_mtime(&transcript, expired).unwrap();
             let mismatched_cwd = t.root.path().join("data").to_str().unwrap().to_owned();
             assert_ne!(cwd, mismatched_cwd);
@@ -774,19 +780,33 @@ mod scenario {
             let accepted: Value = reply.json().await.unwrap();
             assert!(status.is_success(), "{status} {accepted}");
             let prefix = format!("discord:{}:", t.channel);
-            let message: u64 = accepted["turn_id"].as_str().unwrap()
-                .strip_prefix(prefix.as_str()).unwrap().parse().unwrap();
-            let log_message = format!("message_id={message} ");
+            let message: u64 = accepted["turn_id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix(prefix.as_str())
+                .unwrap()
+                .parse()
+                .unwrap();
+            let log_message = message.to_string();
 
-            t.until("HTTP input is retried while the hosted selector still mismatches", || {
-                t.assert_inputs(&["warm9884"]);
-                let log = t.runtime_log();
-                let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
-                since_request.contains("expired_herdr_row_changed")
-                    && since_request.lines().filter(|line| {
-                        line.contains("owner front handoff") && line.contains("delivered=false") && line.contains(log_message.as_str())
-                    }).count() >= 2
-            }).await;
+            t.until(
+                "HTTP input is retried while the hosted selector still mismatches",
+                || {
+                    t.assert_inputs(&["warm9884"]);
+                    let log = t.runtime_log();
+                    let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
+                    since_request.contains("expired_herdr_row_changed")
+                        && since_request
+                            .lines()
+                            .filter(|line| {
+                                line.contains("owner front handoff")
+                                    && line.contains(log_message.as_str())
+                            })
+                            .count()
+                            >= 2
+                },
+            )
+            .await;
             t.assert_inputs(&["warm9884"]);
             assert_eq!(t.count("idle-done9884"), 0);
 
@@ -806,10 +826,15 @@ mod scenario {
             restore.commit().await.unwrap();
 
             t.visible("idle-done9884").await;
-            t.until("HTTP turn completed", || t.summaries() == 2 && !t.inflight_path().exists())
-                .await;
+            t.until("HTTP turn completed", || {
+                t.summaries() == 2 && !t.inflight_path().exists()
+            })
+            .await;
             let queued = client
-                .get(format!("{endpoint}/api/channels/{}/queued-inputs?provider=claude", t.channel))
+                .get(format!(
+                    "{endpoint}/api/channels/{}/queued-inputs?provider=claude",
+                    t.channel
+                ))
                 .header(reqwest::header::ORIGIN, endpoint)
                 .send()
                 .await

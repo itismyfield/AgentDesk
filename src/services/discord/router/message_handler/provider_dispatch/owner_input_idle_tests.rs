@@ -185,39 +185,63 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
     let registry = ChannelMailboxRegistry::default();
     let queue = registry.handle(ChannelId::new(channel));
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()
-        .unwrap().join("claude/idle-first-http").join(format!("{channel}.json"));
-    queue.v2_adopt(path, "idle-first-http".into()).await.unwrap();
+        .unwrap()
+        .join("claude/idle-first-http")
+        .join(format!("{channel}.json"));
+    queue
+        .v2_adopt(path, "idle-first-http".into())
+        .await
+        .unwrap();
     let original: PendingQueueItem = serde_json::from_value(json!({
         "channel_id":channel,"message_id":message,"author_id":7,"author_is_bot":true,
         "queued_generation":1,"source_message_ids":[message],"text":"first HTTP input"
-    })).unwrap();
-    queue.v2_admit_ticket_with_context(original.clone(), "first-http".into(),
-        json!({"origin":"headless","source":"ha"})).await.unwrap();
+    }))
+    .unwrap();
+    queue
+        .v2_admit_ticket_with_context(
+            original.clone(),
+            "first-http".into(),
+            json!({"origin":"headless","source":"ha"}),
+        )
+        .await
+        .unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
-        mailbox:queue.clone(), channel, settled:None, notice:None,
-        handoff:Arc::new({
+        mailbox: queue.clone(),
+        channel,
+        settled: None,
+        notice: None,
+        handoff: Arc::new({
             let (queue, reads, prior) = (queue.clone(), reads.clone(), Arc::new(AtomicU64::new(0)));
             move |front| {
-                let (queue, reads, sent, prior) = (queue.clone(), reads.clone(), sent.clone(), prior.clone());
+                let (queue, reads, sent, prior) =
+                    (queue.clone(), reads.clone(), sent.clone(), prior.clone());
                 Box::pin(async move {
                     let claim = claim_turn(&queue, message, &front).await?.unwrap();
                     let current = claim.number();
                     let previous = prior.swap(current, Ordering::SeqCst);
                     if previous != 0 {
                         let attempt = front.clone();
-                        queue.v2_request(move |slot| {
-                            let owner = slot.as_mut().unwrap();
-                            owner.hold_claimed_front(&attempt, previous)?;
-                            assert!(owner.owns_claim(&attempt, current));
-                            Ok(())
-                        }).await?;
+                        queue
+                            .v2_request(move |slot| {
+                                let owner = slot.as_mut().unwrap();
+                                owner.hold_claimed_front(&attempt, previous)?;
+                                assert!(owner.owns_claim(&attempt, current));
+                                Ok(())
+                            })
+                            .await?;
                     }
                     let (settled, answer) = tokio::sync::oneshot::channel();
                     let owner = OwnerTurn {
-                        mailbox:queue, claim, settled, runtime:None, origin:InputOrigin::HttpStart,
-                        late:Default::default(), recovery:Default::default(), refusal:Default::default(),
+                        mailbox: queue,
+                        claim,
+                        settled,
+                        runtime: None,
+                        origin: InputOrigin::HttpStart,
+                        late: Default::default(),
+                        recovery: Default::default(),
+                        refusal: Default::default(),
                     };
                     if reads.fetch_add(1, Ordering::SeqCst) < 2 {
                         owner.defer_expiry("expired_herdr_row_changed").await;
@@ -231,16 +255,22 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
         }),
     });
     drive::wake(drive.clone());
-    let arrived = tokio::time::timeout(Duration::from_secs(10), delivered.recv()).await.unwrap().unwrap();
+    let arrived = tokio::time::timeout(Duration::from_secs(10), delivered.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(arrived.message_id, message);
     assert_eq!(arrived.text, original.text);
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     assert!(delivered.try_recv().is_err());
-    queue.v2_request(|slot| {
-        let owner = slot.as_ref().unwrap();
-        assert!(owner.front().is_none() && !owner.front_outstanding());
-        Ok(())
-    }).await.unwrap();
+    queue
+        .v2_request(|slot| {
+            let owner = slot.as_ref().unwrap();
+            assert!(owner.front().is_none() && !owner.front_outstanding());
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test(start_paused = true)]

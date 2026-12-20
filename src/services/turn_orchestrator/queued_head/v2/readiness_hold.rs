@@ -27,14 +27,17 @@ pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
 }
 
 fn queued_execution<'a>(
-    snapshot: &'a SnapshotV2, index: usize, member: &RefusedMember,
+    snapshot: &'a SnapshotV2,
+    index: usize,
+    member: &RefusedMember,
 ) -> Option<(&'a AdmissionBind, &'a Value)> {
     let mut binds = snapshot.admission_binds.iter().filter(|bind| {
         matches!(&bind.at, BindAt::Queued { index: at, item }
             if *at == index && *item == member.fingerprint)
     });
     let bind = binds.next()?;
-    binds.next().is_none().then_some((bind, bind.context.as_ref()?.execution.as_ref()?))
+    let context = bind.context.as_ref()?.execution.as_ref()?;
+    binds.next().is_none().then_some((bind, context))
 }
 
 fn automatic_headless_receipt(context: &Value) -> bool {
@@ -63,13 +66,12 @@ impl SnapshotV2 {
                 .filter(|id| !id.trim().is_empty())
         {
             let origins = vec![run_id.to_owned()];
-            let receipt = bind.receipt.clone();
             let rejection = (
                 source_admission::digest(context),
                 false,
                 Some(reason.to_owned()),
             );
-            self.remember_routine_withdrawal(receipt, rejection);
+            self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
             self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
             return true;
         }

@@ -518,7 +518,11 @@ async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(posted[0].2, "retained_input_notice");
-    assert!(posted[0].0.contains("전달되지 않은 것을 확인해 원문을 보관했습니다"));
+    assert!(
+        posted[0]
+            .0
+            .contains("전달되지 않은 것을 확인해 원문을 보관했습니다")
+    );
     assert!(!posted[0].0.contains(input.text.as_str()));
     let snapshot = handle
         .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
@@ -527,7 +531,10 @@ async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
     assert_eq!(snapshot["items"].as_array().unwrap().len(), 0);
     let retained = snapshot["retained_inputs"].as_array().unwrap();
     assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0]["input"]["original"]["text"], input.text.as_str());
+    assert_eq!(
+        retained[0]["input"]["original"]["text"],
+        input.text.as_str()
+    );
     assert_eq!(retained[0]["disposition"], "known_not_sent");
     assert_eq!(retained[0]["notice"]["enqueued"], true);
 

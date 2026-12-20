@@ -251,7 +251,9 @@ impl Failure {
                 && (rewinding
                     || tokio::runtime::Handle::current()
                         .block_on(mailbox.v2_request(move |slot| {
-                            Ok(slot.as_ref().is_some_and(|owner| owner.owns_claim(&front, number)))
+                            Ok(slot
+                                .as_ref()
+                                .is_some_and(|owner| owner.owns_claim(&front, number)))
                         }))
                         .unwrap_or(true));
             if !before_input {
