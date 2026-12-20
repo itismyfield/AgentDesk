@@ -396,6 +396,25 @@ pub async fn find_origin_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
+    origin_receipt(pool, origin_id, agent_id, channel_ids, false).await
+}
+
+pub async fn find_agent_input_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+) -> Result<Option<OriginReceipt>> {
+    origin_receipt(pool, origin_id, agent_id, channel_ids, true).await
+}
+
+async fn origin_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+    require_matching_scope: bool,
+) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
         "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
             SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
@@ -404,14 +423,16 @@ pub async fn find_origin_receipt(
             SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND ($2 = '' OR agent_id IS NULL OR agent_id = $2)
-           AND (channel_id = ANY($3) OR (cardinality($3::text[]) = 0 AND agent_id = NULLIF($2, '')))
+         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
+           AND (NOT $4 OR ((agent_id IS NULL OR agent_id = $2) AND
+                           (cardinality($3::text[]) = 0 OR channel_id = ANY($3))))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )
     .bind(origin_id)
     .bind(agent_id)
     .bind(channel_ids)
+    .bind(require_matching_scope)
     .fetch_optional(pool)
     .await
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))

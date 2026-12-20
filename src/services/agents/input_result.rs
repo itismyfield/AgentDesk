@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use super::delegation::DelegationOrigin;
 pub use super::origin_metadata::{MAX_ORIGIN_ID_LEN, metadata_origin_id, metadata_receipt_origins};
 use super::origin_metadata::{ORIGIN_PREFIX, REFERENCE_FIELD, raw_metadata_origin};
-use crate::db::turns::{OriginReceipt, find_origin_receipt};
+use crate::db::turns::{OriginReceipt, find_agent_input_receipt};
 
 /// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
@@ -112,7 +112,7 @@ pub async fn lookup(
         .collect();
     let marked = matches!(running, Some(InputResult::Terminal(_)));
     let owed = matches!(waiting, Ok(Some(InputResult::Terminal(_))));
-    match find_origin_receipt(pool, origin_id, agent_id, &channel_ids).await {
+    match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
         Ok(Some(receipt)) => Ok(Some(InputResult::Terminal(receipt))),
         // A terminal not yet in the database: a marked row's, then a removal still owed.
         _ if marked => Ok(running),

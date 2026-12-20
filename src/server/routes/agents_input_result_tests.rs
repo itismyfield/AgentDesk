@@ -421,6 +421,8 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     ]);
     assert_eq!(agy_answer, "The answer is 42.");
     let answer = "Actual final answer.";
+    let no_reply = json!({"kind":"result", "status":"no_reply", "content":answer});
+    let error = json!({"kind":"result", "status":"success", "is_error":true, "content":answer});
     let codex_final = format!("\n\n{answer}");
     let codex_done = format!("intermediate text never returned{codex_final}");
     let declared = json!({
@@ -429,8 +431,15 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         "next_human_action":"Approve the draft"
     })
     .to_string();
+    let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
+    let open_items = r#"{"status":"success","unresolved_items":["review"]}"#;
     let claude = |text, index| Some((text, "claude_terminal_result", "result_event_index", index));
-    let agy = Some((agy_answer.as_str(), "agy_terminal_result", "result_event_index", 1));
+    let agy = Some((
+        agy_answer.as_str(),
+        "agy_terminal_result",
+        "result_event_index",
+        1,
+    ));
     let codex = Some((answer, "codex_terminal_message", "assistant_event_index", 2));
     #[rustfmt::skip]
     let cases = [
@@ -439,26 +448,14 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("agy-compatibility", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
         ("archive-single", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
         ("worker-declared-partial", "claude", Completed, json!([result(&declared)]), claude(&declared, 0), "partial"),
+        ("worker-partial-alone", "claude", Completed, json!([result(partial_only)]), claude(partial_only, 0), "partial"),
+        ("worker-unresolved-alone", "claude", Completed, json!([result(open_items)]), claude(open_items, 0), "partial"),
         ("failed", "claude", Failed, json!([result(&declared)]), None, "failed"),
         ("cancelled", "codex", Cancelled, json!([assistant(answer), result(answer)]), None, "cancelled"),
         ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
         ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
-        (
-            "no-reply-status",
-            "codex",
-            Completed,
-            json!([assistant(answer), {"kind":"result", "status":"no_reply", "content":answer}]),
-            None,
-            "partial",
-        ),
-        (
-            "failed-event",
-            "claude",
-            Completed,
-            json!([{"kind":"result", "status":"success", "is_error":true, "content":answer}]),
-            None,
-            "partial",
-        ),
+        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
+        ("failed-event", "claude", Completed, json!([error]), None, "partial"),
         ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
         ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
         ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
@@ -470,7 +467,9 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
         ("no-record", "antigravity", Completed, json!([result(answer)]), None, "partial"),
     ];
-    for (index, (origin, provider, outcome, events, expected, terminal_status)) in cases.into_iter().enumerate() {
+    for (index, (origin, provider, outcome, events, expected, terminal_status)) in
+        cases.into_iter().enumerate()
+    {
         let turn_id = format!("discord:{channel}:{}", index + 20);
         let uri = format!("/api/agents/answer-agent/input-result?origin_id={origin}");
         let mut stored_channel = channel;
@@ -478,7 +477,10 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         if origin == "foreign-transcript-channel" {
             stored_channel += 1;
         }
-        if matches!(origin, "foreign-transcript-provider" | "no-archive-fallback") {
+        if matches!(
+            origin,
+            "foreign-transcript-provider" | "no-archive-fallback"
+        ) {
             stored_provider = "antigravity";
         }
         if !matches!(origin, "archive-duplicate" | "archive-single" | "no-record") {
@@ -512,13 +514,21 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             .bind(&turn_id)
             .bind(channel.to_string())
             .bind(provider)
-            .bind(if origin == "live-wins" { json!([result("old archived body")]) } else { events.clone() })
+            .bind(if origin == "live-wins" {
+                json!([result("old archived body")])
+            } else {
+                events.clone()
+            })
             .execute(&pool)
             .await
             .unwrap();
         }
         if origin == "agy-compatibility" {
-            write_row(provider, channel, &running_row((index + 20) as u64, &[origin]));
+            write_row(
+                provider,
+                channel,
+                &running_row((index + 20) as u64, &[origin]),
+            );
             let (status, body) = local_get(&app, &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
@@ -538,25 +548,24 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
                 assert_eq!(boundary["result_event_index"], 3, "{origin}: {body}");
             }
         } else {
-            for field in ["final_answer_text", "final_answer_source", "final_answer_boundary"] {
+            for field in [
+                "final_answer_text",
+                "final_answer_source",
+                "final_answer_boundary",
+            ] {
                 assert_eq!(terminal.get(field), Some(&Value::Null), "{origin}: {body}");
             }
         }
-        let details = terminal;
-        assert_eq!(details["status"], terminal_status, "{origin}: {body}");
-        if origin == "worker-declared-partial" {
-            assert_eq!(details["summary"], "Draft ready", "{body}");
-            assert_eq!(details["artifacts"], json!(["report.txt"]), "{body}");
-            assert_eq!(details["unresolved_items"], json!(["pending review"]), "{body}");
-            assert_eq!(details["blocked"], true, "{body}");
-            assert_eq!(details["next_human_action"], "Approve the draft", "{body}");
-        } else {
-            let summary = expected.map(|(text, ..)| text);
-            assert_eq!(details.get("summary"), Some(&json!(summary)), "{origin}: {body}");
-            assert_eq!(details["artifacts"], json!([]), "{origin}: {body}");
-            assert_eq!(details["unresolved_items"], json!([]), "{origin}: {body}");
-            assert_eq!(details.get("blocked"), Some(&Value::Null), "{origin}: {body}");
-            assert_eq!(details.get("next_human_action"), Some(&Value::Null), "{origin}: {body}");
+        assert_eq!(terminal["status"], terminal_status, "{origin}: {body}");
+        let (summary, artifacts, unresolved, blocked, next) = match origin {
+            "worker-declared-partial" => (Some("Draft ready"), json!(["report.txt"]), json!(["pending review"]), Some(true), Some("Approve the draft")),
+            "worker-partial-alone" => (Some("Not finished"), json!([]), json!([]), None, None),
+            "worker-unresolved-alone" => (None, json!([]), json!(["review"]), None, None),
+            _ => (expected.map(|(text, ..)| text), json!([]), json!([]), None, None),
+        };
+        for (field, value) in [("summary", json!(summary)), ("artifacts", artifacts), ("unresolved_items", unresolved),
+                ("blocked", json!(blocked)), ("next_human_action", json!(next))] {
+            assert_eq!(terminal.get(field), Some(&value), "{origin}: {body}");
         }
     }
 

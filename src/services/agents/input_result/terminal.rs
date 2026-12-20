@@ -22,7 +22,11 @@ pub struct TerminalDetails {
     pub next_human_action: Option<String>,
 }
 
-pub(super) fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Option<FinalAnswer> {
+pub(super) fn final_answer_in(
+    turn_id: &str,
+    provider: Option<&str>,
+    events: &Value,
+) -> Option<FinalAnswer> {
     let provider = provider?;
     let message = headless_final_message(provider, events)?;
     let source = match provider {
@@ -35,7 +39,11 @@ pub(super) fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Va
     if let Some(index) = message.assistant_event_index {
         boundary["assistant_event_index"] = json!(index);
     }
-    Some(FinalAnswer { text: message.text.to_owned(), boundary, source })
+    Some(FinalAnswer {
+        text: message.text.to_owned(),
+        boundary,
+        source,
+    })
 }
 
 async fn verified_answer(
@@ -44,7 +52,9 @@ async fn verified_answer(
     agent_id: &str,
 ) -> Result<Option<FinalAnswer>, String> {
     let provider = receipt.provider.as_deref();
-    if receipt.terminal_outcome != TerminalOutcome::Completed.as_str() || !matches!(provider, Some("claude" | "codex" | "antigravity")) {
+    if receipt.terminal_outcome != TerminalOutcome::Completed.as_str()
+        || !matches!(provider, Some("claude" | "codex" | "antigravity"))
+    {
         return Ok(None);
     }
     let rows: Vec<Option<Value>> = sqlx::query_scalar(
@@ -78,27 +88,68 @@ pub async fn terminal_details(
     agent_id: &str,
 ) -> Result<TerminalDetails, String> {
     let answer = verified_answer(pool, receipt, agent_id).await?;
-    let declaration = answer.as_ref().and_then(|a| serde_json::from_str::<Value>(&a.text).ok()).filter(|v| {
-        ["status","summary","artifacts","unresolved_items","blocked","next_human_action"].iter().any(|key| v.get(*key).is_some())
-    });
+    let declaration = answer
+        .as_ref()
+        .and_then(|a| serde_json::from_str::<Value>(&a.text).ok())
+        .filter(|v| {
+            [
+                "status",
+                "summary",
+                "artifacts",
+                "unresolved_items",
+                "blocked",
+                "next_human_action",
+            ]
+            .iter()
+            .any(|key| v.get(*key).is_some())
+        });
     let field = |key: &str| declaration.as_ref().and_then(|v| v.get(key));
-    let text = |v: &Value| v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned);
+    let text = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    };
     let summary = match &declaration {
         Some(_) => field("summary").and_then(text),
         None => answer.as_ref().map(|a| a.text.clone()),
     };
-    let artifacts = field("artifacts").and_then(Value::as_array).into_iter().flatten()
-        .filter(|v| v.is_object() || v.as_str().is_some_and(|s| !s.trim().is_empty())).cloned().collect();
-    let unresolved_items: Vec<_> = field("unresolved_items").and_then(Value::as_array)
-        .into_iter().flatten().filter_map(text).collect();
+    let artifacts = field("artifacts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| v.is_object() || v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        .cloned()
+        .collect();
+    let unresolved_items: Vec<_> = field("unresolved_items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(text)
+        .collect();
     let declared_status = field("status").and_then(Value::as_str);
-    let blocked = if declared_status == Some("blocked") { Some(true) } else { field("blocked").and_then(Value::as_bool) };
+    let blocked = if declared_status == Some("blocked") {
+        Some(true)
+    } else {
+        field("blocked").and_then(Value::as_bool)
+    };
     let next_human_action = field("next_human_action").and_then(text);
     let status = match (receipt.terminal_outcome.as_str(), declared_status) {
         ("failed", _) | ("completed", Some("failed")) => "failed",
         ("cancelled", _) | ("completed", Some("cancelled")) => "cancelled",
-        ("completed", None | Some("success")) if answer.is_some() && blocked != Some(true) && unresolved_items.is_empty() => "success",
+        ("completed", None | Some("success"))
+            if answer.is_some() && blocked != Some(true) && unresolved_items.is_empty() =>
+        {
+            "success"
+        }
         _ => "partial",
     };
-    Ok(TerminalDetails {answer, status, summary, artifacts, unresolved_items, blocked, next_human_action})
+    Ok(TerminalDetails {
+        answer,
+        status,
+        summary,
+        artifacts,
+        unresolved_items,
+        blocked,
+        next_human_action,
+    })
 }

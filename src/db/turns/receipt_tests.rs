@@ -191,8 +191,6 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     db.drop().await;
 }
 
-/// The origin lookup answers only for the agent's own executions: by agent id or by one of its
-/// channels.
 #[tokio::test]
 async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
     let (db, pool) = database("turn_receipt_scope").await;
@@ -204,7 +202,7 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
     let lookup = |agent: &'static str, channels: Vec<String>| {
         let pool = pool.clone();
         async move {
-            find_origin_receipt(&pool, "G-scoped", agent, &channels)
+            find_agent_input_receipt(&pool, "G-scoped", agent, &channels)
                 .await
                 .unwrap()
                 .map(|found| found.turn_id)
@@ -215,10 +213,9 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
         lookup("other-agent", Vec::new()).await.as_deref(),
         Some("discord:9999:1")
     );
-    assert_eq!(
-        lookup("receipt-agent", vec!["9999".into()]).await,
-        None
-    );
+    assert!(find_origin_receipt(&pool, "G-scoped", "receipt-agent", &["9999".into()])
+        .await.unwrap().is_some());
+    assert_eq!(lookup("receipt-agent", vec!["9999".into()]).await, None);
     assert_eq!(lookup("other-agent", vec!["7340".into()]).await, None);
     sqlx::query("UPDATE turns SET agent_id=NULL WHERE turn_id=$1")
         .bind("discord:9999:1")
@@ -226,7 +223,9 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
         .await
         .unwrap();
     assert_eq!(
-        lookup("receipt-agent", vec!["9999".into()]).await.as_deref(),
+        lookup("receipt-agent", vec!["9999".into()])
+            .await
+            .as_deref(),
         Some("discord:9999:1")
     );
     pool.close().await;

@@ -242,7 +242,11 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
         ("⚠️ 부분 결과", "<#7340901>", &queued_before),
-        ("⚠️ 부분 결과 · ⛔ 막힘", "Draft ready\n다음 조치: Approve the draft", &not_its_worker),
+        (
+            "⚠️ 부분 결과 · ⛔ 막힘",
+            "Draft ready\n다음 조치: Approve the draft",
+            &not_its_worker,
+        ),
         ("⚠️ 부분 결과", "<#7340901>", &caller_id),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {

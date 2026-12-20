@@ -666,6 +666,7 @@ mod tests {
             HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner,
             HostedState, install_pending_pg, load_hosted_execution_pg, test_support,
         };
+        use crate::services::agents::input_result::terminal_details;
         use crate::services::agy_acp::relay::{
             Action, Controller, Direction, Header, Relay, output, steering_tests,
         };
@@ -1055,14 +1056,14 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
-                let details = crate::services::agents::input_result::terminal_details(&pool, &receipt, "fixture").await.unwrap();
-                if source.logical_channel == channel.get() {
-                    let answer = details.answer.unwrap();
-                    assert_eq!((answer.text.as_str(), answer.source), ("recovered answer", "agy_terminal_result"));
-                    assert_eq!(answer.boundary, json!({"turn_id": turn_id, "result_event_index": 0}));
-                } else {
-                    assert!(details.answer.is_none());
-                }
+                let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
+                let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
+                let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
+                let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
+                assert_eq!(
+                    parts,
+                    (source.logical_channel == channel.get()).then_some(expected)
+                );
             }
         };
         if completion_key.is_some() {

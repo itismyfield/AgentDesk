@@ -92,7 +92,10 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         })
     );
     for (provider, events) in [
-        (Some("claude"), json!([{"kind": "result", "content": "no success status"}])),
+        (
+            Some("claude"),
+            json!([{"kind": "result", "content": "no success status"}]),
+        ),
         (Some("codex"), json!([result("done")])),
         (None, json!([result("done")])),
         (Some("antigravity"), json!([note])),

@@ -455,21 +455,35 @@ fn status_line(state: &Value) -> String {
     }
 }
 
-fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, details: &TerminalDetails) -> String {
+fn result_card(
+    origin: &DelegationOrigin,
+    receipt: &OriginReceipt,
+    details: &TerminalDetails,
+) -> String {
     let outcome = match details.status {
         "partial" if receipt.terminal_outcome != "empty" => "⚠️ 부분 결과",
         "failed" | "cancelled" => outcome_label(details.status),
         _ => outcome_label(&receipt.terminal_outcome),
     };
-    let blocked = if details.blocked == Some(true) { " · ⛔ 막힘" } else { "" };
-    let action = details.next_human_action.as_deref().map_or_else(String::new, |action| {
-        let mut chars = action.chars();
-        let preview: String = chars.by_ref().take(160).collect();
-        let ellipsis = if chars.next().is_some() { "…" } else { "" };
-        format!("\n다음 조치: {preview}{ellipsis}")
-    });
+    let blocked = if details.blocked == Some(true) {
+        " · ⛔ 막힘"
+    } else {
+        ""
+    };
+    let action = details
+        .next_human_action
+        .as_deref()
+        .map_or_else(String::new, |action| {
+            let mut chars = action.chars();
+            let preview: String = chars.by_ref().take(160).collect();
+            let ellipsis = if chars.next().is_some() { "…" } else { "" };
+            format!("\n다음 조치: {preview}{ellipsis}")
+        });
     let preview_chars = ANSWER_PREVIEW_CHARS.saturating_sub(action.chars().count());
-    let answer = details.summary.as_deref().or_else(|| details.answer.as_ref().map(|a| a.text.as_str()));
+    let answer = details
+        .summary
+        .as_deref()
+        .or_else(|| details.answer.as_ref().map(|a| a.text.as_str()));
     let body = match answer {
         Some(text) if text.chars().count() > preview_chars => {
             let cut: String = text.chars().take(preview_chars).collect();

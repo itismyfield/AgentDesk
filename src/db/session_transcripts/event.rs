@@ -104,17 +104,18 @@ pub struct FinalMessage<'a> {
 pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<FinalMessage<'a>> {
     let events = events.as_array()?;
     let is = |event: &Value, kind: &str| event.get("kind").and_then(Value::as_str) == Some(kind);
-    let mut results = events.iter().enumerate().filter(|(_, event)| is(event, "result"));
+    let mut results = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| is(event, "result"));
     let (index, result) = results.next()?;
     if results.next().is_some()
         || events.iter().any(|event| is(event, "error"))
-        || events[index + 1..]
-            .iter()
-            .any(|event| {
-                is(event, "user")
-                    || is(event, "assistant")
-                    || provider == "codex" && (is(event, "tool_use") || is(event, "tool_result"))
-            })
+        || events[index + 1..].iter().any(|event| {
+            is(event, "user")
+                || is(event, "assistant")
+                || provider == "codex" && (is(event, "tool_use") || is(event, "tool_result"))
+        })
     {
         return None;
     }
@@ -124,11 +125,7 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
         _ => false,
     };
     let text = result.get("content").and_then(Value::as_str)?;
-    if !valid_status
-        || !nonerror(result)
-        || text.trim().is_empty()
-        || is_no_reply_only(text)
-    {
+    if !valid_status || !nonerror(result) || text.trim().is_empty() || is_no_reply_only(text) {
         return None;
     }
 
@@ -155,14 +152,11 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
             .iter()
             .rposition(|event| is(event, "user"))
             .map_or(0, |i| i + 1);
-        let combined = before_result[turn_start..]
+        let remaining = before_result[turn_start..]
             .iter()
             .filter(|event| is(event, "assistant"))
-            .try_fold(String::new(), |mut combined, event| {
-                combined.push_str(successful_assistant_text(event)?);
-                Some(combined)
-            })?;
-        if combined.trim() != text.trim() {
+            .try_fold(text, |rest, event| rest.strip_prefix(successful_assistant_text(event)?))?;
+        if !remaining.is_empty() {
             return None;
         }
     }
@@ -191,5 +185,7 @@ fn valid_result_status(event: &Value, allow_missing: bool) -> bool {
 }
 
 fn nonerror(event: &Value) -> bool {
-    event.get("is_error").is_none_or(|value| value.as_bool() == Some(false))
+    event
+        .get("is_error")
+        .is_none_or(|value| value.as_bool() == Some(false))
 }
