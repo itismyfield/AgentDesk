@@ -149,7 +149,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
             .route("/decision", post(decision_api::decide))
-            .route("/decisions", post(decisions::ask))
+            .route(
+                "/decisions",
+                post(decisions::ask).layer(axum::extract::DefaultBodyLimit::max(12 << 20)),
+            )
             .route("/decisions/{id}", get(decisions::show))
             .route("/decisions/{id}/reply", post(decisions::reply))
             .route("/decisions/{id}/close", post(decisions::close))

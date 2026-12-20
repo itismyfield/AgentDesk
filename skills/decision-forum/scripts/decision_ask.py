@@ -34,7 +34,7 @@ def prepare(spec: dict) -> dict:
             internal.append(prefix + key)
         return value.strip()
 
-    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only") if key in spec}
+    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only", "images") if key in spec}
     request.update(agent_id=field(spec, "agent_id", visible=False), ref=field(spec, "ref", visible=False))
     if spec.get("record_only") is not True or spec.get("target") is not None:
         request["target"] = {"channel_id": field(spec.get("target"), "channel_id", "target.", visible=False)}
