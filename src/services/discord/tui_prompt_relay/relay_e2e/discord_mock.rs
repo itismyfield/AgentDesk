@@ -21,8 +21,14 @@ pub(crate) const USER_ID: u64 = 940_487_400_000_002;
 pub(crate) const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
-/// Minted message id to `(reply_to, latest content)`.
-type MintedMessages = std::collections::BTreeMap<u64, (Option<u64>, String)>;
+#[derive(Clone, Debug)]
+pub(crate) struct MintedMessage {
+    pub(crate) channel: u64,
+    pub(crate) reply_to: Option<u64>,
+    pub(crate) content: String,
+}
+
+type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 #[derive(Debug)]
@@ -222,6 +228,19 @@ impl DiscordMockState {
     }
 
     pub(crate) fn seed_history_message(&self, message: Value) {
+        let channel: u64 = message["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .expect("history message channel");
+        self.messages
+            .lock()
+            .expect("mock messages")
+            .entry(history_message_id(&message))
+            .or_insert_with(|| MintedMessage {
+                channel,
+                reply_to: None,
+                content: message["content"].as_str().unwrap_or_default().to_string(),
+            });
         self.history.lock().expect("mock history").push(message);
     }
 
@@ -408,11 +427,14 @@ fn mint_message(
         .pointer("/message_reference/message_id")
         .and_then(Value::as_str)
         .and_then(|id| id.parse().ok());
-    state
-        .messages
-        .lock()
-        .expect("mock messages")
-        .insert(id, (reply_to, content.to_string()));
+    state.messages.lock().expect("mock messages").insert(
+        id,
+        MintedMessage {
+            channel: channel_id,
+            reply_to,
+            content: content.to_string(),
+        },
+    );
     let mut message = discord_message_json(id, content);
     message["channel_id"] = json!(channel_id.to_string());
     message["author"] = discord_user_json(bot, "queue-bot", true);
@@ -695,7 +717,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if state.deleted.lock().unwrap().contains(&id) {
+        let owned = match state.messages.lock().expect("mock messages").get(&id) {
+            Some(message) => route_channel == Some(message.channel),
+            None => state.seeded.lock().expect("seeded").contains_key(&id),
+        };
+        if !owned || state.deleted.lock().unwrap().contains(&id) {
             let missing = json!({"message": "Unknown Message", "code": 10008});
             return (StatusCode::NOT_FOUND, Json(missing)).into_response();
         }
@@ -717,13 +743,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         state.record(json!({"edit":payload,"id":id}));
         if payload.get("content").is_some() {
-            state
-                .messages
-                .lock()
-                .expect("mock messages")
-                .entry(id)
-                .or_default()
-                .1 = content.to_string();
+            if let Some(message) = state.messages.lock().expect("mock messages").get_mut(&id) {
+                message.content = content.to_string();
+            } else if let Some(seeded) = state.seeded.lock().expect("seeded").get_mut(&id) {
+                *seeded = content.to_string();
+            }
         }
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();

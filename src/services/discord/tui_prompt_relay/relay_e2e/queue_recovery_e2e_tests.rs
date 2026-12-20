@@ -106,7 +106,7 @@ async fn a_queued_message_holds_the_checkpoint_until_a_turn_dispatches_it() {
                     .lock()
                     .expect("mock messages")
                     .values()
-                    .filter(|(_, content)| content == "ok")
+                    .filter(|message| message.content == "ok")
                     .count();
                 answered >= 2
                     && snapshot.intervention_queue.is_empty()

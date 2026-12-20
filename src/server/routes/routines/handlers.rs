@@ -26,13 +26,14 @@ use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult};
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
-    DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, definition_for_create,
+    DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, RoutineExecutionMode,
+    definition_for_create,
 };
 use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{
-    ClaimedRoutineRun, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+    ClaimedRoutineRun, RoutineLifecycle, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
 };
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineStore,
@@ -283,6 +284,26 @@ pub async fn attach_routine(
         script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
+    let lifecycle = RoutineLifecycle {
+        wake_on_check: body.wake_on_check.unwrap_or(false),
+        one_shot: body.one_shot.unwrap_or(false),
+        expires_at: body.expires_at,
+    };
+    if (lifecycle.wake_on_check || lifecycle.one_shot)
+        && (agent_id.is_none()
+            || execution
+                .as_ref()
+                .is_some_and(|definition| definition.mode == RoutineExecutionMode::Script))
+    {
+        return Err(unprocessable(
+            "a wake routine requires a channel or thread agent".into(),
+        ));
+    }
+    if lifecycle.wake_on_check && (script_ref.is_none() || body.hook == Some(true)) {
+        return Err(unprocessable(
+            "wake_on_check requires a scheduled script_ref and no webhook".into(),
+        ));
+    }
     let name = body
         .name
         .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
@@ -308,6 +329,7 @@ pub async fn attach_routine(
             DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
             &ProviderChoice::default(),
             token_hash.as_deref(),
+            lifecycle,
         )
         .await
         .map_err(definition_store_error)?;
@@ -469,7 +491,12 @@ pub async fn run_routine_now(
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
-    require_routine(&store, &routine_id).await?;
+    let routine = require_routine(&store, &routine_id).await?;
+    if routine.wake_on_check {
+        return Err(AppError::conflict(
+            "wake_on_check runs only on its scheduled execution node",
+        ));
+    }
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
 

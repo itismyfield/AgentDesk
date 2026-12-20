@@ -116,7 +116,9 @@ use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
-pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
+pub(crate) use runtime_bootstrap::{
+    GatewayReleaseError, registered_gateway_holder, request_gateway_release,
+};
 mod turn_teardown_clearance;
 // #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.

@@ -172,16 +172,11 @@ impl HttpStart {
         let runtime = HealthRegistry::live_delivery_runtime(&shared)
             .map_err(|error| Internal(error.into()))?;
         let mut reservation = reserve_headless_agent_turn(channel);
-        let routine = metadata
-            .as_ref()
-            .is_some_and(|value| value.get("routine_id").is_some());
-        if !routine {
-            reservation.inner = reservation.inner.http_start().for_input(
-                channel,
-                source.as_deref(),
-                metadata.as_ref(),
-            );
-        }
+        reservation.inner =
+            reservation
+                .inner
+                .http_start()
+                .for_input(channel, source.as_deref(), metadata.as_ref());
         if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
             shared.pg_pool.as_ref(),
             channel.get(),

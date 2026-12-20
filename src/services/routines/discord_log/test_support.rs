@@ -24,6 +24,9 @@ pub fn routine_with_thread(
         timeout_secs: None,
         in_flight_run_id: None,
         pause_reason: None,
+        wake_on_check: false,
+        one_shot: false,
+        expires_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     }
