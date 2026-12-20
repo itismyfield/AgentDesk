@@ -145,6 +145,20 @@ impl ThreadTurnRuntime {
         Ok(true)
     }
 
+    pub(crate) async fn wait_start_ready(&self) -> Result<(), &'static str> {
+        let ready = self.check_ready().await;
+        #[cfg(unix)]
+        if ready == Err("thread_output_unready") {
+            crate::services::tui_o::cutover::intake_route::wait_initial_child_writer(
+                self.shared.provider.as_str(),
+                self.channel.get(),
+            )
+            .await;
+            return self.check_ready().await;
+        }
+        ready
+    }
+
     pub(crate) async fn check_ready(&self) -> Result<(), &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
@@ -222,6 +236,17 @@ impl ThreadTurnRuntime {
             crate::services::turn_host::for_turn(Some(pool), &shared.provider, channel, Some(&key))
                 .await;
         let live = match (record, host) {
+            #[cfg(unix)]
+            (record, crate::services::turn_host::TurnHost::Herdr(plan))
+                if !plan.bootstrap
+                    && plan.child_fresh(channel)
+                    && plan
+                        .row
+                        .as_ref()
+                        .map_or(record == HostedRecord::Legacy, |row| row.record == record) =>
+            {
+                return Ok(ThreadHost::Cold { channel_name });
+            }
             #[cfg(unix)]
             (HostedRecord::Known(row), crate::services::turn_host::TurnHost::Herdr(plan)) => {
                 let local = crate::config::session_hosts::local_node();

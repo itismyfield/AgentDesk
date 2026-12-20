@@ -180,10 +180,10 @@ impl<'a> ThreadLaunchFacts<'a> {
             },
         };
         let has_tmux_selector = if selector_is_tmux {
-            let Some(selector) = observed.and_then(HostedObservation::claude_session_id) else {
+            let Some(present) = observed.and_then(HostedObservation::has_tmux_selector) else {
                 return hold("tmux selector was not queried");
             };
-            selector.is_some_and(|id| !id.trim().is_empty())
+            present
         } else {
             false
         };
@@ -197,7 +197,9 @@ impl<'a> ThreadLaunchFacts<'a> {
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
             HostPresence::Missing
-                if self.query == ThreadLaunchQuery::ChildPlan && !has_tmux_selector =>
+                if !has_tmux_selector && (self.query == ThreadLaunchQuery::ChildPlan
+                    || (self.query == ThreadLaunchQuery::Turn
+                        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex))) =>
             {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }

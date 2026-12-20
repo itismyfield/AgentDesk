@@ -519,8 +519,8 @@ impl Rig {
         let launch = HerdrLaunch {
             child: None,
             endpoint: Some(endpoint),
+            channel_id: owner.channel_id.parse().ok(),
             owner,
-            channel_id: Some(CHANNEL),
             expected_native_session_id: None,
             resume: false,
             provider_root: None,
@@ -1358,6 +1358,206 @@ async fn unplaced_child_without_a_created_tab_retires_pg() {
     assert_eq!(record.state, HostedState::Retired);
     assert!(rig.state().shells.contains_key(&parent_pane));
     rig.end().await;
+}
+
+#[test]
+fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookupKey, bind_pg, load_hosted_execution_pg,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::session_host::{
+        HostKind, HostPresence, HostSessionRef, test_support::InjectedPresenceGuard,
+    };
+    use crate::services::tui_o::cutover;
+    use crate::services::turn_host::{TurnHost, for_turn};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let rig = rt.block_on(Rig::new());
+    let endpoint = launch_endpoint(&rig.server);
+    let parent = CHANNEL - 1;
+    let parent_owner = HostedOwner {
+        channel_id: parent.to_string(),
+        logical_key: "AgentDesk-claude-parent-tab-fixture".into(),
+        ..rig.owner.clone()
+    };
+    let session_key = |owner: &HostedOwner| {
+        format!(
+            "claude/{}/mac-mini:{}",
+            owner.discord_token_hash, owner.logical_key
+        )
+    };
+    let parent_key = session_key(&parent_owner);
+    let key = session_key(&rig.owner);
+    let config: crate::config::Config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"instance_id": endpoint.execution_node},
+        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(endpoint.config_key.clone()): {
+                "execution_node": endpoint.execution_node,
+                "socket_path": endpoint.socket_addr,
+                "herdr_home": rig.owner.runtime_root,
+                "herdr_session": endpoint.herdr_session
+            }},
+            "channels": {(parent.to_string()): endpoint.config_key}
+        }}
+    })).unwrap();
+    let _boot = cutover::test_override::force_channels(&[(parent, ClaudeTui)]);
+    let guild_thread = serde_json::from_value(json!({
+        "id": CHANNEL.to_string(), "parent_id": parent.to_string(),
+        "type": 11, "name": "verified-parent"
+    }))
+    .unwrap();
+    assert!(cutover::record_thread_child(&guild_thread, false));
+    let boot = cutover::boot_snapshot().unwrap();
+    let _presence = InjectedPresenceGuard::set(
+        HostSessionRef {
+            kind: HostKind::Tmux,
+            name: KEY,
+        },
+        HostPresence::Missing,
+    );
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(rig._root.path(), &[parent]);
+    store
+        .open_channel(&era, parent)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(1)
+        .unwrap();
+    let install = move || {
+        let root = crate::config::runtime_root().unwrap();
+        (
+            crate::config::session_hosts::force_config_for_test(&config),
+            cutover::test_override::force_boot(boot.clone()),
+            crate::services::herdr_launch::force_writer_accepts(Some(true)),
+            crate::services::herdr_admission::force_for_test(
+                crate::services::herdr_admission::Admission::new(
+                    true,
+                    Some(root.join("herdr/admission-off")),
+                ),
+            ),
+        )
+    };
+    let _guards = install();
+    thread_local! {
+        static SCOPE: RefCell<Option<Box<dyn std::any::Any>>> = const { RefCell::new(None) };
+    }
+    let launch_runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .on_thread_start(move || SCOPE.with(|scope| *scope.borrow_mut() = Some(Box::new(install()))))
+        .on_thread_stop(|| SCOPE.with(|scope| *scope.borrow_mut() = None))
+        .build()
+        .unwrap();
+    launch_runtime.block_on(async {
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                   discord_token_hash, channel_id)
+             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)",
+        )
+        .bind(&parent_key)
+        .bind(&parent_owner.discord_token_hash)
+        .bind(&parent_owner.channel_id)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let host = rig.host();
+        let HerdrLaunchOutcome::Launched {
+            execution_nonce,
+            location: parent_location,
+            evidence: Ok(()),
+        } = Rig::start(
+            &rig.pool,
+            parent_owner.clone(),
+            endpoint.clone(),
+            host.clone(),
+        )
+        .await
+        .unwrap() else {
+            panic!("parent did not start with a verified pane");
+        };
+        let HostedLookup::Found(row) =
+            load_hosted_execution_pg(&rig.pool, HostedLookupKey::SessionKey(&parent_key)).await
+        else {
+            panic!("parent row missing");
+        };
+        assert_eq!(
+            bind_pg(&rig.pool, &row, &parent_owner, &execution_nonce)
+                .await
+                .unwrap(),
+            HostedCasOutcome::Written
+        );
+        let TurnHost::Herdr(plan) = for_turn(
+            Some(&rig.pool),
+            &ProviderKind::Claude,
+            CHANNEL,
+            Some(&key),
+        )
+        .await else {
+            panic!("fresh child of the live writer parent did not select Herdr");
+        };
+        let (_dir, cwd) = workdir();
+        let turn = HerdrTurn {
+            pool: &rig.pool,
+            owner: rig.owner.clone(),
+            channel_id: CHANNEL,
+            endpoint: endpoint.clone(),
+            row: None,
+            prompt: "first input",
+            working_dir: cwd.to_str().unwrap(),
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            hook_endpoint: None,
+            cancel: None,
+        };
+        let child = turn
+            .plan_child(&plan, Some(&key))
+            .unwrap()
+            .expect("verified parent grants a child plan");
+        let HerdrLaunchOutcome::Launched {
+            location: child_location,
+            evidence: Ok(()),
+            ..
+        } = launch_herdr_session(
+            &rig.pool,
+            HerdrLaunch {
+                child: Some(child),
+                endpoint: Some(endpoint),
+                owner: rig.owner.clone(),
+                channel_id: Some(CHANNEL),
+                expected_native_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                resume: false,
+                provider_root: None,
+                resume_start: None,
+            },
+            |prepared| Ok(HerdrLaunchCommand {
+                cwd: cwd.clone(),
+                command: format!("provider {}", prepared.path.display()),
+            }),
+            host,
+        )
+        .await
+        .unwrap() else {
+            panic!("fresh child did not start");
+        };
+        let herdr = rig.state();
+        assert_eq!(herdr.workspaces.len(), 1);
+        assert_ne!(child_location.pane_id, parent_location.pane_id);
+        assert_eq!(
+            herdr.workspaces[0].panes,
+            [parent_location.pane_id, child_location.pane_id],
+        );
+        assert_eq!(herdr.inputs, 2);
+    });
+    rt.block_on(rig.end());
 }
 
 #[tokio::test(flavor = "multi_thread")]

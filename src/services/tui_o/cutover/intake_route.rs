@@ -258,6 +258,68 @@ fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute 
     judge_with(provider, channel, kind, writer_route)
 }
 
+#[cfg(unix)]
+fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
+    use crate::config::session_hosts;
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::tui_o::{ownership, writer::host};
+    use ownership::execution::SessionRef;
+
+    let PolicyHost::Herdr {
+        endpoint,
+        via_parent: Some(_),
+    } = parent_policy(channel)
+    else {
+        return false;
+    };
+    if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str())
+        || host::channel_startup_failure(channel).is_some()
+    {
+        return false;
+    }
+    super::with_boot_channels(|boot| {
+        let Some(boot) = boot else { return false };
+        match boot.execution(channel) {
+            Some(view) => !view.temporary
+                && view.remote_owner.is_none()
+                && view.permit.is_ok_and(|permit| {
+                    matches!(permit.session_ref, SessionRef::Fresh)
+                        && permit.executor == endpoint.execution_node
+                        && permit.identity.provider() == provider
+                        && permit.identity.raw_channel_id() == channel.to_string()
+                        && permit.gate().current().epoch().is_some()
+                }),
+            None => matches!(boot.site(channel), super::Site::Home)
+                && ownership::gate(provider).current().epoch().is_some(),
+        }
+    })
+}
+
+#[cfg(unix)]
+pub async fn wait_initial_child_writer(provider: &str, channel: u64) {
+    use super::channel_policy::Adoption;
+    use crate::services::tui_o::store::wake::Listener;
+
+    let wake = Listener::new(channel);
+    loop {
+        if route(provider, channel) != writer_unready(channel)
+            || !initial_child_host_is_local(provider, channel)
+            || !super::with_boot_channels(|boot| {
+                boot.and_then(|boot| boot.child(channel))
+                    .and_then(Result::ok)
+                    .is_some_and(|child| match child.candidate.peek() {
+                        Adoption::Pending | Adoption::Committed => true,
+                        Adoption::Deferred => child.candidate.late_adopt_origin(),
+                        _ => false,
+                    })
+            })
+        {
+            return;
+        }
+        wake.notified().await;
+    }
+}
+
 /// A Herdr Claude root on the O home whose writer makes its init before any launch: its input
 /// waits for that writer instead of running on Legacy.
 pub fn prelaunch_reserved(channel: u64) -> bool {
