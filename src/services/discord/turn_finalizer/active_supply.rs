@@ -11,6 +11,7 @@ use super::terminal_handler::{
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
@@ -112,7 +113,7 @@ pub(super) fn capture_row(
     provider: &ProviderKind,
     channel: u64,
     ticket: &Ticket,
-) -> Result<Option<crate::services::discord::inflight::InflightTurnState>, String> {
+) -> Result<Option<InflightTurnState>, String> {
     let Some(episode) = &ticket.owning_episode else {
         return Ok(None);
     };
@@ -129,11 +130,18 @@ pub(super) fn capture_row(
         .source
         .as_ref()
         .ok_or("native result source missing")?;
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider, channel,
-    )?
-    .filter(|row| native_row_matches(row, key, source))
-    .ok_or("native result row not exact")?;
+    let row = inflight::load_inflight_state_read_only_result(provider, channel)?
+        .ok_or("native result row not exact")?;
+    let from_pin = row.hosted_execution_nonce.is_none();
+    let row = row.native_projection();
+    if !native_row_matches(&row, key, source)
+        || from_pin
+            && (source.target["host"] != "tmux"
+                || row.tmux_session_name.as_deref() != source.target["owner"].as_str()
+                || !inflight::historical_input_verified(&row))
+    {
+        return Err("native result row not exact".into());
+    }
     Ok(Some(row))
 }
 
