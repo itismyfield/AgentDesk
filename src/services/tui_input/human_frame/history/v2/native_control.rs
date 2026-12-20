@@ -25,9 +25,7 @@ impl Intent {
             && row["turn_nonce"] == episode.turn_nonce
             && row["session_id"] == source.session_id
             && row["output_path"].as_str() == source.transcript.to_str()
-            && source
-                .execution()
-                .is_some_and(|execution| execution.matches_row(row))
+            && row["hosted_execution_nonce"] == source.target["execution_nonce"]
     }
 
     pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {
