@@ -431,7 +431,7 @@ mod work_dispatch {
             .unwrap()
             .block_on(async {
                 if channel == T2_CHANNEL + 2 {
-                    idle_unresolved_clear(&rig, channel).await;
+                    restarted_unresolved_clear(&rig, channel).await;
                 } else {
                     queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1).await;
                 }
@@ -439,7 +439,7 @@ mod work_dispatch {
         true
     }
 
-    async fn idle_unresolved_clear(
+    async fn restarted_unresolved_clear(
         rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
         channel: u64,
     ) {
@@ -459,7 +459,7 @@ mod work_dispatch {
         let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 1);
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let _hosted = readiness.claim_for_test(channel);
-        let logical = "AgentDesk-claude-idle-clear";
+        let logical = "AgentDesk-claude-restarted-clear";
         let locator = channel_key(&shared, logical);
         let _switches = rig
             .bind(
@@ -482,7 +482,7 @@ mod work_dispatch {
         .execute(&fixture.pool)
         .await
         .unwrap();
-        let transcript = fixture.root.join("idle-source.jsonl");
+        let transcript = fixture.root.join("restarted-source.jsonl");
         std::fs::write(&transcript, "").unwrap();
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
@@ -518,7 +518,7 @@ mod work_dispatch {
             &shared,
             channel,
             (message, "smoke input", Some(context)),
-            "idle-clear",
+            "restarted-clear",
             &source,
             true,
             true,
@@ -530,8 +530,11 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
-        let held = || persisted_holds_input(&ProviderKind::Claude, &shared.token_hash).unwrap();
+        let token = shared.token_hash.clone();
+        let held = || persisted_holds_input(&ProviderKind::Claude, &token).unwrap();
         assert_eq!(held().get(&channel), Some(&Some(true)));
+        drop(shared);
+        let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
 
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
@@ -551,7 +554,15 @@ mod work_dispatch {
             rig.writes(),
             [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
         );
-        let owner = owners.channel(channel).await.unwrap();
+        let owner = shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .existing(channel)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(
             !owner
                 .lock()
