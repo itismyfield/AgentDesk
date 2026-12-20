@@ -8,7 +8,8 @@ TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/deploy-smoke-order.XXXXXX")"
 trap 'rm -r "$TMP_ROOT"' EXIT
 
 extract_function() {
-    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' "$DEPLOY_SH"
+    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' \
+        "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh"
 }
 
 for fn in _deploy_to_all_peers _finish_cluster_stage; do

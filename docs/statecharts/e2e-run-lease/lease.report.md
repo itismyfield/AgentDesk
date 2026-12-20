@@ -274,8 +274,8 @@ status를 꺼짐으로 바꾼다. 끌 때 돌던 실행은 끝나면서 켜짐�
 | `scripts/e2e/tui_relay/lease.py:41` | O_TRUNC open, read와 원자적 획득이 아님 |
 | `scripts/e2e/tui_relay/lease.py:44` | owner 쓰기 뒤 FD가 닫힌 후 context를 실행함 |
 | `scripts/e2e/tui_relay/lease.py:50` | 이전 context가 후계 파일도 unconditional unlink할 수 있음 |
-| `scripts/e2e/run_tui_relay.py:5416` | 현재 일반 하네스의 cell lease 진입 |
-| `scripts/e2e/post_deploy_turn_smoke.py:428` | 현재 reset 경로의 같은 lease 사용 |
+| `scripts/e2e/run_tui_relay.py`의 `main` | 일반 하네스가 `lease.acquire`로 셀 임대 획득 |
+| `scripts/e2e/post_deploy_turn_smoke.py`의 `cell_reset` | 초기화 경로도 같은 `lease.acquire` 호출 |
 
 이 기존 결함은 그대로 남겨 후속 S1의 시험 전용 lease 구현과 분리했다. 운영 run/설정/프로세스/DB에 쓰지 않았고 새 kill·unlink·TTL 회수 권한을 추가하지 않았다. 제안 정본은 `docs/e2e-continuous.design.md` §6과 `docs/test-infra.design.md` §4.1이다.
 
