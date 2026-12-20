@@ -49,7 +49,7 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
     if matches!(
         release.verdict,
         Some(
-            discord::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
+            discord::zombie_foreground_release::ZombieForegroundVerdict::HoldLiveBridge
                 | discord::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
         )
     ) {

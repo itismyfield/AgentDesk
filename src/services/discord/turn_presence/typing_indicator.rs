@@ -14,7 +14,6 @@ use crate::services::provider::ProviderKind;
 #[path = "typing_indicator/ownership.rs"]
 mod ownership;
 pub use ownership::start_launched_turn;
-pub(in crate::services::discord) use ownership::start_restored_turn;
 
 const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(8);
 const TYPING_MAX_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);

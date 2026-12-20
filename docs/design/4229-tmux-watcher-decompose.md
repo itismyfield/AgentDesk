@@ -1,4 +1,5 @@
 # design-4712 — `tmux_watcher.rs` 분해 슬라이스 (릴레이 안정화 병목 해소)
+<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs -->
 
 <!-- doc-path-refs: removed scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt -->
 <!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->

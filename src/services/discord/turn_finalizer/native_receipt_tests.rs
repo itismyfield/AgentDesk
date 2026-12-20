@@ -580,7 +580,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
 }
 
 #[tokio::test]
-async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
+async fn native_result_settles_once_across_restart_without_a_row_pg() {
     for down in [false, true] {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let root = runtime.path().canonicalize().unwrap();
@@ -592,7 +592,6 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         let (channel, origin) = (940_000_000_008_290, "dlg:8289:marked");
         let (f, id, owner) = registered_primary(&live, &root, channel, origin).await;
         let (turn, _actor) = b2b_active(&f, &live).await;
-        inflight::save_inflight_state(&b2b_row(&f)).unwrap();
         let mut expected = vec![
             origin.to_owned(),
             crate::db::turns::discord_delivery_origin(channel, channel + 1),
@@ -602,10 +601,6 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
         native_poll(&mut capture, &live).await;
         assert_eq!(owned_receipts(&owner, &id).await, ["own"]);
-        let mode = crate::domain::lifecycle::InflightRestartMode::DrainRestart;
-        let report = inflight::mark_restart_mode_blocking(ProviderKind::Claude, mode).await;
-        assert_eq!(report.marked, 1);
-        assert!(row_at(channel).is_some_and(|row| row.restart_mode == Some(mode)));
         if down {
             receipt_outage(&pool, true).await;
         }
@@ -613,7 +608,7 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         native_poll(&mut capture, &live).await;
         if down {
             assert!(receipts(&pool, turn).await.is_empty());
-            assert!(row_at(channel).is_some());
+            assert!(row_at(channel).is_none());
             receipt_outage(&pool, false).await;
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
@@ -634,6 +629,7 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         assert_eq!(saved.len(), 1);
         saved[0].0.sort();
         assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
+        assert!(row_at(channel).is_none());
         pool.close().await;
         db.drop().await;
     }

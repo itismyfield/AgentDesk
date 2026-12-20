@@ -50,15 +50,8 @@
   "src/services/discord/placeholder_controller.rs": {
     "contains": 7
   },
-  "src/services/discord/recovery_engine/producer_resume.rs": {
-    "==": 1,
-    "starts_with": 1
-  },
   "src/services/discord/turn_bridge/recovery_text.rs": {
     "contains": 2
-  },
-  "src/services/discord/turn_bridge/stale_resume.rs": {
-    "contains": 1
   },
   "src/services/discord/turn_bridge/status_panel.rs": {
     "contains": 2
@@ -88,9 +81,6 @@
     "contains": 4
   },
   "src/services/session_host/herdr/policy/consent/settlement.rs": {
-    "contains": 1
-  },
-  "src/services/stream_json_cli/runner.rs": {
     "contains": 1
   },
   "src/services/tui_o/writer/actor/fresh_resume.rs": {

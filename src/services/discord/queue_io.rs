@@ -36,11 +36,13 @@ pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
+#[cfg(any(test, feature = "test-support"))]
+pub use turn_admission::mailbox_recovery_kickoff;
 pub use turn_admission::{
     input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
-    mailbox_enqueue_observed_intervention, mailbox_recovery_kickoff,
-    mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
-    mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
+    mailbox_enqueue_observed_intervention, mailbox_try_start_turn_adopting,
+    mailbox_try_start_turn_behind_queue, mailbox_try_start_turn_kinded_with_feedback,
+    mailbox_try_start_turn_unless_released,
 };
 
 pub use input_owner::ingress::EnqueueCustody;

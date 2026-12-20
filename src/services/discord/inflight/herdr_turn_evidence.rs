@@ -35,6 +35,9 @@ fn persist(owner: &HostedOwner, turn_nonce: &str, start: &HerdrTurnStart) {
     let (Some(provider), Ok(channel)) = (provider, owner.channel_id.parse::<u64>()) else {
         return;
     };
+    if crate::services::tui_o::cutover::owns_output(channel) {
+        return;
+    }
     let Some(root) = inflight_runtime_root() else {
         return;
     };

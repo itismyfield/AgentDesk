@@ -603,8 +603,9 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 Ok(Confirm::Done)
             }
+            Step::Projection if native => Ok(EffectConfirmation::ProjectionRetired),
             Step::Projection => {
-                let effect = (!native).then(projection).transpose()?;
+                let effect = Some(projection()?);
                 let shared = Arc::clone(self.shared);
                 let base = base.to_path_buf();
                 tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))

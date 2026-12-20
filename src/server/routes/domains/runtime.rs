@@ -23,10 +23,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/doctor/startup/latest",
                 get(health_api::startup_doctor_latest_handler),
             )
-            .route(
-                "/inflight/rebind",
-                post(health_api::rebind_inflight_handler),
-            )
             .route("/cluster/nodes", get(cluster::list_nodes))
             .route(
                 "/cluster/nodes/{id}/probe",

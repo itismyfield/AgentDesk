@@ -205,7 +205,7 @@ MANAGED_TMUX_KILL_ALLOWED = {
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 1/3/1/2 (total 7). "
+    "Measured production external removals are 1/3/0/2 (total 6). "
     "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
     "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
     "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "

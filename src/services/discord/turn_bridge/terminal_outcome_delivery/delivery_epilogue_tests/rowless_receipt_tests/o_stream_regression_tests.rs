@@ -167,21 +167,6 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
     let snapshot = registry
         .snapshot_watcher_state_for_provider(&ProviderKind::Codex, channel.get())
         .await;
-    assert_eq!(
-        health::run_stall_watchdog_pass(&registry, &ProviderKind::Codex).await,
-        0
-    );
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE source = 'stall_watchdog'")
-            .fetch_one(driver.shared.pg_pool.as_ref().expect("PG is required"))
-            .await
-            .unwrap();
-    eprintln!(
-        "watchdog open={open} verdict={:?} alive={:?} outbox={count}",
-        snapshot.as_ref().map(|s| s.transcript_binding_stall),
-        snapshot.as_ref().and_then(|s| s.tmux_session_alive)
-    );
-    assert_eq!(count, i64::from(open));
     let snapshot = snapshot.expect("registered watcher snapshot");
     assert!(
         driver

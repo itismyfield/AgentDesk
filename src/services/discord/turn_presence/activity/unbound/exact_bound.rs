@@ -2,12 +2,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, inflight};
+use crate::services::discord::SharedData;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness;
 use crate::services::tui_prompt_dedupe as dedupe;
-use crate::services::{provider::ProviderKind, session_host::with_tmux_source_authority};
 use poise::serenity_prelude::ChannelId;
 
 pub(in crate::services::discord) struct LocalCodexSource {
@@ -57,10 +57,6 @@ impl LocalCodexSource {
     ) -> Option<(String, String)> {
         if !matches!(current_execution_cached(channel.get()), Execution::Tmux)
             || !crate::services::tui_o::turn_mode::transcript_turns(channel.get())
-            || !matches!(
-                inflight::legacy_channel_state_result(&ProviderKind::Codex, channel.get()),
-                Ok(None)
-            )
         {
             return None;
         }

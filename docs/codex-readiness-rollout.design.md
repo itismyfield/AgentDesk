@@ -1,4 +1,5 @@
 # Codex 준비·작업 중·/stop 판정을 rollout·훅·프로세스 신호로 옮기기 — #8082 설계 d3
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/rebind_runtime/codex_spawn.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/idle_tmux.rs -->
 
 

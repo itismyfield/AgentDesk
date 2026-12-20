@@ -237,6 +237,9 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::TempDir::new().expect("temp dir");
+        let isolate = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _home = isolate("HOME", root.path());
+        let _path = isolate("PATH", root.path());
         let (bin, marker) = (root.path().join("agy/bin"), root.path().join("ran"));
         std::fs::create_dir_all(&bin).expect("bin dir");
         let stub = format!("#!/bin/sh\n: > '{}'\n", marker.display());

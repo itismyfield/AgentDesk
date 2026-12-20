@@ -29,7 +29,6 @@ const MAX_WARN_KEYS: usize = 1024;
 /// `Json` extractor checks the media type. `{}` matches one path segment.
 pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
-    "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",

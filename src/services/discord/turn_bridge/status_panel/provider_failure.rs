@@ -63,11 +63,5 @@ pub(super) async fn end_status_panel<G: TurnGateway + ?Sized>(
         channel_id,
         Some(panel_id),
     );
-    purge::purge_terminal_reconcile_for_completed_status_panel(
-        shared,
-        provider,
-        channel_id,
-        Some(panel_id),
-    );
     true
 }

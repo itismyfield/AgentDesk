@@ -926,7 +926,7 @@ host_parity:
     verdict: 같음
     owner: '#8813 공통 진입과 소유자 멘션 정책'
     evidence: '`src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`,
-      `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`, `src/services/discord/health/recovery/stall_alert.rs:99,164`'
+      `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`, [삭제 전 채널 알림](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/services/discord/health/recovery/stall_alert.rs#L99-L164)'
   - feature_id: routines
     scope: 예약·채널·새 스레드 입력과 후속 답장
     tmux: 루틴은 Announce 입력 한 건을 적재하며 세션은 일반 채널 인테이크가 맡는다.

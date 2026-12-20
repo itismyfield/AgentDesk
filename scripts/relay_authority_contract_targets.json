@@ -175,14 +175,14 @@
       "path": "src/services/discord/tui_prompt_relay/synthetic_start.rs",
       "decides": "whether a finished synthetic owner is reclaimed when a new TUI-direct turn claims the channel",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::claim_entry_reclaims_a_finished_readopted_owner_and_starts_the_new_turn"
+        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::stale_synthetic_owner_finalized_row_reclaims_for_new_turn"
       ]
     },
     {
       "path": "src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs",
       "decides": "which stale synthetic mailbox owner may be released",
       "guards": [
-        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::claim_entry_reclaims_a_finished_readopted_owner_and_starts_the_new_turn"
+        "entry_test:services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::stale_synthetic_owner_finalized_row_reclaims_for_new_turn"
       ]
     },
     {

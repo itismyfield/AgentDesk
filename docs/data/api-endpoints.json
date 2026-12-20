@@ -5930,12 +5930,6 @@
   },
   {
     "category": "dispatches",
-    "description": "Recover an orphaned live tmux session by rebinding inflight state and respawning its watcher.",
-    "method": "POST",
-    "path": "/api/inflight/rebind"
-  },
-  {
-    "category": "dispatches",
     "description": "Reset a stale busy session to idle only when it has no active dispatch and an expired heartbeat.",
     "method": "POST",
     "params": {

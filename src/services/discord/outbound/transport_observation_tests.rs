@@ -8,7 +8,6 @@ use crate::services::discord::outbound::raw_output;
 use crate::services::tui_o::repost::send::WireOutcome;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
-use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
@@ -427,68 +426,5 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
     })
     .await
     .unwrap();
-    assert_eq!(mock.requests().len(), 1);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn recovered_body_delivery_preserves_source_without_waiting_for_journal() {
-    if isolated(
-        concat!(
-            module_path!(),
-            "::recovered_body_delivery_preserves_source_without_waiting_for_journal"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    use crate::services::discord::{
-        inflight::InflightTurnState, make_shared_data_for_tests, recovery_engine,
-    };
-    use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
-    let mock = Mock::start(vec![message(9902)]).await;
-    let http = Arc::new(client(&mock));
-    let shared = make_shared_data_for_tests();
-    let mut row = InflightTurnState::new(
-        ProviderKind::Claude,
-        CHANNEL,
-        None,
-        7,
-        8,
-        9900,
-        "input".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    row.host_locator = Some(
-        serde_json::from_value(json!({"host_kind":"tmux",
-        "host_session_id":"fixture-runtime", "execution_node":"old-producer"}))
-        .unwrap(),
-    );
-    row.tui_terminal_source_file_identity = Some((12, 34));
-    row.tui_terminal_generation_mtime_ns = Some(123);
-    let context = recovery_engine::RecoveryDeliveryContext::from_state(
-        &shared,
-        &ProviderKind::Claude,
-        &row,
-        None,
-        7,
-    )
-    .unwrap();
-    let delivery = recovery_engine::relay_recovered_terminal_text_to_placeholder(
-        &http,
-        &shared,
-        ChannelId::new(CHANNEL),
-        Some(MessageId::new(9900)),
-        "saved provider answer",
-        Some(&context),
-    );
-    assert_eq!(
-        delivery.await,
-        crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome::Delivered
-    );
     assert_eq!(mock.requests().len(), 1);
 }

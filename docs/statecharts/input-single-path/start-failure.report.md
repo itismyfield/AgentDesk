@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs src/engine/ops/exec_ops/inflight_remove_tests.rs -->
 # Owner start failure slice
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/abandon.rs src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/inflight/removal/scoped_restore.rs -->
 
 Historical RED code SHA: `b0bab6ebf693502f86c0b2e2c0307033fa411c29`.
 Live repair code SHA: `5ddbd56e9a06f163fedec1807ee38d718ff0cef0`; two-fact contract follows below.
@@ -93,7 +94,7 @@ and duplicate notifications cannot release another closing pin or create another
 | `inflight/circuit_removal.rs:74` | Checked delete with circuit handoff |
 | `inflight/rebind_reap.rs:311` | Abandoned rebind reap |
 | `inflight/rebind_reap.rs:387` | Other-provider abandoned rebind reap |
-| `inflight/removal.rs:377` | Existing stale-generation invalidation |
+| `inflight/removal.rs` | Existing stale-generation invalidation |
 | `inflight/removal/boot_reaper.rs:218` | Locked boot verdict for stale/provider-mismatch/malformed rows |
 | `inflight/clear_store/mod.rs:79` | Ordinary receipt-protected clear |
 | `inflight/clear_store/mod.rs:324` | Guarded active-path archive rename |
