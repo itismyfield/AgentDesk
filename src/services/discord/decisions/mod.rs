@@ -1,5 +1,6 @@
 pub(crate) mod discussion;
 pub(crate) mod followup;
+pub(crate) mod images;
 pub(crate) mod ingress;
 pub(crate) mod publication;
 pub(crate) mod requester;
@@ -46,6 +47,8 @@ pub(crate) struct Ask {
     title: String,
     #[serde(default)]
     context: String,
+    #[serde(default = "images::empty")]
+    images: serde_json::Value,
     options: Vec<AskOption>,
 }
 
@@ -145,6 +148,10 @@ pub(crate) async fn store(
     if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
         items.push(true.into());
     }
+    let (images, uploads) = images::validate(&ask.images, &options).await?;
+    if !images.is_empty() {
+        payload.as_array_mut().unwrap().push(ask.images.clone());
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -156,6 +163,8 @@ pub(crate) async fn store(
         capability_sha256,
         title,
         context: &ask.context,
+        images: &images,
+        uploads: &uploads,
         options: &options,
         record_only: ask.record_only,
     };

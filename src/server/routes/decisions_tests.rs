@@ -69,6 +69,8 @@ async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 
 /// An ask is stored once per idempotency key, only the capability's hash is kept, another
@@ -286,14 +288,13 @@ async fn decision_images_invalid_uploads_are_rejected_before_storage_pg() {
     let app = app(root.path(), pool.clone());
     let mine = "ab".repeat(32);
     let mut body = ask_body("화면 선택");
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     for images in [
         json!([{}]),
         json!([{"file": "/missing.png"}]),
         json!([{"file": "bm90IGFuIGltYWdl"}]),
         json!([{"file": "A".repeat(3 * 1024 * 1024)}]),
-        json!([{"file": png, "place": "option:unknown"}]),
-        json!(vec![json!({"file": png}); 5]),
+        json!([{"file": PNG, "place": "option:unknown"}]),
+        json!(vec![json!({"file": PNG}); 5]),
     ] {
         body["images"] = images;
         let (status, reply) = call(&app, ("POST", "/api/decisions"), Some(&mine), &body).await;
@@ -342,6 +343,15 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
         (&shown["record_only"], &shown["target_channel_id"]),
         (&json!(true), &json!(CHANNEL))
     );
+    body["images"] = json!([{"file": PNG}]);
+    let (status, _) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    body["idempotency_key"] = json!("with-images");
+    let (status, with_images) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{with_images}");
+    let (_, replay) = call(&app, post, Some(&mine), &body).await;
+    assert_eq!(replay["request_id"], with_images["request_id"]);
+    assert_eq!(replay["created"], false);
     pool.close().await;
     db.drop().await;
 }
