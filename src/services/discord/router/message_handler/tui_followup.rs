@@ -257,23 +257,6 @@ fn claude_session_launch_mtime_cutoff(
     crate::services::platform::tmux::process_start_time(pid)
 }
 
-#[cfg(unix)]
-pub(super) fn observe_claude_tui_transcript_state_for_session(
-    current_path: Option<&str>,
-    session_id: Option<&str>,
-    tmux_session_name: Option<&str>,
-) -> crate::services::tui_turn_state::TuiTurnState {
-    let Some(transcript_path) =
-        claude_followup_transcript(current_path, session_id, tmux_session_name)
-    else {
-        return crate::services::tui_turn_state::TuiTurnState::Unknown;
-    };
-    let provider = ProviderKind::Claude;
-    let probe =
-        crate::services::tui_turn_state::JsonlTurnStateProbe::new(&provider, &transcript_path);
-    crate::services::tui_turn_state::TuiTurnStateProbe::observe(&probe)
-}
-
 /// The transcript a follow-up's Claude pane writes, resolved by the pane's own identity.
 #[cfg(unix)]
 pub(super) fn claude_followup_transcript(
@@ -306,7 +289,7 @@ pub(super) fn tui_busy_followup_diagnostic(
     current_path: Option<&str>,
     session_id: Option<&str>,
 ) -> Option<ClaudeTuiBusyFollowupDiagnostic> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if !matches!(provider, ProviderKind::Codex) {
         return None;
     }
     let tmux_session_name = tmux_session_name?;
@@ -363,67 +346,17 @@ pub(super) fn tui_busy_followup_diagnostic(
     let previous_inflight =
         super::super::super::inflight::legacy_channel_state(provider, channel_id.get());
     let inflight_state = classify_inflight_diagnostic_state(previous_inflight.as_ref());
-    let transcript_turn_state = match provider {
-        ProviderKind::Claude => observe_claude_tui_transcript_state_for_session(
-            current_path,
-            session_id,
-            Some(tmux_session_name),
-        ),
-        ProviderKind::Codex => {
-            let legacy = || {
-                observe_codex_tui_rollout_state_for_cwd(
-                    current_path,
-                    Some(tmux_session_name),
-                    session_id,
-                )
-            };
-            match codex_verdict(tmux_session_name, current_path) {
-                Some(verdict) => codex_turn_state(&verdict, legacy),
-                None => legacy(),
-            }
-        }
-        _ => crate::services::tui_turn_state::TuiTurnState::Unknown,
+    let legacy = || {
+        observe_codex_tui_rollout_state_for_cwd(current_path, Some(tmux_session_name), session_id)
+    };
+    let transcript_turn_state = match codex_verdict(tmux_session_name, current_path) {
+        Some(verdict) => codex_turn_state(&verdict, legacy),
+        None => legacy(),
     };
     if transcript_turn_state == crate::services::tui_turn_state::TuiTurnState::Idle {
         return None;
     }
     if transcript_turn_state.is_busy() {
-        // #3981: a turn stopped immediately (⏳-removal / `!stop` / `/stop` /
-        // watchdog) before claude wrote a terminator or the
-        // `[Request interrupted by user]` marker leaves a trailing bare
-        // `type=user` envelope. The pure classifier (`tui_turn_state.rs`) only
-        // sees disk shape and structurally reports `UserSubmitted` (busy)
-        // forever, so the next message wedges into `*_tui_busy_pre_submit` with
-        // no terminator ever arriving to dequeue it. `Streaming` (an `assistant`
-        // envelope already exists) is unconditionally live and is NEVER
-        // reclaimed here (INV-1).
-        //
-        // For a Claude `UserSubmitted` only, corroborate "stranded/stopped" with
-        // TWO independent runtime signals before trusting the busy verdict
-        // (INV-2, AND): (a) runtime-activity quiescence — no relay
-        // jsonl/`.generation` mtime advance for >=
-        // STALE_USER_SUBMITTED_RECLAIM_SECS — and (b) the live pane shows the
-        // at-rest prompt marker, which is suppressed during a genuine agentic
-        // turn (`intake_turn.rs` #3208 A), so marker=true ⟹ not mid-turn. Only
-        // when BOTH hold do we fall through to `None` (pass) instead of emitting
-        // the busy diagnostic. Codex is left on the existing JSONL-authoritative
-        // path (its composer marker semantics are out of scope for #3981).
-        if matches!(provider, ProviderKind::Claude)
-            && transcript_turn_state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
-        {
-            let activity_age_secs =
-                crate::services::tui_turn_state::runtime_activity_age_secs(tmux_session_name);
-            let prompt_marker_detected =
-                crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name)
-                    .prompt_marker_detected;
-            if crate::services::tui_turn_state::user_submitted_is_stale_stranded(
-                transcript_turn_state,
-                activity_age_secs,
-                prompt_marker_detected,
-            ) {
-                return None;
-            }
-        }
         let snapshot = HostedTuiPromptReadinessSnapshot::jsonl_authoritative(true);
         return classify_claude_tui_followup_submission(
             &snapshot,
@@ -435,27 +368,12 @@ pub(super) fn tui_busy_followup_diagnostic(
         );
     }
 
-    let snapshot = match provider {
-        ProviderKind::Codex => {
-            let snapshot =
-                crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_session_name);
-            HostedTuiPromptReadinessSnapshot {
-                prompt_marker_detected: snapshot.composer_marker_detected,
-                tmux_pane_alive: snapshot.tmux_pane_alive,
-                capture_available: snapshot.capture_available,
-                pane_tail: snapshot.pane_tail,
-            }
-        }
-        _ => {
-            let snapshot =
-                crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name);
-            HostedTuiPromptReadinessSnapshot {
-                prompt_marker_detected: snapshot.prompt_marker_detected,
-                tmux_pane_alive: snapshot.tmux_pane_alive,
-                capture_available: snapshot.capture_available,
-                pane_tail: snapshot.pane_tail,
-            }
-        }
+    let snapshot = crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_session_name);
+    let snapshot = HostedTuiPromptReadinessSnapshot {
+        prompt_marker_detected: snapshot.composer_marker_detected,
+        tmux_pane_alive: snapshot.tmux_pane_alive,
+        capture_available: snapshot.capture_available,
+        pane_tail: snapshot.pane_tail,
     };
     classify_claude_tui_followup_submission(
         &snapshot,
