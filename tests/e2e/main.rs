@@ -1260,7 +1260,6 @@ mod scenario {
                 test.send(marker);
                 test.visible(reply).await;
                 let input = test.receipts("inputs").pop().unwrap();
-                assert!(input["prompt"].as_str().unwrap().contains(marker));
                 let id = input["session_id"].as_str().unwrap();
                 poll_within(
                     async || {
@@ -1303,7 +1302,12 @@ mod scenario {
                 fresh["prompt"].as_str().unwrap().contains(&reference),
                 "{fresh}"
             );
-            test.assert_handled();
+            assert!(
+                fresh["prompt"].as_str().unwrap().contains("before9054"),
+                "{fresh}"
+            );
+            test.assert_inputs(&["before9054", "after9054"]);
+            assert_eq!(test.count("prior9054"), 1);
         }
 
         pub(crate) async fn restart_with_changed_worktree() {
@@ -1462,7 +1466,7 @@ mod scenario {
             let inputs = self.receipts("inputs");
             let mut actual = Vec::new();
             for input in &inputs {
-                let prompt = input["prompt"].as_str().unwrap();
+                let prompt = input["current"].as_str().unwrap();
                 let mut matches: Vec<_> = markers
                     .iter()
                     .flat_map(|&m| prompt.match_indices(m))
@@ -1498,7 +1502,11 @@ mod scenario {
             let input = self
                 .receipts("inputs")
                 .into_iter()
-                .find(|input| input["prompt"].as_str().is_some_and(|p| p.contains(marker)))
+                .find(|input| {
+                    input["current"]
+                        .as_str()
+                        .is_some_and(|p| p.contains(marker))
+                })
                 .unwrap();
             let sent: chrono::DateTime<chrono::Utc> =
                 serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
