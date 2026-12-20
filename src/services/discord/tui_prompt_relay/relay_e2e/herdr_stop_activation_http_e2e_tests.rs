@@ -83,10 +83,10 @@ impl Drop for BusyPane {
 }
 
 #[test]
-fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg() {
+fn an_http_cancel_waits_for_provider_abort_then_starts_the_queued_input_once_pg() {
     let path = concat!(
         module_path!(),
-        "::an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg"
+        "::an_http_cancel_waits_for_provider_abort_then_starts_the_queued_input_once_pg"
     );
     if !herdr::in_child(path, CHANNEL_ID) {
         return;
@@ -159,6 +159,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
     let (shared, channel) = (harness.shared.clone(), harness.channel_id);
     register_channel(&harness);
+    harness.cache_relay_transport();
     harness.answer_placeholders_immediately();
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;
     let _tmux = fake_tmux(harness.root.path());

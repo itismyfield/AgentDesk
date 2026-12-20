@@ -419,6 +419,7 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
     }
     run_scenario(async {
         let mut h = harness().await;
+        super::registered_bootstrap_e2e::register_channel(&h);
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
         let (held, _) = hold_a_turn(&h, active).await;
