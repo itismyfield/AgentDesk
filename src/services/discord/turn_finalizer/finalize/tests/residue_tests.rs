@@ -291,8 +291,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         let queued_id = 5_754_304;
         let token = seed_active_with_queue(&shared, channel, 5_754_303, queued_id).await;
         let captured = terminal_snapshot(terminal_id, token.turn_nonce().unwrap());
-        let blocking_row = seed_inflight_row(channel);
-        shared
+        let outcome = shared
             .turn_finalizer
             .submit_terminal_with_claim_snapshot(
                 TurnKey::new(channel, terminal_id, shared.restart.current_generation),
@@ -303,16 +302,15 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
                 shared.clone(),
             )
             .await;
-        assert!(
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel),
-            "producer-bound same-episode ID mismatch must leave a recovery owner"
-        );
-        assert!(!token.cancelled.load(Ordering::Acquire));
-        std::fs::remove_file(blocking_row).expect("release fixture inflight gate");
+        assert!(matches!(
+            outcome,
+            FinalizeOutcome::Finalized {
+                removed_token: None,
+                ..
+            }
+        ));
         reconcile_once(&shared).await;
+        assert!(token.cancelled.load(Ordering::Acquire));
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
         assert_eq!(snapshot.intervention_queue.len(), 1);

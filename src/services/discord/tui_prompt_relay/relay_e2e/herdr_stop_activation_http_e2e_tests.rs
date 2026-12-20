@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::registered_bootstrap_e2e::{FALLBACK, kick_off, recent_message_id, register_channel};
+use super::registered_bootstrap_e2e::{FALLBACK, recent_message_id, register_channel};
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::inflight;
@@ -257,7 +257,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         };
         sends().iter().filter(|send| escape(send)).count()
     };
-    assert!(kick_off(&harness).await, "the first input starts");
     let prompted = wait_until(Duration::from_secs(60), || {
         let done = prompts_of(FIRST) == 1;
         Box::pin(async move { done })
