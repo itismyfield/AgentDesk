@@ -745,8 +745,6 @@ mod scenario {
                 .join("claude-config/projects")
                 .join(project)
                 .join(format!("{session}.jsonl"));
-            let fresh =
-                filetime::FileTime::from_last_modification_time(&transcript.metadata().unwrap());
             let expired =
                 filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 8 * 86_400, 0);
             filetime::set_file_mtime(&transcript, expired).unwrap();
@@ -810,20 +808,17 @@ mod scenario {
             t.assert_inputs(&["warm9884"]);
             assert_eq!(t.count("idle-done9884"), 0);
 
-            let mut restore = pool.begin().await.unwrap();
             assert_eq!(
                 sqlx::query("UPDATE sessions SET cwd = $1 WHERE id = $2 AND cwd = $3")
                     .bind(&cwd)
                     .bind(id)
                     .bind(&mismatched_cwd)
-                    .execute(&mut *restore)
+                    .execute(&pool)
                     .await
                     .unwrap()
                     .rows_affected(),
                 1
             );
-            filetime::set_file_mtime(&transcript, fresh).unwrap();
-            restore.commit().await.unwrap();
 
             t.visible("idle-done9884").await;
             t.until("HTTP turn completed", || {
@@ -849,7 +844,7 @@ mod scenario {
             t.assert_inputs(&["warm9884", "idle-http9884"]);
             let inputs = t.receipts("inputs");
             assert_eq!(inputs.len(), 2);
-            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+            assert_ne!(inputs[0]["pid"], inputs[1]["pid"]);
             pool.close().await;
         }
 

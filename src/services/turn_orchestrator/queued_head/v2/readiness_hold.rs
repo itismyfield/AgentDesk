@@ -26,18 +26,21 @@ pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
 
-fn queued_execution<'a>(
+fn queued_executions<'a>(
     snapshot: &'a SnapshotV2,
     index: usize,
-    member: &RefusedMember,
-) -> Option<(&'a AdmissionBind, &'a Value)> {
-    let mut binds = snapshot.admission_binds.iter().filter(|bind| {
+    member: &'a RefusedMember,
+) -> impl Iterator<Item = (&'a AdmissionBind, Option<&'a Value>)> {
+    let binds = snapshot.admission_binds.iter().filter(move |bind| {
         matches!(&bind.at, BindAt::Queued { index: at, item }
             if *at == index && *item == member.fingerprint)
     });
-    let bind = binds.next()?;
-    let context = bind.context.as_ref()?.execution.as_ref()?;
-    binds.next().is_none().then_some((bind, context))
+    binds.map(|bind| {
+        (
+            bind,
+            bind.context.as_ref().and_then(|c| c.execution.as_ref()),
+        )
+    })
 }
 
 fn automatic_headless_receipt(context: &Value) -> bool {
@@ -57,7 +60,11 @@ impl SnapshotV2 {
         now: u64,
     ) -> bool {
         let member = refused::refused_member(original);
-        let Some((bind, context)) = queued_execution(self, index, &member) else {
+        let start = {
+            let mut binds = queued_executions(self, index, &member);
+            binds.next().filter(|_| binds.next().is_none())
+        };
+        let Some((bind, Some(context))) = start else {
             return false;
         };
         if context["origin"] == "routine"
@@ -442,8 +449,8 @@ impl Owner {
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
-            let receipt_owed = queued_execution(&next, index, &member)
-                .is_some_and(|(_, context)| automatic_headless_receipt(context));
+            let receipt_owed = queued_executions(&next, index, &member)
+                .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
                     identity: member.identity,

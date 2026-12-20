@@ -381,8 +381,6 @@ fn matching_transcript(
 }
 
 pub const EXPIRED: &str = "expired_provider_session";
-#[cfg(unix)]
-pub(super) const HERDR_ROW_CHANGED: &str = "expired_herdr_row_changed";
 
 pub struct ExpiryTarget<'a> {
     pub cwd: &'a str,
@@ -869,7 +867,7 @@ impl ExpiryTurn {
         if root_replaced::current(pool, row).await.is_err()
             || !self.hosted_selector_matches(pool, row).await
         {
-            return Err(HERDR_ROW_CHANGED);
+            return Err("expired_herdr_row_changed");
         }
         match record.state {
             HostedState::Retired => {

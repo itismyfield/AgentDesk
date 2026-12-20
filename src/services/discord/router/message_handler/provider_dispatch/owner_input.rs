@@ -862,15 +862,13 @@ impl OwnerTurn {
     }
 
     pub(in crate::services::discord) async fn defer_expiry(self, reason: &str) {
-        if reason == crate::services::discord::previous_provider_session::HERDR_ROW_CHANGED {
-            let (front, number) = (self.front().clone(), self.claim.number());
-            let hold = self.mailbox.v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                owner.hold_claimed_front(&front, number)
-            });
-            if let Err(error) = hold.await {
-                tracing::warn!(message_id = self.front().1.message_id, %error, "expiry claim hold failed");
-            }
+        let (front, number) = (self.front().clone(), self.claim.number());
+        let hold = self.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            owner.hold_claimed_front(&front, number)
+        });
+        if let Err(error) = hold.await {
+            tracing::warn!(message_id = self.front().1.message_id, %error, "expiry claim hold failed");
         }
         self.defer_before_submit(reason);
     }
