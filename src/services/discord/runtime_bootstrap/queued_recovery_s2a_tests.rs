@@ -398,15 +398,27 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     restore_queued_and_inflight_work(&http, &shared, &provider).await;
     for channel in [native, kept] {
         assert_eq!(
-            shared.mailbox(channel).v2_request(|slot| Ok(slot.is_some())).await,
+            shared
+                .mailbox(channel)
+                .v2_request(|slot| Ok(slot.is_some()))
+                .await,
             Ok(false)
         );
     }
     assert!(owner_work.is_empty());
     let (_, adopted) = crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
         &shared, &provider, kept,
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert!(!adopted);
     assert_eq!(std::fs::read(path).unwrap(), before);
-    assert!(shared.restart.native_channel_owners.get().unwrap().knows(native.get()));
+    assert!(
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .knows(native.get())
+    );
 }

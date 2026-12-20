@@ -16,7 +16,11 @@ mod s2a_tests;
 mod held;
 
 #[cfg(unix)]
-fn owner_channels(shared: &SharedData, provider: &ProviderKind, mut files: Vec<ChannelId>) -> Vec<ChannelId> {
+fn owner_channels(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    mut files: Vec<ChannelId>,
+) -> Vec<ChannelId> {
     if !crate::services::provider_hosting::provider_tui_hosting_driver_available(provider) {
         return Vec::new();
     }

@@ -304,7 +304,10 @@ mod scenario {
                     }
                 }));
             }
-            if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace" | "agy-owner-restart") {
+            if matches!(
+                name,
+                "new-thread" | "upgrade-thread" | "missing-workspace" | "agy-owner-restart"
+            ) {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
@@ -725,19 +728,23 @@ mod scenario {
             t.server.take();
             {
                 let path = t.root.path();
-                let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+                let owned =
+                    adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
                 let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
-                let root = ActivationRoot::activate_with(&owned, path, &format!("antigravity/{hash}"), |_| Ok(())).unwrap();
+                let root = ActivationRoot::activate_with(
+                    &owned,
+                    path,
+                    &format!("antigravity/{hash}"),
+                    |_| Ok(()),
+                )
+                .unwrap();
                 drop(root.open(t.channel).unwrap());
                 assert!(root.channels().unwrap().contains(&t.channel));
             }
             t.restart().await;
             let id = t.mock.message_id();
-            let mut message = discord_mock::history_message_json(
-                id,
-                &format!("<@{BOT_ID}> wake9901"),
-                true,
-            );
+            let mut message =
+                discord_mock::history_message_json(id, &format!("<@{BOT_ID}> wake9901"), true);
             message["author"] = discord_user_json(BOT_ID + 2, "announce", true);
             message["mentions"] = json!([discord_user_json(BOT_ID, "provider", true)]);
             t.dispatch_input(message);
@@ -751,7 +758,9 @@ mod scenario {
             t.assert_inputs(&["wake9901"]);
             let stage = format!("intake_stage msg_id={id} stage=owner_actor ");
             t.until("receipt for ACP rather than the native input owner", || {
-                t.runtime_log().lines().any(|line| line.contains(&stage) && line.contains("result=not_owned"))
+                t.runtime_log()
+                    .lines()
+                    .any(|line| line.contains(&stage) && line.contains("result=not_owned"))
             })
             .await;
         }
@@ -868,7 +877,11 @@ mod scenario {
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
-            self.dispatch_input(discord_mock::history_message_json(self.mock.message_id(), marker, false))
+            self.dispatch_input(discord_mock::history_message_json(
+                self.mock.message_id(),
+                marker,
+                false,
+            ))
         }
 
         fn dispatch_input(&self, mut message: Value) -> Value {

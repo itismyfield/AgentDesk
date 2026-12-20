@@ -273,7 +273,9 @@ async fn antigravity_intake_does_not_use_an_installed_owner() {
     let provider = &shared.provider;
     assert_eq!(
         crate::services::discord::queue_io::input_owner::ingress::adopt(
-            &shared, provider, req.channel_id,
+            &shared,
+            provider,
+            req.channel_id,
         )
         .await,
         Ok(false)
