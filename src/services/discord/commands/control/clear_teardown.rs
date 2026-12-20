@@ -115,6 +115,12 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
+    if !herdr
+        && *provider == ProviderKind::Antigravity
+        && let Err(error) = crate::services::agy_acp::invalidate_selector(channel_id.get()).await
+    {
+        report.fail("agy_resident", &error);
+    }
     let mut row_end_confirmed = !provider.uses_managed_tmux_backend();
     if let Some(name) = tmux.filter(|_| !row_end_confirmed) {
         use crate::services::tui_prompt_dedupe::clear_relaunch;

@@ -72,7 +72,7 @@ pub(in crate::services::discord) fn native_activation_custody<E: From<String>>(
         let mut revisions: Vec<_> = fs::read_dir(episode.path())
             .and_then(Iterator::collect)
             .map_err(|e| e.to_string())?;
-        revisions.sort_by_key(|entry| entry.file_name());
+        revisions.sort_by_key(|entry| std::cmp::Reverse(revision_index(&entry.file_name())));
         for revision in revisions {
             if !revision.file_name().to_string_lossy().starts_with("rev-") {
                 continue;

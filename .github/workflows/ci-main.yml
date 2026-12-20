@@ -28,7 +28,7 @@ on:
         default: false
 
 concurrency:
-  group: ci-main-${{ github.ref }}
+  group: ci-main-${{ github.sha }}
   # Let the running main build finish so each merge can yield a green SHA for pinned deploys.
   cancel-in-progress: false
 
@@ -60,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
+        timeout-minutes: 1
         continue-on-error: true
         with:
           fetch-depth: 2
@@ -143,7 +144,15 @@ jobs:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
         if: runner.environment == 'github-hosted'
+        id: cache_setup
+        timeout-minutes: 2
+        continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.cache_setup.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
       - name: Cache Cargo dependencies
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -293,6 +302,7 @@ jobs:
       # Rollback rehearsal executes the runbook's literal rg command.
       - name: Install ripgrep
         id: ripgrep
+        timeout-minutes: 2
         continue-on-error: true
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
@@ -480,7 +490,15 @@ jobs:
           tool: just@1.51.0
 
       - name: Setup sccache
+        id: cache_setup
+        timeout-minutes: 2
+        continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.cache_setup.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
 
       # `target/` is not cached: sccache holds compiled output (docs/ci/sccache-setup.md §4.2).
       - name: Cache Cargo dependencies
@@ -595,7 +613,15 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
+        id: cache_setup
+        timeout-minutes: 2
+        continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.cache_setup.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -682,7 +708,15 @@ jobs:
           toolchain: "1.94.1"
 
       - name: Setup sccache for lib inventory
+        id: cache_setup
+        timeout-minutes: 2
+        continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.cache_setup.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
 
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

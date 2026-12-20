@@ -9,7 +9,98 @@ enum HeldWait {
     TurnReroute,
     Readiness,
 }
+impl InputAttempt {
+    fn has_native_intent(&self) -> bool {
+        self.payload
+            .as_ref()
+            .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+    }
+}
+
+impl SnapshotV2 {
+    fn retain_unconfirmed(&mut self) -> Result<(), String> {
+        let input = self
+            .head_injection
+            .take()
+            .ok_or("active head disappeared")?;
+        remove_members(self, &input)?;
+        self.retained_inputs.push(RetainedInput {
+            input,
+            reason: RetainedReason::Unconfirmed,
+            disposition: None,
+            notice: NoticeIntent {
+                kind: "unconfirmed".into(),
+                enqueued: false,
+            },
+        });
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn legacy_followers(&self, key: &AttemptRef) -> Option<Vec<QueueIdentity>> {
+        let mut inputs = self
+            .head_injection
+            .iter()
+            .chain(
+                self.retained_inputs
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.reason, RetainedReason::Unconfirmed)
+                            && (r.native_held() || r.disposition.is_none() && !r.notice.enqueued)
+                    })
+                    .map(|r| &r.input),
+            )
+            .filter(|input| input.has_native_intent() && key.matches(input));
+        let mut terminals = self.terminal_identities.iter().filter(|t| {
+            t.identity == key.identity || t.native_attempt.as_ref() == Some(&key.attempt.nonce)
+        });
+        if let Some(input) = inputs.next() {
+            return (inputs.next().is_none() && terminals.next().is_none())
+                .then(|| input.members().skip(1).map(sources::identity).collect());
+        }
+        let terminal = terminals.next()?;
+        (terminal.identity == key.identity
+            && terminal
+                .native_attempt
+                .as_ref()
+                .is_none_or(|n| n == &key.attempt.nonce)
+            && terminals.next().is_none())
+        .then(Vec::new)
+    }
+}
+
 impl Owner {
+    #[cfg(unix)]
+    pub(crate) fn adopt_legacy(&mut self, adopted: Option<&AttemptRef>) -> Result<(), String> {
+        let mut next = self.snapshot.clone();
+        next.source_bindings.clear();
+        if next
+            .head_injection
+            .as_ref()
+            .is_some_and(|head| head.phase != HeadPhase::Reserved && head.has_native_intent())
+        {
+            next.retain_unconfirmed()?;
+        }
+        if let Some(key) = adopted {
+            if let Some(held) = next
+                .retained_inputs
+                .iter_mut()
+                .find(|held| key.matches(&held.input))
+            {
+                held.disposition = Some(RetainedDisposition::NativeHeld);
+                held.notice.kind.clear();
+            } else {
+                let terminal = next
+                    .terminal_identities
+                    .iter_mut()
+                    .find(|t| t.identity == key.identity)
+                    .ok_or("legacy terminal missing")?;
+                terminal.native_attempt = Some(key.attempt.nonce.clone());
+            }
+        }
+        self.commit(next)
+    }
+
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
@@ -67,12 +158,7 @@ impl Owner {
     /// retains without one, `None` while the head is reserved, bootstrapping or absent.
     fn head_due(&self) -> Option<u64> {
         let head = self.snapshot.head_injection.as_ref()?;
-        if head.phase == HeadPhase::Reserved
-            || head
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
-        {
+        if head.phase == HeadPhase::Reserved || head.has_native_intent() {
             return None;
         }
         let bootstrapping = matches!(head.payload_window, Some(PayloadWindow::Bootstrap));
@@ -97,20 +183,7 @@ impl Owner {
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {
-            let input = next
-                .head_injection
-                .take()
-                .ok_or("active head disappeared")?;
-            remove_members(&mut next, &input)?;
-            next.retained_inputs.push(RetainedInput {
-                input,
-                reason: RetainedReason::Unconfirmed,
-                disposition: None,
-                notice: NoticeIntent {
-                    kind: "unconfirmed".into(),
-                    enqueued: false,
-                },
-            });
+            next.retain_unconfirmed()?;
         }
         next.forget_told_refusals(now);
         next.prune_readiness_holds();

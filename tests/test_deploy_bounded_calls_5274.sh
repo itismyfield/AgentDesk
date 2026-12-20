@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="$REPO_ROOT/scripts/deploy-release.sh"
+NOTIFY_SH="$REPO_ROOT/scripts/lib/deploy_sign_config.sh"
 SMOKE_SH="$REPO_ROOT/scripts/e2e/post_deploy_smoke.sh"
 RELAY_PY="$REPO_ROOT/scripts/e2e/run_tui_relay.py"
 MATRIX_PY="$REPO_ROOT/scripts/e2e/run_multi_provider_matrix.py"
@@ -44,7 +44,7 @@ extract_function() {
 
 TEST_SOURCES="$TMP_ROOT/deploy-and-smoke-functions.sh"
 {
-    extract_function "$DEPLOY_SH" _notify_channel
+    extract_function "$NOTIFY_SH" _notify_channel
     extract_function "$SMOKE_SH" _report_post_deploy_smoke_failure
 } > "$TEST_SOURCES"
 

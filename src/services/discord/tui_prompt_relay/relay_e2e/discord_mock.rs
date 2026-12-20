@@ -101,7 +101,7 @@ pub(crate) struct DiscordMockState {
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
-    threads: Arc<Mutex<std::collections::HashMap<u64, (u64, u8)>>>,
+    threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     /// Channels whose `GET` fails, and how many such `GET`s failed.
@@ -256,11 +256,18 @@ impl DiscordMockState {
         self.add_thread_kind(thread, parent, 11);
     }
 
+    pub(crate) fn close_thread(&self, thread: u64, locked: bool) {
+        self.threads.lock().unwrap().get_mut(&thread).unwrap()["thread_metadata"] = json!({
+            "archived": !locked, "locked": locked, "auto_archive_duration": 60,
+            "archive_timestamp": "2026-10-12T00:00:00Z"
+        });
+    }
+
     pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
-            .insert(thread, (parent, kind));
+            .insert(thread, thread_channel_json(thread, parent, kind));
         self.allow_channel(thread);
     }
 
@@ -534,13 +541,30 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         if let Some(name) = state.named.lock().expect("named").get(&id) {
             return Json(guild_channel_json(id, name)).into_response();
         }
-        if let Some((parent, kind)) = state.threads.lock().expect("threads").get(&id).copied() {
-            return Json(thread_channel_json(id, parent, kind)).into_response();
+        if let Some(thread) = state.threads.lock().expect("threads").get(&id).cloned() {
+            return Json(thread).into_response();
         }
         if channel_allowed {
             let unknown = json!({"message": "Unknown Channel", "code": 10003});
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
+    }
+    if method == Method::GET && path == "/api/v10/users/@me/guilds" {
+        return Json(
+            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
+            "owner": false, "permissions": "0", "features": []}]),
+        )
+        .into_response();
+    }
+    if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
+        let channels = state
+            .named
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, name)| guild_channel_json(id, name))
+            .collect();
+        return Json(Value::Array(channels)).into_response();
     }
     if method == Method::GET
         && let Some(threads) = empty_active_threads(&path)
