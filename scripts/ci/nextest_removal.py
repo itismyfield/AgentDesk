@@ -133,9 +133,9 @@ def landed_rows(rows, repo, base_ref, result_root, result_ref=None):
         old = new if same else inventory(base_ref, base=True)
     except (OSError, subprocess.CalledProcessError, tarfile.TarError, ValueError):
         return set()
-    present = {p: old[p][0] | new[p][0] for p in PLATFORMS}
-    removed = {p: old[p][0] - new[p][0] for p in PLATFORMS}
-    return judge_justifications(rows, {}, removed, present, old["linux"][0], new["linux"][0])[2]
+    known = set().union(*(tree[p][0] for tree in (old, new) for p in PLATFORMS))
+    targets = _presence_targets(known, {target for target, _, _ in rows if target.endswith(PREFIX_SUFFIX)})
+    return {row for row in rows if row[0] not in targets}
 
 
 def row_text(row):
