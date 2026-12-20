@@ -1111,6 +1111,11 @@ mod fake_discord {
                 t.until("joined reaction", || t.reactions(&follow).contains("➕"))
                     .await;
                 assert_eq!(t.reactions(&follow).into_iter().collect::<Vec<_>>(), ["➕"]);
+                let follow_id = id.parse::<u64>().unwrap();
+                assert!(
+                    !t.mock.queued.lock().unwrap().contains(&follow_id),
+                    "direct injection must never receive 📬"
+                );
                 t.release();
                 t.visible("merged9284").await;
                 t.completed(&first).await;
