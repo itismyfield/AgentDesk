@@ -176,7 +176,9 @@ impl AlarmHealth {
 
     /// A writer recovered in process replaces the halted one, so its halt is no longer in force.
     fn clear_halted(&self, channel: u64) {
-        locked(&self.active).remove(&format!("tui_o:halted:{channel}"));
+        let mut active = locked(&self.active);
+        active.remove(&format!("tui_o:halted:{channel}"));
+        active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
     /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.

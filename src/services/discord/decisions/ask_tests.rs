@@ -180,6 +180,8 @@ mod forum {
         messages: Vec<(u64, u64, String)>,
         references: Vec<(u64, String)>,
         starter: Value,
+        initial: Value,
+        wire: Vec<u8>,
         starter_edits: usize,
         posts: usize,
         lose_post: bool,
@@ -228,14 +230,28 @@ mod forum {
         (status, Json(json!({"message": "refused", "code": 0}))).into_response()
     }
 
-    async fn create_post(State(mock): State<Mock>, form: String) -> Response {
+    async fn create_post(State(mock): State<Mock>, form: axum::body::Bytes) -> Response {
+        let wire = form.to_vec();
+        let form = String::from_utf8_lossy(&form);
+        let form = form
+            .split("name=\"payload_json\"")
+            .nth(1)
+            .unwrap()
+            .split("\r\n--")
+            .next()
+            .unwrap();
         let payload = &form[form.find('{').unwrap()..=form.rfind('}').unwrap()];
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
+        forum.wire = wire;
+        forum.initial = body["message"].clone();
         forum.posts += 1;
         forum.thread = Some(800);
         forum.starter = body["message"].clone();
-        let content = body["message"]["content"].as_str().unwrap().to_string();
+        let content = body["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         forum.messages.push((800, discord_mock::BOT_ID, content));
         match forum.lose_post {
             true => refused(StatusCode::BAD_GATEWAY),
@@ -281,7 +297,9 @@ mod forum {
     async fn starter(State(mock): State<Mock>) -> Json<Value> {
         let forum = mock.lock().unwrap();
         let (id, author, content) = forum.messages[0].clone();
-        Json(message_json(id, author, &content))
+        let mut result = message_json(id, author, &content);
+        result["components"] = forum.starter["components"].clone();
+        Json(result)
     }
 
     async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
@@ -525,6 +543,138 @@ mod forum {
             "message": message_json(starter, discord_mock::BOT_ID, ""),
         }))
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_record_only_image_closes_with_gallery_and_releases_upload_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask_with(json!({"record_only":true, "images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let open = rig.read(id).await;
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let closed = rig.read(id).await;
+        assert_eq!(closed.lifecycle, Lifecycle::Closed);
+        assert!(closed.uploads.is_empty());
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        {
+            let forum = rig.mock.lock().unwrap();
+            let parts = &forum.starter["components"][0]["components"];
+            assert!(
+                parts[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("선택: 2. 축소")
+            );
+            assert_eq!(
+                parts[1]["items"][0]["media"]["url"],
+                "attachment://decision-0.png"
+            );
+            assert_eq!(parts[2]["components"][1]["disabled"], true);
+            assert!(forum.archived && forum.locked);
+        }
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_skill_images_survive_lost_receipt_and_button_selection_pg() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let rig = Rig::new().await;
+        let root = tempfile::tempdir().unwrap();
+        let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/decision-forum");
+        let prepared = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"import json, pathlib, runpy
+spec = pathlib.Path("SKILL.md").read_text(encoding="utf-8").split("```json")[1].split("```")[0]
+print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads(spec))))"#,
+            )
+            .current_dir(skill)
+            .output()
+            .unwrap();
+        assert!(
+            prepared.status.success(),
+            "{}",
+            String::from_utf8_lossy(&prepared.stderr)
+        );
+        let mut body: Value = serde_json::from_slice(&prepared.stdout).unwrap();
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+        let upload = super::super::images::upload;
+        assert!(upload(&mut body, root.path()).unwrap_err().contains("422"));
+        for file in ["current.png", "preview.png"] {
+            std::fs::write(root.path().join(file), &png).unwrap();
+        }
+        upload(&mut body, root.path()).unwrap();
+        let id = rig.ask_with(body).await;
+        assert_eq!(rig.read(id).await.uploads.len(), 2);
+        rig.mock.lock().unwrap().lose_post = true;
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+            .await
+            .unwrap();
+        let open = rig.read(id).await;
+        assert!(open.uploads.is_empty());
+        let handle = {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.posts, 1);
+            let wire = String::from_utf8_lossy(&forum.wire);
+            assert_eq!(
+                forum
+                    .wire
+                    .windows(png.len())
+                    .filter(|w| *w == png.as_slice())
+                    .count(),
+                2
+            );
+            for index in 0..2 {
+                assert!(wire.contains(&format!(
+                    "name=\"files[{index}]\"; filename=\"decision-{index}.png\""
+                )));
+            }
+            let message = &forum.initial;
+            assert_eq!(message["flags"], 1 << 15);
+            assert!(message.get("content").is_none());
+            assert_eq!(message["components"][0]["type"], 17);
+            let parts = &message["components"][0]["components"];
+            for (i, label, caption) in [
+                (0, "무슨 일인가", "기존 주문 화면"),
+                (1, "오늘 일부 공개", "팀용 보고서 시안"),
+            ] {
+                assert_eq!(parts[i * 2]["type"], 10);
+                assert!(parts[i * 2]["content"].as_str().unwrap().contains(label));
+                assert_eq!(parts[i * 2 + 1]["type"], 12);
+                let item = &parts[i * 2 + 1]["items"][0];
+                assert_eq!(
+                    item["media"]["url"],
+                    format!("attachment://decision-{i}.png")
+                );
+                assert_eq!(item["description"], caption);
+            }
+            assert!(parts[4]["content"].as_str().unwrap().contains("공개 보류"));
+            assert_eq!(parts[5]["components"][0]["disabled"], true);
+            let enabled = &forum.starter["components"][0]["components"];
+            assert_eq!(enabled[1], parts[1]);
+            assert_eq!(enabled[3], parts[3]);
+            assert_eq!(enabled[5]["components"][0]["disabled"], false);
+            enabled[5]["components"][0]["custom_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            discussion::select(&click(&open, OWNER, &handle, 800), &rig.shared)
+                .await
+                .unwrap()
+        );
+        assert_eq!(rig.read(id).await.selected_option, Some(1));
+        rig.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

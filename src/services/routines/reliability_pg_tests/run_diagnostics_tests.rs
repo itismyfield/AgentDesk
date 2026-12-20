@@ -26,6 +26,16 @@ fn routine_api_state(
     }
 }
 
+async fn manual_json(response: axum::response::Response) -> Value {
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 128 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
 fn assert_run_start(section: &Value, run_id: &str, entry_path: &str, node: &str) {
     let started = section.as_str().unwrap();
     for field in [
@@ -60,9 +70,14 @@ async fn manual_run_history_records_processing_node_pg() {
 
     let node = "fixture-manual-instance";
     let state = routine_api_state(&pool, root.path(), Some(node));
-    let axum::Json(response) = run_routine_now(State(state.clone()), Path(routine.id.clone()))
-        .await
-        .unwrap();
+    let response = run_routine_now(
+        State(state.clone()),
+        Path(routine.id.clone()),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let response = manual_json(response).await;
     let axum::Json(history) = list_routine_runs(
         State(state),
         Path(routine.id),
@@ -321,12 +336,14 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
         let routine = store.attach_routine(definition).await.unwrap();
         if manual {
             let state = routine_api_state(&pool, root.path(), None);
-            let axum::Json(response) = crate::server::routes::routines::run_routine_now(
+            let response = crate::server::routes::routines::run_routine_now(
                 axum::extract::State(state),
                 axum::extract::Path(routine.id.clone()),
+                Default::default(),
             )
             .await
             .unwrap();
+            let response = manual_json(response).await;
             assert_eq!(response["outcome"]["status"], "succeeded");
         } else {
             assert_eq!(

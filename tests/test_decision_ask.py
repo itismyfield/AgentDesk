@@ -67,6 +67,12 @@ class DecisionAsk(unittest.TestCase):
         self.assertNotIn("target", sent)
         self.asked("raise AssertionError()", request, reject=("DECISION_SPEC_MISSING", "target.channel_id"))
 
+    def test_images_reach_cli_unchanged(self):
+        images = [{"file": "current.png", "place": "context"},
+                  {"file": "preview.png", "caption": "시안", "place": "option:part"}]
+        sent = self.asked("print('{}')", dict(REQUEST, images=images))
+        self.assertEqual(sent.get("images"), images)
+
     def test_no_answer_asks_without_any_percent(self):
         request = copy.deepcopy(REQUEST)
         request["options"][0]["recommendation_percent"] = 9

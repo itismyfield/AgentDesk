@@ -17,13 +17,8 @@ pub(super) static STANDBY_PROMOTION: LazyLock<watch::Sender<StandbyPromotionStat
 
 pub(super) const GATEWAY_STANDBY_RETRY_MIN_SECS: u64 = 30;
 pub(super) const GATEWAY_STANDBY_RETRY_JITTER_SECS: u64 = 30;
-pub(super) const GATEWAY_LEASE_APPLICATION_PREFIX: &str = "agentdesk:gateway:";
-
-fn gateway_instance_tag(instance_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(instance_id.as_bytes());
-    hex::encode(&digest[..8])
-}
+use crate::services::discord::gateway_holder::gateway_holder_rows;
+pub(super) use crate::services::discord::gateway_holder::gateway_lease_application_name_for;
 
 pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String {
     let config = crate::config::snapshot().unwrap_or_default();
@@ -38,25 +33,6 @@ pub(super) fn gateway_lease_application_name(provider: &ProviderKind) -> String 
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
         });
     gateway_lease_application_name_for(&instance_id, std::process::id(), provider.as_str())
-}
-
-pub(super) fn gateway_lease_application_name_for(
-    instance_id: &str,
-    dcserver_pid: u32,
-    provider: &str,
-) -> String {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use sha2::{Digest, Sha256};
-
-    let name = format!(
-        "{GATEWAY_LEASE_APPLICATION_PREFIX}{}:{dcserver_pid}:{provider}",
-        gateway_instance_tag(instance_id)
-    );
-    if name.len() <= 63 && name.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
-        return name;
-    }
-    let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(name.as_bytes()));
-    format!("{GATEWAY_LEASE_APPLICATION_PREFIX}~{digest}")
 }
 
 /// The waiter advertisement survives acquisition. Match the actual lock to the registered
@@ -79,34 +55,6 @@ pub(super) async fn preferred_gateway_holds_lease(
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or_else(|| format!("no registered process ID for {instance_id}"))?;
     Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
-}
-
-pub(super) async fn gateway_holder_rows(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    expected: Option<&str>,
-) -> Result<Vec<(String, Option<String>, Option<i32>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT a.application_name, n.instance_id, n.process_id
-           FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-           LEFT JOIN worker_nodes n ON n.instance_id = $2 OR
-               ($2 IS NULL AND n.status = 'online'
-                AND n.last_heartbeat_at > NOW() - make_interval(secs => $3))
-          WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-            AND l.objid = ($1::BIGINT & 4294967295)::OID AND l.objsubid = 1",
-    )
-    .bind(lock_id)
-    .bind(expected)
-    .bind(
-        crate::config::snapshot()
-            .unwrap_or_default()
-            .cluster
-            .lease_ttl_secs as f64,
-    )
-    .fetch_all(pool)
-    .await
 }
 
 pub(super) fn standby_retry_delay() -> Duration {

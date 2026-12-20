@@ -102,16 +102,17 @@ use adk_discord::services::discord::receipt_settle;
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
 pub(crate) use adk_discord::services::discord::pg_wakeup;
+mod gateway_holder;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]
+pub(crate) use runtime_bootstrap::routine_gateway_for_test;
+#[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
-pub(crate) use runtime_bootstrap::{
-    GatewayReleaseError, registered_gateway_holder, request_gateway_release,
-};
+pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
 mod turn_teardown_clearance;
 // #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.

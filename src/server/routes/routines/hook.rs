@@ -48,6 +48,26 @@ pub(crate) async fn routine_hook(
     };
     ensure_routine_runtime_runnable(&state.config.routines)?;
     let store = routine_store(&state)?;
+    let not_found = || (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response();
+    let Some(placement) = store
+        .run_placement(&id, Some(&token))
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(not_found());
+    };
+    if let Some(response) = super::handlers::forward_run(
+        &state,
+        &store,
+        &id,
+        &placement,
+        &headers,
+        Some((&token, body.clone())),
+    )
+    .await?
+    {
+        return Ok(response);
+    }
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .map_or(&[][..], |value| value.as_bytes());
@@ -66,12 +86,12 @@ pub(crate) async fn routine_hook(
     }
     let key = hex::encode(&hash.finalize()[..16]);
     let claimed = match store
-        .claim_hook_run(&id, &token, &key)
+        .claim_hook_run(&id, &token, &key, &placement)
         .await
         .map_err(store_error)?
     {
         HookClaim::NotFound => {
-            return Ok((StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response());
+            return Ok(not_found());
         }
         HookClaim::Duplicate => {
             return Ok(

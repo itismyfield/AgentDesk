@@ -4,7 +4,7 @@ mod definition_reads;
 mod definition_writes;
 mod execution_modes;
 mod hook;
-pub use hook::{HookClaim, hook_token_hash};
+pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod metrics;
 mod observation_values;
 mod observations;
@@ -366,7 +366,19 @@ impl RoutineStore {
     }
 
     /// Claim one enabled routine immediately, independent of its schedule.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
+        let Some(placement) = self.run_placement(routine_id, None).await? else {
+            return Ok(None);
+        };
+        self.claim_placed_run_now(routine_id, &placement).await
+    }
+
+    pub async fn claim_placed_run_now(
+        &self,
+        routine_id: &str,
+        placement: &RunPlacement,
+    ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
@@ -374,7 +386,7 @@ impl RoutineStore {
                    COALESCE(script_ref, '') AS script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
-            WHERE id = $1
+            WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
               AND NOT wake_on_check
@@ -382,7 +394,7 @@ impl RoutineStore {
             FOR UPDATE SKIP LOCKED
             "#,
         )
-        .bind(routine_id)
+        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
