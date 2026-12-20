@@ -968,3 +968,51 @@ mod headless_turn_provider_tests {
         assert_eq!(harness.placeholder_posts(), 0);
     }
 }
+
+#[tokio::test]
+async fn restored_message_rejects_an_edit_through_another_channel() {
+    let (parent, thread, id) = (
+        940_487_400_000_101,
+        940_487_400_000_102,
+        940_487_400_000_103,
+    );
+    let state = discord_mock::DiscordMockState::new();
+    state.allow_channel(parent);
+    state.add_thread(thread, parent);
+    let mut restored = history_message_json(id, "기존 메시지", true);
+    restored["channel_id"] = serde_json::json!(thread.to_string());
+    state.seed_history_message(restored);
+    let (proxy, _gateway, server) = discord_mock::start(state.clone()).await;
+    let client = reqwest::Client::new();
+    let edit = |channel: u64, text: &str| {
+        client
+            .patch(format!("{proxy}/api/v10/channels/{channel}/messages/{id}"))
+            .json(&serde_json::json!({ "content": text }))
+            .send()
+    };
+    assert_eq!(edit(parent, "fixture answer").await.unwrap().status(), 404);
+    let unknown = client
+        .patch(format!(
+            "{proxy}/api/v10/channels/{parent}/messages/{}",
+            id + 1
+        ))
+        .json(&serde_json::json!({ "content": "fixture answer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(state.visible_in(parent, "fixture answer"), 0);
+    assert_eq!(state.visible_delivery_count("fixture answer"), 0);
+    let read = client
+        .get(format!("{proxy}/api/v10/channels/{thread}/messages/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(read["content"], "기존 메시지");
+    assert_eq!(edit(thread, "fixture answer").await.unwrap().status(), 200);
+    assert_eq!(state.visible_in(thread, "fixture answer"), 1);
+    server.abort();
+}
