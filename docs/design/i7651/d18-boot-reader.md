@@ -1,4 +1,7 @@
 # D18 부팅 복구의 TUI 리더 호출 절단
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/o_recovery_cut_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restart_notice.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs src/services/discord/recovery_paths/restart.rs -->
 
 [분류표 D18](b-plan.md)의 generic reader 진입만 바꾼다. 아래 Rust 경로의 기준은 `src/services/discord/`다. 모델은 이 작업 나무의 기준 커밋 `b8176377ae`에 있는 `docs/statecharts/input-single-path/`를 사용했다.
 
@@ -16,7 +19,7 @@
 
 | 전이 | 구현과 관측 범위 |
 |---|---|
-| 부팅 → 실행 증거 | `recovery_engine/restore_inflight.rs:1554,1773`에서 세션 존재와 pane 생존을 각각 확인한다. `recovery_engine.rs:337`의 판정 보류는 행을 보존한다. 살아 있으면 `restore_inflight.rs:1778`의 기존 경로로 간다. |
+| 부팅 → 실행 증거 | `recovery_engine/restore_inflight.rs:1554,1773`에서 세션 존재와 pane 생존을 각각 확인한다. `recovery_engine.rs`의 판정 보류는 행을 보존한다. 살아 있으면 `restore_inflight.rs:1778`의 기존 경로로 간다. |
 | 종료 확인 → 중단 안내 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `recovery_engine/restore_inflight/kickoff_identity.rs`의 `reader_kickoff`. 요청자가 없으면 기존 처분을 유지한다. `recovery_engine/restart_notice.rs`의 `confirmed_provider`가 확인한 ClaudeTui·CodexTui만 안내로 전환한다. 안내로 전환되지 않은 실행은 기존 `mailbox_recovery_kickoff`, `RestoredOutput::stream`, `spawn_turn_bridge` 경로를 유지한다. |
 | `RecoverNotice` → `Prepare` → `Create` | `recovery_engine/completion_delivery.rs:467,490` → `recovery_engine/restart_notice.rs:20,35,47`. 채널·제공자·nonce·생성 세대가 명확한 턴의 발송 기회를 내구적으로 한 번 예약하고 본문 없는 안내를 비동기로 보낸다. 응답 불명은 새 발송 권한을 주지 않는다. |
 | `CBCloseRow` → `CBCloseBarrier` | `recovery_engine/restore_inflight/kickoff_identity.rs:30` → `recovery_paths/restart.rs:83,108,116,124`. 기존 정산이 mailbox를 끝내고 행 삭제에 성공한 뒤 NoticeOnly의 wake를 요청한다. Discord 응답을 기다리지 않는다. |

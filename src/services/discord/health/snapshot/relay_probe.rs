@@ -19,7 +19,7 @@ use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, channel_has_rec
 
 use super::super::e2e_cells::E2eCells;
 use super::super::reachability::composite::{
-    IdleOutputEvidence, RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RowlessTurn,
+    IdleOutputEvidence, RelayVerdict, RelayVerdictProbe, RelayVerdictReport,
     apply_relay_verdict_polarity, observe_relay_health, outbound_quiet_long_enough,
 };
 use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
@@ -82,7 +82,7 @@ impl ChannelRelayVerdict {
             finalizer_clear,
             deadline,
         } = input;
-        let locally_idle = session.inflight_absence_confirmed
+        let locally_idle = !session.bridge_active
             && mailbox_idle(mailbox)
             && finalizer_clear
             && relay_health.pending_discord_callback_msg_id.is_none()
@@ -115,41 +115,18 @@ impl ChannelRelayVerdict {
         let (verdict, output_evidence) = observe_relay_health(RelayVerdictProbe {
             provider: provider_kind,
             channel_id: channel.get(),
-            row_output_path: session
-                .inflight
-                .as_ref()
-                .and_then(|state| state.output_path.as_deref()),
+            row_output_path: None,
             registry_output_path: session.watcher_output_path.as_deref(),
             pane_idle_confirmed: operands.pane_idle_confirmed,
-            rowless_turn: operands.rowless_turn,
             placeholder_present: operands.placeholder_present,
             executor: operands.executor,
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
         let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
-            use crate::services::discord::inflight::PersistedHostLocator;
-            use crate::services::session_host::{
-                HostKind, HostKindMarker, marker_is_tmux, read_host_kind_marker,
-            };
+            use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
-            session.watcher_attached
-                || session.inflight.as_ref().is_some_and(|row| {
-                    !row.terminal_delivery_completed()
-                        && row.hosted_execution_nonce.is_none()
-                        && !row.runtime_kind_unknown_on_disk
-                        && match &row.host_locator {
-                            Some(PersistedHostLocator::Known(locator)) => {
-                                locator.host_kind == HostKind::Tmux
-                            }
-                            Some(PersistedHostLocator::Unknown(_)) => false,
-                            None => row.tmux_session_name.as_deref().is_some_and(|name| {
-                                !name.trim().is_empty()
-                                    && !name.contains(['/', ':', '.'])
-                                    && marker_is_tmux(&read_host_kind_marker(name))
-                            }),
-                        }
-                })
+            session.attached
                 || (!owner_unrecorded
                     && entry
                         .shared
@@ -271,7 +248,6 @@ async fn idle_relay_evidence(
 
 pub(super) struct RelayVerdictProbeOperands {
     pub(super) pane_idle_confirmed: bool,
-    pub(super) rowless_turn: RowlessTurn,
     pub(super) placeholder_present: bool,
     /// #5942: three-valued execution-owner witness for the ledger TTL. Derived
     /// from the SAME observation `pane_idle_confirmed` is, so the two cannot
@@ -297,7 +273,6 @@ pub(super) fn relay_verdict_probe_operands(
         pane_idle_confirmed: pane_alive
             && matches!(relay_health.active_turn, RelayActiveTurn::None)
             && relay_health.idle_witness_tail_is_not_waiting(),
-        rowless_turn: RowlessTurn::of(relay_health),
         executor,
         placeholder_present: relay_health.pending_discord_callback_msg_id.is_some(),
         now_epoch_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
@@ -320,131 +295,6 @@ pub(super) fn detail_executor_witness(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::relay_health::{RelayStallClassifier, RelayStallState};
-
-    #[tokio::test]
-    async fn unfinished_tmux_output_votes_after_herdr_cutover_even_before_mailbox_restore() {
-        use crate::config::{RelayVerdictSource, session_hosts::force_for_test};
-        use crate::services::discord::health::{
-            build_health_snapshot, build_public_health_snapshot,
-            reachability::composite::set_relay_verdict_source_for_tests,
-        };
-        use crate::services::discord::{inflight, runtime_bootstrap};
-        use crate::services::session_host::{
-            HostKind, HostedRuntimeLocator, record_tmux_host_marker, session_temp_path,
-        };
-
-        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let _source = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-        let cases = [
-            "registered",
-            "restarting",
-            "completed",
-            "hosted",
-            "herdr",
-            "unknown-host",
-            "unknown-runtime",
-            "unreadable-marker",
-            "explicit-tmux",
-            "process",
-        ];
-        let parents = std::array::from_fn::<_, 10, _>(|i| (8_959_441_001 + i as u64, "test-node"));
-        let _hosts = force_for_test(Some("test-node"), &parents);
-        let registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        registry.register("claude".into(), shared.clone()).await;
-        let provider = ProviderKind::Claude;
-        for ((id, _), case) in parents.into_iter().zip(cases) {
-            let name = format!("legacy-parent-{id}");
-            let output = root.path().join(format!("{id}.jsonl"));
-            std::fs::write(&output, b"").unwrap();
-            if case != "restarting" {
-                record_tmux_host_marker(&name);
-            }
-            let mut row = inflight::InflightTurnState::new(
-                provider.clone(),
-                id,
-                None,
-                7,
-                12,
-                13,
-                "pending".into(),
-                None,
-                Some(name.clone()),
-                Some(output.display().to_string()),
-                None,
-                0,
-            );
-            if case != "restarting" {
-                shared.mailboxes.handle(ChannelId::new(id));
-            }
-            match case {
-                "completed" => row.terminal_delivery_committed = true,
-                "hosted" => row.hosted_execution_nonce = Some("hosted-turn".into()),
-                "herdr" => std::fs::write(session_temp_path(&name, "host_kind"), "herdr").unwrap(),
-                "unreadable-marker" => {
-                    std::fs::write(session_temp_path(&name, "host_kind"), [0xff]).unwrap()
-                }
-                "explicit-tmux" | "process" => {
-                    row.host_locator = Some(inflight::PersistedHostLocator::Known(
-                        HostedRuntimeLocator {
-                            execution_node: None,
-                            host_kind: if case == "process" {
-                                HostKind::Process
-                            } else {
-                                HostKind::Tmux
-                            },
-                            host_session_id: name.clone(),
-                            pane: None,
-                        },
-                    ));
-                }
-                "unknown-host" => {
-                    row.host_locator = Some(inflight::PersistedHostLocator::Unknown(
-                        serde_json::json!({"host_kind": "future"}),
-                    ))
-                }
-                _ => {}
-            }
-            inflight::save_inflight_state(&row).unwrap();
-            if case == "unknown-runtime" {
-                let path = inflight::inflight_state_path(
-                    &inflight::inflight_runtime_root().unwrap(),
-                    &provider,
-                    id,
-                );
-                let mut saved: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                saved["runtime_kind"] = serde_json::json!("future");
-                std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
-            }
-        }
-        runtime_bootstrap::register_candidates(&shared, &provider, Vec::new());
-        let public = build_public_health_snapshot(&registry).await;
-        let detail = build_health_snapshot(&registry).await;
-        let votes = parents.map(|(id, _)| {
-            let alarm = format!("relay_verdict_unknown_claude_{id}");
-            let vote = detail
-                .mailboxes
-                .iter()
-                .find(|m| m.channel_id == id)
-                .map(|m| m.reachability.governs_health_polarity);
-            (
-                vote,
-                public.degraded_reasons.contains(&alarm),
-                detail.degraded_reasons.contains(&alarm),
-            )
-        });
-        assert_eq!(
-            votes,
-            cases.map(|case| {
-                let legacy = matches!(case, "registered" | "restarting" | "explicit-tmux");
-                (Some(legacy), legacy, legacy)
-            }),
-            "{cases:?}"
-        );
-        assert!(shared.mailbox_peek(ChannelId::new(parents[1].0)).is_none());
-    }
 
     #[tokio::test]
     async fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
@@ -508,84 +358,5 @@ mod tests {
                 .contains(&format!("relay_verdict_unknown_claude_{child}")),
             "{mixed:?}"
         );
-    }
-
-    /// The 2026-09-18 adk-dash-cc capture: token held, no inflight row, the
-    /// pairing reconfirmed, three messages queued behind it.
-    fn rowless_capture(turn_age_secs: Option<u64>) -> RelayHealthSnapshot {
-        RelayHealthSnapshot {
-            active_turn: RelayActiveTurn::Foreground,
-            tmux_alive: Some(true),
-            watcher_attached: true,
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(1_573_221_600_000_000_000),
-            mailbox_turn_started_at_ms: Some(1_000_000),
-            mailbox_turn_age_secs: turn_age_secs,
-            queue_depth: 3,
-            unpaired_active_token_reconfirmed: true,
-            ..RelayHealthSnapshot::test_snapshot()
-        }
-    }
-
-    /// Health stops vouching for a rowless turn at 60 s while the stall
-    /// classifier still waits 600 s to call it stuck. Literal ages, so moving
-    /// either threshold — or re-tying one to the other — turns this red.
-    #[test]
-    fn health_grace_and_stall_threshold_for_a_rowless_turn_move_independently() {
-        for (age, reachability, stalled) in [
-            (0, RowlessTurn::WithinGrace, false),
-            (59, RowlessTurn::WithinGrace, false),
-            (60, RowlessTurn::OutlivedGrace, false),
-            (599, RowlessTurn::OutlivedGrace, false),
-            (600, RowlessTurn::OutlivedGrace, true),
-            (738, RowlessTurn::OutlivedGrace, true),
-        ] {
-            let capture = rowless_capture(Some(age));
-            assert_eq!(
-                relay_verdict_probe_operands(ExecutorWitness::Present, &capture, 1).rowless_turn,
-                reachability,
-                "turn age {age}s"
-            );
-            assert_eq!(
-                RelayStallClassifier::classify(&capture) == RelayStallState::UnpairedActiveToken,
-                stalled,
-                "stall classification at turn age {age}s"
-            );
-        }
-
-        assert_eq!(
-            RowlessTurn::of(&rowless_capture(None)),
-            RowlessTurn::OutlivedGrace,
-            "an unreadable turn age must not be read as inside the grace"
-        );
-        let unconfirmed = RelayHealthSnapshot {
-            unpaired_active_token_reconfirmed: false,
-            ..rowless_capture(Some(738))
-        };
-        assert_eq!(
-            RowlessTurn::of(&unconfirmed),
-            RowlessTurn::None,
-            "an unreconfirmed pairing is not a rowless turn at any age"
-        );
-        // Snapshots are built freely outside the producer, so the reader holds
-        // token-without-row itself rather than trusting the reconfirmation.
-        for (label, snapshot) in [
-            (
-                "no token",
-                RelayHealthSnapshot {
-                    mailbox_has_cancel_token: false,
-                    ..rowless_capture(Some(738))
-                },
-            ),
-            (
-                "row present",
-                RelayHealthSnapshot {
-                    bridge_inflight_present: true,
-                    ..rowless_capture(Some(738))
-                },
-            ),
-        ] {
-            assert_eq!(RowlessTurn::of(&snapshot), RowlessTurn::None, "{label}");
-        }
     }
 }

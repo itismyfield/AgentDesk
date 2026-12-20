@@ -35,7 +35,6 @@ pub(crate) fn build_info_json() -> serde_json::Value {
         info["agy_acp_recorded_reader"] = serde_json::json!({
             "relay_formats": [[relay, relay, relay]],
             "journal_versions": crate::services::tui_o::store::agy_delivery::READABLE_VERSIONS,
-            "marker_versions": [adk_discord::services::discord::inflight::inflight_state_version()],
             "steering": true,
         });
         info
@@ -67,7 +66,7 @@ mod tests {
             info["agy_acp_recorded_reader"],
             serde_json::json!({
                 "relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5],
-                "marker_versions": [9], "steering": true,
+                "steering": true,
             })
         );
         #[cfg(not(unix))]

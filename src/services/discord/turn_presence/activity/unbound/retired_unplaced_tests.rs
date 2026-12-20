@@ -8,24 +8,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as retire_unsent};
 
 /// The host scope of the configured Herdr channel whose exact row reads `found`.
-fn read(
-    owner: &HostedOwner,
-    key: &str,
-    found: &HostedLookup,
-    inflight: &Result<Option<InflightTurnState>, String>,
-) -> Scope {
+fn read(owner: &HostedOwner, key: &str, found: &HostedLookup) -> Scope {
     let config = config(CHANNEL, true);
     let evidence = Ok(evidence(found, key, &owner.logical_key));
     let marker = HostKindMarker::Absent;
-    scope(
-        &config,
-        owner,
-        key,
-        (found, found),
-        evidence,
-        marker,
-        inflight,
-    )
+    scope(&config, owner, key, (found, found), evidence, marker)
 }
 
 fn retired(owner: &HostedOwner) -> HostedExecution {
@@ -54,7 +41,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         panic!("the unsent create left {found:?}");
     };
     assert_eq!(row.record, HostedRecord::Known(retired(&owner)));
-    let result = read(&owner, &key, &found, &Ok(None));
+    let result = read(&owner, &key, &found);
     assert_eq!(result, Scope::HerdrRetired);
     let host = || HostScope {
         channel: CHANNEL,
@@ -62,7 +49,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         name: owner.logical_key.clone(),
         result: result.clone(),
     };
-    let names = candidates(Some("s0u-host"), &[], vec![], None);
+    let names = candidates(Some("s0u-host"), &[], vec![]);
     for inventory in [
         Inventory::ProbeFailed("tmux unsupported".into()),
         Inventory::Sessions(vec![ProviderKind::Codex.build_tmux_session_name("orphan")]),
@@ -83,7 +70,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
 }
 
 #[tokio::test]
-async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
+async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = test_owner(CHANNEL);
@@ -93,18 +80,16 @@ async fn unplaced_pending_or_foreign_owner_or_inflight_still_holds_pg() {
     foreign.runtime_root = "/other/runtime".into();
     let mut evidenced = retired(&owner);
     evidenced.expected = record(&owner, "n1", HostedState::Retired).expected;
-    let busy = Ok(Some(row(CHANNEL, &owner.logical_key)));
     let cases = [
-        ("pending", pending(&owner, "n1"), Ok(None)),
-        ("foreign owner", retired(&foreign), Ok(None)),
-        ("evidence without a pane", evidenced, Ok(None)),
-        ("inflight", retired(&owner), busy),
+        ("pending", pending(&owner, "n1")),
+        ("foreign owner", retired(&foreign)),
+        ("evidence without a pane", evidenced),
     ];
-    for (label, execution, turn) in cases {
+    for (label, execution) in cases {
         let raw = Some(wire(&execution));
         inflight::seed_session_row_keyed(&pool, &key, CHANNEL, raw).await;
         let found = lookup(&pool, &key).await;
-        let result = read(&owner, &key, &found, &turn);
+        let result = read(&owner, &key, &found);
         assert!(matches!(result, Scope::Hold(_)), "{label}: {result:?}");
     }
     pool.close().await;
@@ -139,8 +124,8 @@ fn bound(name: &str, seq: u64) -> BindingEvent {
 #[test]
 fn historical_absence_ignores_unrelated_orphan_tmux() {
     let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
-    let named = candidates(Some("s0u-host"), &[], vec![], None);
-    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name, 1)], None);
+    let named = candidates(Some("s0u-host"), &[], vec![]);
+    let binding = candidates(Some("s0u-host"), &[], vec![bound(&name, 1)]);
     let decide = |names: &Result<Candidates, String>, result: Scope, inventory: Inventory| {
         let host = HostScope {
             channel: CHANNEL,
@@ -182,7 +167,7 @@ fn historical_absence_holds_on_earlier_binding_tmux() {
             name: name.clone(),
             result: Scope::HerdrHistorical,
         };
-        let names = candidates(Some("s0u-host"), &[], events.clone(), None);
+        let names = candidates(Some("s0u-host"), &[], events.clone());
         decide_unbound(names, host, &Inventory::Sessions(live), &BTreeMap::new())
     };
     let held = decide(vec![orphan.clone(), old.clone()]);

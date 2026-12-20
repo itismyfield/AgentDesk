@@ -99,9 +99,8 @@ pub use store::write_delivered_frontier;
 use store::write_proven_gone_equal_range_frontier_at_with_before_lock;
 pub use store::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveredContentFingerprint, DeliveryRecord,
-    DeliveryRecordLock, ExactJsonlSourceIdentity, RecoveryDeliveryRecordAuthority,
-    WatcherDeliveryRecordAuthority, WatcherOwnerContext, delivery_record_path, lock_record_path,
-    read_record_at,
+    DeliveryRecordLock, ExactJsonlSourceIdentity, WatcherDeliveryRecordAuthority,
+    WatcherOwnerContext, delivery_record_path, lock_record_path, read_record_at,
 };
 use store::{
     EqualRangeAnchorPolicy, RECENT_DELIVERED_CONTENT_LIMIT, RECENT_DELIVERED_CONTENT_WINDOW_MS,
@@ -357,7 +356,6 @@ pub(in crate::services::discord) fn shadow_mirror_delivered_frontier(
         delivered_body,
         ledger_user_msg_id,
         None,
-        None,
     );
 }
 
@@ -391,13 +389,11 @@ fn shadow_mirror_delivered_frontier_inner(
     delivered_body: Option<&str>,
     ledger_user_msg_id: Option<u64>,
     watcher_authority: Option<WatcherDeliveryRecordAuthority>,
-    recovery_authority: Option<RecoveryDeliveryRecordAuthority>,
 ) -> bool {
     let channel_id = channel.get();
     let coord = shared.tmux_relay_coord(channel);
     let generation_mtime_ns = watcher_authority
         .map(|authority| authority.generation_mtime_ns)
-        .or_else(|| recovery_authority.map(|authority| authority.generation_mtime_ns))
         .unwrap_or_else(|| {
             coord
                 .confirmed_end_generation_mtime_ns
@@ -458,16 +454,7 @@ fn shadow_mirror_delivered_frontier_inner(
     // a different, unanswered turn. This synchronous read+write happens before
     // the caller's inflight clear and closes the clear-before-seed-consume race.
     let fresh =
-        crate::services::discord::inflight::load_inflight_state(provider, delivery_channel_id);
-    let attempts = recovery_authority.map_or_else(
-        || {
-            fresh
-                .as_ref()
-                .map(|f| f.recovery_relay_attempts)
-                .unwrap_or(0)
-        },
-        |authority| authority.attempts,
-    );
+        crate::services::discord::inflight::legacy_channel_state(provider, delivery_channel_id);
     // The caller already owns the delivery incarnation while committing its
     // lease. Keep that identity independent of the inflight row: the row may be
     // cleared immediately after the confirmed POST. A fresh exact row remains
@@ -484,7 +471,7 @@ fn shadow_mirror_delivered_frontier_inner(
     let frontier = DeliveredCommit {
         range,
         generation_mtime_ns,
-        attempts,
+        attempts: 0,
         panel_msg_id: terminal_anchor_msg_id,
         panel_channel_id: terminal_anchor_channel_id,
     };
@@ -517,28 +504,13 @@ fn shadow_mirror_delivered_frontier_inner(
         lease_reset_incarnation: authority.lease_reset_incarnation,
         generation_mtime_ns: authority.generation_mtime_ns,
     });
-    // #5071 T1 S7: the ONLY policy that is not `PreserveExisting` is the
-    // recovery re-anchor Discord has proved GONE. It is selected by the caller's
-    // authority rather than by a separate raw writer, so the equal-range CAS and
-    // the monotonic merge now sit on one path through this funnel.
-    let equal_range_anchor_policy = recovery_authority
-        .and_then(|authority| authority.expected_gone_anchor)
-        .map_or(
-            EqualRangeAnchorPolicy::PreserveExisting,
-            |(expected_panel_channel_id, expected_panel_msg_id)| {
-                EqualRangeAnchorPolicy::ReplaceProvenGone {
-                    expected_panel_channel_id,
-                    expected_panel_msg_id,
-                }
-            },
-        );
     if let Err(error) = persist_confirmed_frontier_and_receipt(
         provider,
         channel,
         tmux_session_name,
         frontier,
         receipt,
-        equal_range_anchor_policy,
+        EqualRangeAnchorPolicy::PreserveExisting,
         lock_authority,
     ) {
         tracing::error!(
@@ -671,61 +643,6 @@ pub(in crate::services::discord) fn record_watcher_terminal_delivery(
         last_chunk_anchor_msg_id,
         Some(channel_id.get()),
         Some(delivered_body),
-        None,
-        Some(authority),
-        None,
-    )
-}
-
-/// Recovery-only terminal-delivery funnel (#5071 T1 S7).
-///
-/// WHAT THIS REPLACES, EXACTLY. Until S7 the recovery path did not reach this
-/// funnel at all: `recovery_engine/terminal_text_idempotency.rs` called
-/// `write_delivered_frontier` / `write_proven_gone_equal_range_frontier`
-/// directly and appended the completed-turn ledger ITSELF, BEFORE either write.
-///
-/// WHAT JOINING BUYS, MEASURED RATHER THAN ASSERTED:
-///   * the delivered-content fingerprint (#4081) is now recorded for a recovery
-///     delivery; before S7 nothing on this path wrote one;
-///   * the completed-turn ledger append happens AFTER a successful frontier
-///     persist on the recordable path, and on the unknown-generation path it
-///     still happens — which is the #4564 guarantee the pre-S7 unconditional
-///     leading append existed for, now expressed by the funnel's own rule;
-///   * an exact `confirmed_deliveries` receipt is CONSTRUCTED THROUGH THE SAME
-///     PREDICATE as every other caller (`exact_receipt_from_inflight`). It is
-///     NOT thereby produced: that predicate requires the fresh inflight row's
-///     `turn_start_offset` to equal `range.0`, and the recovery caller builds
-///     its range as `(state.last_offset, confirmed_end)`. Recovery reaching the
-///     receipt-less arm is therefore the expected outcome today, exactly as
-///     before S7. Joining moved the decision into the funnel; it did not create
-///     a receipt.
-///
-/// WHAT IT DOES NOT BUY. No `WatcherFrontierLockAuthority`. That authority
-/// re-validates `coord.confirmed_end_generation_mtime_ns` against the caller's
-/// generation under the record flock, and the recovery path never advances the
-/// in-memory watermark that stores it, so supplying one would REFUSE precisely
-/// the startup-recovery writes this path exists for. That asymmetry is owned by
-/// #5071 T1 S7b together with the in-memory advance itself.
-pub(in crate::services::discord) fn record_recovery_terminal_delivery(
-    shared: &crate::services::discord::SharedData,
-    provider: &ProviderKind,
-    offset_authority_channel: ChannelId,
-    tmux_session_name: Option<&str>,
-    authority: RecoveryDeliveryRecordAuthority,
-    delivered_body: &str,
-) -> bool {
-    let (terminal_anchor_channel_id, terminal_anchor_msg_id) = authority.terminal_anchor;
-    shadow_mirror_delivered_frontier_inner(
-        shared,
-        provider,
-        offset_authority_channel,
-        tmux_session_name,
-        authority.range,
-        true,
-        Some(terminal_anchor_msg_id),
-        Some(terminal_anchor_channel_id),
-        Some(delivered_body),
-        authority.ledger_user_msg_id,
         None,
         Some(authority),
     )
@@ -1819,7 +1736,7 @@ mod tests {
                 .is_empty(),
             "the watcher owner channel must have no settled turns"
         );
-        let x_row = crate::services::discord::inflight::load_inflight_state_read_only(
+        let x_row = crate::services::discord::inflight::legacy_channel_state(
             &provider,
             watcher_owner_x.get(),
         )

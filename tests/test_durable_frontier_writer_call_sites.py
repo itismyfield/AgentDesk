@@ -82,12 +82,7 @@ MANUAL_CLASSIFICATION = [
     ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier", 2, 10),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_turn", 1, 1),
     ("src/services/discord/outbound/delivery_record.rs", "append_completed_episode", 2, 2),
-    # #5071 T1 S7. Hand-verified: the recovery file's `#[cfg(test)] mod tests`
-    # opens at the end of the file, and the ONE production spelling of the new
-    # funnel entry point sits in `record_durable_frontier`. Both numbers pin the
-    # replacement, so a raw writer sneaking back beside it moves neither.
-    ("src/services/discord/recovery_engine/terminal_text_idempotency.rs",
-     "record_recovery_terminal_delivery", 1, 1),
+    ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier_inner", 2, 2),
     ("src/services/discord/tmux_watcher/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 2, 2),
     ("src/services/discord/turn_bridge/terminal_controller_cutover.rs", "record_long_chunk_terminal_delivery", 2, 2),
 ]

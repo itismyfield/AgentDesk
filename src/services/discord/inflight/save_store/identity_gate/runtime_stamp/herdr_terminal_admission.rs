@@ -181,11 +181,6 @@ impl HerdrFrame {
                 withdraw();
                 self.refuse("authority", Some(&replayed), refused)
             })?;
-            #[cfg(all(any(test, feature = "test-support"), unix))]
-            {
-                use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks;
-                test_hooks::after_admitted_persist(channel, persisted.tui_terminal_kind);
-            }
             baseline.clone_from(&persisted);
             local.tui_terminal_kind = persisted.tui_terminal_kind;
             local

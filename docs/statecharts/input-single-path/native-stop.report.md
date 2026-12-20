@@ -1,4 +1,5 @@
 # InputNativeStop — 외부 입력 소유와 pre-RuntimeReady live root의 중단
+<!-- doc-path-refs: removed src/services/discord/inflight/native_stop_pin/tests.rs -->
 
 현재 source 미기입 회귀의 코드 좌표 기준 SHA는 `cbcad30ec3739d543c5da0e1d932f0acef9e87d4`다. `InputNativeStopSourceBefore.cfg`가 fresh live root의 미기입 source를 불일치로 오판하는 현재 코드를 분리한다. fixed는 source 미기입을 허용하되 확인된 충돌과 restored token의 근거 요구는 유지하는 수리 계약이며 Rust 시험 PASS를 뜻하지 않는다.
 

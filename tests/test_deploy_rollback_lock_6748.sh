@@ -178,11 +178,11 @@ if [[ "$OUT" == *"stub bootout error=5"* ]]; then pass "bootout diagnostics rema
 assert_event "failed bootout still waits for observed stop" '^launchctl bootstrap .* at=2$'
 
 echo "recorded ACP custody requires the actual target's compatible readers"
-ACP_MARKER="$ADK_REL/runtime/discord_inflight/antigravity/7.json"
-ACP_COMPATIBLE='{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4],"marker_versions":[9],"steering":true}}'
-write_acp_marker() {
-    mkdir -p "$(dirname "$ACP_MARKER")"
-    printf '%s\n' '{"agy_recorded_output":true,"provider":"antigravity","channel_id":7,"version":9,"turn_nonce":"10000000000040008000000000000001","hosted_execution_nonce":"20000000000040008000000000000002"}' >"$ACP_MARKER"
+ACP_JOURNAL="$ADK_REL/o_store/7/agy-delivery/100.json"
+ACP_COMPATIBLE='{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4,5],"steering":true}}'
+write_acp_journal() {
+    mkdir -p "$(dirname "$ACP_JOURNAL")"
+    printf '%s\n' '{"version":5,"key":{"id":100,"destination":7,"nonce":"10000000000040008000000000000001"},"live":{"execution_nonce":"20000000000040008000000000000002","cards":[]},"ended":null}' >"$ACP_JOURNAL"
 }
 write_acp_target() {
     printf '#!/bin/sh\ntest "$1" = build-info || exit 2\ncat <<EOF\n%s\nEOF\n' "$1" >"$REL_BINARY_BACKUP"
@@ -190,23 +190,23 @@ write_acp_target() {
 }
 setup_case
 write_acp_target '{"schema":1}'
-write_acp_marker
+write_acp_journal
 run_rollback
-assert_no_event "an incompatible recorded-marker reader refuses before any stop" '^(launchctl|tmux) '
-assert_eq "recorded-marker refusal preserves the current binary" new "$(cat "$REL_BINARY")"
+assert_no_event "an incompatible recorded-journal reader refuses before any stop" '^(launchctl|tmux) '
+assert_eq "recorded-journal refusal preserves the current binary" new "$(cat "$REL_BINARY")"
 if [[ "$OUT" == *"ROLLBACK REFUSED"*"recorded ACP"* ]]; then pass "recorded ACP refusal is visible"; else fail "$OUT"; fi
 
 setup_case
-write_acp_target '{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4],"marker_versions":[8],"steering":true}}'
+write_acp_target '{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4],"steering":true}}'
 run_rollback
-assert_no_event "a reader for an older marker version also refuses before stop" '^(launchctl|tmux) '
+assert_no_event "a reader for an older journal version also refuses before stop" '^(launchctl|tmux) '
 
 setup_case
 write_acp_target "$ACP_COMPATIBLE"
 run_rollback
 assert_event "a matching recorded reader can stop and restore" '^launchctl bootout '
 assert_eq "compatible recorded rollback consumes the backup" absent "$(if [ -e "$REL_BINARY_BACKUP" ]; then echo present; else echo absent; fi)"
-rm -f "$ACP_MARKER"
+rm -f "$ACP_JOURNAL"
 
 setup_case
 write_acp_target '{"schema":1}'
@@ -214,7 +214,7 @@ JOB_EXIT_AT=2 PID_EXIT_AT=3
 sleep() {
     event "sleep $*"
     printf '%s\n' "$(( $(cat "$TMP_ROOT/tick") + $1 ))" >"$TMP_ROOT/tick"
-    write_acp_marker
+    write_acp_journal
 }
 run_rollback
 assert_eq "new recorded custody arriving during stop preserves the current binary" new "$(cat "$REL_BINARY")"
@@ -224,7 +224,7 @@ if [[ "$OUT" == *"ROLLBACK REFUSED"*"recorded ACP"*"before the swap"* && "$OUT" 
 else
     fail "post-stop recorded custody refusal missing: $OUT"
 fi
-rm -f "$ACP_MARKER"
+rm -f "$ACP_JOURNAL"
 sleep() {
     event "sleep $*"
     printf '%s\n' "$(( $(cat "$TMP_ROOT/tick") + $1 ))" >"$TMP_ROOT/tick"
@@ -253,7 +253,7 @@ row = {"version": 5, "key": {"id": 100, "destination": 7, "nonce": str(uuid.uuid
        "live": {"execution_nonce": str(execution), "cards": []}, "ended": None}
 state.write_text(json.dumps(row))
 caps = {"relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5],
-        "marker_versions": [9], "steering": True}
+        "steering": True}
 def reader(**overrides):
     info = {"schema": 1, "agy_acp_recorded_reader": {**caps, **overrides}}
     binary.write_text("#!/bin/sh\ncat <<EOF\n" + json.dumps(info) + "\nEOF\n")

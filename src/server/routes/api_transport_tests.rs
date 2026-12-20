@@ -807,11 +807,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (
-            "/api/inflight/rebind",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
             "/api/message-outbox/failed/redrive",
             r#"{"ids":[],"idempotency_key":"fixture","reason":"fixture","dry_run":true}"#,
             StatusCode::BAD_REQUEST,

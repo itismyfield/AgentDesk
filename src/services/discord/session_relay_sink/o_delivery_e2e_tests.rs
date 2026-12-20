@@ -50,6 +50,7 @@ fn isolated(name: &str) -> bool {
 
 #[derive(Clone, Copy)]
 enum Turn {
+    RowlessRestart,
     Codex,
     Task,
 }
@@ -58,6 +59,10 @@ fn transcript(turn: Turn) -> String {
     let assistant = serde_json::json!({"type":"assistant", "uuid":"row-answer", "apiBlockIndex":0,
         "message":{"id":"answer", "content":[{"type":"text", "text":BODY}]}});
     let rows = match turn {
+        Turn::RowlessRestart => vec![
+            assistant,
+            serde_json::json!({"type":"result", "result":BODY}),
+        ],
         Turn::Codex => vec![
             serde_json::json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "id":"answer", "content":[{"type":"output_text", "text":BODY}]}}),
             serde_json::json!({"type":"event_msg", "payload":{"type":"task_complete", "last_agent_message":BODY}}),
@@ -156,11 +161,14 @@ async fn run(turn: Turn) {
         },
     );
     let started = "2026-09-29T00:00:00Z";
-    let mut row = inflight_with_identity_offset(channel_id, session, 710, started, Some(0));
-    row.provider = provider.as_str().to_owned();
-    row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    row.current_msg_id = 88010;
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+    let rowless = matches!(turn, Turn::RowlessRestart);
+    if !rowless {
+        let mut row = inflight_with_identity_offset(channel_id, session, 710, started, Some(0));
+        row.provider = provider.as_str().to_owned();
+        row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+        row.current_msg_id = 88010;
+        crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+    }
     let shared = crate::services::discord::make_shared_data_for_tests();
     shared
         .http
@@ -272,7 +280,7 @@ async fn run(turn: Turn) {
             session,
             Some(end)
         ),
-        end
+        if rowless { 0 } else { end }
     );
     assert!(
         dr::read_record(&provider, channel_id)
@@ -308,6 +316,15 @@ async fn run(turn: Turn) {
         payload.as_bytes(),
         "O durably captured its own source"
     );
+    let (stop, actor) = if rowless {
+        stop.send(true).unwrap();
+        actor.await.unwrap();
+        assert!(writer.posts().is_empty());
+        assert!(inflight::load_inflight_state(&provider, channel_id).is_none());
+        writer.start()
+    } else {
+        (stop, actor)
+    };
     writer.acquired();
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     stop.send(true).unwrap();
@@ -323,6 +340,13 @@ async fn run(turn: Turn) {
         "O delivers the exact consumed body and only its eligible turn summary once"
     );
     assert_eq!(paths.each_ref().map(|p| snapshot(p)), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rowless_terminal_captured_before_writer_restart_is_delivered_once() {
+    if isolated("rowless_terminal_captured_before_writer_restart_is_delivered_once") {
+        run(Turn::RowlessRestart).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -564,13 +564,9 @@ class SyntheticRootTests(unittest.TestCase):
     def test_a_destructive_consumer_reading_the_observation_is_reported(self):
         with TemporaryDirectory() as tmp:
             root = _mirror_repo(tmp)
-            rel = "src/services/discord/health/recovery/watchdog_pass.rs"
-            _patch(
-                root / rel,
-                "let should_clean = !o_owned\n",
-                "let should_clean = !o_owned\n"
-                "            && snapshot.reachability_observation().is_none()\n",
-            )
+            rel = "src/services/discord/health/recovery/runtime_stop.rs"
+            with (root / rel).open("a", encoding="utf-8") as target:
+                target.write("\nfn observed() { let _ = snapshot.reachability_observation(); }\n")
             self.assertProblem(_run(root), f"{rel}: destructive consumer names")
 
     def test_the_snapshot_cannot_republish_the_observation(self):
@@ -596,7 +592,7 @@ class SyntheticRootTests(unittest.TestCase):
                 self.assertProblem(_run(root), needle)
 
     def test_a_destructive_consumer_cannot_route_through_side_paths(self):
-        rel = "src/services/discord/router/intake_gate/stale_turn.rs"
+        rel = "src/services/discord/health/recovery/channel_runtime.rs"
         for body, name in (
             ("axis_b_observation_report(snapshot)", "axis_b_observation_report"),
             ('format!("{snapshot:?}")', 'format!("{snapshot:?}")'),

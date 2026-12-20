@@ -417,15 +417,6 @@ mod unix {
             {
                 return Err("old execution is live or its namespace is unknown".into());
             }
-            if let Some(state) = super::super::inflight::load_inflight_state_read_only_result(
-                provider_kind(provider)?,
-                channel,
-            )
-            .map_err(|error| format!("inflight witness: {error}"))?
-                && state.turn_nonce.as_deref() != Some(nonce)
-            {
-                return Err("old inflight actor still owns the channel".into());
-            }
             Ok(Self(Some(Pending {
                 pool: pool.clone(),
                 snapshot,

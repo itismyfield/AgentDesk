@@ -209,6 +209,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
         let events = bindings.binding_history(ticket.channel_id)?;
         let (pin, event) = verified_pin(ticket, &events)?;
         if ticket.key["attempt"]["target"]["host"] == "tmux"
+            && !crate::services::tui_o::cutover::owns_output(ticket.channel_id)
             && let Some(episode) = &ticket.owning_episode
         {
             bind_tmux_row(event, episode, &pin.session_id, &pin.transcript)?;

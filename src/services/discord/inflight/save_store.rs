@@ -583,10 +583,14 @@ pub fn is_synthetic_create_state(state: &InflightTurnState) -> bool {
         && state.request_owner_user_id == 0
         && state.user_msg_id == 0
         && state.effective_relay_owner_kind() == RelayOwnerKind::Watcher;
-    let tui_direct = state.turn_source == TurnSource::ExternalInput
-        && state.request_owner_user_id
-            == crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
+    let tui_direct = state.turn_source == TurnSource::ExternalInput && state.has_synthetic_owner();
     rebind || watcher || tui_direct
+}
+
+impl InflightTurnState {
+    pub(in crate::services::discord) fn has_synthetic_owner(&self) -> bool {
+        self.request_owner_user_id == crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
+    }
 }
 
 pub fn save_inflight_state_create_new(

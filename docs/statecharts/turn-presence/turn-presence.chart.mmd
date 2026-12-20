@@ -6,7 +6,7 @@ stateDiagram-v2
     CollectAfter --> Admit: stable projection and fences
     CollectAfter --> CollectBefore: changed inputs, one retry
     CollectAfter --> Unbound: guard/read fault or second failure
-    Unbound --> Unknown: present inflight blocks absence
+    Unbound --> Unknown: binding or ownership remains uncertain
     Unknown --> Notice: continuous Unknown reaches grace
     Unknown --> CollectBefore: next read
     Admit --> ReadOpen

@@ -1,11 +1,7 @@
-use super::super::{
-    InflightTurnIdentity, InflightTurnState, invalidate_stale_generation_in_root,
-    load_inflight_states_from_root, save_inflight_state, save_inflight_state_in_root,
-};
+use super::super::{InflightTurnIdentity, InflightTurnState, save_inflight_state};
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
-use tempfile::TempDir;
 
 fn row(channel_id: u64, origin: Option<&str>) -> InflightTurnState {
     let mut row = InflightTurnState::new(
@@ -73,8 +69,6 @@ fn only_the_same_execution_marks_its_row_and_the_first_mark_stays() {
     assert!(!on_disk.owes_origin_receipt());
 }
 
-/// A failed commit whose mark cannot be written either still keeps the owed row, unmarked, both
-/// for an ending producer and for a boot eviction; only a row owing nothing may go.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unwritable_mark_still_keeps_an_owed_row() {
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
@@ -88,10 +82,7 @@ async fn an_unwritable_mark_still_keeps_an_owed_row() {
         .unwrap();
     let mut owed = row(7_340_821, Some("G-unwritable"));
     owed.restart_generation = Some(3);
-    let mut plain = row(7_340_822, None);
-    plain.restart_generation = Some(3);
     save_inflight_state(&owed).unwrap();
-    save_inflight_state(&plain).unwrap();
     let root = super::super::inflight_runtime_root().unwrap();
     let plan = Plan {
         fail: vec![Step::CreateTemp],
@@ -102,42 +93,6 @@ async fn an_unwritable_mark_still_keeps_an_owed_row() {
     let record_or_stamp = crate::services::discord::receipt_settle::record_or_stamp;
     let failed = TerminalOutcome::Failed;
     assert!(!record_or_stamp(Some(&blocked), &owed, failed).await);
-    let removed = invalidate_stale_generation_in_root(&root, &provider, 5);
-    assert_eq!(
-        removed,
-        vec![(7_340_822, Some(3))],
-        "only the plain row goes"
-    );
     let kept = super::super::load_inflight_state(&provider, owed.channel_id).expect("kept");
     assert!(kept.terminal_receipt.is_none(), "no mark could be written");
-}
-
-#[test]
-fn a_stale_generation_origin_row_is_kept_marked_failed_not_discarded() {
-    let temp = TempDir::new().unwrap();
-    let provider = ProviderKind::Codex;
-    let mut owed = row(7_340_811, Some("G-stale"));
-    owed.restart_generation = Some(3);
-    let mut plain = row(7_340_812, None);
-    plain.restart_generation = Some(3);
-    save_inflight_state_in_root(temp.path(), &owed).unwrap();
-    save_inflight_state_in_root(temp.path(), &plain).unwrap();
-
-    let removed = invalidate_stale_generation_in_root(temp.path(), &provider, 5);
-    assert_eq!(
-        removed,
-        vec![(7_340_812, Some(3))],
-        "only the row without an origin goes"
-    );
-
-    let left = load_inflight_states_from_root(temp.path(), &provider);
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].channel_id, 7_340_811);
-    let mark = left[0].terminal_receipt.expect("the origin row is marked");
-    assert_eq!(mark.outcome, TerminalOutcome::Failed);
-
-    // A second boot neither evicts nor re-marks it.
-    assert!(invalidate_stale_generation_in_root(temp.path(), &provider, 6).is_empty());
-    let again = load_inflight_states_from_root(temp.path(), &provider);
-    assert_eq!(again[0].terminal_receipt, Some(mark));
 }

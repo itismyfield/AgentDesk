@@ -205,24 +205,23 @@ pub async fn mailbox_take_next_automatic_intervention(
 ) -> MailboxTakeNextSoftOutcome {
     let target = target.into();
     let channel_id = target.channel;
-    // Recover a known replaced root before dequeue; prior-process inflight stays with its owner.
     #[cfg(unix)]
     {
-        use super::herdr_terminate::root_replaced::preclaim;
-        use super::recovery_engine::herdr_row_end::owner;
-        let exact_live = match preclaim::before_idle(shared, provider, channel_id).await {
-            Ok(exact_live) => exact_live,
-            Err(_) => return MailboxTakeNextSoftOutcome::default(),
+        let Ok(held) = super::herdr_terminate::root_replaced::preclaim::hold_queued_input(
+            shared, provider, channel_id,
+        )
+        .await
+        else {
+            return MailboxTakeNextSoftOutcome::default();
         };
-        if (!exact_live
-            || owner::restarted_herdr_hold(
+        if held {
+            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                shared,
                 provider,
-                channel_id.get(),
-                shared.restart.current_generation,
+                channel_id,
+                "herdr server replaced",
             )
-            .is_some())
-            && owner::hold_queue(shared, provider, channel_id).await
-        {
+            .await;
             return MailboxTakeNextSoftOutcome::default();
         }
     }

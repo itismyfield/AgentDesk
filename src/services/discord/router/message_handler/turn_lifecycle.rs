@@ -164,6 +164,35 @@ pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
     }
 }
 
+pub(super) async fn token_released(
+    shared: &SharedData,
+    channel: ChannelId,
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    expected: &Arc<CancelToken>,
+) -> Result<(), String> {
+    let finished = shared.mailboxes.turn_finished(channel);
+    let wait = finished.wait();
+    tokio::pin!(wait);
+    let ready = futures::poll!(&mut wait).is_ready();
+    let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
+    if active
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, expected))
+    {
+        if !ready {
+            wait.await;
+        }
+        let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
+        if active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, expected))
+        {
+            return Err("turn-finished signal did not release the failed token".into());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

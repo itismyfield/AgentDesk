@@ -576,11 +576,7 @@ impl NoticeProbe {
 #[test]
 fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
     let now = Instant::now();
-    for (reason, expected_notices) in [
-        ("restarted_herdr_row", 0),
-        ("restarted_herdr_row_unread", 0),
-        ("legacy_tui_gate", 1),
-    ] {
+    for (reason, expected_notices) in [("legacy_tui_gate", 1)] {
         let mut presence = Presence::new();
         presence.queue_held = Some((reason, Utc::now(), now - HELD_NOTICE_AFTER));
         let mut actions = Vec::new();

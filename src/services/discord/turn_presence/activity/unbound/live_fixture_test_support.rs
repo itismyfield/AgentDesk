@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::inflight;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 
 /// Builds a fixture runtime over an optional pool.

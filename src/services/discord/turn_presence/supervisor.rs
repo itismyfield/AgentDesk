@@ -319,10 +319,6 @@ pub trait Effects: Send + Sync + 'static {
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
-    /// The durable row's hold on the channel's queue, when a prior process's Herdr turn owns it.
-    async fn row_hold(&self, _channel: u64) -> Option<&'static str> {
-        None
-    }
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
     /// The tmux session and transcript a busy inject would pick, by the same candidate order.
     async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
@@ -577,10 +573,10 @@ impl<E: Effects> Supervisor<E> {
             }
             Action::WakeOwner => self.effects.wake_owner(channel),
             Action::CheckHeld(head) => {
-                let reason = match self.effects.row_hold(channel).await {
-                    Some(reason) => reason,
-                    None if self.effects.legacy_gate_blocked(channel).await => "legacy_tui_gate",
-                    None => "unknown",
+                let reason = if self.effects.legacy_gate_blocked(channel).await {
+                    "legacy_tui_gate"
+                } else {
+                    "unknown"
                 };
                 let mut presence = lock(presence);
                 let still = presence.activity == Activity::Idle
@@ -753,7 +749,6 @@ fn wake(
         });
     }
     if let Some((reason, _, since)) = presence.queue_held
-        && !matches!(reason, "restarted_herdr_row" | "restarted_herdr_row_unread")
         && now.duration_since(since) >= HELD_NOTICE_AFTER
         && !presence.held_noticed
         && presence.may_notice(now)
@@ -952,14 +947,6 @@ impl Effects for LiveEffects {
         blocked(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    #[cfg(unix)]
-    async fn row_hold(&self, channel: u64) -> Option<&'static str> {
-        let hold =
-            crate::services::discord::recovery_engine::herdr_row_end::owner::restarted_herdr_hold;
-        let generation = self.shared.restart.current_generation;
-        hold(&self.provider, channel, generation).map(|hold| hold.reason())
-    }
-
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
@@ -973,8 +960,6 @@ impl Effects for LiveEffects {
         }
         let channel_id = ChannelId::new(channel);
         let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let read = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = read(&self.provider, channel);
         let named = {
             let core = self.shared.core.lock().await;
             let session = core.sessions.get(&channel_id);
@@ -982,7 +967,6 @@ impl Effects for LiveEffects {
         };
         let candidates = [
             watcher.map(|binding| binding.tmux_session_name),
-            row.and_then(|row| row.tmux_session_name),
             named.map(|name| self.provider.build_tmux_session_name(&name)),
         ];
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;

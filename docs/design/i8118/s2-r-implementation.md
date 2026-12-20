@@ -1,5 +1,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/dispatch_runtime.rs -->
 # #8118 S2-R 구현 대조표
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/manual_rebind/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 스레드 관계는 Discord가 반환한 채널 ID, 실제 스레드 유형, 부모 ID로 확인한다. 관계와 O candidate는 같은 child 저장 구조에서 별도로 읽는다. 부모가 O 미선택인 `Child`도 호스트 정책 조회에 사용할 수 있다. 실제 조회에서 부모를 확인하지 못한 미등록 채널과 상충하는 부모는 `Unresolved`로 읽는다. 조회 전 부팅 예약, 설정된 채널의 조회 오류, 확인된 비스레드는 기존 `NotChild` 판정을 유지한다. 일시적 오류는 이미 확인된 관계를 바꾸지 않는다.
 

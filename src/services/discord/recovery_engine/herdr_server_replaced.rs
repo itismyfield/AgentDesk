@@ -436,3 +436,33 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "herdr_server_replaced_tests.rs"]
 pub(in crate::services::discord) mod tests;
+
+pub async fn holds_input(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<()> {
+    if !matches!(provider, ProviderKind::Claude)
+        && !(matches!(provider, ProviderKind::Codex)
+            && crate::services::turn_host::herdr_turn_switched_on_for(provider))
+    {
+        return None;
+    }
+    let launch = local_endpoint(shared, channel.get())?;
+    let pool = shared.pg_pool.as_ref()?;
+    let row = canonical_row(pool, &shared.token_hash, provider, channel).await?;
+    let nonce = on_endpoint(&row, &launch)?;
+    let held = match granted_server(&launch, &nonce).await? {
+        GrantedServer::Kept => {
+            observed_success(shared, channel.get());
+            false
+        }
+        GrantedServer::Replaced(_) => true,
+        GrantedServer::Unanswered if absent(&launch).await => {
+            demand(shared, channel.get());
+            true
+        }
+        GrantedServer::Unanswered => false,
+    };
+    held.then_some(())
+}

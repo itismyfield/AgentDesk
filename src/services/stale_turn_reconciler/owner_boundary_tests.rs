@@ -28,17 +28,6 @@ async fn status(pool: &PgPool, key: &str) -> String {
         .unwrap()
 }
 
-fn episode(id: u64) -> InflightObservation {
-    InflightObservation::Present(
-        crate::services::stale_turn_reconciler::InflightEpisodeIdentity {
-            started_at: "2026-11-01 00:00:00".into(),
-            user_msg_id: id,
-            turn_nonce: Some(format!("turn-{id}")),
-            turn_start_offset: None,
-        },
-    )
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_owner_preserves_the_four_policy_counterexamples_pg() {
     let db = TestPostgresDb::create().await;
@@ -48,7 +37,7 @@ async fn automatic_owner_preserves_the_four_policy_counterexamples_pg() {
         ("six-minute-missing", 360, None),
         ("eleven-minute-dispatch", 660, Some("pending-dispatch")),
         ("thirty-one-minute-ambiguous", 1860, None),
-        ("eleven-minute-ready-inflight", 660, None),
+        ("eleven-minute-ready", 660, None),
     ] {
         seed(&pool, key, Some(age), dispatch).await;
     }
@@ -57,15 +46,8 @@ async fn automatic_owner_preserves_the_four_policy_counterexamples_pg() {
         None,
         |key, _| match key {
             "thirty-one-minute-ambiguous" => IndependentLiveness::LiveOrAmbiguous,
-            "eleven-minute-ready-inflight" => IndependentLiveness::ReadyForInput,
+            "eleven-minute-ready" => IndependentLiveness::ReadyForInput,
             _ => IndependentLiveness::NoPane,
-        },
-        |key, _| {
-            if key == "eleven-minute-ready-inflight" {
-                episode(1)
-            } else {
-                InflightObservation::Absent
-            }
         },
         Some((None, AxisBSite::PolicyTickStaleSweep)),
     )
@@ -76,7 +58,7 @@ async fn automatic_owner_preserves_the_four_policy_counterexamples_pg() {
         ("six-minute-missing", "idle"),
         ("eleven-minute-dispatch", "turn_active"),
         ("thirty-one-minute-ambiguous", "turn_active"),
-        ("eleven-minute-ready-inflight", "idle"),
+        ("eleven-minute-ready", "idle"),
     ] {
         assert_eq!(status(&pool, key).await, expected, "{key}");
     }
@@ -103,7 +85,6 @@ async fn automatic_owner_strict_five_minute_and_null_boundary_pg() {
             &pool,
             None,
             |_, _| IndependentLiveness::NoPane,
-            |_, _| InflightObservation::Absent,
             Some((None, AxisBSite::BootReconcileSweep)),
         )
         .await

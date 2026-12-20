@@ -21,19 +21,6 @@ pub(crate) struct MailboxFinding {
     pub(crate) request: Option<RepairRequest>,
 }
 
-/// #5071 relay-tail S1 (I-4): the frontier provenance the health entry
-/// publishes, read out by name for the doctor's evidence.
-///
-/// Design §2.3 routes the two witnesses to `cli/doctor` and the r1 review
-/// (legA P1-2) measured that no CLI code named them — the whole mailbox
-/// snapshot was already being embedded verbatim, so the fields were present and
-/// unread, which is the same thing as absent for anyone reading doctor output.
-/// This names them.
-///
-/// DISPLAY ONLY. Nothing here classifies: no finding is produced from these
-/// values, no finding is suppressed by them, and no `fix_safety` or severity
-/// consults them. `Value::Null` per field when the entry predates it, so an
-/// older dcserver reports "not reported" rather than a fabricated reading.
 pub(crate) fn frontier_provenance_evidence(snapshot: &Value) -> Value {
     let provenance = snapshot.get("frontier_provenance");
     let field = |key: &str| {
@@ -44,8 +31,7 @@ pub(crate) fn frontier_provenance_evidence(snapshot: &Value) -> Value {
     };
     json!({
         "coord_observation": field("coord_observation"),
-        "durable_observation": field("durable_observation"),
-        "hypothesis": field("hypothesis"),
+        "counterpart_coord_observation": field("counterpart_coord_observation"),
     })
 }
 
@@ -62,10 +48,8 @@ mod tests {
             "queue_depth": 0,
             "agent_turn_status": "active",
             "watcher_attached": false,
-            "inflight_state_present": false,
             "tmux_present": false,
             "process_present": false,
-            "active_dispatch_present": false,
             "frontier_provenance": frontier_provenance,
         })
     }
@@ -73,36 +57,18 @@ mod tests {
     fn e2_provenance() -> Value {
         json!({
             "coord_observation": {"kind": "absent"},
-            "durable_observation": {
-                "kind": "generation_unresolved",
-                "relayed_start": 4_096,
-                "row_generation_ns": 7,
-                "live_generation_ns": Value::Null,
-            },
-            "counterpart_coord_observation": Value::Null,
-            "hypothesis": "coord_entry_absent_with_durable_row",
+            "counterpart_coord_observation": {"kind":"advanced", "offset":4_096},
         })
     }
 
-    /// #5071 relay-tail S1 (I-4), design §2.3's "어디서" clause: the two
-    /// witnesses and the hypothesis reach `cli/doctor`. Before this the CLI
-    /// named none of them (r1 review, legA P1-2).
     #[test]
-    fn doctor_evidence_carries_both_frontier_witnesses_and_the_hypothesis() {
+    fn doctor_evidence_carries_the_channel_and_counterpart_coordinates() {
         let finding = classify_mailbox_snapshot(&mailbox_with_provenance(e2_provenance()))
             .expect("a cancel token without live work is an existing finding");
         let provenance = &finding.evidence["frontier_provenance"];
 
         assert_eq!(provenance["coord_observation"]["kind"], "absent");
-        assert_eq!(
-            provenance["durable_observation"]["kind"],
-            "generation_unresolved"
-        );
-        assert_eq!(provenance["durable_observation"]["relayed_start"], 4_096);
-        assert_eq!(
-            provenance["hypothesis"],
-            "coord_entry_absent_with_durable_row"
-        );
+        assert_eq!(provenance["counterpart_coord_observation"]["offset"], 4_096);
     }
 
     /// An entry that predates the field reports the witnesses as unreported —
@@ -118,8 +84,7 @@ mod tests {
             .expect("the finding does not depend on provenance");
 
         assert!(finding.evidence["frontier_provenance"]["coord_observation"].is_null());
-        assert!(finding.evidence["frontier_provenance"]["durable_observation"].is_null());
-        assert!(finding.evidence["frontier_provenance"]["hypothesis"].is_null());
+        assert!(finding.evidence["frontier_provenance"]["counterpart_coord_observation"].is_null());
     }
 
     /// The wiring is display only: which finding fires, whether it fires at
@@ -130,9 +95,7 @@ mod tests {
     fn frontier_provenance_changes_no_doctor_verdict() {
         let healthy_provenance = json!({
             "coord_observation": {"kind": "advanced", "offset": 8_192},
-            "durable_observation": {"kind": "row_absent"},
             "counterpart_coord_observation": Value::Null,
-            "hypothesis": "indeterminate",
         });
         let mut without = mailbox_with_provenance(e2_provenance());
         without
@@ -177,10 +140,18 @@ mod tests {
     /// route's own gates still own.
     #[test]
     fn live_tmux_process_or_dispatch_still_suppresses_the_busy_mailbox_finding() {
-        for key in ["tmux_present", "process_present", "active_dispatch_present"] {
+        for key in [
+            "tmux_present",
+            "process_present",
+            "session_active_dispatch_id",
+        ] {
             let mut snapshot = mailbox_with_provenance(e2_provenance());
             snapshot["queue_depth"] = json!(3);
-            snapshot[key] = json!(true);
+            snapshot[key] = if key == "session_active_dispatch_id" {
+                json!("dispatch")
+            } else {
+                json!(true)
+            };
 
             if let Some(finding) = classify_mailbox_snapshot(&snapshot) {
                 assert!(
@@ -192,26 +163,8 @@ mod tests {
         }
     }
 
-    /// #5996 S3b, and what it does NOT buy.
-    ///
-    /// Every fixture here is one a dcserver can actually publish, which
-    /// constrains them: `health/snapshot.rs` derives `has_cancel_token` and
-    /// `agent_turn_status` from one binding, and `residual_occupancy` reaches
-    /// `matches_observed_owner`, which requires the token. So "active",
-    /// "residual" and "residual_held" each imply a held token, and "idle" is the
-    /// only value that does not. A fixture pairing a non-idle status with an
-    /// absent token would be a shape no server emits, and an assertion on it
-    /// would restate the predicate instead of pinning behaviour.
-    ///
-    /// The consequence is the point. Holding the token keeps the first arm from
-    /// returning only when `live_work_present` is true, so on a current server
-    /// these findings are REPORTED, not posted: the repair set grows by nothing
-    /// and doctor stops being silent. The one place a candidate is really
-    /// carried to the route is a server old enough not to publish the field at
-    /// all, where the retired precondition compared its "unknown" default
-    /// against "idle".
     #[test]
-    fn a_non_idle_agent_turn_status_no_longer_suppresses_the_shape_findings() {
+    fn working_session_without_a_process_is_reported_even_without_agent_status() {
         fn verdict(mutate: impl FnOnce(&mut Value)) -> (&'static str, bool) {
             let mut snapshot = mailbox_with_provenance(e2_provenance());
             mutate(&mut snapshot);
@@ -223,34 +176,6 @@ mod tests {
             )
         }
 
-        // Token held (so the status is reachable), live evidence elsewhere.
-        for status in ["active", "residual_held"] {
-            assert_eq!(
-                verdict(|snapshot| {
-                    snapshot["agent_turn_status"] = json!(status);
-                    snapshot["process_present"] = json!(true);
-                    snapshot["inflight_state_present"] = json!(true);
-                }),
-                ("stale_watcher_inflight_without_active_turn", true),
-                "{status} must reach the second arm and report as live work"
-            );
-        }
-
-        // The queue is what keeps this out of the arm above; the tmux half of
-        // the reported shape. Also report-only.
-        assert_eq!(
-            verdict(|snapshot| {
-                snapshot["agent_turn_status"] = json!("active");
-                snapshot["queue_depth"] = json!(3);
-                snapshot["tmux_present"] = json!(true);
-                snapshot["inflight_state_present"] = json!(true);
-            }),
-            ("completed_output_not_relayed", true)
-        );
-
-        // A dcserver predating the field publishes no `agent_turn_status` key.
-        // This is the only arm whose candidate actually reaches the route, so
-        // `live_work_present` is false here.
         assert_eq!(
             verdict(|snapshot| {
                 snapshot

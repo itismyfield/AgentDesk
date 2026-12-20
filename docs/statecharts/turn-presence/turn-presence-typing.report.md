@@ -1,4 +1,5 @@
 # Discord typing ownership for confirmed TUI turns
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 The before model uses `origin/main` at `cabce9b6ec1737917b9135995d826bc0d07354f2`. The [typing chart](turn-presence-typing.chart.mmd) follows the same turn through native fallback, adoption by the provider's presence supervisor, and closure. One refresh step represents a successful send opportunity rather than HTTP latency. The model keeps the mailbox token held for bridge-owned turns. Direct input represents a turn without a native typing task.
 
