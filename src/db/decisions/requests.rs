@@ -25,6 +25,7 @@ pub struct NewRequest<'a> {
     pub title: &'a str,
     pub context: &'a str,
     pub options: &'a [OptionRow],
+    pub record_only: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,8 +48,8 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             title, context, record_only)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -61,6 +62,7 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.capability_sha256)
     .bind(new.title)
     .bind(new.context)
+    .bind(new.record_only)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -226,6 +228,7 @@ pub struct RequestRow {
     pub request_ref: String,
     pub title: String,
     pub context: String,
+    pub record_only: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[sqlx(flatten)]
     #[serde(flatten)]
@@ -282,7 +285,7 @@ async fn read(
 ) -> Result<Option<RequestRow>, sqlx::Error> {
     let request: Option<RequestRow> = sqlx::query_as(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.created_at,
+                r.target_channel_id, r.request_ref, r.title, r.context, r.record_only, r.created_at,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
@@ -292,14 +295,17 @@ async fn read(
                 COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
                     AS moderation_due,
                 CASE WHEN r.closed_at IS NOT NULL
-                          OR a.state IN ('delivered', 'failed', 'unknown_closed') THEN 'closed'
+                          OR a.state IN ('delivered', 'failed', 'unknown_closed')
+                          OR (r.record_only AND s.event_id IS NOT NULL) THEN 'closed'
                      WHEN s.event_id IS NOT NULL THEN 'selecting'
                      ELSE 'open' END AS lifecycle,
                 s.option_ordinal AS selected_option, s.created_at AS selected_at,
                 a.state AS delivery, a.detail AS delivery_detail,
-                (SELECT COALESCE(jsonb_agg(jsonb_build_object('message_id', o.source_message_id,
-                            'delivery', w.state) ORDER BY o.admission_sequence), '[]')
-                 FROM decision_input_events o JOIN decision_delivery_attempts w USING (event_id)
+                (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                            'message_id', o.source_message_id, 'delivery', w.state,
+                            'text', CASE WHEN r.record_only THEN o.pending_text END))
+                            ORDER BY o.admission_sequence), '[]')
+                 FROM decision_input_events o LEFT JOIN decision_delivery_attempts w USING (event_id)
                  WHERE o.request_id = r.request_id AND o.kind = 'opinion') AS opinions
          FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)

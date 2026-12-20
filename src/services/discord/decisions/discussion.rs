@@ -155,6 +155,7 @@ pub(super) async fn admit(
                 option.label
             )
         }
+        None if request.record_only => said.to_string(),
         None => format!("[사용자 의견 ref={request_ref}] {title} → 선택지 밖 의견: {said}"),
     };
     let ordinal = index.map(|index| index as i16 + 1);
