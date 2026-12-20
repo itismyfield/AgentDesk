@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::human_input::native_source::Episode;
+use crate::domain::human_input::native_source::{Episode, Execution};
+use crate::services::turn_orchestrator::queued_head::v2_types::TargetIdentity;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -26,20 +27,35 @@ pub struct EffectCapture {
     pub reason: EffectReason,
 }
 
+impl TargetIdentity {
+    pub fn execution(&self) -> Option<Execution<'_>> {
+        Execution::target(&self.host, Some(&self.owner), &self.execution_nonce)
+    }
+}
+
 impl EffectCapture {
     fn validate(&self, channel: u64, input: &Attempt, outcome: Outcome) -> Result<(), Refusal> {
         let attribution = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         match (&attribution.owning_episode, &self.row) {
             (Some(episode), Some(row)) => {
                 let target = &attribution.key.attempt.target;
-                if target.execution_nonce.is_empty()
+                if target
+                    .execution()
+                    .is_none_or(|execution| !execution.matches_row(row))
                     || row["provider"].as_str() != Some(attribution.key.attempt.provider.as_str())
                     || row["channel_id"].as_u64() != Some(channel)
                     || row["user_msg_id"].as_u64() != Some(episode.user_message_id)
                     || row["born_generation"].as_u64() != Some(episode.generation)
                     || row["turn_nonce"].as_str() != Some(episode.turn_nonce.as_str())
-                    || row["hosted_execution_nonce"].as_str()
-                        != Some(target.execution_nonce.as_str())
+                    || (target.host == "tmux"
+                        && attribution
+                            .live
+                            .as_ref()
+                            .and_then(|live| live.ticket.source.as_ref())
+                            .is_some_and(|source| {
+                                row["session_id"] != source.session_id
+                                    || row["output_path"].as_str() != source.transcript.to_str()
+                            }))
                     || row["save_generation"].as_u64().is_none()
                     || row["updated_at"].as_str().is_none_or(str::is_empty)
                 {
@@ -48,7 +64,7 @@ impl EffectCapture {
             }
             (Some(episode), None)
                 if episode.user_message_id == attribution.key.identity.primary
-                    && !attribution.key.attempt.target.execution_nonce.is_empty()
+                    && attribution.key.attempt.target.execution().is_some()
                     && episode.extra.get("execution").is_some_and(|ctx| {
                         ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
                             && ctx["input_origin_ids"].is_array()
@@ -108,7 +124,7 @@ pub struct EffectClaim {
     episode: Option<Episode>,
     ticket: Ticket,
     superseded: bool,
-    execution_nonce: String,
+    target: TargetIdentity,
     step: EffectStep,
     outcome: Outcome,
     capture: EffectCapture,
@@ -129,8 +145,8 @@ impl EffectClaim {
         self.episode.as_ref()
     }
 
-    pub fn execution_nonce(&self) -> &str {
-        &self.execution_nonce
+    pub fn target(&self) -> &TargetIdentity {
+        &self.target
     }
 
     pub fn capture(&self) -> &EffectCapture {
@@ -332,7 +348,9 @@ impl ChannelSettlement {
                         .ok_or(Refusal::EffectMismatch)?
                         .delivery
                         .clone();
-                    if delivery.evidence != id.key || delivery.execution != claim.execution_nonce {
+                    if delivery.evidence != id.key
+                        || delivery.execution != claim.target.execution_nonce
+                    {
                         return Err(Refusal::EffectMismatch);
                     }
                     next.delivery_event(self.channel, DeliveryEvent::Receipt(delivery))?;
@@ -484,7 +502,7 @@ impl ChannelSettlement {
             episode: attribution.owning_episode.clone(),
             ticket: input.ticket,
             superseded: debt.superseded,
-            execution_nonce: attribution.key.attempt.target.execution_nonce.clone(),
+            target: attribution.key.attempt.target.clone(),
             step,
             outcome: debt.outcome,
             capture: capture.clone(),
