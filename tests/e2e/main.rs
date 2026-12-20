@@ -455,7 +455,7 @@ mod scenario {
             before
         }
 
-        fn runtime_log(&self) -> String {
+        pub(crate) fn runtime_log(&self) -> String {
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
