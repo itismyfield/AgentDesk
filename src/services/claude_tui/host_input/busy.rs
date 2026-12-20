@@ -30,7 +30,6 @@ pub enum BusyOutcome {
         probe: Option<BusyProbe>,
     },
     Submitted,
-    Failed(&'static str),
     Uncertain(&'static str),
     Stopped,
 }
@@ -57,15 +56,11 @@ impl BusyRefusal {
 
 pub struct BusyReport {
     pub outcome: BusyOutcome,
-    pub draft_unproven: bool,
 }
 
 impl BusyReport {
     fn outcome(outcome: BusyOutcome) -> Self {
-        Self {
-            outcome,
-            draft_unproven: false,
-        }
+        Self { outcome }
     }
 
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {

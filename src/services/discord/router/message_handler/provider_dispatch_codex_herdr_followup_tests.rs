@@ -243,24 +243,6 @@ fn before_replacement(fx: &Fixture, ports: &mut Ports<'_>) {
 }
 
 #[test]
-fn a_compact_staged_after_the_readiness_wait_keeps_the_followup_unwritten_pg() {
-    let fx = Fixture::admitted("compact-race");
-    let launcher = Arc::new(Launcher::default());
-    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
-        let nonce = fx.start_provider(&launcher, true).unwrap();
-        fx.answer(&nonce).unwrap();
-    });
-    assert_eq!(first, Ok(()));
-    let sends = fx.rig.sends();
-    let staged = READY.replace("\n›\n", "\n› /compact\n");
-    fx.rig
-        .answer_sequence("pane.read", [screen(READY), screen(&staged)]);
-    let (next, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
-    assert!(next.unwrap_err().contains("ComposerDraft"));
-    assert_eq!(fx.rig.sends(), sends);
-}
-
-#[test]
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let results = [None, Some(false), Some(true)].map(|terminate| {
         let result = model_selection(terminate);

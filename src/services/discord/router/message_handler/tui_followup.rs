@@ -28,7 +28,6 @@ pub(super) use busy_notice::claude_tui_busy_followup_refusal_notice;
 pub(super) struct ClaudeTuiBusyFollowupDiagnostic {
     pub(super) tmux_session_name: String,
     pub(super) prompt_marker_detected: bool,
-    pub(super) prompt_draft_detected: bool,
     pub(super) previous_tui_turn_still_running: bool,
     pub(super) tmux_pane_alive: bool,
     pub(super) capture_available: bool,
@@ -45,7 +44,6 @@ impl ClaudeTuiBusyFollowupDiagnostic {
         serde_json::json!({
             "tmux_session_name": self.tmux_session_name,
             "prompt_marker_detected": self.prompt_marker_detected,
-            "prompt_draft_detected": self.prompt_draft_detected,
             "previous_tui_turn_still_running": self.previous_tui_turn_still_running,
             "tmux_pane_alive": self.tmux_pane_alive,
             "capture_available": self.capture_available,
@@ -96,7 +94,6 @@ pub(super) fn classify_inflight_diagnostic_state(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HostedTuiPromptReadinessSnapshot {
     pub(super) prompt_marker_detected: bool,
-    pub(super) prompt_draft_detected: bool,
     pub(super) tmux_pane_alive: bool,
     pub(super) capture_available: bool,
     pub(super) pane_tail: String,
@@ -107,7 +104,6 @@ impl HostedTuiPromptReadinessSnapshot {
     pub(super) fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
         Self {
             prompt_marker_detected: false,
-            prompt_draft_detected: false,
             tmux_pane_alive,
             capture_available: false,
             pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
@@ -125,15 +121,12 @@ pub(super) fn classify_claude_tui_followup_submission(
     tmux_session_name: &str,
 ) -> Option<ClaudeTuiBusyFollowupDiagnostic> {
     let structured_turn_busy = transcript_turn_state.is_busy();
-    let draft_blocks_submission =
-        snapshot.tmux_pane_alive && snapshot.prompt_draft_detected && inflight_state != "missing";
-    if !structured_turn_busy && !draft_blocks_submission {
+    if !structured_turn_busy {
         return None;
     }
     Some(ClaudeTuiBusyFollowupDiagnostic {
         tmux_session_name: tmux_session_name.to_string(),
         prompt_marker_detected: snapshot.prompt_marker_detected,
-        prompt_draft_detected: snapshot.prompt_draft_detected,
         previous_tui_turn_still_running: structured_turn_busy,
         tmux_pane_alive: snapshot.tmux_pane_alive,
         capture_available: snapshot.capture_available,
@@ -143,17 +136,6 @@ pub(super) fn classify_claude_tui_followup_submission(
         transcript_turn_state,
         pane_tail: snapshot.pane_tail.clone(),
     })
-}
-
-#[cfg(unix)]
-pub(super) fn hosted_tui_draft_should_enter_provider_recovery(
-    provider: &ProviderKind,
-    snapshot: &HostedTuiPromptReadinessSnapshot,
-) -> bool {
-    matches!(provider, ProviderKind::Codex)
-        && snapshot.tmux_pane_alive
-        && snapshot.prompt_marker_detected
-        && snapshot.prompt_draft_detected
 }
 
 /// #3212: identity-aware resolver. `runtime_binding` is the strongest per-session
@@ -332,7 +314,6 @@ pub(super) fn tui_busy_followup_diagnostic(
         return Some(ClaudeTuiBusyFollowupDiagnostic {
             tmux_session_name: tmux_session_name.to_owned(),
             prompt_marker_detected: false,
-            prompt_draft_detected: false,
             previous_tui_turn_still_running: false,
             tmux_pane_alive: false,
             capture_available: false,
@@ -460,7 +441,6 @@ pub(super) fn tui_busy_followup_diagnostic(
                 crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_session_name);
             HostedTuiPromptReadinessSnapshot {
                 prompt_marker_detected: snapshot.composer_marker_detected,
-                prompt_draft_detected: snapshot.prompt_draft_detected,
                 tmux_pane_alive: snapshot.tmux_pane_alive,
                 capture_available: snapshot.capture_available,
                 pane_tail: snapshot.pane_tail,
@@ -471,16 +451,12 @@ pub(super) fn tui_busy_followup_diagnostic(
                 crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name);
             HostedTuiPromptReadinessSnapshot {
                 prompt_marker_detected: snapshot.prompt_marker_detected,
-                prompt_draft_detected: snapshot.prompt_draft_detected,
                 tmux_pane_alive: snapshot.tmux_pane_alive,
                 capture_available: snapshot.capture_available,
                 pane_tail: snapshot.pane_tail,
             }
         }
     };
-    if hosted_tui_draft_should_enter_provider_recovery(provider, &snapshot) {
-        return None;
-    }
     classify_claude_tui_followup_submission(
         &snapshot,
         watcher_state,

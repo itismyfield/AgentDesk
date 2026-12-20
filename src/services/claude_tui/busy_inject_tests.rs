@@ -158,7 +158,7 @@ impl Fake {
             nonce: NONCE,
             text,
         };
-        inject_report(&pane, &request, None, timing).outcome
+        inject_report(&pane, &request, timing).outcome
     }
 
     fn calls(&self, subcommand: &str) -> Vec<String> {

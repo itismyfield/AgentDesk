@@ -162,12 +162,10 @@ async fn command(ctx: &serenity::Context, data: &Data, channel: ChannelId) {
 fn preserve_stop_failed_command_notice_once_and_reader_continues() {
     let fx = Fixture::new();
     run(async {
-        for (n, failure) in ["modal", "capture", "io", "draft"].into_iter().enumerate() {
+        for (n, failure) in ["modal", "capture", "io"].into_iter().enumerate() {
             fx.serve(Server::Live);
             fx.reject_escape(failure == "io");
-            let pane = if failure == "draft" {
-                "· Working… (4s · esc to interrupt)\n❯ preserve draft".to_owned()
-            } else if failure == "modal" {
+            let pane = if failure == "modal" {
                 "Allow\nDeny\nEnter to confirm\n❯".to_owned()
             } else {
                 running()

@@ -214,7 +214,7 @@ mod held_once_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn draft_and_dialog_post_once_before_their_front_is_delivered_once() {
+    async fn dialog_posts_once_before_its_front_is_delivered_once() {
         use crate::services::discord::queue_io::input_owner::drive::claim_turn;
         use crate::services::discord::queue_io::input_owner::ingress::Hold;
         use crate::services::discord::shared_state::test_rest::recording_mock;
@@ -222,12 +222,9 @@ mod held_once_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        for (offset, (cause, detail, hold)) in [
-            (Cause::DraftUnproven, "DraftNotFullyVisible", Hold::Draft),
-            (Cause::Dialog, "Waits(Modal)", Hold::Dialog),
-        ]
-        .into_iter()
-        .enumerate()
+        for (offset, (cause, detail, hold)) in [(Cause::Dialog, "Waits(Modal)", Hold::Dialog)]
+            .into_iter()
+            .enumerate()
         {
             assert_eq!(
                 Hold::from_refusal(Failure::veto(NoKey::new(cause, detail)).proof()),

@@ -120,12 +120,8 @@ fn assert_codex_capacity_cold_chain_with(advance_rollout: bool, probe_handoff: b
         " ".repeat(76),
         "─".repeat(78),
     );
-    let (marker, draft, _) =
-        crate::services::codex_tui::input::prompt_readiness_from_ansi_pane(&ready);
-    assert!(
-        marker && !draft,
-        "fixture must qualify for the actual warm submit"
-    );
+    let (marker, _) = crate::services::codex_tui::input::prompt_readiness_from_ansi_pane(&ready);
+    assert!(marker, "fixture must qualify for the actual warm submit");
     std::fs::write(root.path().join("ready"), ready).unwrap();
     // Fourteen unfolded rows fit 80x24, while the full prompt exceeds the fold limit.
     let mut lines = vec!["x".repeat(73); 14];

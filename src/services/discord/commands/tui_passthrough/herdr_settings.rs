@@ -246,12 +246,8 @@ async fn with_ready_pane<T: Send + 'static>(
                 return Err("pane 소유 실행 변경".into());
             }
             let capture = screen(&pane)?;
-            if composer_lock::composer_admission(&logical, || Some(capture.clone()))
-                != composer_lock::ComposerAdmission::Any
-                || !ready(&capture)
-                || !tc::tmux_capture_indicates_claude_tui_exact_empty_composer(&capture)
-            {
-                return Err("초안 보호: draft 또는 준비 상태가 바뀌었습니다".into());
+            if !ready(&capture) {
+                return Err("준비 상태가 바뀌었습니다".into());
             }
             let result = apply(&pane, &native, after, timeout)?;
             if handle.block_on(target(&shared, channel))? != original {
