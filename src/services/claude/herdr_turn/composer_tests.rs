@@ -97,10 +97,21 @@ fn herdr_claude_entry_holds_modal_then_submits_once_while_busy() {
             "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false
         }}));
         let attached = super::super::Attached::for_test(
-            NONCE.into(), native.clone(), path.clone(), target.clone(), true, false, None,
+            NONCE.into(),
+            native.clone(),
+            path.clone(),
+            target.clone(),
+            true,
+            false,
+            None,
         );
         super::super::first_input::write_for_test(
-            logical, None, attached, "preserve queued input", &sender, None,
+            logical,
+            None,
+            attached,
+            "preserve queued input",
+            &sender,
+            None,
         )
     };
     let modal = pane("Do you want to proceed?\n❯ 1. Yes\nEnter to confirm", "");
@@ -108,12 +119,18 @@ fn herdr_claude_entry_holds_modal_then_submits_once_while_busy() {
     assert!(rig.sends().is_empty());
     assert!(super::super::not_held(NONCE).is_ok());
 
-    let busy = pane("✳ Architecting… (12s · esc to interrupt)", "my unsent draft")
-        .replace("❯", "\x1b[36m❯\x1b[0m");
+    let busy = pane(
+        "✳ Architecting… (12s · esc to interrupt)",
+        "my unsent draft",
+    )
+    .replace("❯", "\x1b[36m❯\x1b[0m");
     assert!(submit(busy).unwrap().is_some());
     let sends = rig.sends();
     assert_eq!(sends.len(), 2);
-    assert_eq!(sends[0]["text"], "\u{1b}[200~preserve queued input\u{1b}[201~");
+    assert_eq!(
+        sends[0]["text"],
+        "\u{1b}[200~preserve queued input\u{1b}[201~"
+    );
     assert_eq!(sends[1]["keys"], json!(["enter"]));
     assert!(super::super::not_held(NONCE).is_ok());
     tui_prompt_dedupe::clear_tmux_runtime_binding(logical);
