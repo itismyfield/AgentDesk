@@ -284,6 +284,9 @@ mod scenario {
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
+            if name == "agy-clear" {
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+            }
             if name == "upgrade-thread" {
                 config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
                 config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
@@ -723,6 +726,104 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        pub(crate) async fn idle_first_http_input() {
+            let mut t = Self::start(
+                "idle-first-http",
+                json!({
+                    "warm9884": {"answer":"warm-done9884"},
+                    "idle-http9884": {"answer":"idle-done9884"}
+                }),
+            )
+            .await;
+            let warm = t.send("warm9884");
+            t.completed(&warm).await;
+            t.until("warm turn closed", || !t.inflight_path().exists())
+                .await;
+            t.restart_with(executable()).await;
+
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let (id, cwd, session): (i64, String, String) = sqlx::query_as(
+                "SELECT id, cwd, claude_session_id FROM sessions
+                 WHERE identity_kind = 'discord_channel' AND provider = 'claude' AND channel_id = $1
+                 AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
+            )
+            .bind(t.channel.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let project = cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            let transcript = t
+                .root
+                .path()
+                .join("claude-config/projects")
+                .join(project)
+                .join(format!("{session}.jsonl"));
+            let expired =
+                filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 8 * 86_400, 0);
+            filetime::set_file_mtime(&transcript, expired).unwrap();
+            let mismatched_cwd = t.root.path().join("data").to_str().unwrap().to_owned();
+            assert_ne!(cwd, mismatched_cwd);
+            assert_eq!(
+                sqlx::query("UPDATE sessions SET cwd = $1 WHERE id = $2 AND cwd = $3")
+                    .bind(&mismatched_cwd)
+                    .bind(id)
+                    .bind(&cwd)
+                    .execute(&pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                1
+            );
+
+            let log_before = t.runtime_log();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
+            let reply = client
+                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .json(&json!({
+                    "channel_id":t.channel.to_string(),"prompt":"idle-http9884","source":"wake-watch","origin_id":"idle-first-http9884"
+                }))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status();
+            let accepted: Value = reply.json().await.unwrap();
+            assert!(status.is_success(), "{status} {accepted}");
+            t.visible("idle-done9884").await;
+            t.until("HTTP turn completed", || {
+                t.summaries() == 2 && !t.inflight_path().exists()
+            })
+            .await;
+            let queued = client
+                .get(format!(
+                    "{endpoint}/api/channels/{}/queued-inputs?provider=claude",
+                    t.channel
+                ))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(queued["count"], 0);
+            assert_eq!(t.count("idle-done9884"), 1);
+            t.assert_inputs(&["warm9884", "idle-http9884"]);
+            let inputs = t.receipts("inputs");
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+            let log = t.runtime_log();
+            let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
+            assert!(
+                since_request.contains("retaining current session"),
+                "{since_request}"
+            );
+            pool.close().await;
+        }
+
         async fn http_start_and_post(&self, answer: &str) -> String {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
             let request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
@@ -985,17 +1086,28 @@ mod scenario {
             event
         }
 
-        pub(crate) async fn agy_slash(&self, step: u8, expected: &str) {
+        pub(crate) fn agy_delivery_dir(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("o_store")
+                .join(self.channel.to_string())
+                .join("agy-delivery")
+        }
+
+        pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {
+            let name = format!("{}.json", event["d"]["id"].as_str().unwrap());
+            serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
+        }
+
+        pub(crate) async fn agy_slash(&self, command: &str, token: &'static str) -> String {
             assert_eq!(self.provider, "antigravity");
             assert_eq!(self.channel, CHANNEL_ID);
-            let (token, command, command_id) = match step {
-                1 => ("fixture-agy-first-stop", "stop", 98021),
-                2 => ("fixture-agy-clear", "clear", 98022),
-                3 => ("fixture-agy-idle-stop", "stop", 98021),
-                _ => panic!("unexpected agy slash step"),
+            let command_id = match command {
+                "stop" => 98021,
+                "clear" => 98022,
+                _ => panic!("unexpected agy slash command"),
             };
-            let now = chrono::Utc::now().timestamp_millis() as u64;
-            let interaction = ((now - 1_420_070_400_000) << 22) | u64::from(step);
+            let interaction = self.mock.message_id();
             let replaced = self.mock.agy_slash.lock().unwrap().insert(
                 token,
                 discord_mock::SlashExchange {
@@ -1021,8 +1133,7 @@ mod scenario {
                 .unwrap();
             let reply = || self.mock.agy_slash.lock().unwrap()[token].reply.clone();
             self.until("agy slash reply", || reply().is_some()).await;
-            let reply = reply().unwrap();
-            assert!(reply.starts_with(expected), "slash step {step}: {reply:?}");
+            reply().unwrap()
         }
 
         pub(crate) async fn start(name: &str, script: Value) -> Self {

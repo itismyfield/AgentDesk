@@ -25,6 +25,7 @@ pub(super) enum ExecutionCleanup {
     Held(String),
     Pending(String),
     Retired,
+    Superseded,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -58,9 +59,7 @@ impl ClearReport {
         let superseded = progress.selector_result() == Some(SelectorResult::Superseded);
         let reset = confirmed && !superseded;
         Self {
-            execution: superseded.then(|| {
-                ExecutionCleanup::Held("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into())
-            }),
+            execution: superseded.then_some(ExecutionCleanup::Superseded),
             conversation_reset: reset,
             turn_removed: reset && progress.fence().episode.is_some(),
             native_completion: Some(confirmed),
@@ -87,10 +86,7 @@ impl ClearReport {
             && !self.transition_busy
             && !self.stop_unconfirmed
             && !self.end_unconfirmed
-            && !matches!(
-                self.execution,
-                Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
-            )
+            && matches!(self.execution, None | Some(ExecutionCleanup::Retired))
     }
 
     /// One line naming every cause, or none when the clear left nothing behind.
@@ -140,27 +136,24 @@ impl ClearReport {
         if self.native_completion == Some(false) {
             return format!("{count}\n세션 정리를 아직 확인하지 못했어요.");
         }
-        let execution = match &self.execution {
-            Some(ExecutionCleanup::Held(reason)) => {
-                format!("이전 Herdr 실행은 정리하지 못했어요. {reason}")
+        let mut lines = match &self.execution {
+            Some(ExecutionCleanup::Superseded) => {
+                vec![count, "현재 세션은 이미 바뀌어 초기화하지 않았어요.".into()]
             }
-            Some(ExecutionCleanup::Pending(reason)) => {
-                format!("이전 Herdr 실행은 퇴역했지만 정리가 남아 있어요. {reason}")
-            }
+            Some(ExecutionCleanup::Held(_)) => vec![
+                count,
+                "이전 Herdr 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+            ],
+            Some(ExecutionCleanup::Pending(_)) => vec![
+                count,
+                "이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+            ],
             Some(ExecutionCleanup::Retired)
                 if !self.failed.is_empty() || self.discarded.is_none() =>
             {
-                "이전 Herdr 실행을 정리했어요.".into()
+                vec![count, "이전 Herdr 실행을 정리했어요.".into()]
             }
-            _ => SESSION_CLEARED_RESPONSE.into(),
-        };
-        let complete = self.execution == Some(ExecutionCleanup::Retired)
-            && self.failed.is_empty()
-            && self.discarded.is_some();
-        let mut lines = if self.execution.is_some() && !complete {
-            vec![count, execution]
-        } else {
-            vec![execution, count]
+            _ => vec![SESSION_CLEARED_RESPONSE.into(), count],
         };
         if self.conversation_reset
             && matches!(

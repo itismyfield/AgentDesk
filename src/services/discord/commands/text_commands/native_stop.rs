@@ -25,15 +25,6 @@ pub(super) async fn handle(
                     .await;
                 }
             }
-            CommandStop::Observed(sent) => {
-                let _ = msg
-                    .reply(
-                        &ctx.http,
-                        super::super::super::turn_stop::NativeStop::observed_text(sent),
-                    )
-                    .await;
-            }
-
             CommandStop::Session(stop) => {
                 stop.interrupt("!stop").await;
             }
@@ -55,19 +46,13 @@ pub(super) async fn handle(
                     "!stop",
                 );
             }
-            CommandStop::AlreadyStopping => {
+            CommandStop::Observed(_)
+            | CommandStop::AlreadyStopping
+            | CommandStop::HostRefused
+            | CommandStop::ActiveTurnRefused
+            | CommandStop::NoActiveTurn => {
                 let _ = msg
-                    .reply(&ctx.http, super::super::ALREADY_STOPPING_RESPONSE)
-                    .await;
-            }
-            CommandStop::HostRefused => {
-                let _ = msg
-                    .reply(&ctx.http, super::super::HOST_REFUSED_STOP_RESPONSE)
-                    .await;
-            }
-            CommandStop::NoActiveTurn => {
-                let _ = msg
-                    .reply(&ctx.http, super::super::NO_ACTIVE_TURN_RESPONSE)
+                    .reply(&ctx.http, super::super::stop::command_text(&stop_lookup))
                     .await;
             }
             #[cfg(unix)]
