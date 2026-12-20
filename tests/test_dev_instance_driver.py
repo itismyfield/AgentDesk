@@ -129,7 +129,7 @@ class DriverTests(unittest.TestCase):
                         reactions = [] if missing == "reaction" else [{"count":0 if missing == "empty_reaction" else 1,
                             "emoji":{"id":"900007" if missing == "custom_emoji" else None, "name":"✅"}}]
                         return {"id":"900007" if missing == "foreign_input" else message,
-                                "channel_id":thread, "reactions":reactions,
+                                "channel_id":thread, "reactions":reactions, "content":marker[0],
                                 "author":{"id":ids["codex_bot_token" if missing == "foreign_author" else "notify_bot_token"]}}
                     return [{"id":"900010", "channel_id":thread, "type":0, "content":marker[0],
                              "author":{"id":ids["claude_bot_token" if missing == "provider" else "codex_bot_token"],
@@ -248,7 +248,7 @@ class DriverTests(unittest.TestCase):
                 self.sent+=1;self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
                 transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
                 transcript.parent.mkdir(parents=True, exist_ok=True)
-                fixture_json(root, transcript, dict(type='user', sessionId='native-session', text=text))
+                fixture_json(root, transcript, dict(type='user', sessionId='native-session', message={'content':text}))
                 records[:] = [{'provider':'claude','channel_id':channel,'turn_id':f'discord:{channel}:900009',
                                'session_key':'claude/fixture/node:thread','user_message':self.marker,'assistant_message':self.marker}]
                 if 'progress update' not in text:
@@ -258,7 +258,11 @@ class DriverTests(unittest.TestCase):
                 (root/'logs/dcserver.stdout.log').write_text(
                     'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
                     'producer exit kind=tui_turn_delivered\n')
+                self.original = {'channel_id':channel, 'id':'900009', 'author':{'id':ids['notify_bot_token']},
+                                 'content':text, 'reactions':[{'emoji':{'id':None,'name':'✅'}, 'count':1}]}
                 return '900009'
+            def message(self, channel, message):
+                return self.original
             def messages(self,channel,after):
                 return [{'id':str(int(after)+1),'channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
@@ -374,6 +378,8 @@ class DriverTests(unittest.TestCase):
                                 "author":{"id":self.ids["notify_bot_token"]}}
                     if both and path == "/channels/900008/messages?after=900009&limit=100":
                         return thread.messages("900008", "900009")
+                    if both and path == "/channels/900008/messages/900009":
+                        return thread.message("900008", "900009")
                     if method == "POST":
                         self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
                         sent.append(body["content"].split()[-1])
@@ -537,12 +543,13 @@ class DriverTests(unittest.TestCase):
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
             'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
             'authors':self.manifest['profile']['bots'], 'transmissions':2, 'transmission_attempts':2,
-            'input_target':'thread', 'transcript_persisted':True,
+            'input_target':'thread', 'transcript_persisted':True, 'completion_mark':'✅',
             'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
             'admission':{
                 'provider':'claude', 'channel_id':900008, 'thread_id':900008,
                 'logical_channel_id':int(self.manifest['profile']['channels'][0]),
-                'request_owner_user_id':900003, 'user_msg_id':900009, 'session_id':'native-session',
+                'request_owner_user_id':900003, 'user_msg_id':900009,
+                'turn_id':'discord:900008:900009', 'session_id':'native-session',
                 'output_path':str(provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'),
             },
         })
@@ -623,7 +630,7 @@ class DriverTests(unittest.TestCase):
             child = self.client(admitted, deadline)
             send = child.send_prompt
             def duplicate(channel, text):
-                fixture_json(self.root, other, dict(type='user', sessionId='native-session', text=text))
+                fixture_json(self.root, other, dict(type='user', sessionId='native-session', message={'content':text}))
                 return send(channel, text)
             child.send_prompt = duplicate
             return child
@@ -646,9 +653,21 @@ class DriverTests(unittest.TestCase):
                             path = provider_home(self.root, 'claude')/'projects/fixture/native-session.jsonl'
                             fixture_json(self.root, path, dict(type='assistant' if fault == 'assistant' else 'user',
                                 sessionId='foreign' if fault == 'session' else 'native-session',
-                                text='foreign' if fault == 'marker' else text))
+                                message={'content':'foreign' if fault == 'marker' else text}))
                         return result
                     child.send_prompt = foreign
+                    return child
+                with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .02):
+                    self.assertEqual(self.execute(rest_factory=factory)['status'], 'UNEVALUABLE(observation)')
+
+    def test_foreign_or_unsettled_original_cannot_prove_admission(self):
+        driver, _, _ = self.modules()
+        for change in [{'id':'77'}, {'channel_id':'77'}, {'author':{'id':'77'}}, {'content':'unrelated'},
+                       {'reactions':[]}, {'reactions':[{'emoji':{'id':None, 'name':'✅'}, 'count':2}]}]:
+            with self.subTest(change=change):
+                def factory(admitted, deadline):
+                    child = self.client(admitted, deadline)
+                    child.message = lambda *_: {**child.original, **change}
                     return child
                 with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .02):
                     self.assertEqual(self.execute(rest_factory=factory)['status'], 'UNEVALUABLE(observation)')

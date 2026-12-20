@@ -1,4 +1,5 @@
 # ACP held delivery retry
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs -->
 
 [State chart](agy-acp-held-retry.chart.mmd) · Code baseline `b89c07369d5d220930655509d487bebe6b88abe9`.
 

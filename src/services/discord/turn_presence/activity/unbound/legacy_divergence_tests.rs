@@ -236,16 +236,8 @@ async fn divergent_rows_keep_live_inflight_remote_and_active_turns_held_pg() {
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
-    assert_eq!(
-        fixture.observation().await.activity,
-        Activity::Unknown,
-        "inflight bypassed Hold"
-    );
-    assert!(
-        fixture.promotion_blocked().await,
-        "inflight bypassed promotion Hold"
-    );
-    std::fs::remove_file(path).unwrap();
+    assert_eq!(fixture.observation().await.activity, Activity::Idle);
+    assert!(!fixture.promotion_blocked().await);
     for key in [&fixture.exact_key, &fixture.canonical_key] {
         fixture.set_status(key, "turn_active").await;
         assert_eq!(

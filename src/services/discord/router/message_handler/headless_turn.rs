@@ -887,37 +887,10 @@ async fn start_reserved_headless_turn_admitted(
         ),
     )
     .await;
-    let replay_gateway = replay_request.gateway(
-        &mut inflight_state,
-        &pending_uploads,
-        &current_path,
-        &turn_host,
-    );
-    let submission = crate::services::discord::inflight::install_managed_submission_boundary(
-        &mut inflight_state,
-        &turn_host,
-    );
-    let registration = if http_input {
-        inflight_state.followup_reply_context = super::super::response_format::merge_reply_contexts(
-            reply_context.clone(),
-            build_headless_trigger_context(source, metadata.as_ref()),
-        );
-        inflight_state.followup_preserve_on_cancel = true;
-        live_bridge::register_or_requeue(shared, &provider, &inflight_state, &cancel_token).await
-    } else {
-        live_bridge::register_without_requeue(shared, &provider, &inflight_state, &cancel_token)
-            .await
-    };
-    let original_registration = match registration {
-        Ok(registration) => registration,
-        Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),
-        Err(false) => return Err(HeadlessTurnStartError::original_start_deferred()),
-    };
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
         super::agy_recorded::Start::headless(move |entry| async move {
-            let _registration = original_registration;
             let _uploads = materialized_uploads;
             let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
             if let Err(error) = &result {
@@ -927,34 +900,88 @@ async fn start_reserved_headless_turn_admitted(
         }).await?;
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
-    let agy_foreground = match replay_request
-        .save_inflight_claim(
-            &mut inflight_state,
-            &cancel_token,
-            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-            http_input,
-        )
-        .await?
+    enum Delivery {
+        Writer(super::writer_turn::WriterTurn),
+        Bridge(Arc<dyn crate::services::discord::gateway::TurnGateway>),
+    }
+    let (delivery, submission, original_registration, agy_foreground) = if channel_input
+        && owner.is_some()
+        && !inflight_state.routine_presentation.isolated_run()
+        && super::writer_turn::owns(&provider, channel_id)
     {
-        super::foreign_row::Headless::Proceed(foreground) => foreground,
-        super::foreign_row::Headless::Queued => {
-            return Ok(HeadlessTurnStartOutcome::queued(turn_id));
-        }
-    };
+        (
+            Delivery::Writer(super::writer_turn::WriterTurn::new(
+                true,
+                selector_generation,
+            )),
+            None,
+            None,
+            None,
+        )
+    } else {
+        let replay_gateway = replay_request.gateway(
+            &mut inflight_state,
+            &pending_uploads,
+            &current_path,
+            &turn_host,
+        );
+        let submission = crate::services::discord::inflight::install_managed_submission_boundary(
+            &mut inflight_state,
+            &turn_host,
+        );
+        let registration = if http_input {
+            inflight_state.followup_reply_context =
+                super::super::response_format::merge_reply_contexts(
+                    reply_context.clone(),
+                    build_headless_trigger_context(source, metadata.as_ref()),
+                );
+            inflight_state.followup_preserve_on_cancel = true;
+            live_bridge::register_or_requeue(shared, &provider, &inflight_state, &cancel_token)
+                .await
+        } else {
+            live_bridge::register_without_requeue(shared, &provider, &inflight_state, &cancel_token)
+                .await
+        };
+        let original_registration = match registration {
+            Ok(registration) => registration,
+            Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),
+            Err(false) => return Err(HeadlessTurnStartError::original_start_deferred()),
+        };
+        let agy_foreground = match replay_request
+            .save_inflight_claim(
+                &mut inflight_state,
+                &cancel_token,
+                early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+                http_input,
+            )
+            .await?
+        {
+            super::foreign_row::Headless::Proceed(foreground) => foreground,
+            super::foreign_row::Headless::Queued => {
+                return Ok(HeadlessTurnStartOutcome::queued(turn_id));
+            }
+        };
 
-    let _ = attach_paused_turn_watcher_for_inflight(
-        shared,
-        ctx.http.clone(),
-        &provider,
-        channel_id,
-        watcher_tmux_name,
-        watcher_output_path,
-        inflight_offset,
-        "turn_start_headless",
-        early_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
-        &mut inflight_state,
-    )
-    .await;
+        let _ = attach_paused_turn_watcher_for_inflight(
+            shared,
+            ctx.http.clone(),
+            &provider,
+            channel_id,
+            watcher_tmux_name,
+            watcher_output_path,
+            inflight_offset,
+            "turn_start_headless",
+            early_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+            &mut inflight_state,
+        )
+        .await;
+        (
+            Delivery::Bridge(replay_gateway),
+            submission,
+            original_registration,
+            agy_foreground,
+        )
+    };
     let (tx, rx) = mpsc::channel();
     let session_id_clone = session_id.clone();
     let current_path_clone = current_path.clone();
@@ -1026,7 +1053,7 @@ async fn start_reserved_headless_turn_admitted(
     let execution_pool = shared.pg_pool.clone();
     let turn_shared = shared.clone();
     let producer_registration = original_registration.clone();
-    {
+    let producer = {
         let codex_observation = super::provider_dispatch::observe_codex_turn(
             &provider,
             channel_id.get(),
@@ -1111,6 +1138,7 @@ async fn start_reserved_headless_turn_admitted(
                 },
             );
 
+            let succeeded = matches!(&result, Ok(Ok(())));
             match result {
                 Ok(Ok(())) => prompt_capture.success(),
                 Ok(Err(error)) => {
@@ -1126,16 +1154,31 @@ async fn start_reserved_headless_turn_admitted(
                 }
                 Err(info) => drop(tx.send(producer_panic("headless streaming", info))),
             }
+            succeeded
         })
     };
 
+    let gateway = match delivery {
+        Delivery::Bridge(gateway) => gateway,
+        Delivery::Writer(writer) => {
+            drop(writer.finish(
+                shared.clone(),
+                cancel_token,
+                inflight_state,
+                rx,
+                producer,
+                false,
+            ));
+            return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
+        }
+    };
     spawn_turn_bridge(
         shared.clone(),
         cancel_token,
         rx,
         TurnBridgeContext {
             provider,
-            gateway: replay_gateway,
+            gateway,
             channel_id,
             user_msg_id: Some(user_msg_id),
             user_text_owned: prompt_owned,

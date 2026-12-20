@@ -1,7 +1,6 @@
 use super::stale_read_test_support::GUARD_READS;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
 const CHANNEL: u64 = 900_000_000_084_769_001;
@@ -175,15 +174,9 @@ fn writer(f: &Fixture, row: &InflightTurnState, op: &str) -> String {
             "identity_anchor" => format!("{:?}", bind_recovery_anchor_if_matches_identity(&ProviderKind::Claude, CHANNEL, (&id, row.turn_start_offset, row.turn_nonce.as_deref()), row.current_msg_id, Some(row.current_msg_len), 13, 1, None, None)),
             "identity_rebind" => format!("{:?}", save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root(&f.dir, &row, &id, row.turn_start_offset)),
             "rewind" => format!("{:?}", save_inflight_delivery_rewind_if_matches_identity(&row, row.turn_nonce.as_deref(), StreamRelayAuthority::from_state(row), store::InflightDeliveryRewindReason::TerminalErrorReset)),
-            "anchor_repost" => format!("{:?}", anchor_repost::mark_anchor_reposted_if_matches_identity_in_root(&f.dir, &ProviderKind::Claude, CHANNEL, &id, row.turn_start_offset)),
-            "budget" => format!("{:?}", budget::bump_recovery_relay_attempts_if_matches_identity_in_root(&f.dir, &ProviderKind::Claude, CHANNEL, &id, row.turn_start_offset)),
             "clear" => format!("{:?}", clear_inflight_state_if_matches(&ProviderKind::Claude, CHANNEL, row.user_msg_id)),
-            "abandon" => format!("{:?}", request_inflight_abandon_if_matches(&ProviderKind::Claude, CHANNEL, row.user_msg_id, "fixture")),
             "offset" => format!("{:?}", refresh_inflight_last_offset_if_matches_identity(&ProviderKind::Claude, CHANNEL, &id, row.turn_start_offset, "/tmp/relay", Some(row.current_msg_id), 9, RelayOwnerKind::None)),
-            _ => match set_inflight_restart_mode_under_lock(&f.path, InflightRestartMode::DrainRestart) {
-                restart_mark::MarkOutcome::Marked => "true".into(),
-                other => format!("{other:?}"),
-            },
+            _ => panic!("unknown writer {op}"),
     }
 }
 
@@ -197,8 +190,6 @@ async fn s3act_b3b_writer_matrix_carries_raw_receipt_pg() {
             "identity_anchor",
             "identity_rebind",
             "rewind",
-            "anchor_repost",
-            "budget",
             "offset",
         ] {
             f.seed(Some(shape.clone()));
@@ -211,15 +202,6 @@ async fn s3act_b3b_writer_matrix_carries_raw_receipt_pg() {
             let saved: serde_json::Value = serde_json::from_slice(&f.bytes().unwrap()).unwrap();
             assert_eq!(saved[FIELD], shape, "writer {op} preserved subtree");
         }
-        // Restart marking leaves a receipt row byte-identical instead of carrying the receipt.
-        let before = f.seed(Some(shape.clone()));
-        let result = writer(&f, &f.loaded(), "restart");
-        assert_eq!(result, "SkippedPolicyReceipt", "restart on {shape}");
-        assert_eq!(
-            f.bytes(),
-            Some(before),
-            "restart left {shape} byte-identical"
-        );
     }
     pool.close().await;
 }
@@ -240,16 +222,13 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
         "lifecycle",
         "archive",
         "zero",
-        "abandon_zero",
-        "abandon_episode",
         "delivery",
         "tmux",
         "operator",
-        "native",
     ] {
         for protected in [true, false] {
             f.row = original.clone();
-            if matches!(op, "zero" | "abandon_zero") {
+            if op == "zero" {
                 f.row.user_msg_id = 0;
             }
             if matches!(op, "rebind" | "lifecycle") {
@@ -260,11 +239,6 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
             }
             if op == "tmux" {
                 f.row.tmux_session_name = Some("fixture-no-live".into());
-            }
-            if op == "native" {
-                f.row.tui_terminal_kind =
-                    Some(crate::services::agent_protocol::NativeTerminalKind::Aborted);
-                f.row.terminal_delivery_committed = true;
             }
             let before = f.seed(protected.then(|| receipt("pending")));
             let row = f.loaded();
@@ -319,15 +293,6 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
                     "fixture",
                 ),
                 "zero" => clear_inflight_state_if_matches_zero_owned(provider, CHANNEL),
-                "abandon_zero" => {
-                    request_inflight_abandon_if_matches_zero_owned(provider, CHANNEL, "fixture")
-                }
-                "abandon_episode" => clear_store::request_inflight_abandon_for_captured_episode(
-                    provider,
-                    CHANNEL,
-                    &InflightEpisodePin::from_state(&row),
-                    "fixture",
-                ),
                 "delivery" => {
                     clear_store::clear_inflight_state_if_matches_identity_after_delivery_in_root(
                         &f.dir,
@@ -356,13 +321,7 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
                     )
                     .0
                 }
-                _ => clear_store::clear_admitted_restart_terminal(
-                    provider,
-                    &row,
-                    "receipt-boundary",
-                    9,
-                    false,
-                ),
+                _ => unreachable!(),
             };
             assert!(guard_reads() > 0, "raw guard really read {op}");
             assert_eq!(

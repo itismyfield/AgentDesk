@@ -1,4 +1,6 @@
 # Herdr restart restore classification
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_admitted_restart.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/runtime.rs -->
 
 Refs #8280
 

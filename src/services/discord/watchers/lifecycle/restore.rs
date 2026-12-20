@@ -164,8 +164,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         output_path: String,
         session_name: String,
         initial_offset: u64,
-        restored_turn: Option<RestoredWatcherTurn>,
-        thread_parent: Option<ThreadFollowUpParent>,
         codex_direct_resume_fallback: Option<codex_restore::DirectResumeFallback>,
         codex_source_binding: Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
     }
@@ -309,17 +307,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         let output_path = match session_host::resolve_session_temp_path(session_name, "jsonl") {
             Some(path) => path,
             None => {
-                if let Some(path) =
-                    codex_restore::rollout_fallback_for_session(&provider, *channel_id)
-                {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ↻ watcher restore for {} — codex rollout fallback {}",
-                        session_name,
-                        path
-                    );
-                    path
-                } else if let Some(path) = codex_restore::rollout_fallback_for_live_direct_resume(
+                if let Some(path) = codex_restore::rollout_fallback_for_live_direct_resume(
                     &provider,
                     session_name,
                     *channel_id,
@@ -467,68 +455,15 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             continue;
         }
 
-        let inflight =
-            super::super::super::inflight::load_inflight_state(&provider, channel_id.get());
-        if inflight
-            .as_ref()
-            .and_then(|state| state.recorded_runtime_kind())
-            .is_some_and(|kind| kind.is_retired_pipe())
-        {
-            continue;
-        }
         // #148: Only register in owned_sessions after passing QUARANTINE + live-pane checks.
         // Earlier registration blocked new session creation for quarantined/dead channels.
         owned_sessions
             .entry(*channel_id)
             .or_insert_with(|| (channel_name.clone(), session_name.to_string()));
 
-        let mut restored_turn = None;
-        let mut thread_parent = None;
-        let initial_offset = if let Some(state) = inflight {
-            thread_parent = thread_follow_up_parent_channel_id(
-                *channel_id,
-                state.logical_channel_id,
-                state.thread_id,
-            );
-            if let Some(restored_tmux) =
-                restored_watcher_turn_from_inflight(&state, session_name, false)
-            {
-                if consume_dispatched_origin_ghost_if_current(shared.pg_pool.as_ref(), &state).await
-                {
-                    tracing::info!(
-                        channel_id = state.channel_id,
-                        "cleared orphaned dispatched-origin turn during watcher restore"
-                    );
-                    continue;
-                }
-                let finish_mailbox_on_completion =
-                    super::super::super::recovery::reregister_active_turn_from_inflight(
-                        &shared, &state,
-                    )
-                    .await;
-                restored_turn = Some(RestoredWatcherTurn {
-                    finish_mailbox_on_completion,
-                    ..restored_tmux
-                });
-                let file_len = std::fs::metadata(&output_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                if file_len >= state.last_offset {
-                    state.last_offset
-                } else {
-                    0
-                }
-            } else {
-                std::fs::metadata(&output_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0)
-            }
-        } else {
-            std::fs::metadata(&output_path)
-                .map(|m| m.len())
-                .unwrap_or(0)
-        };
-
+        let initial_offset = std::fs::metadata(&output_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         let codex_source_binding = (provider == ProviderKind::Codex)
             .then(|| {
                 crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session_name)
@@ -541,7 +476,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                 &output_path,
                 initial_offset,
                 codex_source_binding.as_ref(),
-                restored_turn.is_some(),
+                false,
                 shared.router_ports.rehydrate_codex_rollout,
             ) else {
                 continue;
@@ -555,8 +490,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             output_path,
             session_name: session_name.to_string(),
             initial_offset,
-            restored_turn,
-            thread_parent,
             codex_direct_resume_fallback,
             codex_source_binding,
         });
@@ -586,7 +519,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             continue;
         }
 
-        if pw.restored_turn.is_none() {
+        {
             reconcile_orphan_suppressed_placeholder_for_restored_watcher(
                 http,
                 shared,
@@ -630,7 +563,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                     pw.channel_id,
                     handle,
                     Some(&provider),
-                    pw.thread_parent,
+                    None,
                     host,
                 )
                 .unwrap_or(false)
@@ -676,7 +609,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                 pause_epoch,
                 turn_delivered,
                 last_heartbeat_ts_ms,
-                pw.restored_turn,
+                None,
             ),
         );
     }

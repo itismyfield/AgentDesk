@@ -1,4 +1,5 @@
 # InputOwnership — who answers an input pasted into a Claude pane (#7676 A2+D)
+<!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 API thread targeting and its cold/warm session join are checked separately in the [#8125 design projection](thread-ingress.report.md). That projection uses this model's accepted-source custody port; it does not change these historical configurations or claim their known gaps are fixed.
 

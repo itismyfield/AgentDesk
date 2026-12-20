@@ -110,15 +110,30 @@ def snowflake_at(epoch_s):
     return str(max(0, int(epoch_s * 1000) - 1420070400000) << 22)
 
 
-def inflight_session(root, channel, input_id):
-    """The provider session of the in-flight turn for this input, when its row is visible."""
+def transcript_receipt(local, base, channel, input_id, deadline):
+    from urllib.parse import quote
+
     try:
-        row = read_json(Path(root) / "runtime/discord_inflight/antigravity" / f"{channel}.json")
+        binding = local(f"{base}/api/agents/{channel}/session-evidence", deadline)
+        if not isinstance(binding, dict) or binding.get("channel_id") != str(channel) or binding.get("provider") != "antigravity":
+            return None
+        agent, key, session = (binding.get(field) for field in ("agent_id", "session_key", "raw_provider_session_id"))
+        if not all(isinstance(value, str) and value for value in (agent, key, session)):
+            return None
+        page = local(f"{base}/api/agents/{quote(agent, safe='')}/transcripts?limit=2", deadline)
     except InstanceError:
-        return None, None
-    if str(row.get("user_msg_id")) == input_id and isinstance(row.get("session_id"), str) and row["session_id"]:
-        return row["session_id"], row.get("turn_nonce")
-    return None, None
+        return None
+    if not isinstance(page, dict) or page.get("agent_id") != agent or not isinstance(page.get("transcripts"), list):
+        return None
+    turn_id = f"discord:{channel}:{input_id}"
+    exact = [row for row in page["transcripts"] if isinstance(row, dict) and row.get("turn_id") == turn_id]
+    if len(exact) != 1:
+        return None
+    row = exact[0]
+    if (row.get("channel_id") != str(channel) or row.get("provider") != "antigravity" or row.get("session_key") != key
+            or type(row.get("id")) is not int or row["id"] <= 0):
+        return None
+    return session, {"user_message_id": input_id, "transcript_id": row["id"]}
 
 
 def channel_mailbox(detail, channel):
@@ -183,17 +198,20 @@ def observe(turn, client, channel, bot, health_url, root, *, last, deadline, loc
         except InstanceError:
             busy = True
         if turn.guid is None:
-            session, nonce = inflight_session(root, channel, turn.input_id)
-            turn.session = turn.session or session
+            receipt = transcript_receipt(local, health_url.removesuffix("/api/health/detail"), channel, turn.input_id, deadline)
+            if receipt:
+                if turn.identity and (turn.session, turn.identity) != receipt:
+                    raise InstanceError("transcript or session changed for the same original")
+                turn.session, turn.identity = receipt
         else:
             state = agy_acp_evidence.delivery_state(root, int(channel), int(turn.input_id))
             nonce = state["key"]["nonce"] if state is not None else None
             turn.acp = agy_acp_evidence.delivery_terminal(state) if state is not None else None
             turn.session = turn.acp["conversation"] if isinstance(turn.acp, dict) else None
-        if nonce:
-            if turn.identity and turn.identity["turn_nonce"] != nonce:
-                raise InstanceError("execution changed for the same original")
-            turn.identity = {"user_message_id": turn.input_id, "turn_nonce": nonce}
+            if nonce:
+                if turn.identity and turn.identity["turn_nonce"] != nonce:
+                    raise InstanceError("execution changed for the same original")
+                turn.identity = {"user_message_id": turn.input_id, "turn_nonce": nonce}
         if busy:
             turn.idle_at = None
         elif turn.identity and turn.idle_at is None:

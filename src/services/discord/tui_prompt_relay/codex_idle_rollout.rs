@@ -54,7 +54,7 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
 
                 let candidates =
                     super::source_tick::codex_source_phase(&shared, &mut next_rehydrate).await;
-                replay_and_recover_codex_sources(&shared, candidates).await;
+                replay_codex_inputs(candidates);
 
                 drop(shared);
                 tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
@@ -68,10 +68,7 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
     );
 }
 
-async fn replay_and_recover_codex_sources(
-    shared: &Arc<SharedData>,
-    candidates: Vec<super::source_tick::CodexResolvedSource>,
-) {
+fn replay_codex_inputs(candidates: Vec<super::source_tick::CodexResolvedSource>) {
     for super::source_tick::CodexResolvedSource {
         tmux_session_name,
         channel_id,
@@ -88,21 +85,6 @@ async fn replay_and_recover_codex_sources(
         if let Some(inflight) =
             inflight::load_inflight_state(&ProviderKind::Codex, channel_id.get())
         {
-            if inflight.requires_pinned_terminal_recovery()
-                && let (Some(http), Some(source)) = (
-                    shared.serenity_http_or_token_fallback(),
-                    inflight.output_path.as_deref(),
-                )
-                && super::super::recovery_engine::recover_idle_partial_response(
-                    &http,
-                    shared,
-                    &inflight,
-                    Path::new(source),
-                )
-                .await
-            {
-                continue;
-            }
             if !inflight::ownerless_external_input_inflight_is_stale(&inflight) {
                 continue;
             }

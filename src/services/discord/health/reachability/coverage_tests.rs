@@ -32,7 +32,6 @@ fn oversized_observation_stays_incomplete_after_reaching_eof() {
             row_output_path: None,
             registry_output_path: Some(transcript.to_str().unwrap()),
             pane_idle_confirmed: true,
-            rowless_turn: RowlessTurn::None,
             placeholder_present: false,
             executor: ExecutorWitness::Present,
             now_epoch_ms: NOW_MS,
@@ -115,7 +114,6 @@ fn reachable_grace_keeps_pending_on_the_wire() {
         ],
         unproven_incarnation(),
         vec![receipt((100, 300), GENERATION)],
-        RowlessTurn::None,
     );
     let wire = serde_json::to_value(RelayVerdictReport::of(&verdict, true)).unwrap();
     println!("coverage wire: {wire}");
@@ -136,7 +134,6 @@ fn project(case: &Case, now: u64) -> RelayVerdict {
         receipts: &case.receipts,
         transcript: case.transcript,
         read_truncated: case.read_truncated,
-        rowless_turn: case.rowless_turn,
         placeholder_present: case.placeholder_present,
         now_epoch_ms: now,
         process_started_at_epoch_ms: PROCESS_STARTED_MS,

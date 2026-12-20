@@ -64,14 +64,46 @@ class Host:
                    "owner_runtime_root": str(self.runtime.parent), "created_at": "2026-10-27T06:00:00Z", **overrides}
         self.binding.write_text(json.dumps(binding))
 
-    def write_inflight(self, **fields):
-        """The current turn's inflight row; returns the hold observation that points at it."""
-        path = self.runtime / "discord_inflight" / self.provider / f"{CHANNEL}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"channel_id": CHANNEL, "user_msg_id": "77", "full_response": "[OK]",
-                                    "any_tool_used": True, "terminal_delivery_committed": False, **fields}))
-        return {"classification": "provider_hold_observed", "path": str(path), "ok_marker": "[OK]",
-                "late_marker": "[LATE]", "turn_identity": {"channel_id": CHANNEL, "user_msg_id": "77"}}
+    def write_hold(self):
+        self.source = self.runtime / "sessions" / "s1.jsonl"
+        self.message = "77"
+        if self.provider == "claude":
+            rows = [
+                dict(type="user", sessionId="s1", message={"content": "current [OK]"}),
+                dict(type="assistant", sessionId="s1", message={"content": [
+                    {"type": "text", "text": "[OK]"}, {"type": "tool_use", "id": "call1"}]}),
+            ]
+        else:
+            rows = [
+                dict(type="session_meta", payload={"id": "s1"}),
+                dict(type="event_msg", payload={"type": "user_message", "message": "current [OK]"}),
+                dict(type="response_item", payload={"type": "message", "role": "assistant",
+                                                   "content": [{"type": "output_text", "text": "[OK]"}]}),
+                dict(type="response_item", payload={"type": "function_call", "call_id": "call1"}),
+            ]
+        self.source.write_text("\n".join(map(json.dumps, rows)) + "\n")
+        return driver.provider_hold.observe((self.source, "s1"), self.provider, dict(channel_id=CHANNEL, user_msg_id="77"),
+                                            "current", "[OK]", "[LATE]")
+
+    def end_hold(self, case):
+        if case == "new owner":
+            self.message = "78"
+        elif case == "missing":
+            self.source.unlink()
+        else:
+            with self.source.open("a") as stream:
+                if self.provider == "codex":
+                    event = dict(type="event_msg", payload={"type": "task_complete"})
+                elif case == "late":
+                    event = dict(type="assistant", sessionId="s1", message={"content": "[LATE]"})
+                else:
+                    event = dict(type="result")
+                stream.write(json.dumps(event) + "\n")
+
+    def current_source(self, base, provider, identity):
+        if self.message == identity["user_msg_id"] and self.provider == provider:
+            return self.source, "s1"
+        return None
 
     def kill(self, pid, sig):
         self.killed.append((pid, sig))
@@ -87,7 +119,8 @@ class Host:
 
     @contextlib.contextmanager
     def active(self):
-        with patch.object(midturn_kill, "_ps", side_effect=lambda pid: self.procs.get(pid)), \
+        with patch.object(driver, "hold_source", side_effect=self.current_source), \
+             patch.object(midturn_kill, "_ps", side_effect=lambda pid: self.procs.get(pid)), \
              patch.object(midturn_kill, "_children", side_effect=lambda pid: list(self.children.get(pid, []))), \
              patch.object(midturn_kill, "_panes", side_effect=lambda session: list(self.panes) if session == self.session else []), \
              patch.object(midturn_kill, "_tmux_server_pid", return_value=9), \
@@ -157,7 +190,7 @@ class Identification(HostCase):
 
 
 def _mid_turn_record(host):
-    record = {"provider_hold_states": [host.write_inflight()]}
+    record = {"provider_hold_states": [host.write_hold()]}
     with host.active():
         midturn_kill.run_step(driver, {"identify_provider_process": {}}, cell=host.cell, channel_id=CHANNEL,
                               args=_args(host), record=record, window=None, refresh=None)
@@ -220,19 +253,12 @@ class KillReverification(HostCase):
         self.assertEqual(host.killed, [])
 
     def test_a_turn_that_ended_after_the_hold_is_not_killed(self):
-        ended = {"late marker written": {"full_response": "[OK]\n[LATE]"},
-                 "terminal delivery committed": {"terminal_delivery_committed": True},
-                 "another turn's row": {"user_msg_id": "78"}, "row gone": None}
-        for label, fields in ended.items():
-            with self.subTest(case=label):
+        for case in ("late", "ended", "new owner", "missing"):
+            with self.subTest(case=case):
                 host = self.host("claude-tui")
                 record = _mid_turn_record(host)
-                if fields is None:
-                    Path(record["provider_hold_states"][-1]["path"]).unlink()
-                else:
-                    host.write_inflight(**fields)
-                # Only delivery is pending; that busy reason alone must not license a kill.
-                with self.assertRaisesRegex(midturn_kill.Refused, "inflight"):
+                host.end_hold(case)
+                with self.assertRaisesRegex(midturn_kill.Refused, "provider hold"):
                     self.kill(host, record, busy=("relay_health.pending_discord_callback_msg_id=999",))
                 self.assertEqual(host.killed, [])
 
@@ -268,7 +294,7 @@ class SettlementJudgment(unittest.TestCase):
 
     def test_a_busy_mailbox_or_unreadable_health_is_not_settled(self):
         body = _msg(20, "[OK]", self.CLAUDE)
-        self.assertEqual(self.judge([body], busy=["inflight_state_present=true"])["turn"], "stuck")
+        self.assertEqual(self.judge([body], busy=["relay_health.delivery_active=true"])["turn"], "stuck")
         self.assertEqual(self.judge([body], health_error="URLError")["turn"], "stuck")
         self.assertEqual(self.judge([body])["turn"], "settled")
 
@@ -432,9 +458,9 @@ class DriverRun(HostCase):
         mailbox = lambda *a, **kw: (1, busy if held and not host.killed else [])  # noqa: E731
 
         def hold_observed(**kwargs):
-            hold = host.write_inflight()
+            hold = host.write_hold()
             if finish_before_kill:
-                host.write_inflight(full_response="[OK]\n[LATE]", terminal_delivery_committed=True)
+                host.end_hold("late")
                 add("[LATE]")
             return hold
         with host.active(), patch.dict("os.environ", {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE": "1"}), \
@@ -481,7 +507,7 @@ class DriverRun(HostCase):
     def test_a_turn_that_finished_before_the_kill_is_not_killed_or_passed(self):
         host, result = self.run_cell("claude-tui", finish_before_kill=True)
         self.assertEqual(result["status"], "fail", result.get("reason"))
-        self.assertIn("inflight", result["reason"])
+        self.assertIn("provider hold", result["reason"])
         self.assertEqual((host.killed, self.follow_ups), ([], []))
 
 

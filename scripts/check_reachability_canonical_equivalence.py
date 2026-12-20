@@ -106,15 +106,10 @@ SNAPSHOT_OBSERVATION_SITES = {
     "read of the field": re.compile(r"\bself\s*\.\s*reachability_observation\b"),
 }
 DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS = {
-    "src/services/discord/health/recovery.rs": (1, 3),
-    "src/services/discord/health/relay_auto_heal.rs": (1, 0),
-    "src/services/discord/health/recovery/watchdog_pass.rs": (0, 0),
+    "src/services/discord/health/recovery.rs": (1, 2),
     "src/services/discord/health/recovery/runtime_stop.rs": (0, 0),
-    "src/services/discord/health/recovery/inflight_repair.rs": (0, 0),
     "src/services/discord/health/recovery/runtime_lookup.rs": (0, 0),
     "src/services/discord/health/recovery/channel_runtime.rs": (0, 0),
-    "src/services/discord/health/recovery/watchdog_decisions.rs": (0, 0),
-    "src/services/discord/router/intake_gate/stale_turn.rs": (0, 0),
 }
 FORBIDDEN_CONSUMER_CODE = (
     "reachability_unknown_reason_label",

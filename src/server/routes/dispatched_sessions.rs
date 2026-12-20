@@ -255,15 +255,13 @@ pub async fn reconcile_stale_turn(
         crate::services::dispatched_sessions::current_session_key_pg(pool, &session_key)
             .await
             .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-    let outcome = crate::services::stale_turn_reconciler::reconcile_stale_turn_by_key_pg(
-        pool,
-        &session_key,
-        crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-    )
-    .await
-    .map_err(|error| {
-        AppError::internal(format!("reconcile stale turn: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let outcome =
+        crate::services::stale_turn_reconciler::reconcile_stale_turn_by_key_pg(pool, &session_key)
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("reconcile stale turn: {error}"))
+                    .with_code(ErrorCode::Database)
+            })?;
 
     match outcome {
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::Reconciled(
@@ -289,7 +287,6 @@ pub async fn reconcile_stale_turn(
                 "status": "idle",
                 "mailbox_foreground_released": release.released,
                 "mailbox_release_verdict": release.verdict_str(),
-                // Which guard fired; `idle_without_inflight` covers a channel with no turn at all.
                 "qualification": qualification.as_str(),
             })))
         }

@@ -235,7 +235,7 @@ pub(in crate::services::discord) async fn after_native_publish(
     if matches!(
         release.verdict,
         Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
+            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldLiveBridge
                 | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
         )
     ) {

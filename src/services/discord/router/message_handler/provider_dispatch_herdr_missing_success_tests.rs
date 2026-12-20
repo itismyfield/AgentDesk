@@ -67,17 +67,22 @@ async fn imessage_front(intake: &Intake) -> OwnerFront {
         .unwrap()
 }
 
+fn bound_source(fx: &mut Fixture, codex: bool) -> (PathBuf, Option<[Guard; 3]>, String, Started) {
+    let codex_home = fx.cwd.path().canonicalize().unwrap().join("codex-home");
+    let codex_env = codex.then(|| fx.codex_env(&codex_home));
+    let (old_nonce, previous) = if codex {
+        codex_bound(fx, &codex_home)
+    } else {
+        reconnect::launch(fx, &Arc::new(Launcher::default()))
+    };
+    (codex_home, codex_env, old_nonce, previous)
+}
+
 fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
     let lone_shell = entry != Entry::Missing;
     let codex = provider == ProviderKind::Codex;
     let mut fx = Fixture::new("missing-fresh-delivery", None);
-    let codex_home = fx.cwd.path().canonicalize().unwrap().join("codex-home");
-    let _codex_env = codex.then(|| fx.codex_env(&codex_home));
-    let (old_nonce, previous) = if codex {
-        codex_bound(&mut fx, &codex_home)
-    } else {
-        reconnect::launch(&fx, &Arc::new(Launcher::default()))
-    };
+    let (codex_home, _codex_env, old_nonce, previous) = bound_source(&mut fx, codex);
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
@@ -558,5 +563,62 @@ fn answer_codex(fx: &Fixture, home: &Path, context: &Path) {
             "type":"message","role":"assistant","id":"msg_t1","content":[{"type":"output_text","text":"done"}]}}),
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}),
         ],
+    );
+}
+
+#[test]
+fn rowless_writer_health_distinguishes_active_idle_and_stopped_pg() {
+    use discord::health::{HealthRegistry, build_health_snapshot};
+
+    async fn detail(registry: &HealthRegistry) -> Value {
+        let snapshot = serde_json::to_value(build_health_snapshot(registry).await).unwrap();
+        snapshot["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["channel_id"] == CHANNEL)
+            .unwrap()
+            .clone()
+    }
+
+    let mut observed = Vec::new();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let mut fx = Fixture::new("missing-fresh-delivery", None);
+        let codex = provider == ProviderKind::Codex;
+        let (_, _env, _, started) = bound_source(&mut fx, codex);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _admission = open_admission();
+        let intake = if codex {
+            Intake::with_expected_pin(&fx, &started, ExpectedPin::Verified)
+        } else {
+            Intake::new(&fx, &started)
+        };
+        intake.runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            registry
+                .register(provider.as_str().into(), intake.shared.clone())
+                .await;
+            assert!(cutover::owns_output(CHANNEL) && host::channel_accepts(CHANNEL));
+            let idle = detail(&registry).await;
+            assert_eq!(idle["relay_health"]["delivery_active"], false);
+            discord::host_teardown_gate::test_support::nameless_turn(
+                &intake.shared,
+                ChannelId::new(CHANNEL),
+            )
+            .await;
+            let active = detail(&registry).await;
+            intake.writer_gate.uncertain_for_test();
+            let stopped = detail(&registry).await;
+            intake.writer_gate.acquired();
+            assert_eq!(stopped["relay_stall_state"], "orphan_pending_token");
+            observed.push((provider, active["relay_stall_state"].clone()));
+        });
+    }
+    assert_eq!(
+        observed,
+        [
+            (ProviderKind::Claude, json!("active_foreground_stream")),
+            (ProviderKind::Codex, json!("active_foreground_stream")),
+        ]
     );
 }

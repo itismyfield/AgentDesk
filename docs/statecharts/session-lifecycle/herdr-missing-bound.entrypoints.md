@@ -1,4 +1,5 @@
 # Missing Bound execution entrypoints
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
 Frozen source: `1161162a18c87a0514f53dd7ae5dac3c830149cb`. Coordinates below are for that source, before any production edits. Row 43 is refreshed for the current Busy effect. The implementation deltas below supersede frozen coordinates for the paths they cover.
 

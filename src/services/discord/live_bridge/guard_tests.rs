@@ -1,4 +1,3 @@
-use crate::services::session_host;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::live_bridge::{
     START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
-    try_recovery, try_respawn_recovery, with_fresh_guard_config,
+    try_recovery, with_fresh_guard_config,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -52,26 +51,12 @@ async fn recovery_first_bounds_original_start_without_provider_execution() {
     );
 }
 
-#[tokio::test]
-async fn recovery_scope_reuses_admission_only_for_its_exact_slot() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Codex;
-    let recovery = try_recovery(&provider, 655_201_003).unwrap();
-    recovery
-        .run(async {
-            assert!(try_recovery(&provider, 655_201_003).is_ok());
-            assert!(try_recovery(&ProviderKind::Claude, 655_201_003).is_ok());
-        })
-        .await;
-    assert!(try_recovery(&provider, 655_201_003).is_err());
-}
-
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
-use crate::services::discord::{self as discord, Intervention, StreamMessage};
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, DispatchLease};
+use crate::services::discord::{self as discord, Intervention};
+use crate::services::turn_orchestrator::DispatchLease;
 use poise::serenity_prelude::{MessageId, UserId};
 use std::sync::mpsc;
 
@@ -235,192 +220,6 @@ fn row(channel: u64, token: &Arc<CancelToken>) -> InflightTurnState {
 }
 
 #[tokio::test]
-async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_next() {
-    let _absence = discord::health::watcher_respawn::lock_watcher_absence_for_test().await;
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let channel = ChannelId::new(655_202_001);
-    let provider = ProviderKind::Codex;
-    let mut shared = discord::make_shared_data_for_tests();
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.provider = provider.clone();
-    let token = Arc::new(CancelToken::new());
-    let mut row = row(channel.get(), &token);
-    row.turn_start_offset = Some(0);
-    let rollout = root.path().join(format!("{}.jsonl", channel.get()));
-    let native = format!(
-        "{}\n",
-        serde_json::json!({
-            "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "fixture-native-turn",
-            "last_agent_message": BODY},
-        })
-    );
-    std::fs::write(&rollout, native.as_bytes()).unwrap();
-    let tmux = row.tmux_session_name.as_deref().unwrap();
-    let _alive = session_host::test_support::InjectedLivenessGuard::set(
-        session_host::HostSessionRef::tmux(tmux),
-        session_host::HostLiveness::Live,
-    );
-    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-        tmux,
-        &rollout,
-        Some("fixture-session"),
-        Some(0),
-    )
-    .unwrap();
-    std::fs::write(session_host::session_temp_path(tmux, "generation"), b"1").unwrap();
-    assert!(
-        discord::mailbox_try_start_turn(
-            &shared,
-            channel,
-            token.clone(),
-            UserId::new(7),
-            MessageId::new(row.user_msg_id)
-        )
-        .await
-    );
-    discord::increment_global_active(&shared, "fixture");
-    let original = register_or_requeue(&shared, &provider, &row, &token)
-        .await
-        .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let durable = discord::inflight::load_inflight_state(&provider, channel.get()).unwrap();
-    let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + 3);
-    let queued_id = queued.message_id;
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![queued],
-            discord::queue_persistence_context(&shared, &provider, channel),
-        )
-        .await;
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    let registry = discord::health::HealthRegistry::new();
-    registry
-        .register(provider.as_str().into(), shared.clone())
-        .await;
-    discord::health::watcher_respawn::seed_live_bridge_respawn_test(channel);
-    let gateway = Arc::new(RecordingGateway {
-        shared: shared.clone(),
-        bodies: Default::default(),
-        dispatched: Default::default(),
-    });
-    let mut context = bridge_context(durable.clone(), gateway.clone());
-    let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-    context.completion_tx = Some(completion_tx);
-    let (tx, rx) = mpsc::channel();
-    spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
-    let producer_registration = original.clone();
-    let original_readers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reader_count = original_readers.clone();
-    let (killed_tx, killed_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let terminal = StreamMessage::CodexTuiTerminalDone {
-        error: None,
-        result: BODY.into(),
-        session_id: Some("fixture-session".into()),
-        rollout_path: rollout.display().to_string(),
-        tmux_session_name: row.tmux_session_name.clone().unwrap(),
-        turn_nonce: token.turn_nonce().unwrap().into(),
-        source_start: 0,
-        complete_record_end: native.len() as u64,
-        captured_source: None,
-        kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
-    };
-    let producer = tokio::task::spawn_blocking(move || {
-        let _registration = producer_registration;
-        reader_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        killed_tx.send(()).unwrap();
-        release_rx.recv().unwrap();
-        tx.send(terminal).unwrap();
-    });
-    killed_rx.await.unwrap();
-    let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
-        channel,
-        &recorder.http,
-        &shared,
-        &provider,
-        durable.clone(),
-        "",
-    )
-    .await;
-    let preserved = discord::inflight::load_inflight_state(&provider, channel.get());
-    assert!(
-        preserved.is_some(),
-        "death recovery must preserve the original row"
-    );
-    assert_eq!(preserved.unwrap().turn_nonce, durable.turn_nonce);
-    assert!(!handed_off);
-    assert!(
-        recorder.calls().is_empty(),
-        "no placeholder takeover before BODY"
-    );
-    let respawned = discord::health::watcher_respawn::retry_pending_watcher_respawn_for_tests(
-        &registry,
-        &provider,
-        &[shared.clone()],
-        channel,
-        1_000,
-    )
-    .await;
-    assert_eq!(
-        discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-        [0, 0],
-        "snapshot/failure budget must all remain untouched"
-    );
-    assert!(!respawned);
-    assert!(
-        shared.tmux_watchers.len() == 0,
-        "the original reader remains the only reader"
-    );
-    assert_eq!(
-        original_readers.load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-    drop(original);
-    release_tx.send(()).unwrap();
-    producer.await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), completion_rx)
-        .await
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while gateway.dispatched.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        gateway
-            .bodies
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|body| body.contains(BODY))
-            .count(),
-        1,
-        "the uncaptured answer posts live exactly once"
-    );
-    assert_eq!(*gateway.dispatched.lock().unwrap(), vec![queued_id]);
-    assert_eq!(
-        shared
-            .mailbox(channel)
-            .snapshot()
-            .await
-            .active_user_message_id,
-        Some(queued_id)
-    );
-    assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_none());
-    assert!(recorder.calls().is_empty());
-    assert_eq!(
-        discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-        [0, 0]
-    );
-}
-
-#[tokio::test]
 async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_synthetic_birth() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
@@ -474,89 +273,6 @@ async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_syntheti
         )
     );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
-}
-
-#[tokio::test]
-async fn live_original_blocks_both_pinned_and_unpinned_manual_rebind_before_preflight() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let channel = 655_204_001;
-    let shared = discord::make_shared_data_for_tests();
-    let token = Arc::new(CancelToken::new());
-    let mut row = row(channel, &token);
-    row.tmux_session_name =
-        Some(ProviderKind::Codex.build_tmux_session_name("live-guard-fixture-cdx"));
-    let output = root.path().join("rebind-native.jsonl");
-    std::fs::write(&output, format!("{}\n", serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"fixture-native-turn","last_agent_message":BODY}}))).unwrap();
-    row.output_path = Some(output.display().to_string());
-    row.turn_start_offset = Some(0);
-    let tmux = row.tmux_session_name.as_deref().unwrap();
-    crate::services::tmux_common::write_tmux_runtime_kind_marker(
-        tmux,
-        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-    )
-    .unwrap();
-    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-        tmux,
-        &output,
-        Some("fixture-session"),
-        Some(0),
-    )
-    .unwrap();
-    let _original = register_original(&ProviderKind::Codex, channel, &token)
-        .await
-        .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let durable = discord::inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
-    let pin = discord::inflight::InflightEpisodePin::from_state(&durable);
-    let tmux = row.tmux_session_name.as_deref().unwrap();
-    let _alive = session_host::test_support::InjectedLivenessGuard::set(
-        session_host::HostSessionRef::tmux(tmux),
-        session_host::HostLiveness::Live,
-    );
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
-    for expected in [None, Some(&pin)] {
-        let result = discord::recovery_engine::rebind_inflight_for_channel(
-            &recorder.http,
-            &shared,
-            &ProviderKind::Codex,
-            channel,
-            Some(tmux.to_owned()),
-            Default::default(),
-            expected,
-        )
-        .await;
-        let after = discord::inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
-        assert_eq!(
-            after.effective_relay_owner_kind(),
-            durable.effective_relay_owner_kind(),
-            "no coordinate adoption while original reader lives"
-        );
-        assert_eq!(after.output_path, durable.output_path);
-        assert!(
-            shared.tmux_watchers.len() == 0,
-            "no recovery reader while original lives"
-        );
-        assert!(
-            recorder.calls().is_empty(),
-            "no external preflight or takeover while original reader lives"
-        );
-        assert_eq!(
-            discord::inflight::load_inflight_state(&ProviderKind::Codex, channel)
-                .unwrap()
-                .turn_nonce,
-            durable.turn_nonce
-        );
-        assert!(
-            matches!(
-                result,
-                Err(discord::recovery_engine::RebindError::InflightAlreadyExists)
-            ),
-            "live original must stop rebind before external preflight: {result:?}"
-        );
-    }
-    assert!(recorder.calls().is_empty());
 }
 
 #[tokio::test]
@@ -736,11 +452,6 @@ async fn assert_unguarded(provider: &ProviderKind, channel: u64, token: &Arc<Can
     assert!(!is_live(provider, channel));
     assert!(retain_original(provider, channel, token).is_none());
     assert!(!try_recovery(provider, channel).unwrap().is_guarded());
-    assert!(
-        !try_respawn_recovery(provider, channel)
-            .unwrap()
-            .is_guarded()
-    );
 }
 
 #[tokio::test]
@@ -954,28 +665,4 @@ async fn other_providers_do_not_register_or_block_recovery() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let token = Arc::new(CancelToken::new());
     assert_unguarded(&ProviderKind::Antigravity, 655_213_001, &token).await;
-}
-
-#[tokio::test]
-async fn a_claude_original_blocks_only_watcher_respawn() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let token = Arc::new(CancelToken::new());
-    let original = register_original(&provider, 655_213_002, &token)
-        .await
-        .unwrap()
-        .expect("a Claude original registers");
-    assert!(is_live(&provider, 655_213_002));
-    assert!(retain_original(&provider, 655_213_002, &token).is_some());
-    assert!(!try_recovery(&provider, 655_213_002).unwrap().is_guarded());
-    assert!(try_respawn_recovery(&provider, 655_213_002).is_err());
-    drop(original);
-    assert!(!is_live(&provider, 655_213_002));
-    assert!(
-        try_respawn_recovery(&provider, 655_213_002)
-            .unwrap()
-            .is_guarded()
-    );
-    let _off = set_guard(CLAUDE_GUARD, "0");
-    with_fresh_guard_config(assert_unguarded(&provider, 655_213_002, &token)).await;
 }

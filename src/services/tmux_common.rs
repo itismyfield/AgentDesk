@@ -610,7 +610,6 @@ pub fn write_tmux_owner_marker(tmux_session_name: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to write tmux owner marker: {}", e))
 }
 
-pub const WRAPPER_TERMINAL_END_EVENT: &str = "terminal_end";
 /// Public name of the JSONL `type` field for the ready-for-input sentinel.
 pub const WRAPPER_READY_FOR_INPUT_EVENT: &str = "ready_for_input";
 

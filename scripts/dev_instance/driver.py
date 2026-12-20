@@ -16,9 +16,9 @@ import uuid
 
 from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
-from .config import provider_home
+from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
-from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
+from .files import InstanceError, safe_absolute, _open_parent
 from .identity import request_json
 from .manifest import child_environment, read_json
 from .profile import AGY_ACP_PROFILE, snowflake
@@ -34,50 +34,6 @@ def load_assertions(bots):
     module.PROVIDER_BOT_IDS = {role:bots[role] for role in ('claude','codex')}
     try:yield module
     finally:module.OUR_BOT_ID, module.PROVIDER_BOT_IDS = previous
-
-
-def transcript_request(path, provider, marker):
-    session_id, session, active = None, None, False
-    try:
-        data = read_regular_text(path)
-        if marker not in data:
-            return None, False
-        for line in filter(str.strip, data.splitlines()):
-            match provider, json.loads(line):
-                case 'claude', {'sessionId': sid, 'type': 'user'} if sid == path.stem and marker in line:
-                    session, active = sid, True
-                case 'claude', {'sessionId': sid, 'message': {'stop_reason': 'end_turn' | 'stop_sequence'}} if sid == path.stem:
-                    active = False
-                case 'codex', {'type': 'session_meta', 'payload': {'id': str(sid)}} if path.stem.endswith(f'-{sid}'):
-                    session_id = sid
-                case 'codex', {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': list(parts)}}:
-                    if any(p.get('type') == 'input_text' and marker in p.get('text', '') for p in parts if isinstance(p, dict)):
-                        session, active = session_id, True
-                case 'codex', {'payload': {'type': 'task_complete' | 'turn_aborted' | 'task_started'}}:
-                    active = False
-                case _, row if not isinstance(row, dict):
-                    return None, False
-        return session, active
-    except (OSError, ValueError, TypeError, RecursionError):
-        return None, False
-
-
-def transcript_witness(root, provider, marker):
-    pattern = {'claude': 'projects/*/*.jsonl', 'codex': 'sessions/**/rollout-*.jsonl'}[provider]
-    matches = []
-    for path in provider_home(root, provider).glob(pattern):
-        session, _ = transcript_request(path, provider, marker)
-        if session and re.fullmatch(r'[A-Za-z0-9_-]+', session):
-            matches.append(dict(provider=provider, session_id=session, output_path=str(path)))
-    return matches[0] if len(matches) == 1 else None
-
-
-def admission_witness(manifest, provider, parent, thread, message, marker):
-    with suppress(OSError, ValueError):
-        if message in handoffs(manifest, thread, {message}):
-            if proof := transcript_witness(Path(manifest['root']), provider, marker):
-                return dict(proof, channel_id=int(thread), thread_id=int(thread), logical_channel_id=int(parent),
-                            user_msg_id=int(message), request_owner_user_id=int(manifest['profile']['bots']['driver']))
 
 
 def observation_seconds(manifest, provider='claude'):
@@ -268,11 +224,12 @@ def api_turn_witness(manifest, provider, target, message, marker, deadline):
 
 def completion_check_mark(row):
     reactions = row.get('reactions')
-    return type(reactions) is list and any(
-        type(reaction) is dict and type(reaction.get('count')) is int and reaction['count'] > 0
-        and type(reaction.get('emoji')) is dict and 'id' in reaction['emoji']
-        and reaction['emoji']['id'] is None and reaction['emoji'].get('name') == '✅'
-        for reaction in reactions)
+    if not isinstance(reactions, list):
+        return False
+    checks = [reaction.get('count') for reaction in reactions
+              if isinstance(reaction, dict) and isinstance(reaction.get('emoji'), dict)
+              and reaction['emoji'].get('id', '') is None and reaction['emoji'].get('name') == '✅']
+    return len(checks) == 1 and type(checks[0]) is int and checks[0] == 1
 
 
 def response_ids(assertions, rows, bot, target, message, marker):
@@ -372,8 +329,13 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             window = assertions.Window(setup_marker_id=message)
             while time.monotonic()<deadline:
                 rows = client.messages(target, message)
-                if rows and not direct and not witness:
-                    witness = admission_witness(manifest, provider, parent, target, message, marker)
+                original = client.message(target, message) if rows and (not direct or provider == 'codex') else None
+                if original and not direct and not witness:
+                    with suppress(OSError, ValueError):
+                        if message in handoffs(manifest, target, {message}):
+                            witness = admission_witness(root, provider, parent, target, message,
+                                                        bots['driver'], original, marker)
+                settled = bool(original) and completion_check_mark(original)
                 if provider == 'claude' or busy_wake:
                     for row in rows:window.add(row)
                     rows = window.messages
@@ -395,8 +357,10 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                                 if times[wake] < summary['api_started_ms']:
                                     return summary
                                 summary.update(handoffs_ms=times, owner_front_held=0)
-                        if 'handoffs_ms' in summary and response_ids(assertions, rows, bots[provider], target, message, second):
-                            summary.update(status='OBSERVED', admission=witness, response_ids=responses)
+                        if ('handoffs_ms' in summary and settled
+                                and response_ids(assertions, rows, bots[provider], target, message, second)):
+                            summary.update(status='OBSERVED', admission=witness, response_ids=responses,
+                                           completion_mark='✅')
                             return summary
                 else:
                     try:
@@ -408,10 +372,10 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                                 summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, target, turn['session_key'])
                             summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
                         if (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
-                                and (provider != 'codex' or completion_check_mark(client.message(target, message)))
+                                and (settled or (direct and provider != 'codex'))
                                 and time.monotonic() < deadline):
                             if witness:summary['admission'] = witness
-                            if provider == 'codex':summary['completion_mark'] = '✅'
+                            if settled:summary['completion_mark'] = '✅'
                             summary.pop('observation_error', None)
                             summary.update(status='OBSERVED', transcript_persisted=True, response_ids=responses)
                             return summary

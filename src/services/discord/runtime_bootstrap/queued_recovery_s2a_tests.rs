@@ -53,7 +53,7 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     tracing::subscriber::with_default(subscriber, || {
         runtime.block_on(async {
-            let stale_cards = restore_queued_and_inflight_work(&http, &shared, &provider).await;
+            let stale_cards = restore_queued_work(&http, &shared, &provider).await;
             assert!(stale_cards.is_empty());
             assert!(shared.mailboxes.snapshot_all().await.is_empty());
         });
@@ -293,7 +293,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
     assert_eq!(cleared_file["admission_sequence"], 1, "{cleared_file}");
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     runtime.block_on(async {
-        restore_queued_and_inflight_work(&http, &shared, &provider).await;
+        restore_queued_work(&http, &shared, &provider).await;
         let mut minted: Vec<u64> = (shared.mailboxes.snapshot_all().await)
             .into_keys()
             .map(|channel| channel.get())
@@ -395,7 +395,7 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     register_candidates(&shared, &provider, vec![]);
     let owner_work = shared.remaining_restart_work(RestartWork::Owner);
     let http = Arc::new(serenity::Http::new("Bot test-token"));
-    restore_queued_and_inflight_work(&http, &shared, &provider).await;
+    restore_queued_work(&http, &shared, &provider).await;
     for channel in [native, kept] {
         assert_eq!(
             shared

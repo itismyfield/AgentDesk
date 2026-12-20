@@ -1,4 +1,5 @@
 # 공통 Discord 정리의 삭제 전 소유권 재확인 (S1b: E1·E2)
+<!-- doc-path-refs: removed src/services/discord/startup_reclaim.rs -->
 
 코드 기준: base `a24c4afea8bd85bf8c0ff1a0f0f1f349104fa31d` 위 판정 부품 커밋 `d5e602e4a46bb66850c2599fa4469a27ac640c3f`과 이 모델을 담은 S1b 커밋(E1·E2 배선). 모델 주석의 `startup_reclaim.rs`·`status_panel_orphan_store.rs` 좌표는 S1b 커밋 기준이다.
 

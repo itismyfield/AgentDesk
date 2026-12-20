@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::lifecycle::InflightRestartMode;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -339,8 +338,6 @@ wait
 
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
 
-/// The actual handler marks every row it can from async code (an open row included),
-/// still runs the final save after a row fails, and consumes its slot only after both saves.
 #[cfg(unix)]
 #[tokio::test]
 async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
@@ -353,34 +350,6 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_607);
-    let (open, failed) = (6_325_946, 6_325_947);
-    let root = inflight::inflight_runtime_root().unwrap();
-    for row_channel in [channel.get(), open, failed] {
-        let row = InflightTurnState::new(
-            provider.clone(),
-            row_channel,
-            Some("shutdown-test".into()),
-            7,
-            row_channel + 10,
-            row_channel + 20,
-            "input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        inflight::save_inflight_state_create_new(&row).unwrap();
-    }
-    let row_path = |row_channel| inflight::inflight_state_path(&root, &provider, row_channel);
-    let mut old: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(row_path(open)).unwrap()).unwrap();
-    old.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::write(row_path(open), serde_json::to_vec_pretty(&old).unwrap()).unwrap();
-    // A directory where the row lock file belongs makes this row's marker write fail.
-    let lock = row_path(failed).with_extension("json.lock");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::create_dir(&lock).unwrap();
     shared.last_message_ids.insert(channel, 99);
     // One remaining slot keeps this real handler path away from process::exit.
     shared
@@ -426,20 +395,8 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
             .ok()
             .map(|value| value.trim().to_owned()),
         Some("100".into()),
-        "the final save did not run after the marking pass"
+        "the final save did not run"
     );
-    let event = inflight::short_pass_event_for_test().expect("the failed row is an error event");
-    assert_eq!(event["failed"], serde_json::json!([failed]));
-    assert_eq!(event["incomplete"], false);
-    for row_channel in [channel.get(), open] {
-        let row: InflightTurnState =
-            serde_json::from_slice(&std::fs::read(row_path(row_channel)).unwrap()).unwrap();
-        assert_eq!(
-            row.restart_mode,
-            Some(InflightRestartMode::DrainRestart),
-            "channel {row_channel} left unmarked"
-        );
-    }
     assert!(
         shared
             .restart
@@ -596,7 +553,7 @@ fn item(id: u64) -> Intervention {
 }
 
 #[tokio::test]
-async fn c2_sigterm_initial_and_final_snapshots_bracket_the_marking_pass() {
+async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -606,7 +563,6 @@ async fn c2_sigterm_initial_and_final_snapshots_bracket_the_marking_pass() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let legacy = ChannelId::new(6_325_591);
-    let root = inflight::inflight_runtime_root().unwrap();
     shared
         .mailboxes
         .handle(legacy)
@@ -615,21 +571,6 @@ async fn c2_sigterm_initial_and_final_snapshots_bracket_the_marking_pass() {
             QueuePersistenceContext::new(&provider, &shared.token_hash, None),
         )
         .await;
-    let row = InflightTurnState::new(
-        provider.clone(),
-        legacy.get(),
-        Some("shutdown-test".into()),
-        7,
-        legacy.get() + 10,
-        legacy.get() + 20,
-        "input".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    inflight::save_inflight_state_create_new(&row).unwrap();
     shared.last_message_ids.insert(legacy, legacy.get() + 30);
     let queue_path = |channel: ChannelId| {
         runtime_store::runtime_root().unwrap().join(format!(
@@ -638,7 +579,6 @@ async fn c2_sigterm_initial_and_final_snapshots_bracket_the_marking_pass() {
             channel.get()
         ))
     };
-    let legacy_row_path = inflight::inflight_state_path(&root, &provider, legacy.get());
     let checkpoint = runtime_store::last_message_root()
         .unwrap()
         .join("codex")
@@ -657,22 +597,13 @@ async fn c2_sigterm_initial_and_final_snapshots_bracket_the_marking_pass() {
                 std::fs::read_to_string(&checkpoint).unwrap().trim(),
                 (legacy.get() + 30).to_string()
             );
-            let row: InflightTurnState =
-                serde_json::from_slice(&std::fs::read(&legacy_row_path).unwrap()).unwrap();
-            assert_eq!(
-                row.restart_mode, None,
-                "marking ran before initial snapshot"
-            );
             std::fs::remove_file(queue_path(legacy)).unwrap();
             shared.last_message_ids.insert(legacy, legacy.get() + 31);
         },
         || {
-            let row: InflightTurnState =
-                serde_json::from_slice(&std::fs::read(&legacy_row_path).unwrap()).unwrap();
-            assert_eq!(row.restart_mode, Some(InflightRestartMode::DrainRestart));
             assert!(
                 !queue_path(legacy).exists(),
-                "final snapshot ran before marking"
+                "final snapshot ran before the second drain"
             );
         },
     )

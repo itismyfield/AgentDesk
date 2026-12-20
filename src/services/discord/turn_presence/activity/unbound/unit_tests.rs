@@ -13,32 +13,8 @@ fn candidates(
     core: Option<&str>,
     fallback: &[RegisteredChannelBinding],
     events: Vec<BindingEvent>,
-    row: Option<InflightTurnState>,
 ) -> Result<Candidates, String> {
-    observe_candidates(
-        CHANNEL,
-        &ProviderKind::Claude,
-        core,
-        fallback,
-        &events,
-        &Ok(row),
-    )
-}
-fn row(channel: u64, name: &str) -> InflightTurnState {
-    InflightTurnState::new(
-        ProviderKind::Claude,
-        channel,
-        Some("s0u".into()),
-        1,
-        0,
-        0,
-        "fixture".into(),
-        None,
-        Some(name.into()),
-        None,
-        None,
-        0,
-    )
+    observe_candidates(CHANNEL, &ProviderKind::Claude, core, fallback, &events)
 }
 fn config(channel: u64, herdr: bool) -> Config {
     let extra = if herdr {
@@ -67,7 +43,6 @@ fn scope(
     (exact, canonical): (&HostedLookup, &HostedLookup),
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
-    row: &Result<Option<InflightTurnState>, String>,
 ) -> Scope {
     // Hosting is read from the boot section, so boot with this config's.
     let _hosts = crate::config::session_hosts::force_config_for_test(config);
@@ -85,7 +60,6 @@ fn scope(
         legacy_absence: false,
         evidence,
         marker,
-        inflight: row,
     })
     .result
 }
@@ -128,7 +102,6 @@ async fn u_local_row_identity_pg() {
             (&local, &canonical),
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::LocalInventory
     );
@@ -140,7 +113,6 @@ async fn u_local_row_identity_pg() {
             (&HostedLookup::Missing, &canonical),
             Ok(evidence(&HostedLookup::Missing, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold("exact_canonical_mismatch")
     );
@@ -155,7 +127,6 @@ async fn u_local_row_identity_pg() {
             (&local, &other),
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold("exact_canonical_mismatch")
     );
@@ -179,7 +150,6 @@ async fn u_local_row_identity_pg() {
             (&local, &changed),
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold("exact_canonical_mismatch")
     );
@@ -193,7 +163,6 @@ async fn u_local_row_identity_pg() {
             (&missing, &missing),
             Ok(no_row.clone()),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::LocalInventory
     );
@@ -215,7 +184,6 @@ async fn u_local_row_identity_pg() {
             (&missing, &missing),
             Ok(traced),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold(_)
     ));
@@ -230,7 +198,6 @@ async fn u_local_row_identity_pg() {
             (&missing, &missing),
             Ok(tmux_trace),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold(_)
     ));
@@ -242,7 +209,6 @@ async fn u_local_row_identity_pg() {
             (&local, &local),
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None)
         ),
         Scope::Hold(_)
     ));
@@ -280,7 +246,6 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
             (&found, &found),
             Ok(e),
             marker,
-            &Ok(None),
         );
         assert_eq!(got == Scope::HerdrFirstCreate, absent, "{status} {got:?}");
         assert!(absent || got == Scope::Hold("hosted_active_or_unknown"));
@@ -307,7 +272,6 @@ fn u_thread_scope_ends_at_the_binding_gate() {
             (&missing, &missing),
             Ok(evidence(&missing, &key, &owner.logical_key)),
             HostKindMarker::Absent,
-            &Ok(None),
         )
     };
     assert_eq!(read(), Scope::Hold("host_unsupported"));
@@ -331,7 +295,6 @@ fn u_thread_scope_ends_at_the_binding_gate() {
         (&missing, &missing),
         Ok(evidence(&missing, &key, &own.logical_key)),
         HostKindMarker::Absent,
-        &Ok(None),
     );
     assert_eq!(first, Scope::HerdrFirstCreate);
 }

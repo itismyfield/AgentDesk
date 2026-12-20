@@ -33,11 +33,11 @@ def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
         raise SessionEvidenceError("handoff did not admit a new turn on the exact cell binding")
     identity = driver.turn_identity_from_send_response(reply, channel_id=channel)
     root = context.root / "runtime"
-    path = driver.provider_inflight_state_path(runtime_root=root, provider=provider, channel_id=channel)
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise SessionEvidenceError("inflight proof resolves outside the verified instance")
+    from scripts.dev_instance.turn_evidence import provider_input
+
     hold = driver.wait_for_provider_hold_state(
         runtime_root=root, provider=provider, channel_id=channel, expected_identity=identity,
+        source=lambda: provider_input(context.root, provider, early), input_marker=early,
         ok_marker=early, late_marker=late, timeout_s=timeout_s, poll_interval_s=0.2,
     )
     if hold.get("provider_hold_observed") is not True:
@@ -45,19 +45,13 @@ def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
     binding = session_binding(context)
     detail = context.get("/api/health/detail")
     driver._assert_target_turn_active(detail, channel_id=channel, cell=cell, allowed_ids={identity["user_msg_id"]})
-    row = driver._read_provider_inflight(path)
-    if (
-        row is None or driver._provider_hold_identity_mismatch(row, identity)
-        or row.get("provider") != provider or row.get("terminal_delivery_committed") is not False
-        or row.get("any_tool_used") is not True or row.get("has_post_tool_text") is not False
-        or early not in (row.get("full_response") or "") or late in (row.get("full_response") or "")
-        or not row.get("session_key") or not row.get("session_id") or not row.get("turn_nonce")
-        or row["session_key"] != binding["session_key"]
-    ):
+    if (not binding["session_key"] or hold["session_id"] != binding.get("raw_provider_session_id")
+            or hold != driver.provider_hold.observe(provider_input(context.root, provider, early), provider,
+                                                     identity, early, early, late)):
         raise SessionEvidenceError("handoff lacks current matching provider, turn and session evidence")
     return {
-        "channel_id": channel, "turn_id": identity["turn_id"], "turn_nonce": row["turn_nonce"],
-        "session_key": row["session_key"], "session_id": row["session_id"],
+        "channel_id": channel, "turn_id": identity["turn_id"], "tool_id": hold["tool_id"],
+        "session_key": binding["session_key"], "session_id": hold["session_id"],
         "provider_tool_hold": True, "provider_bot_id": context.provider_bot_id,
     }
 
@@ -98,67 +92,51 @@ def _observe_thread_messages(context, thread, original, *, forbidden=None):
 
 
 def _thread_runtime(driver, context, thread, original, early, late):
-    from scripts.dev_instance.driver import transcript_witness
+    from scripts.dev_instance.turn_evidence import admission_witness
 
-    root, provider = context.root / "runtime", context.to_agent
-    path = driver.provider_inflight_state_path(runtime_root=root, provider=provider, channel_id=thread)
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise SessionEvidenceError("thread inflight proof resolves outside the verified instance")
-    proof = transcript_witness(context.root, provider, early)
+    provider = context.to_agent
+    proof = admission_witness(context.root, provider, context.channel_id, thread, original, context.notify_bot_id,
+                              context.owned_threads.message(thread, original), early)
     rows = _thread_sessions(context, thread)
     detail = context.get("/api/health/detail")
     driver._assert_target_turn_active(detail, channel_id=thread, cell=context.cell, allowed_ids={original})
     mailbox = driver._health_target_mailbox(detail, channel_id=thread, cell=context.cell)
-    row = driver._read_provider_inflight(path)
-    if (
-        proof is None or row is None or len(rows) != 1
-        or mailbox.get("queue_depth") != 0 or mailbox.get("queue_holds_input") is not False
-        or mailbox.get("has_cancel_token") is not True
-        or str(row.get("user_msg_id")) != original or str(row.get("thread_id")) != thread
-        or str(row.get("logical_channel_id")) != context.channel_id or row.get("provider") != provider
-        or str(row.get("request_owner_user_id")) != context.notify_bot_id
-        or row.get("source_message_ids") not in ([], [int(original)])
-        or row.get("session_id") != proof["session_id"] or row.get("channel_id") != int(thread)
-        or not isinstance(row.get("turn_nonce"), str) or not row["turn_nonce"]
-        or row.get("terminal_delivery_committed") is not False
-        or row.get("any_tool_used") is not True or row.get("has_post_tool_text") is not False
-        or early not in (row.get("full_response") or "") or late in (row.get("full_response") or "")
-    ):
+    if (not proof or len(rows) != 1 or mailbox.get("queue_depth") != 0
+            or mailbox.get("queue_holds_input") is not False or mailbox.get("has_cancel_token") is not True):
         raise SessionEvidenceError("new test thread lacks unambiguous, live, exclusive turn proof")
-    session, key = rows[0], row.get("session_key")
+    source = proof["output_path"], proof["session_id"]
+    identity = {"channel_id": thread, "user_msg_id": original}
+    hold = driver.provider_hold.observe(source, provider, identity, early, early, late)
+    if not hold or not hold["provider_hold_observed"]:
+        raise SessionEvidenceError("new test thread did not retain its provider hold")
+    session, key = rows[0], rows[0].get("session_key")
     if (
         not isinstance(key, str) or not key.startswith(f"{provider}/") or ":" not in key
         or not key.rsplit(":", 1)[1].startswith(f"AdkTest-{context.instance_id}-{provider}-")
-        or not key.endswith(f"-t{thread}") or session.get("session_key") != key
+        or not key.endswith(f"-t{thread}")
         or session.get("resolved_thread_channel_id") != thread
         or session.get("thread_channel_id") != thread or session.get("provider") != provider
         or session.get("instance_id") != context.instance_id or session.get("agent_id") != context.to_agent
         or session.get("active_dispatch_id") is not None or not session.get("id")
         or session.get("status") in {"disconnected", "aborted"}
-        or (row.get("hosted_record_id") is not None and str(row["hosted_record_id"]) != session["id"])
     ):
         raise SessionEvidenceError("force-kill target is not a distinct primary session scoped to this instance and thread")
     return {
-        "session_key": key, "row_id": session["id"], "turn_nonce": row["turn_nonce"],
+        "session_key": key, "row_id": session["id"], "hold": hold,
         "session_id": proof["session_id"], "thread_id": thread, "input_message_id": original,
         "turn_id": f"discord:{thread}:{original}", "input_bot_id": context.notify_bot_id,
         "provider_bot_id": context.provider_bot_id,
-        "hosted_execution_nonce": row.get("hosted_execution_nonce"),
     }
 
 
 def _wait_for_termination(driver, context, evidence, late, timeout):
     thread = evidence["thread_id"]
-    provider = context.to_agent
-    path = driver.provider_inflight_state_path(
-        runtime_root=context.root / "runtime", provider=provider, channel_id=thread,
-    )
     deadline = monotonic() + timeout
     while monotonic() < deadline:
         rows = _thread_sessions(context, thread)
         if len(rows) != 1 or rows[0].get("session_key") != evidence["session_key"] or rows[0].get("id") != evidence["row_id"]:
             raise SessionEvidenceError("force-kill proof lost the original thread session identity")
-        if rows[0].get("status") in {"disconnected", "aborted"} and not (path.exists() or path.is_symlink()):
+        if rows[0].get("status") in {"disconnected", "aborted"}:
             detail = context.get("/api/health/detail")
             mailboxes = detail.get("mailboxes")
             if type(mailboxes) is not list or any(type(box) is not dict for box in mailboxes):
@@ -195,6 +173,8 @@ def owned_kill(driver, context, marker, cli, timeout):
 
 
 def _owned_kill(driver, context, marker, cli, timeout):
+    from scripts.dev_instance.turn_evidence import provider_input
+
     context.verify()
     thread = context.owned_threads.create_thread(context.channel_id, f"adk-cli-{uuid4().hex}")
     if _thread_sessions(context, thread) or context.owned_threads.messages(thread, thread):
@@ -206,12 +186,16 @@ def _owned_kill(driver, context, marker, cli, timeout):
     original = context.owned_threads.send_prompt(thread, f"DISPATCH:{context.instance_id}\n{prompt}")
     hold = driver.wait_for_provider_hold_state(
         runtime_root=context.root / "runtime", provider=context.to_agent, channel_id=thread,
-        expected_identity={"channel_id": thread, "user_msg_id": original},
+        expected_identity={"channel_id": thread, "user_msg_id": original}, input_marker=early,
+        source=lambda: provider_input(context.root, context.to_agent, early),
         ok_marker=early, late_marker=late, timeout_s=timeout, poll_interval_s=0.2,
     )
     if hold.get("provider_hold_observed") is not True:
         raise SessionEvidenceError("test thread ended before an owned provider work hold was observed")
     first = _thread_runtime(driver, context, thread, original, early, late)
+    if first["hold"] != hold:
+        raise SessionEvidenceError("test thread source changed after the first tool call")
+
     def confirm():
         _observe_thread_messages(context, thread, original)
         if first != _thread_runtime(driver, context, thread, original, early, late):
@@ -220,7 +204,7 @@ def _owned_kill(driver, context, marker, cli, timeout):
     result = cli(["force-kill", "--session-key", first["session_key"]], guard=confirm)
     termination = result.get("termination") or {}
     if (
-        result.get("ok") is not True or result.get("inflight_cleared") is not True
+        result.get("ok") is not True
         or result.get("queue_preserved") is not True
         or not (result.get("tmux_killed") is True or termination.get("result") == "retired")
     ):

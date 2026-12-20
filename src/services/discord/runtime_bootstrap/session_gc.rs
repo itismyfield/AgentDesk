@@ -33,10 +33,7 @@ pub(super) async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
     let p = shared.settings.read().await.provider.clone();
     let w = &shared.tmux_watchers;
     let cleared = gc_fixed(pool, |rp, t| {
-        rp == Some(p.as_str())
-            && w.owner_channel_for_tmux_session(t).is_none()
-            && zombie_foreground_release::inflight_episode_lookup_for_tmux_name(&p, t)
-                == zombie_foreground_release::InflightEpisodeLookup::Unclaimed
+        rp == Some(p.as_str()) && w.owner_channel_for_tmux_session(t).is_none()
     })
     .await;
 
