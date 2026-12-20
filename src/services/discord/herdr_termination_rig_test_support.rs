@@ -377,18 +377,14 @@ impl P11TerminationRig {
         std::fs::write(marker, "herdr").unwrap();
         self.os
             .swap(Arc::new(FakeOs::launched(env_naming(&context(NONCE)))));
-        let mut record = self.record_at_runtime_root(state);
+        let provider = session_key.split_once('/').unwrap().0;
+        let mut record = self.record_as((token_hash, session_key), state, provider);
         if !evidence {
             record.expected = None;
         }
-        record.owner.discord_token_hash = token_hash.into();
-        record.owner.channel_id = self.channel.to_string();
-        record.owner.logical_key = logical.into();
-        record.source_ref.channel = self.channel.to_string();
-        record.source_ref.logical_key = logical.into();
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)")
             .bind(session_key).bind(token_hash).bind(self.channel.to_string())
-            .bind(serde_json::to_value(&record).unwrap())
+            .bind(serde_json::to_value(&record).unwrap()).bind(provider)
             .execute(pool).await.unwrap();
         if held {
             crate::services::claude::herdr_turn::hold(NONCE).unwrap();

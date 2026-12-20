@@ -81,15 +81,21 @@ impl SessionStop {
     }
 }
 
+pub(super) fn stop_provider(provider: &ProviderKind) -> Option<ShadowProvider> {
+    match provider {
+        ProviderKind::Claude => Some(ShadowProvider::Claude),
+        ProviderKind::Codex => Some(ShadowProvider::Codex),
+        _ => None,
+    }
+}
+
 fn observe(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<ObservedTurn>, String> {
-    let shadow = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return Ok(None),
+    let Some(shadow) = stop_provider(provider) else {
+        return Ok(None);
     };
     let owners: Vec<AuthoritativeSessionBinding> =
         shared.tmux_watchers.authoritative_session_bindings(channel);

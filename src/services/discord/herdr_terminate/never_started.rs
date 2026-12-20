@@ -99,11 +99,18 @@ pub(super) fn placed_fence(
     let logical = &record.owner.logical_key;
     let nonce = &record.execution_nonce;
     session_host::with_tmux_source_authority(logical, |_| {
-        let context = binding_context::execution_context("claude", nonce).map_err(Refused)?;
+        let provider = record.owner.provider.as_str();
+        let kind = crate::services::tui_o::cutover::intake_route::provider_kind(provider)
+            .ok_or_else(|| Refused("missing TUI execution".into()))?;
+        let context = binding_context::execution_context(provider, nonce).map_err(Refused)?;
+        let first_input = matches!(
+            kind,
+            crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
+        );
         if context.tmux_session != *logical
             || context.channel_id != Some(channel.get())
             || context.owner_runtime_root != record.owner.runtime_root
-            || context.expected_native_session_id.is_none()
+            || (!first_input && context.expected_native_session_id.is_none())
             || binding_context::observe_spawn_nonce_marker(logical)
                 != binding_context::SpawnNonceMarker::Known(nonce.clone())
             || crate::services::herdr_launch::unplaced::launch_in_flight(nonce)
@@ -115,9 +122,10 @@ pub(super) fn placed_fence(
             .map_err(|error| Refused(format!("start log unreadable: {error:?}")))?;
         if log.iter().any(|event| {
             event.tmux_session == *logical
-                && event.provider == "claude"
+                && event.provider == provider
                 && event.execution_nonce.as_deref() == Some(nonce.as_str())
-                && !matches!(event.new, binding_events::BindingTarget::Rejected { .. })
+                && (first_input
+                    || !matches!(event.new, binding_events::BindingTarget::Rejected { .. }))
         }) {
             return Err(Refused("execution started".into()));
         }

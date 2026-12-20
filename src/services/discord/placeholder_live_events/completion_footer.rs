@@ -254,7 +254,7 @@ pub(super) fn render_completion_footer(
         has_unfinished_entries |= task_unfinished;
     }
 
-    if !matches!(provider, ProviderKind::Codex) && !snapshot.subagents.is_empty() {
+    if !snapshot.subagents.is_empty() {
         if !emitted.is_empty() {
             emitted.push(EmittedLine::blank());
         }
