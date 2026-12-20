@@ -53,7 +53,13 @@ async fn requeue_inflight(
         .iter()
         .map(|&source_id| {
             if source_id == message_id && inflight_state.followup_preserve_on_cancel() {
-                SourceMessageQueuedGeneration::user_instruction(source_id, queued_generation)
+                let mut source =
+                    SourceMessageQueuedGeneration::user_instruction(source_id, queued_generation);
+                if let Some(origin) = inflight_state.followup_origin_id() {
+                    source.origin_id = Some(origin.to_owned());
+                    source.origin = Some("http_start".into());
+                }
+                source
             } else {
                 SourceMessageQueuedGeneration::new(source_id, queued_generation)
             }

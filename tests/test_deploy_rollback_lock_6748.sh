@@ -19,7 +19,7 @@ assert_eq() {
 
 # Reuse the rollback guard suite's extractor; heredoc braces do not end a function.
 extract_function() {
-    local function_name="$1" source_file="${2:-$DEPLOY_SH}"
+    local function_name="$1" source_file="${2:-${DEPLOY_SH%/*}/lib/deploy_rollback.sh}"
     awk -v start="^${function_name}[(][)] [{]$" '
         $0 ~ start { printing = 1 }
         printing { print }

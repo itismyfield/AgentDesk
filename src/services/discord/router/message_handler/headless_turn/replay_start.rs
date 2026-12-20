@@ -1,9 +1,11 @@
 //! Headless starts keep their reservation, source and prepared side inputs across an exact retry.
+use super::super::foreign_row::Headless;
 use super::super::provider_dispatch::replay_scope;
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessExactGateway, TurnGateway};
+use crate::services::discord::health::turn_deliver;
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::replay_policy::{self, ExactHandoff, ExactRetry};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
@@ -40,6 +42,82 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
+    pub(super) async fn offer_busy(
+        &self,
+    ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
+        #[cfg(unix)]
+        {
+            use crate::services::agy_acp::recorded_steering::SteeringOffer;
+            use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+            let offered = acp_steer::offer_body(
+                self.shared,
+                self.channel.get(),
+                self.reservation.user_msg_id().get(),
+                async { Some(decision_drain::turn_input(self.text)) },
+            )
+            .await;
+            match offered {
+                Some(SteeringOffer::Joined) => {
+                    return Ok(Some(HeadlessTurnStartOutcome::injected(
+                        self.reservation.turn_id(self.channel),
+                    )));
+                }
+                Some(SteeringOffer::Held) => {
+                    return Err(HeadlessTurnStartError::Internal(
+                        "ACP steering ownership unconfirmed".into(),
+                    ));
+                }
+                Some(SteeringOffer::Queue) => return self.enqueue().await.map(Some),
+                None => {}
+            }
+        }
+        if turn_deliver::external_turn_hold(self.shared, self.provider, self.channel)
+            .await
+            .is_some()
+        {
+            return self.enqueue().await.map(Some);
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+        use crate::services::discord::router::intake_gate::should_schedule_post_enqueue_idle_drain;
+        use crate::services::discord::{
+            mailbox_enqueue_intervention, mailbox_has_blocking_active_turn,
+            schedule_deferred_idle_queue_kickoff,
+        };
+        let entry = turn_deliver::soft_input(
+            self.reservation.user_msg_id(),
+            self.owner,
+            decision_drain::turn_input(self.text),
+            self.metadata,
+            Some("http_start"),
+            None,
+        );
+        let outcome =
+            mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;
+        if !outcome.enqueued || outcome.persistence_error.is_some() {
+            let detail = outcome
+                .persistence_error
+                .unwrap_or_else(|| format!("{:?}", outcome.refusal_reason));
+            return Err(HeadlessTurnStartError::Internal(format!(
+                "queue_refused: {detail}"
+            )));
+        }
+        let blocking = mailbox_has_blocking_active_turn(self.shared, self.channel).await;
+        if should_schedule_post_enqueue_idle_drain(outcome.enqueued, blocking) {
+            schedule_deferred_idle_queue_kickoff(
+                self.shared.clone(),
+                self.provider.clone(),
+                self.channel,
+                "turn/start enqueue idle drain",
+            );
+        }
+        Ok(HeadlessTurnStartOutcome::queued(
+            self.reservation.turn_id(self.channel),
+        ))
+    }
+
     pub(super) async fn refusal(&self) -> Option<crate::services::turn_host::HerdrRefusal> {
         crate::services::turn_host::intake_refusal_before_turn(
             self.shared.pg_pool.as_ref(),
@@ -141,25 +219,41 @@ impl Request<'_> {
         state: &mut InflightTurnState,
         cancel: &Arc<CancelToken>,
         parent: Option<u64>,
-    ) -> Result<Option<super::super::provider_dispatch::AgyForeground>, HeadlessTurnStartError>
-    {
+        http_input: bool,
+    ) -> Result<
+        Headless<Option<super::super::provider_dispatch::AgyForeground>>,
+        HeadlessTurnStartError,
+    > {
         use super::super::provider_dispatch::AgyForeground;
         AgyForeground::stamp_http(state);
         let created = crate::services::discord::inflight::save_inflight_state_create_new(state);
-        let saved = super::super::foreign_row::admit_headless(
+        let Headless::Proceed(saved) = super::super::foreign_row::admit_headless(
             self.shared,
             self.provider,
             state,
             cancel,
             created,
+            http_input,
         )
-        .await?;
-        Ok(AgyForeground::from_http_claim(
+        .await?
+        else {
+            return Ok(Headless::Queued);
+        };
+        if http_input && saved {
+            super::super::intake_turn::inflight_create_log::record_turn_start_origin(
+                self.shared,
+                self.provider,
+                self.channel,
+                state,
+            )
+            .await;
+        }
+        Ok(Headless::Proceed(AgyForeground::from_http_claim(
             saved,
             state,
             cancel,
             Some(parent.unwrap_or(self.channel.get())),
-        ))
+        )))
     }
 
     pub(super) async fn bind_inflight(
