@@ -953,8 +953,9 @@ Sonnet 5.5's safeguards flagged this session.
                 })
                 .unwrap_or_default()
         };
-        let recheck =
-            super::super::first_input::held_input_screen(&logical, &target, false, false, NONCE, &path);
+        let recheck = super::super::first_input::held_input_screen(
+            &logical, &target, false, false, NONCE, &path,
+        );
         let kept = if kind == Some(DialogKind::SessionPaused) {
             vec![screen.clone()]
         } else {

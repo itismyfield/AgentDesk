@@ -346,7 +346,9 @@ pub(super) fn tui_busy_followup_diagnostic(
     let previous_inflight =
         super::super::super::inflight::legacy_channel_state(provider, channel_id.get());
     let inflight_state = classify_inflight_diagnostic_state(previous_inflight.as_ref());
-    let legacy = || observe_codex_tui_rollout_state_for_cwd(current_path, Some(tmux_session_name), session_id);
+    let legacy = || {
+        observe_codex_tui_rollout_state_for_cwd(current_path, Some(tmux_session_name), session_id)
+    };
     let transcript_turn_state = match codex_verdict(tmux_session_name, current_path) {
         Some(verdict) => codex_turn_state(&verdict, legacy),
         None => legacy(),

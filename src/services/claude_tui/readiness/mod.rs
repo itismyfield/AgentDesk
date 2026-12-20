@@ -477,7 +477,10 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
 fn followup_source(session: &str, path: Option<&Path>) -> Option<Source> {
     use super::source_verify::{FirstRecord, OpenedTranscript, observe_transcript};
     let source = Source::current(session, path)?;
-    if let OpenedTranscript::Opened { first: FirstRecord::Session(native), .. } = observe_transcript(&source.path).ok()?
+    if let OpenedTranscript::Opened {
+        first: FirstRecord::Session(native),
+        ..
+    } = observe_transcript(&source.path).ok()?
         && native != source.native
     {
         return None;
@@ -523,7 +526,9 @@ fn reserve_source(
         entry.cleared = Some(0);
     }
     entry.revision += 1;
-    entry.pending.get_or_insert((stamp.as_ref().map_or(0, |s| s.len), entry.revision));
+    entry
+        .pending
+        .get_or_insert((stamp.as_ref().map_or(0, |s| s.len), entry.revision));
     let revision = entry.revision;
     let recovery = entry.recovery;
     changed(&mut state);
