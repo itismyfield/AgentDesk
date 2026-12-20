@@ -62,7 +62,7 @@ def transcript_request(path, provider, marker):
         return None, False
 
 
-def native_transcript_witness(root, provider, marker):
+def transcript_witness(root, provider, marker):
     pattern = {'claude': 'projects/*/*.jsonl', 'codex': 'sessions/**/rollout-*.jsonl'}[provider]
     matches = []
     for path in provider_home(root, provider).glob(pattern):
@@ -75,7 +75,7 @@ def native_transcript_witness(root, provider, marker):
 def admission_witness(manifest, provider, parent, thread, message, marker):
     with suppress(OSError, ValueError):
         if message in handoffs(manifest, thread, {message}):
-            if proof := native_transcript_witness(Path(manifest['root']), provider, marker):
+            if proof := transcript_witness(Path(manifest['root']), provider, marker):
                 return dict(proof, channel_id=int(thread), thread_id=int(thread), logical_channel_id=int(parent),
                             user_msg_id=int(message), request_owner_user_id=int(manifest['profile']['bots']['driver']))
 
@@ -247,7 +247,7 @@ def herdr_launch_log(root, log, offset, start, channel, session_key):
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
-def transcript_witness(manifest, provider, target, message, marker, deadline):
+def api_turn_witness(manifest, provider, target, message, marker, deadline):
     url = manifest['api']['self_url']
     if url != f"http://127.0.0.1:{manifest['api']['port']}":
         return None
@@ -401,7 +401,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 else:
                     try:
                         if not turn and (direct or (witness and responses)):
-                            turn = transcript_witness(manifest, provider, target, message, marker, deadline)
+                            turn = api_turn_witness(manifest, provider, target, message, marker, deadline)
                         if direct and turn:
                             summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
                             if log:
