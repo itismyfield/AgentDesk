@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
+pub(in super::super) const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
 const MAX_RECORD: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 32_768;
 const MAX_DEPTH: usize = 32;
@@ -415,11 +415,15 @@ fn codex_rollout(file: &File, expected: Uuid, held: &TranscriptProtection) -> bo
     };
     let parse = |value: &serde_json::Value| value.as_str().and_then(|id| Uuid::parse_str(id).ok());
     let payload = &event["payload"];
-    let parent = &payload["parent_thread_id"];
+    let parents = [
+        &payload["parent_thread_id"],
+        &payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"],
+    ];
     event["type"] == "session_meta"
         && parse(&payload["id"]) == Some(expected)
-        && (parent.is_null() || parse(parent).is_some_and(|parent| !held.ids.contains(&parent)))
-        && payload["source"].get("subagent").is_none()
+        && parents.into_iter().all(|parent| {
+            parent.is_null() || parse(parent).is_some_and(|parent| !held.ids.contains(&parent))
+        })
 }
 
 #[derive(Clone, Copy)]

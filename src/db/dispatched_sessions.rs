@@ -164,13 +164,30 @@ pub async fn load_session_rebind_context_pg(
 pub async fn load_live_bound_session_ids_pg(
     pool: &PgPool,
 ) -> Result<std::collections::HashSet<String>, String> {
+    load_bound_session_ids_pg(pool, None).await
+}
+
+pub async fn load_transcript_retained_session_ids_pg(
+    pool: &PgPool,
+    closed_idle_limit: std::time::Duration,
+) -> Result<std::collections::HashSet<String>, String> {
+    load_bound_session_ids_pg(pool, Some(closed_idle_limit.as_secs_f64())).await
+}
+
+async fn load_bound_session_ids_pg(
+    pool: &PgPool,
+    closed_idle_secs: Option<f64>,
+) -> Result<std::collections::HashSet<String>, String> {
     let rows = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT claude_session_id FROM sessions
-         WHERE claude_session_id IS NOT NULL AND BTRIM(claude_session_id) <> ''
-         UNION
-         SELECT raw_provider_session_id FROM sessions
-         WHERE raw_provider_session_id IS NOT NULL AND BTRIM(raw_provider_session_id) <> ''",
+        "SELECT DISTINCT bound.id FROM sessions,
+         LATERAL (VALUES (claude_session_id), (raw_provider_session_id)) AS bound(id)
+         WHERE bound.id IS NOT NULL AND BTRIM(bound.id) <> ''
+         AND ($1::FLOAT8 IS NULL
+              OR COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
+              OR GREATEST(last_heartbeat, claude_session_id_recorded_at, created_at)
+                 > NOW() - make_interval(secs => $1))",
     )
+    .bind(closed_idle_secs)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load live-bound session ids: {error}"))?;
