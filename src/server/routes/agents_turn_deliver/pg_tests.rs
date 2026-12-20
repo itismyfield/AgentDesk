@@ -13,7 +13,9 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_channels_antigravity_new_session_pg() {
-    use crate::server::routes::agents_turn_target::resolve_agent_turn_target;
+    use crate::server::routes::agents_turn_target::{
+        handoff_parent_turn_id, resolve_agent_turn_target,
+    };
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::HeadlessHost;
     use poise::serenity_prelude::ChannelId;
@@ -73,6 +75,21 @@ async fn provider_channels_antigravity_new_session_pg() {
         assert_eq!(target.channel_id, channel.get());
         assert!(target.thread.is_none());
     }
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(&host.pool, agent)
+        .await
+        .unwrap();
+    let parent = crate::db::turns::discord_turn_id(channel.get(), 42);
+    assert_eq!(
+        handoff_parent_turn_id(
+            &host.pool,
+            &host.registry,
+            bindings.as_ref(),
+            agent,
+            Some(&parent)
+        )
+        .await,
+        Some(parent)
+    );
     outbox.abort();
     drop(app);
     host.close().await;

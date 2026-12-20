@@ -314,6 +314,7 @@ mod tests {
             discord_channel_cc: Some("101".into()),
             discord_channel_cdx: Some("102".into()),
             discord_channel_alt: Some("103".into()),
+            ..Default::default()
         };
         for (channel, explicit, expected) in [
             (None, None, ProviderKind::Codex),

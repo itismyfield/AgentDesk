@@ -9,6 +9,7 @@ use crate::services::provider::ProviderRuntimeExt;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
     pub provider: Option<String>,
+    pub provider_channels: BTreeMap<String, String>,
     pub discord_channel_id: Option<String>,
     pub discord_channel_alt: Option<String>,
     pub discord_channel_cc: Option<String>,
@@ -45,7 +46,18 @@ impl AgentChannelBindings {
             .find(|provider| self.provider_specific_channel(provider).is_some())
     }
 
+    fn mapped_channels(&self) -> impl Iterator<Item = (ProviderKind, &str)> {
+        self.provider_channels.iter().filter_map(|(key, value)| {
+            let kind = ProviderKind::from_str(key).filter(ProviderKind::is_supported)?;
+            let channel = value.trim();
+            (!channel.is_empty()).then_some((kind, channel))
+        })
+    }
+
     pub fn provider_specific_channel(&self, provider: &ProviderKind) -> Option<String> {
+        if let Some((_, channel)) = self.mapped_channels().find(|(kind, _)| kind == provider) {
+            return Some(channel.to_owned());
+        }
         match provider {
             ProviderKind::Claude => self.claude_channel(),
             ProviderKind::Codex => self.codex_channel(),
@@ -103,16 +115,19 @@ impl AgentChannelBindings {
 
     pub fn all_channels(&self) -> Vec<String> {
         let mut channels = Vec::new();
-        for value in [
-            self.discord_channel_id.clone(),
-            self.discord_channel_alt.clone(),
-            self.discord_channel_cc.clone(),
-            self.discord_channel_cdx.clone(),
-        ] {
-            if let Some(channel) = normalized_channel(value) {
-                if !channels.contains(&channel) {
-                    channels.push(channel);
-                }
+        for channel in [
+            self.discord_channel_id.as_deref(),
+            self.discord_channel_alt.as_deref(),
+            self.discord_channel_cc.as_deref(),
+            self.discord_channel_cdx.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .chain(self.mapped_channels().map(|(_, channel)| channel))
+        {
+            if !channel.is_empty() && !channels.iter().any(|prior| prior == channel) {
+                channels.push(channel.to_owned());
             }
         }
         channels
@@ -168,27 +183,50 @@ impl AgentChannelBindings {
 
     /// Explicit provider columns win over the legacy primary channel.
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
-        let claude = self
-            .discord_channel_cc
-            .as_deref()
-            .is_some_and(|c| matches(c.trim()));
-        let codex = [
-            self.discord_channel_cdx.as_deref(),
-            self.discord_channel_alt.as_deref(),
+        let legacy = [
+            (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
+            (ProviderKind::Codex, self.discord_channel_cdx.as_deref()),
+            (ProviderKind::Codex, self.discord_channel_alt.as_deref()),
         ]
         .into_iter()
-        .flatten()
-        .any(|c| matches(c.trim()));
-        match (claude, codex) {
-            (true, false) => Some(ProviderKind::Claude),
-            (false, true) => Some(ProviderKind::Codex),
-            (true, true) => None,
-            (false, false) => self
-                .discord_channel_id
+        .filter_map(|(kind, channel)| Some((kind, channel?.trim())));
+        let mut owner = None;
+        for (kind, channel) in legacy.chain(self.mapped_channels()) {
+            if !channel.is_empty() && matches(channel) {
+                if owner.as_ref().is_some_and(|prior| prior != &kind) {
+                    return None;
+                }
+                owner = Some(kind);
+            }
+        }
+        owner.or_else(|| {
+            self.discord_channel_id
                 .as_deref()
                 .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind()),
-        }
+                .and_then(|_| self.primary_provider_kind())
+        })
+    }
+
+    pub(crate) fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let configured: Option<serde_json::Value> = row.try_get("provider_channels")?;
+        let provider_channels = configured
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                let channel = value.as_str()?.trim();
+                (!channel.is_empty()).then(|| (key.clone(), channel.to_owned()))
+            })
+            .collect();
+        Ok(Self {
+            provider_channels,
+            provider: row.try_get("provider")?,
+            discord_channel_id: row.try_get("discord_channel_id")?,
+            discord_channel_alt: row.try_get("discord_channel_alt")?,
+            discord_channel_cc: row.try_get("discord_channel_cc")?,
+            discord_channel_cdx: row.try_get("discord_channel_cdx")?,
+        })
     }
 }
 
@@ -215,6 +253,39 @@ mod tests {
             discord_channel_id: Some(primary_channel.to_string()),
             ..AgentChannelBindings::default()
         }
+    }
+
+    #[test]
+    fn provider_channels_refuse_ambiguous_owners_and_retired_keys() {
+        let mut bindings = AgentChannelBindings {
+            discord_channel_cc: Some("101".into()),
+            provider_channels: BTreeMap::from([
+                ("antigravity".into(), " 103 ".into()),
+                ("gemini".into(), "104".into()),
+                ("codex".into(), " ".into()),
+            ]),
+            ..Default::default()
+        };
+        let agy = ProviderKind::Antigravity;
+        assert_eq!(bindings.all_channels(), ["101", "103"]);
+        assert_eq!(
+            bindings.provider_specific_channel(&agy).as_deref(),
+            Some("103")
+        );
+        assert_eq!(
+            bindings
+                .channel_for_provider(Some("antigravity"))
+                .as_deref(),
+            Some("103")
+        );
+        assert_eq!(bindings.provider_for_channel(|c| c == "103"), Some(agy));
+        bindings
+            .provider_channels
+            .insert("codex".into(), "103".into());
+        assert_eq!(bindings.provider_for_channel(|c| c == "103"), None);
+        bindings.discord_channel_cc = Some("103".into());
+        bindings.provider_channels.remove("codex");
+        assert_eq!(bindings.provider_for_channel(|c| c == "103"), None);
     }
 
     #[tokio::test]
@@ -331,7 +402,7 @@ pub async fn load_agent_channel_bindings_pg(
     agent_id: &str,
 ) -> Result<Option<AgentChannelBindings>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
          FROM agents
          WHERE id = $1",
     )
@@ -339,44 +410,22 @@ pub async fn load_agent_channel_bindings_pg(
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        Ok(AgentChannelBindings {
-            provider: row.try_get("provider")?,
-            discord_channel_id: row.try_get("discord_channel_id")?,
-            discord_channel_alt: row.try_get("discord_channel_alt")?,
-            discord_channel_cc: row.try_get("discord_channel_cc")?,
-            discord_channel_cdx: row.try_get("discord_channel_cdx")?,
-        })
-    })
-    .transpose()
+    row.as_ref().map(AgentChannelBindings::from_row).transpose()
 }
 
 pub async fn load_all_agent_channel_bindings_pg(
     pool: &PgPool,
 ) -> Result<BTreeMap<String, AgentChannelBindings>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
          FROM agents",
     )
     .fetch_all(pool)
     .await?;
 
-    let mut bindings = BTreeMap::new();
-    for row in rows {
-        let agent_id: String = row.try_get("id")?;
-        bindings.insert(
-            agent_id,
-            AgentChannelBindings {
-                provider: row.try_get("provider")?,
-                discord_channel_id: row.try_get("discord_channel_id")?,
-                discord_channel_alt: row.try_get("discord_channel_alt")?,
-                discord_channel_cc: row.try_get("discord_channel_cc")?,
-                discord_channel_cdx: row.try_get("discord_channel_cdx")?,
-            },
-        );
-    }
-
-    Ok(bindings)
+    rows.iter()
+        .map(|row| Ok((row.try_get("id")?, AgentChannelBindings::from_row(row)?)))
+        .collect()
 }
 
 pub async fn resolve_agent_channel_for_provider_pg(
