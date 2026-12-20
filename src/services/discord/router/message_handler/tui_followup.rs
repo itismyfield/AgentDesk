@@ -289,7 +289,7 @@ pub(super) fn tui_busy_followup_diagnostic(
     current_path: Option<&str>,
     session_id: Option<&str>,
 ) -> Option<ClaudeTuiBusyFollowupDiagnostic> {
-    if !matches!(provider, ProviderKind::Codex) {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
     let tmux_session_name = tmux_session_name?;
@@ -349,9 +349,41 @@ pub(super) fn tui_busy_followup_diagnostic(
     let legacy = || {
         observe_codex_tui_rollout_state_for_cwd(current_path, Some(tmux_session_name), session_id)
     };
-    let transcript_turn_state = match codex_verdict(tmux_session_name, current_path) {
-        Some(verdict) => codex_turn_state(&verdict, legacy),
-        None => legacy(),
+    let transcript_turn_state = match provider {
+        ProviderKind::Claude => {
+            let state =
+                claude_followup_transcript(current_path, session_id, Some(tmux_session_name))
+                    .map_or(
+                        crate::services::tui_turn_state::TuiTurnState::Unknown,
+                        |path| {
+                            crate::services::tui_turn_state::TuiTurnStateProbe::observe(
+                                &crate::services::tui_turn_state::JsonlTurnStateProbe::new(
+                                    provider, &path,
+                                ),
+                            )
+                        },
+                    );
+            if !state.is_busy()
+                || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
+                    && crate::services::tui_turn_state::user_submitted_is_stale_stranded(
+                        state,
+                        crate::services::tui_turn_state::runtime_activity_age_secs(
+                            tmux_session_name,
+                        ),
+                        crate::services::claude_tui::input::prompt_readiness_snapshot(
+                            tmux_session_name,
+                        )
+                        .prompt_marker_detected,
+                    )
+            {
+                return None;
+            }
+            state
+        }
+        _ => match codex_verdict(tmux_session_name, current_path) {
+            Some(verdict) => codex_turn_state(&verdict, legacy),
+            None => legacy(),
+        },
     };
     if transcript_turn_state == crate::services::tui_turn_state::TuiTurnState::Idle {
         return None;
