@@ -112,7 +112,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E15 | 첫 턴 | `intake_turn.rs` → `discord/turn_teardown_clearance.rs:11` → `discord/inflight/host_recovery_guard.rs:94-110` | 정리 허가 | `host_decision_for_key` → keyed gate | Tmux | B | S1 `CmdTmuxOp` |
 | E16 | 첫 턴 | `discord/router/message_handler/provider_dispatch.rs:360-371` | `drive` | 받은 `TurnHost` 그대로 | tmux driver | B(Herdr면 `herdr_turn` `:574`) | S2 `Launch` |
 | E17 | tmux 가드 | `claude/tui_session_launch.rs:91-94,106-108` | `prepare_and_create_claude_tui_session` | `herdr_configured_for_tui_launch`(`herdr_launch.rs:64,75` 자기 boot) | false → tmux 생성 | **F** | S2 `Launch`(Tmux 분기) |
-| E18 | tmux 가드 | `claude.rs:2602` | `execute_streaming_local_tmux` | 같음 | false | F | 〃 |
+| E18 | tmux 가드 | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/claude.rs#L2602) | `execute_streaming_local_tmux` | 같음 | false | F | 〃 |
 | E19 | tmux 가드 | `codex.rs:1435,1536`; `codex/absence_launch.rs:80,297`; `codex/tui_session_launch/first_input.rs:265`; `codex/tui_session_launch/launch_policy.rs:70` | Codex launch | 같음 | false | F(Codex: Q9) | 모델 밖 |
 | E20 | tmux 가드 | `discord/codex_absence.rs:28–48` | `local_tui` | `herdr_launch.rs:88–90,105–106` | Codex의 로컬 부재 분류 | C 남김 근거: 생성 허가는 S2-G, Codex 스레드 분류는 S4. 여기서 실행을 허가하지 않는다 | 모델 밖 |
 | E21 | headless | `discord/router/message_handler/headless_turn/admission.rs:48,51`; `headless_turn.rs:993` | 시작 판정 | `(intake_)refusal_before_turn`, 그다음 `for_turn` | Tmux | A | S2 `Launch` |
@@ -296,7 +296,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
    - 관계가 기록되지 않았으면 `:221`의 `policy == channel` 쪽으로 가고, `:245` `return_plan`이 None, `:248-250`에서 역시 Tmux다.
 7. `:165` `record_judged(thread, Some(false))`이 기록되고, 이후 동기 소비자도 tmux로 읽는다.
 
-**판정 지점(root):** `src/services/turn_host.rs:239-242`. 이유: 스레드 분기는 "부모 endpoint에 Bound된 자기 Herdr 실행"만 Herdr로 보내고, 실행이 없는 스레드(행 없음·Legacy·selector 없음)의 다음 실행을 부모 정책으로 보내는 규칙이 없다. `thread_host::next_host`(`thread_host.rs:137-150`)도 같은 규칙이다(판정된 Herdr일 때만 Herdr). 보조 지점은 tmux 생성 가드 `tui_session_launch.rs:91-94,106-108`과 `claude.rs:2602`다. 이 가드들은 자기 boot만 보므로, 판정이 Tmux로 새도 막지 못한다.
+**판정 지점(root):** `src/services/turn_host.rs:239-242`. 이유: 스레드 분기는 "부모 endpoint에 Bound된 자기 Herdr 실행"만 Herdr로 보내고, 실행이 없는 스레드(행 없음·Legacy·selector 없음)의 다음 실행을 부모 정책으로 보내는 규칙이 없다. `thread_host::next_host`(`thread_host.rs:137-150`)도 같은 규칙이다(판정된 Herdr일 때만 Herdr). 보조 지점은 tmux 생성 가드 `tui_session_launch.rs:91-94,106-108`과 E18의 `execute_streaming_local_tmux`다. 이 가드들은 자기 boot만 보므로, 판정이 Tmux로 새도 막지 못한다.
 
 상태 차트 반례 대조(`S2MainFresh`, 1단계):
 

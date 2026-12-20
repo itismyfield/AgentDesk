@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop::{self, normalized};
-use crate::services::claude_tui::busy_inject::{ModalScan, empty_without_stash, typed_body};
+use crate::services::claude_tui::busy_inject::{ModalScan, screen::typed, typed_body};
 use crate::services::session_host::HerdrTarget;
 
 const ATTEMPTS: u32 = 10;
@@ -28,7 +28,7 @@ pub enum Restored {
     /// No lossless read of the composer: busy, unknown layout, wrapped rows or no capture.
     Unread,
     /// Text that is not the stopped turn's input; it is never touched.
-    Draft,
+    Different,
     /// The keys or the read after them did not show an empty composer.
     Uncleared,
 }
@@ -45,7 +45,7 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     {
         return Restored::Unread;
     }
-    if empty_without_stash(&capture) {
+    if typed(&capture) == Some(false) {
         return Restored::Empty;
     }
     match typed_body(&capture) {
@@ -56,7 +56,7 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
                     if look > 0 {
                         std::thread::sleep(SETTLE);
                     }
-                    composer.capture().is_some_and(|c| empty_without_stash(&c))
+                    composer.capture().is_some_and(|c| typed(&c) == Some(false))
                 })
             };
             match composer.clear(body.chars().count()) && empty() {
@@ -64,7 +64,7 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
                 false => Restored::Uncleared,
             }
         }
-        Some(_) => Restored::Draft,
+        Some(_) => Restored::Different,
         None => Restored::Unread,
     }
 }
@@ -234,12 +234,10 @@ mod tests {
     /// empty composer; before the cleanup the same composer is not one an input may type into.
     #[test]
     fn a_stopped_turns_own_input_put_back_in_the_composer_is_cleared() {
-        use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner};
-        use crate::services::claude_tui::readiness::empty_draft;
         let dir = tempfile::tempdir().unwrap();
         let path = transcript(dir.path(), SENT, &[request()]);
         let restored = shown(SENT);
-        assert!(!empty_draft(&restored));
+        assert_eq!(typed(&restored), Some(true));
         let pane = Fake::on(Some(restored));
         let outcome = run(
             "stop-restored-own",
@@ -251,8 +249,7 @@ mod tests {
         assert_eq!(outcome, Some(Restored::Cleared));
         assert_eq!(pane.keys.get(), SENT.chars().count());
         let after = pane.capture().unwrap();
-        assert!(empty_draft(&after));
-        assert_eq!(composer_owner(&after), ComposerOwner::Empty);
+        assert_eq!(typed(&after), Some(false));
         // Line endings and trailing blanks of the recorded input never decide the match.
         let pane = Fake::on(Some(shown(SENT)));
         assert_eq!(
@@ -276,7 +273,7 @@ mod tests {
             &pane,
             Duration::ZERO,
         );
-        assert_eq!(outcome, Some(Restored::Draft));
+        assert_eq!(outcome, Some(Restored::Different));
         assert_eq!(pane.keys.get(), 0);
         assert_eq!(pane.capture(), Some(draft));
 

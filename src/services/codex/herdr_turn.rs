@@ -1,6 +1,5 @@
 //! A Codex turn on a Herdr pane behind the default-off `runtime.herdr_codex_turn_enabled` switch:
 //! one prompt to a launch's ready composer, its hold ending only once the hook Source is bound;
-//! a Bound pane takes each later prompt once; owned delivery also permits a person's draft.
 
 #[cfg(unix)]
 pub mod busy;
@@ -40,9 +39,8 @@ use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_herdr};
 use crate::services::codex_tui::input::{
-    ComposerContent, PROMPT_READY_CANCELLED_ERROR, active_composer_content_in_pane,
-    pane_looks_ready_for_codex_prompt, pane_shows_codex_interactive_modal, plan_prompt_submit,
-    with_composer_mutation_lock,
+    PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
+    pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
 };
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
@@ -131,10 +129,6 @@ pub(crate) enum PromptRefused {
     NoSource,
     /// The turn's launch options are not the ones the pane was launched with, or none were kept.
     LaunchOptionsChanged,
-    /// The composer shows text that is not this turn's; it is left as it is.
-    ComposerDraft,
-    /// The composer is in no layout the reader knows, so nothing shows it empty.
-    ComposerUnread,
 }
 
 fn refused(why: PromptRefused) -> String {
@@ -606,25 +600,6 @@ fn composer_ready(
     })
 }
 
-/// A ready composer shown empty; a draft, or a composer the reader cannot read, is left as it is
-/// and refuses the prompt.
-fn empty_composer(
-    target: &HerdrTarget,
-    cancel: Option<&CancelToken>,
-    wait: Duration,
-) -> Result<(), String> {
-    shown_empty(&composer_ready(target, cancel, wait)?)
-}
-
-fn shown_empty(screen: &str) -> Result<(), String> {
-    match active_composer_content_in_pane(screen) {
-        ComposerContent::Empty => Ok(()),
-        ComposerContent::Draft => Err(refused(PromptRefused::ComposerDraft)),
-        ComposerContent::Unread => Err(refused(PromptRefused::ComposerUnread)),
-    }
-}
-
-/// The owner carries a typed no-key proof without installing Claude's draft recovery guard.
 fn owned_hold(reason: &'static str) -> SubmissionError {
     crate::services::claude_tui::owner_input::vetoed(reason);
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
@@ -633,11 +608,11 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
 fn owned_composer(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
-) -> Result<bool, SubmissionError> {
+) -> Result<(), SubmissionError> {
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
     }
-    use crate::services::codex_tui::busy_inject::{Veto, owned_veto, screen};
+    use crate::services::codex_tui::busy_inject::{Veto, owned_veto};
 
     let capture = target
         .capture_ansi(-80)
@@ -649,7 +624,7 @@ fn owned_composer(
             "capture_unavailable"
         })
     })?;
-    Ok(screen::draft_may_be_present(&capture))
+    Ok(())
 }
 
 /// The launch of `turn`, for tests outside this module.
@@ -875,7 +850,7 @@ fn followup(
     };
     let hook = crate::services::claude_tui::owner_input::launch_hook();
     if hook.is_none() {
-        empty_composer(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT)?;
+        composer_ready(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT)?;
     }
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
     let before = Arc::new(AtomicU64::new(meta.len()));
@@ -901,12 +876,11 @@ fn followup(
                 before.clone(),
             );
             let cancel = turn.cancel.clone();
-            let channel = turn.channel_id;
             let epoch_scope = clear_epoch::current();
             let submit = Box::new(move |frame: String| {
                 let _epoch = clear_epoch::install(epoch_scope);
                 let written = with_composer_mutation_lock(&logical, || {
-                    let draft = owned_composer(&target, cancel.as_deref())?;
+                    owned_composer(&target, cancel.as_deref())?;
                     if crate::services::tui_input::human_frame::history::v2::scoped_source()
                         .is_some_and(|source| source.is_err())
                     {
@@ -919,16 +893,10 @@ fn followup(
                     start.store(at, Ordering::SeqCst);
                     let at = (path.as_path(), at);
                     followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
-                        .map(|written| (written, draft))
                 })?;
                 match written {
-                    (true, draft) => {
-                        if draft {
-                            crate::services::codex_tui::input::notify_owned_draft(channel);
-                        }
-                        Ok(())
-                    }
-                    (false, _) => Err("herdr turn: the input closed before its first key"
+                    true => Ok(()),
+                    false => Err("herdr turn: the input closed before its first key"
                         .to_string()
                         .into()),
                 }
@@ -944,7 +912,6 @@ fn followup(
         }
         None => {
             let written = with_composer_mutation_lock(logical, || {
-                shown_empty(&target.capture(-80).unwrap_or_default())?;
                 let at = std::fs::metadata(&path)
                     .map_err(|_| refused(PromptRefused::NoSource))?
                     .len();

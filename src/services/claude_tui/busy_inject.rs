@@ -1,14 +1,5 @@
-//! Pastes one external human input into a hosted Claude TUI composer; nothing here enqueues.
-//! One pre-paste capture chooses an optional stash; a short settle precedes one Enter, and
-//! `confirm` settles the result from the transcript.
-
 #[cfg(unix)]
 mod epoch;
-mod ownership;
-pub use ownership::{
-    ComposerOwner, composer_owner, composer_owner_in_session, composer_unreadable, draft_sighting,
-    draft_sighting_in_session,
-};
 mod receipt;
 mod submit;
 #[cfg(unix)]
@@ -52,14 +43,8 @@ pub(crate) use receipt::pasted_inner;
 mod receipt_interleave_tests;
 pub(crate) mod screen;
 #[cfg(test)]
-mod screen_identity_tests;
-#[cfg(test)]
 mod screen_tests;
-pub mod stash;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-mod stash_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use stash_tests::{FAKE_TUI as FAKE_STASH_TUI, StashChannelGuard};
+pub(super) mod stash;
 
 pub use crate::services::session_host::BusyTarget;
 use crate::services::session_host::TmuxHost;
@@ -91,7 +76,6 @@ pub enum Veto {
 /// An actual tmux write failed; no observation failure can produce this result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteFailure {
-    Stash,
     Paste,
     Enter,
 }
@@ -109,8 +93,6 @@ pub struct Report {
     pub outcome: Outcome,
     /// What `confirm` checks once the paste and Enter were sent.
     sent: Option<Sent>,
-    /// The owned entry pasted over a composer whose text it could not prove parked.
-    pub draft_unproven: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +106,6 @@ impl Report {
         Self {
             outcome: Outcome::NotSent(veto),
             sent: None,
-            draft_unproven: false,
         }
     }
 }
@@ -294,11 +275,6 @@ pub fn lost(pane: &BusyTarget) -> Screen {
 
 pub use screen::modal;
 
-/// An empty composer with no stash, read without the footer.
-pub(crate) fn empty_without_stash(capture: &str) -> bool {
-    screen::empty_without_stash(capture)
-}
-
 /// The composer's whole text when it reads without loss, for matching a recorded frame.
 pub(crate) fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
@@ -311,27 +287,11 @@ pub use screen::Screen;
 /// Whether Enter would submit on the pane now, by the owned entry's own screen read.
 #[cfg(unix)]
 pub fn screen_submits(pane: &BusyTarget) -> Screen {
-    match before_paste_by(pane, None, true) {
+    match before_paste_by(pane, true) {
         Ok(_) => Screen::Ready,
         Err(Veto::PaneUnavailable) => lost(pane),
         Err(_) => Screen::Blocked,
     }
-}
-
-/// Which draft one capture lets C-s park; `None` parks nothing.
-type Park = Option<fn(&str) -> bool>;
-
-/// The one rule for a visible draft: a listed channel parks it with C-s, any other channel
-/// pastes behind it.
-fn listed(stash_allowed: bool) -> Park {
-    stash_allowed.then_some(screen::parkable)
-}
-
-/// What the screen allows before a paste: whether C-s parks a draft, and whether the owned entry
-/// saw composer text it can neither park nor prove empty.
-struct Seen {
-    park: bool,
-    unproven: bool,
 }
 
 pub(super) fn capture_live(pane: &BusyTarget) -> Result<Option<String>, Veto> {
@@ -344,7 +304,7 @@ pub(super) fn capture_live(pane: &BusyTarget) -> Result<Option<String>, Veto> {
     Ok(TmuxHost.busy_capture(pane, Some(CAPTURE_SCROLLBACK)))
 }
 
-fn before_paste_by(pane: &BusyTarget, park: Park, screen_proven: bool) -> Result<Seen, Veto> {
+fn before_paste_by(pane: &BusyTarget, screen_proven: bool) -> Result<(), Veto> {
     #[cfg(unix)]
     if epoch::observe(pane.session()).is_err() {
         return Err(Veto::PaneUnavailable);
@@ -360,40 +320,7 @@ fn before_paste_by(pane: &BusyTarget, park: Park, screen_proven: bool) -> Result
     {
         return Err(Veto::CopyMode);
     }
-    let park = park
-        .zip(capture.as_deref())
-        .is_some_and(|(park, capture)| park(capture));
-    let unproven =
-        screen_proven && !park && capture.as_deref().is_none_or(ownership::draft_unproven);
-    Ok(Seen { park, unproven })
-}
-
-/// Channel ids whose panes may take the stash path, comma-separated and read once; unset is none.
-pub(crate) const STASH_CHANNELS_ENV: &str = "ADK_BUSY_INJECT_STASH_CHANNELS";
-
-fn stash_channels_configured() -> &'static [u64] {
-    static CHANNELS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
-    let raw = || std::env::var(STASH_CHANNELS_ENV).ok();
-    CHANNELS.get_or_init(|| stash_channels(raw().as_deref()))
-}
-
-#[cfg(unix)]
-pub fn stash_enabled(channel: Option<u64>) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if !stash_tests::USE_PRODUCTION_CHANNELS.get() {
-        return stash_channel_listed(channel, &stash_tests::configured_channels());
-    }
-    stash_channel_listed(channel, stash_channels_configured())
-}
-
-fn stash_channels(raw: Option<&str>) -> Vec<u64> {
-    let ids = raw.unwrap_or_default().split(',');
-    ids.filter_map(|id| id.trim().parse().ok()).collect()
-}
-
-/// Only the channel the caller resolved for this input counts; without one nothing is stashed.
-fn stash_channel_listed(channel: Option<u64>, listed: &[u64]) -> bool {
-    channel.is_some_and(|channel| listed.contains(&channel))
+    Ok(())
 }
 
 /// Runs `attempt` at each offset from the first try until one returns a value.
@@ -417,7 +344,6 @@ fn inject_locked(
     request: &Request<'_>,
     text: &str,
     timing: &Timing,
-    park: Park,
     policy: Policy,
 ) -> Report {
     use super::host_input::{InputRefusal, InputRun, StopCause};
@@ -425,10 +351,9 @@ fn inject_locked(
 
     super::guarded_outcome::receipt(request.session, text);
     let report = (|| {
-        let Seen { park, unproven } = match before_paste_by(pane, park, policy.screen_proven) {
-            Ok(seen) => seen,
-            Err(veto) => return Report::not_sent(veto),
-        };
+        if let Err(veto) = before_paste_by(pane, policy.screen_proven) {
+            return Report::not_sent(veto);
+        }
         if matches!(policy.gate, TurnGate::BusyOnly)
             && !crate::services::tui_turn_state::observe_claude_jsonl_turn_state(request.transcript)
                 .is_busy()
@@ -452,7 +377,6 @@ fn inject_locked(
             request.nonce,
             text,
             timing,
-            park,
             super::guarded_outcome::begin,
         );
         let report = Report {
@@ -461,7 +385,6 @@ fn inject_locked(
                 offset,
                 text: text.to_string(),
             }),
-            draft_unproven: unproven && !matches!(outcome, Outcome::NotSent(_)),
         };
         if matches!(report.outcome, Outcome::NotSent(_)) {
             history::withdraw(request.nonce, request.transcript);
@@ -529,3 +452,106 @@ pub fn await_receipt(
         std::thread::sleep(poll.min(left));
     }
 }
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub const FAKE_TUI: &str = r#"#!/bin/sh
+d='@D@'
+echo "$*" >> "$d/log"
+cursor() {
+  if [ -f "$d/chip" ]; then
+    wc -m < "$d/chip" | tr -d ' ' > "$d/cursor_x"; echo 0 > "$d/cursor_y"
+  else
+    tail -n 1 "$d/composer" | wc -m | tr -d ' ' > "$d/cursor_x"
+    wc -l < "$d/composer" | tr -d ' ' > "$d/cursor_y"
+  fi
+}
+enter() {
+  if [ ! -s "$d/composer" ]; then
+    if [ -s "$d/placeholder" ] && ! grep -q 'esc to interrupt' "$d/head"; then
+      { cat "$d/placeholder"; echo; } >> "$d/suggested"
+    fi
+    return 0
+  fi
+  rec='@T@'; [ ! -f "$d/late" ] || rec="$d/late.rec"; [ ! -f "$d/mute" ] || rec=/dev/null
+  awk 'BEGIN { printf "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"" }
+    { gsub(/"/, "\""); gsub(/\t/, "\\t"); printf "%s%s", (NR > 1 ? "\\n" : ""), $0 } END { print "\"}" }' "$d/composer" >> "$rec"
+  : > "$d/composer"
+  rm -f "$d/chip"
+}
+paste() {
+  cat "$d/buffer" >> "$d/composer"
+  if [ -f "$d/fold" ]; then
+    lines=$(wc -l < "$d/buffer" | tr -d ' ')
+    if [ "$lines" = 0 ]; then printf '[Pasted text #1]' > "$d/chip"
+    else printf '[Pasted text #1 +%s lines]' "$lines" > "$d/chip"; fi
+  fi
+}
+apply() {
+  [ "$1" != Enter ] || [ ! -f "$d/human.before-Enter" ] || . "$d/human.before-Enter"
+  echo "$1" >> "$d/applied"
+  drop=$(cat "$d/drop.$1" 2>/dev/null || echo 0)
+  if [ "$drop" -gt 0 ]; then echo $((drop - 1)) > "$d/drop.$1"
+  else case "$1" in Enter) enter ;; paste) paste ;; esac; fi
+  cursor
+  [ "$1" != paste ] || [ ! -f "$d/human.after-paste" ] || . "$d/human.after-paste"
+  [ ! -f "$d/lost.$1" ] || exit 1
+}
+attach() { echo 1 > "$d/attached"; echo "$1" > "$d/last"; }
+detach() { echo 0 > "$d/attached"; }
+type_text() { printf '%s' "$1" >> "$d/composer"; [ ! -f "$d/chip" ] || printf '%s' "$1" >> "$d/chip"; cursor; }
+render() {
+  cat "$d/head"
+  if [ -f "$d/status" ]; then cat "$d/status"
+  elif [ -f "$d/effortrow" ]; then cat "$d/effortrow"; else echo; fi
+  cat "$d/border"
+  if [ -s "$d/composer" ]; then
+    if [ -f "$d/chip" ]; then printf '%s%s\n' "$(cat "$d/prompt")" "$(cat "$d/chip")"
+    else awk -v p="$(cat "$d/prompt")" 'NR==1{print p $0; next} {print ($0 == "" ? "" : "  " $0)}' "$d/composer"; fi
+  elif [ -s "$d/placeholder" ] && ! grep -q 'esc to interrupt' "$d/head"; then
+    printf '%s\033[2m%s\033[0m\n' "$(cat "$d/prompt")" "$(cat "$d/placeholder")"
+  else cat "$d/prompt"; echo; fi
+  cat "$d/border" "$d/footer"
+}
+case "$2" in
+display-message) for last do :; done; case "$last" in '#{pane_dead}') printf ' 0 \n' ;; '#{pane_in_mode}') [ ! -f "$d/fail.mode" ] || exit 1; cat "$d/in_mode" 2>/dev/null || echo 0 ;; *) echo "$(cat "$d/attached"),$(cat "$d/last"),$(cat "$d/width"),$(cat "$d/height")" ;; esac ;;
+capture-pane)
+  n=$(($(cat "$d/cap.n" 2>/dev/null || echo 0) + 1)); echo $n > "$d/cap.n"
+  [ ! -f "$d/late.rec" ] || { cat "$d/late.rec" >> '@T@'; rm "$d/late.rec"; }
+  [ -f "$d/fail.cap.$n" ] && exit 1
+  if [ -f "$d/barrier" ] && grep -qx Enter "$d/applied" 2>/dev/null; then
+    rm "$d/barrier"; : > "$d/reached"; i=0
+    while [ ! -f "$d/go" ] && [ $i -lt 300 ]; do sleep 0.01; i=$((i+1)); done
+  fi
+  case " $* " in *" -e "*) render ;; *) render | sed "s/$(printf '\033')\[[0-9;]*m//g" ;; esac
+  case " $* " in *agentdesk-busy-inject-cursor*)
+    echo "agentdesk-busy-inject-cursor $(cat "$d/cursor_x" 2>/dev/null || echo 0),$(cat "$d/cursor_y" 2>/dev/null || echo 0)" ;;
+  esac
+  [ -f "$d/human.$n" ] && . "$d/human.$n"
+  ;;
+load-buffer) for last do :; done; cp "$last" "$d/buffer"; printf '%s\n' "${4#agentdesk-busy-inject-}" > "$d/nonce" ;;
+if-shell)
+  a=$(cat "$d/attached"); l=$(cat "$d/last"); ok=1
+  expected=$(printf '%s' "$6" | sed -n 's/.*session_attached},\([0-9]*\)}.*/\1/p')
+  [ -z "$expected" ] || [ "$a" = "$expected" ] || ok=0
+  case "$6" in *session_last_attached*)
+    g0=$(printf '%s' "$6" | sed 's/.*session_last_attached},\([0-9]*\)}.*/\1/')
+    [ "$l" = "$g0" ] || ok=0 ;;
+  esac
+  case "$6" in *pane_width*)
+    w=$(printf '%s' "$6" | sed -n 's/.*pane_width},\([0-9]*\)}.*/\1/p')
+    h=$(printf '%s' "$6" | sed -n 's/.*pane_height},\([0-9]*\)}.*/\1/p')
+    [ "$(cat "$d/width")" = "$w" ] && [ "$(cat "$d/height")" = "$h" ] || ok=0 ;;
+  esac
+  case "$6" in *cursor_x*)
+    x=$(printf '%s' "$6" | sed -n 's/.*cursor_x},\([0-9]*\)}.*/\1/p')
+    y=$(printf '%s' "$6" | sed -n 's/.*cursor_y},\([0-9]*\)}.*/\1/p')
+    [ "$(cat "$d/cursor_x" 2>/dev/null || echo 0)" = "$x" ] && [ "$(cat "$d/cursor_y" 2>/dev/null || echo 0)" = "$y" ] || ok=0 ;;
+  esac
+  [ "$ok" = 1 ] || { echo "agentdesk-busy-inject-vetoed $a $l"; exit 0; }
+  set -- $7; eval "key=\${$#}"; [ "$1" = paste-buffer ] && key=paste
+  apply "$key" ;;
+paste-buffer) apply paste ;;
+send-keys) for last do :; done; apply "$last" ;;
+esac
+exit 0
+"#;

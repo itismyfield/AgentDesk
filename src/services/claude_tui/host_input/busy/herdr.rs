@@ -4,17 +4,13 @@ mod observation;
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
-use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
 };
-use crate::services::session_host::{
-    self, AuthorizedHostTarget, HerdrMutation, HerdrTarget, HostKey, HostKind, HostMutation,
-    SubmitPayload, host_for,
-};
+use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use crate::services::tui_prompt_dedupe::{self, binding_events};
@@ -29,7 +25,6 @@ pub(super) struct Adapter {
 struct Prepared {
     frame: String,
     offset: u64,
-    park: bool,
 }
 
 fn withdrawn(request: &Request<'_>) -> BusyReport {
@@ -91,8 +86,6 @@ impl Adapter {
         if owner_input::ready_payload().is_err() {
             return Err(withdrawn(request));
         }
-        let park =
-            capture.as_deref().map(busy_inject::draft_sighting) == Some(DraftSighting::PersonDraft);
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
@@ -100,46 +93,17 @@ impl Adapter {
             owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return Err(observation.target_changed());
         }
-        Ok(Prepared {
-            frame,
-            offset,
-            park,
-        })
+        Ok(Prepared { frame, offset })
     }
 
     fn send(&self, request: &Request<'_>, prepared: Prepared) -> BusyReport {
-        let Prepared {
-            frame,
-            offset,
-            park,
-        } = prepared;
-        if park {
-            owner_input::keyed();
-            let parked = (self.target.pin(HerdrMutation::Input).ok()).and_then(|()| {
-                host_for(HostKind::Herdr)
-                    .submit(
-                        AuthorizedHostTarget::herdr(&self.target),
-                        SubmitPayload::Keys(&[HostKey::CtrlS]),
-                    )
-                    .into_herdr()
-                    .ok()
-            });
-            if parked != Some(HostMutation::Confirmed) {
-                return BusyReport::outcome(BusyOutcome::Failed("stash_failed"));
-            }
-        }
+        let Prepared { frame, offset } = prepared;
         if owner_input::start_payload().is_err() {
-            return match park {
-                true => BusyReport::outcome(BusyOutcome::Failed("stash_failed")),
-                false => withdrawn(request),
-            };
+            return withdrawn(request);
         }
         if let Some(observation) = self.observation.as_ref()
             && !observation.admits(request)
         {
-            if park {
-                return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
-            }
             history::withdraw(request.nonce, request.transcript);
             owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return observation.target_changed();
@@ -159,7 +123,7 @@ impl Adapter {
                     Err(error) => BusyOutcome::Uncertain(error.reason()),
                 }
             }
-            InputRun::Refused(_) if !park => {
+            InputRun::Refused(_) => {
                 history::withdraw(request.nonce, request.transcript);
                 owner_input::first_key_held("PaneUnavailable");
                 return BusyReport::not_sent(
@@ -167,7 +131,6 @@ impl Adapter {
                     self.observation.as_ref().map(BusyObservation::probe),
                 );
             }
-            InputRun::Refused(_) => BusyOutcome::Failed("stash_failed"),
             InputRun::Indeterminate { confirmed: 0, .. } | InputRun::Cancelled { confirmed: 0 } => {
                 BusyOutcome::Uncertain("paste_failed")
             }

@@ -29,22 +29,16 @@ impl Adapter {
         let outcome = match report.outcome {
             Outcome::NotSent(veto) => {
                 let probe = self.probe(veto, request);
-                let mut stopped = BusyReport::not_sent(veto, probe);
-                stopped.draft_unproven = report.draft_unproven;
-                return stopped;
+                return BusyReport::not_sent(veto, probe);
             }
             Outcome::Injected => match busy_inject::confirm(request, &report, self.timing) {
                 Ok(()) => BusyOutcome::Submitted,
                 Err(error) => BusyOutcome::Uncertain(error.reason()),
             },
-            Outcome::Failed(WriteFailure::Stash) => BusyOutcome::Failed("stash_failed"),
             Outcome::Failed(WriteFailure::Paste) => BusyOutcome::Uncertain("paste_failed"),
             Outcome::Failed(WriteFailure::Enter) => BusyOutcome::Uncertain("enter_failed"),
         };
-        BusyReport {
-            outcome,
-            draft_unproven: report.draft_unproven,
-        }
+        BusyReport { outcome }
     }
 }
 

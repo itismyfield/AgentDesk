@@ -185,28 +185,23 @@ const DRAFT: u64 = 1_479_671_399_000_113;
 /// A closed Codex rollout under a ready-looking composer that holds a draft is not idle: the row,
 /// its execution and its hold stay, and nothing is shown or taken.
 #[test]
-fn a_codex_draft_keeps_a_closed_turn_pg() {
-    let path = concat!(module_path!(), "::a_codex_draft_keeps_a_closed_turn_pg");
+fn a_codex_draft_allows_closed_turn_cleanup_pg() {
+    let path = concat!(
+        module_path!(),
+        "::a_codex_draft_allows_closed_turn_cleanup_pg"
+    );
     in_child(
         path,
         DRAFT,
         ProviderKind::Codex,
         Owner::Legacy,
         |rig| async move {
-            use crate::services::codex_tui::input::{self as codex, ComposerContent};
-            assert!(codex::pane_looks_ready_for_codex_prompt(CODEX_DRAFT));
-            assert_ne!(
-                codex::active_composer_content_in_pane(CODEX_DRAFT),
-                ComposerContent::Empty
-            );
             let run = Run::start(&rig, ProviderKind::Codex, DRAFT).await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             run.relay.set(|pane| pane.screen = Some(CODEX_DRAFT.into()));
             let (taken, _reset) = run.sentinel().await;
-            let saved = run.row.clone();
             run.pass().await;
-            assert_kept(&run, &saved, "a draft in the composer").await;
-            assert!(taken.lock().unwrap().is_empty(), "no input taken");
+            assert_ended(&run, "이전 요청의 완료 여부는 확인하지 못했습니다", &taken).await;
             run.close().await;
         },
     );

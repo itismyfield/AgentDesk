@@ -166,11 +166,10 @@ fn write(
             })?,
     );
     let target = target()?;
-    let draft = if owned {
+    if owned {
         owned_composer(&target, cancel)?
     } else {
-        empty_composer(&target, cancel, COMPOSER_READY_WAIT)?;
-        false
+        composer_ready(&target, cancel, COMPOSER_READY_WAIT)?;
     };
     restore().inspect_err(|_| {
         if owned {
@@ -240,9 +239,6 @@ fn write(
         }
         legacy_result(run.run)?;
         return Ok(None);
-    }
-    if draft {
-        crate::services::codex_tui::input::notify_owned_draft(channel);
     }
     Ok(Some(Submitted { target, logged }))
 }
