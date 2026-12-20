@@ -136,12 +136,31 @@ impl Request<'_> {
         ))
     }
 
-    pub(super) async fn refusal(&self) -> Option<crate::services::turn_host::HerdrRefusal> {
+    pub(super) async fn refusal(&self, cold_parent_name: Option<&str>) -> Option<HerdrRefusal> {
         crate::services::turn_host::intake_refusal_before_turn(
             self.shared.pg_pool.as_ref(),
             self.provider,
             self.channel.get(),
-            || headless_session_key(self.shared, self.channel, self.provider),
+            || async {
+                if let (Some(parent), Some(name)) = (cold_parent_name, self.channel_hint)
+                    && name == session_runtime::synthetic_thread_channel_name(parent, self.channel)
+                {
+                    let logical = self.provider.build_tmux_session_name(name);
+                    let preferred = build_namespaced_session_key(
+                        &self.shared.token_hash,
+                        self.provider,
+                        &logical,
+                    );
+                    return crate::services::discord::session_locator::verified_thread_key(
+                        self.shared,
+                        self.provider,
+                        self.channel.get(),
+                        preferred,
+                    )
+                    .await;
+                }
+                headless_session_key(self.shared, self.channel, self.provider).await
+            },
         )
         .await
     }

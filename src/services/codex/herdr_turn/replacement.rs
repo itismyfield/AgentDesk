@@ -2,18 +2,23 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
 use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
-use crate::services::termination_audit::host_terminate::CloseAuthority;
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 
 pub(super) struct Replacement<'a> {
     record: &'a HostedExecution,
     reason: LaunchOptionsMismatch,
 }
 
-#[cfg(unix)]
-impl<'a> Replacement<'a> {
-    pub(super) fn nonce(&self) -> &'a str {
-        &self.record.execution_nonce
-    }
+fn preserves_session(reason: &LaunchOptionsMismatch) -> bool {
+    reason.changed_field_names().is_some_and(|fields| {
+        (fields.contains(&"model") || fields.contains(&"fast_mode_enabled"))
+            && fields.iter().all(|name| {
+                matches!(
+                    *name,
+                    "model" | "fast_mode_enabled" | "compact_token_limit" | "reasoning_effort"
+                )
+            })
+    })
 }
 
 pub(super) struct TurnSettings<'a> {
@@ -87,6 +92,7 @@ pub(super) fn retire(
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     Replacement { record, reason }: Replacement<'_>,
+    home: &Path,
 ) -> Result<Arc<UnplacedLease>, String> {
     let lease = ports.unplaced_lease(&turn.owner)?;
     if !lease.covers(&turn.owner)
@@ -122,18 +128,48 @@ pub(super) fn retire(
         if cancel_requested(turn.cancel.as_deref()) {
             return Err(PROMPT_READY_CANCELLED_ERROR.into());
         }
+        let target = gate(record)?;
+        let operation = if preserves_session(&reason) {
+            let (_, source) = restart_intent::live_source(turn.channel_id, record)?;
+            let root = home
+                .join("sessions")
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            if !source.path.starts_with(root) {
+                return Err("Codex settings changed across provider homes".into());
+            }
+            Some(ports.save_settings_resume(record, source.session_id)?)
+        } else {
+            if let Some(idle) = ports.effort_resume()?
+                && !idle.required
+                && idle.retired_nonce == record.execution_nonce
+            {
+                ports.cancel_settings_resume(idle.operation)?;
+            }
+            None
+        };
         let authority = match reason {
             LaunchOptionsMismatch::Changed(_) => CloseAuthority::Replacement(ChangedOptions {
                 bound: bound.clone(),
-                target: gate(record)?,
+                target: target.clone(),
                 cancel: turn.cancel.clone(),
             }),
             _ => CloseAuthority::Operator,
         };
-        runtime.block_on((ports.owner_port().retire_bound)(
-            turn.pool, &bound.row, authority,
-        ))?;
-        Ok(bound.lease.clone())
+        let retire = (ports.owner_port().retire_bound)(turn.pool, &bound.row, authority);
+        let Err(failure) = runtime.block_on(retire) else {
+            return Ok(bound.lease.clone());
+        };
+        let still_bound = || ports.confirm_bound(&turn.owner, record, &target).is_ok();
+        let reason = match failure {
+            RetireFailure::Refused(why) => why,
+            RetireFailure::Unconfirmed(why) if operation.is_some() && still_bound() => why,
+            RetireFailure::Unconfirmed(why) | RetireFailure::Ended(why) => return Err(why),
+        };
+        if let Some(operation) = operation {
+            ports.cancel_settings_resume(operation)?;
+        }
+        Err(reason)
     })
     .ok_or("codex herdr replacement: composer busy")?
 }

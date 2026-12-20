@@ -8,6 +8,8 @@ mod contract;
 
 #[cfg(unix)]
 pub(crate) use contract::HerdrTermination;
+#[cfg(unix)]
+pub use contract::RetireFailure;
 use contract::TerminateProof;
 pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 

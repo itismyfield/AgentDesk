@@ -92,6 +92,8 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
             Some(SESSION_KEY),
         )
     };
+    assert!(matches!(read_row(Some(&pool), None).await, Ok(None)));
+    assert!(read_row(None, None).await.is_err());
     assert!(matches!(judge().await, TurnHost::Tmux), "no sessions row");
     for (raw, expected) in [
         (None, None),
@@ -137,6 +139,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
         }
     );
     pool.close().await;
+    assert!(read_row(Some(&pool), Some(SESSION_KEY)).await.is_err());
     db.drop().await;
 }
 

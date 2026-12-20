@@ -216,7 +216,7 @@ impl LaunchOptionsMismatch {
         }
     }
 
-    pub(super) fn changed_field_names(&self) -> Option<Vec<&str>> {
+    pub(crate) fn changed_field_names(&self) -> Option<Vec<&str>> {
         match self {
             Self::Changed(Ok(changes)) => {
                 Some(changes.iter().map(|change| change.name.as_str()).collect())

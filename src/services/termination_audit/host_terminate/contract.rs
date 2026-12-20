@@ -20,6 +20,13 @@ pub struct HostTerminateWarrant<'a> {
     pub(super) proof: TerminateProof<'a>,
 }
 
+#[cfg(unix)]
+pub enum RetireFailure {
+    Refused(String),
+    Unconfirmed(String),
+    Ended(String),
+}
+
 pub enum CloseAuthority {
     Operator,
     #[cfg(unix)]

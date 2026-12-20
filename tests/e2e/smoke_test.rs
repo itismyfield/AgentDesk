@@ -936,6 +936,11 @@ mod fake_discord {
         herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("codex").await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_restart_reuses_live_worktree_and_input_once_pg() {
+        await_within(Scenario::restart_with_changed_worktree(), WAIT_CAP).await;
+    }
+
     async fn herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs(provider: &'static str) {
         await_within(
             async {
@@ -1223,6 +1228,16 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_claude_pg() {
         await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_cold_thread_http_start_claude_pg() {
+        await_within(Scenario::cold_thread_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_http_start_claude_pg() {
+        await_within(Scenario::idle_channel_http_start(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
