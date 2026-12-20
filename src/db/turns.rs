@@ -261,27 +261,6 @@ pub(crate) async fn record_turn_receipt_checked(
     receipt: &TurnReceipt<'_>,
     exact: bool,
 ) -> Result<()> {
-    persist_receipt(conn, receipt, exact, false).await
-}
-
-#[cfg(unix)]
-pub async fn record_native_clear_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
-    let mut conn = pool.acquire().await?;
-    persist_receipt(
-        &mut conn,
-        receipt,
-        true,
-        receipt.outcome == TerminalOutcome::Cancelled,
-    )
-    .await
-}
-
-async fn persist_receipt(
-    conn: &mut sqlx::PgConnection,
-    receipt: &TurnReceipt<'_>,
-    exact: bool,
-    clear_cancelled: bool,
-) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
     if turn_id.is_empty() || channel_id.is_empty() {
@@ -295,18 +274,17 @@ async fn persist_receipt(
         return Err(anyhow!("native turn receipt lacks start identity"));
     }
     let started_at = started_at.unwrap_or(receipt.confirmed_at);
-    let stored = sqlx::query(
+    let stored: Option<(Option<String>, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7)
          ON CONFLICT(turn_id) DO UPDATE SET
-            consumed_origin_ids = CASE WHEN $10 AND turns.terminal_outcome IS NOT NULL
-                THEN turns.consumed_origin_ids ELSE ARRAY(
-                    SELECT DISTINCT origin
-                    FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
-                    ORDER BY origin
-                ) END,
+            consumed_origin_ids = ARRAY(
+                SELECT DISTINCT origin
+                FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
+                ORDER BY origin
+            ),
             started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
                 THEN EXCLUDED.started_at ELSE turns.started_at END,
             finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
@@ -318,11 +296,11 @@ async fn persist_receipt(
             turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
             AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
             AND (turns.terminal_outcome IS NULL OR (
-                turns.started_at = EXCLUDED.started_at
-                AND ($11 OR turns.terminal_outcome = EXCLUDED.terminal_outcome)
+                turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
                 AND turns.consumed_origin_ids @> EXCLUDED.consumed_origin_ids
             ))
-         )",
+         )
+         RETURNING session_key, started_at, terminal_outcome",
     )
     .bind(turn_id)
     .bind(&session_key)
@@ -334,11 +312,16 @@ async fn persist_receipt(
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
     .bind(exact)
-    .bind(clear_cancelled)
-    .execute(conn)
+    .fetch_optional(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
-    if exact && stored.rows_affected() == 0 {
+    if exact
+        && !stored.is_some_and(|(session, start, outcome)| {
+            session == session_key
+                && start.timestamp_micros() == started_at.timestamp_micros()
+                && outcome == receipt.outcome.as_str()
+        })
+    {
         return Err(anyhow!(
             "native turn receipt conflicts with stored execution"
         ));

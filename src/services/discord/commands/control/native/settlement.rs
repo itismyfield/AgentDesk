@@ -65,11 +65,6 @@ pub(in super::super) async fn route_clear(
         Ok(None) => return None,
         Err(detail) => return Some(Err(detail)),
     };
-    let _driver = if existing_only {
-        owner.clear_driver.try_lock().ok()?
-    } else {
-        owner.clear_driver.lock().await
-    };
     let relevant = {
         let state = owner.lock().await;
         let settlement = state.settlement();

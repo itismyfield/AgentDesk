@@ -119,7 +119,6 @@ struct Stamp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectClaim {
-    pub clear_cancelled: bool,
     attempt: AttemptId,
     channel: u64,
     episode: Option<Episode>,
@@ -498,9 +497,6 @@ impl ChannelSettlement {
             && stamp.revision <= self.revision()
             && debt.digest(id, self.channel, input).ok().as_ref() == Some(&stamp.digest))
         .then(|| EffectClaim {
-            clear_cancelled: self
-                .clear_fence()
-                .is_some_and(|clear| clear.cancellation_won(id)),
             attempt: id.clone(),
             channel: self.channel,
             episode: attribution.owning_episode.clone(),

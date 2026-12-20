@@ -14,7 +14,6 @@ type Channel = Arc<ChannelOwner>;
 
 pub struct ChannelOwner {
     store: tokio::sync::Mutex<ChannelStore>,
-    pub clear_driver: tokio::sync::Mutex<()>,
     pub(in crate::services::discord) reactions: tokio::sync::Mutex<()>,
     pub(in crate::services::discord) drive: tokio::sync::Mutex<()>,
 }
@@ -157,7 +156,6 @@ impl<C, R> ChannelOwners<C, R> {
                 .map_err(|error| format!("{error:?}"))?;
             Ok(Arc::new(ChannelOwner {
                 store: tokio::sync::Mutex::new(store),
-                clear_driver: Default::default(),
                 drive: Default::default(),
                 reactions: Default::default(),
             }))

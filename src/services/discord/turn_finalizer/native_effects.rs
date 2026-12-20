@@ -573,7 +573,6 @@ impl<'a> NativeEffectPorts<'a> {
                     &claim.capture().origins,
                     claim.capture().confirmed_at,
                     terminal_outcome(claim.outcome().disposition),
-                    claim.clear_cancelled,
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
