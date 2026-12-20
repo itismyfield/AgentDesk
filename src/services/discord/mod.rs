@@ -115,6 +115,8 @@ mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]
+pub(crate) use runtime_bootstrap::routine_gateway_for_test;
+#[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::shared_data_without_policy_for_tests;
 pub(crate) use runtime_bootstrap::{
     GatewayReleaseError, registered_gateway_holder, request_gateway_release,

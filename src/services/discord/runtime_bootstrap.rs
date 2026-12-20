@@ -110,6 +110,17 @@ pub(crate) struct RunBotContext {
     pub(crate) two_message_panel_enabled: bool,
 }
 
+#[cfg(all(test, unix))]
+pub(crate) async fn routine_gateway_for_test(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+) -> crate::db::postgres::AdvisoryLockLease {
+    gateway_lease::try_acquire_discord_gateway_lease(pool, token_hash, &ProviderKind::Claude)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 pub(crate) async fn registered_gateway_holder(
     pool: &sqlx::PgPool,
     token_hash: &str,

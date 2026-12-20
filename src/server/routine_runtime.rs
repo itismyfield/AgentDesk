@@ -336,7 +336,7 @@ pub(super) async fn execution_deadline(
     .await
 }
 
-async fn is_local_routine(
+pub(super) async fn is_local_routine(
     store: &crate::services::routines::RoutineStore,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
     registry: Option<&HealthRegistry>,

@@ -955,3 +955,133 @@ async fn wake_check_rejects_shell_text_and_manual_or_hook_activation_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+mod placement {
+    use super::*;
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
+    use crate::services::cluster::node_registry::ClusterRuntime;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+
+    #[tokio::test]
+    async fn manual_placement_pg() {
+        exercise("channel", false, true).await;
+    }
+
+    #[tokio::test]
+    async fn webhook_placement_pg() {
+        exercise("thread", true, true).await;
+    }
+
+    #[tokio::test]
+    async fn gateway_default_placement_pg() {
+        exercise("channel", false, false).await;
+    }
+
+    async fn exercise(mode: &str, hook: bool, assigned: bool) {
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let f = Fixture::new("8484012").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _loopback = allow_loopback_for_test(address);
+        let origin = format!("http://{address}");
+        let scripts = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::write(
+            scripts.path().join("run.js"),
+            r#"agentdesk.routines.register({
+            name:"run",metadata:{hook:true},tick(){return {action:"skip",reason:"wrong node"};}
+        });"#,
+        )
+        .unwrap();
+        std::fs::write(remote.path().join("run.js"), r#"agentdesk.routines.register({
+            name:"run",metadata:{hook:true},tick(ctx){
+                if(ctx.trigger?.source==="hook" && (ctx.trigger.deliveryId!=="delivery-A" || ctx.trigger.body.value!==42))
+                    throw new Error("bad delivery");
+                return {action:"complete"};
+            }
+        });"#).unwrap();
+        let mut state = conditional_state(f.pool.clone(), scripts.path());
+        state.cluster_instance_id = Some("mac-b".into());
+        let config = Arc::make_mut(&mut state.config);
+        config.server.auth_token = Some("routine-fixture".into());
+        config.cluster.enabled = true;
+        config.cluster.instance_id = state.cluster_instance_id.clone();
+        config.cluster.intake_routing.enabled = true;
+        config.cluster.intake_routing.mode = crate::config::ClusterIntakeRoutingMode::Enforce;
+        config.cluster.nodes.insert(
+            "mac-a".into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+                ..Default::default()
+            },
+        );
+        crate::config_live_reload::install(config.clone());
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=(capabilities-'execution_capacity') || $2, effective_role=CASE WHEN instance_id=$3 THEN 'hub' ELSE 'worker' END")
+            .bind(i64::from(std::process::id()))
+            .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+            .bind(if assigned { "mac-b" } else { "mac-a" })
+            .execute(&f.pool).await.unwrap();
+        sqlx::query("UPDATE agents SET discord_channel_cc=discord_channel_id,default_execution_node_id=$1 WHERE id='custody-agent'")
+            .bind(assigned.then_some("mac-a")).execute(&f.pool).await.unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        let bot = register_inject_runtime(&registry, &[8484012], None).await;
+        let lease =
+            crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+        state.health_registry = Some(registry.clone());
+        let store = super::super::helpers::routine_store(&state).unwrap();
+        let mut worker = state.clone();
+        worker.cluster_instance_id = Some("mac-a".into());
+        let cfg = Arc::make_mut(&mut worker.config);
+        cfg.cluster.instance_id = worker.cluster_instance_id.clone();
+        cfg.routines.dir = remote.path().into();
+        let app = conditional_router(state);
+        let peer = "100.64.0.1:1";
+        let (status,_,created) = conditional_request(&app,"POST","/api/routines",peer,
+            &json!({"agent_id":"custody-agent","execution_mode":mode,"script_ref":"run.js","hook":hook,"next_due_at":"2000-01-01T00:00:00Z"}).to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        if assigned {
+            let service =
+                conditional_router(worker).into_make_service_with_connect_info::<SocketAddr>();
+            let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+            let path = if hook {
+                created["hook"]["path"].as_str().unwrap().to_owned()
+            } else {
+                format!("/api/routines/{id}/run-now")
+            };
+            let send = || conditional_request(&app, "POST", &path, peer, r#"{"value":42}"#);
+            let (status, _, result) = send().await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            let outcome = if hook { &result } else { &result["outcome"] };
+            assert_eq!(outcome["action"], "complete", "{result}");
+            if hook {
+                assert_eq!(send().await.2["reason"], "duplicate_delivery");
+            }
+            server.abort();
+        } else {
+            for (node, expected) in [("mac-a", 0), ("mac-b", 1)] {
+                let cluster = ClusterRuntime::test_node(node, node == "mac-a");
+                let claimed = store
+                    .claim_placed_due_runs(1, |candidate| {
+                        crate::server::routine_runtime::is_local_routine(
+                            &store,
+                            &cluster,
+                            Some(&registry),
+                            candidate,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(claimed.len(), expected, "{node}");
+            }
+        }
+        lease.unlock().await.unwrap();
+        f.finish().await;
+    }
+}

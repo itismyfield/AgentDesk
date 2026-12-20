@@ -81,6 +81,14 @@ impl ClusterRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_node(instance: &str, leader: bool) -> Self {
+        Self {
+            instance_id: instance.into(),
+            ..Self::for_test_with_leader(Arc::new(AtomicBool::new(leader)))
+        }
+    }
+
     pub fn is_clustered(&self) -> bool {
         self.enabled
     }
