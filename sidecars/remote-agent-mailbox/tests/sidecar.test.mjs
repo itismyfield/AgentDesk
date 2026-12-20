@@ -26,11 +26,16 @@ async function listen(handler) {
   return server
 }
 const stop = (server) => new Promise((resolve) => server.close(resolve))
-async function address() {
-  const server = await listen()
-  const value = at(server)
-  await stop(server)
-  return value
+async function mailboxAddresses() {
+  const register = await listen()
+  let mcp
+  try {
+    mcp = await listen()
+    return { ADK_MAILBOX_REGISTER: at(register), ADK_MAILBOX_MCP: at(mcp) }
+  } finally {
+    await stop(register)
+    if (mcp) await stop(mcp)
+  }
 }
 async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'adk-sidecar-'))
@@ -64,8 +69,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const token = randomBytes(24).toString('hex'),
     secret = 'wh' + 'sec_' + randomBytes(32).toString('base64')
   const env = {
-    ADK_MAILBOX_REGISTER: await address(),
-    ADK_MAILBOX_MCP: await address(),
+    ...await mailboxAddresses(),
     ADK_MAILBOX_REPLIES: at(replies),
     ADK_MAILBOX_STATE: dir,
     ADK_MAILBOX_KEY: randomBytes(32).toString('base64'),
@@ -598,8 +602,7 @@ test('standalone switch defaults off; enabled process boots on loopback without 
   assert.equal((await done)[0], 0)
   const cfg = {
     ...f.env,
-    ADK_MAILBOX_REGISTER: await address(),
-    ADK_MAILBOX_MCP: await address(),
+    ...await mailboxAddresses(),
     ADK_MAILBOX_STATE: await mkdtemp(join(tmpdir(), 'adk-isolated-')),
     ADK_MAILBOX_ENABLED: '1',
     PATH: '',
@@ -879,8 +882,7 @@ test(
     t.after(() => stop(endpoint))
     const env = {
       ...f.env,
-      ADK_MAILBOX_MCP: await address(),
-      ADK_MAILBOX_REGISTER: await address(),
+      ...await mailboxAddresses(),
       ADK_MAILBOX_REPLIES: at(endpoint),
       ADK_MAILBOX_STATE: await mkdtemp(join(tmpdir(), 'adk-crash-')),
       TEST_TOKEN: randomUUID(),
