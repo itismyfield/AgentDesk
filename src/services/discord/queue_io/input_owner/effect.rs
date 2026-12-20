@@ -118,11 +118,7 @@ pub(super) async fn run_with_owner(
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
         }
-        let reroute =
-            matches!(&completion, Completion::Held(reason) if reason.cause == Cause::TurnReroute);
-        let watch = (held && !reroute)
-            .then(|| proof.take_preparation_watch())
-            .flatten();
+        let watch = held.then(|| proof.take_preparation_watch()).flatten();
         let at = clock.clone();
         let stopped = proof.herdr_user_stop();
         let ended = mailbox
@@ -132,7 +128,7 @@ pub(super) async fn run_with_owner(
                     owner.ack_source(&ticket, None)?;
                 }
                 let key = parse(identity)?;
-                let ended = !reroute && !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
+                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {
@@ -140,7 +136,6 @@ pub(super) async fn run_with_owner(
                         let stop = SeedStopAuthority::Reserved { attempt, proof };
                         owner.cancel_seed_not_sent(stop)
                     }
-                    (true, _) if reroute => owner.reroute_not_sent(&key, proof),
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
                     (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
@@ -268,9 +263,7 @@ pub fn idle_claude(
     channel: u64,
     receipt: Arc<crate::services::provider::CancelToken>,
 ) -> Leaf {
-    use crate::services::claude_tui::{
-        guarded_outcome::SubmissionError, input::PreparationHold, readiness,
-    };
+    use crate::services::claude_tui::guarded_outcome::SubmissionError;
     Box::new(move |frame| {
         crate::services::claude_tui::guarded_outcome::with_receipt_sink(Some(&receipt), || {
             let sent = crate::services::claude_tui::input::send_warm_followup_owned(
@@ -286,32 +279,6 @@ pub fn idle_claude(
                 Err(SubmissionError::Held(hold)) if hold.modal => {
                     arm_screen(channel, pane.clone());
                     Ok(Completion::Held(NoKey::new(Cause::Modal, MODAL)))
-                }
-                Err(SubmissionError::Held(hold))
-                    if hold.reason == PreparationHold::TURN_RUNNING =>
-                {
-                    Ok(Completion::Held(NoKey::new(
-                        Cause::TurnReroute,
-                        format!("held: {hold:?}"),
-                    )))
-                }
-                Err(SubmissionError::Held(hold))
-                    if hold.reason == PreparationHold::OWNER_READINESS_DEADLINE =>
-                {
-                    Ok(Completion::Refused(preparation_detail(
-                        &hold, "unproven", false,
-                    )))
-                }
-                Err(SubmissionError::Held(hold))
-                    if hold.waits_for_idle_evidence()
-                        && crate::services::session_host::TmuxHost
-                            .capture_bounded(&session, -80, std::time::Duration::from_secs(5))
-                            .as_deref()
-                            .is_some_and(|capture| !readiness::idle::focus_modal(capture)) =>
-                {
-                    Ok(Completion::ReadinessHeld(preparation_detail(
-                        &hold, "held", false,
-                    )))
                 }
                 Err(SubmissionError::Held(hold)) => Ok(held(&hold, false)),
                 Err(error) => Ok(Completion::WriteUncertain(format!("{error:?}"))),

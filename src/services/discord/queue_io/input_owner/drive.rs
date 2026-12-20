@@ -456,7 +456,6 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
 
 async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     let mut stalled = false;
-    let mut rerouted = false;
     let mut settle = pass != Pass::Recheck;
     let mut held_front = None;
     while let Some((front, timed)) = grant(&drive, stalled, pass).await {
@@ -477,14 +476,6 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
             && let Err(error) = &result
             && let Refusal::BeforeKey(cause) = error.proof()
         {
-            if cause == Cause::TurnReroute {
-                if rerouted {
-                    break;
-                }
-                rerouted = true;
-                stalled = false;
-                continue;
-            }
             let retry = cause == Cause::IdleUnobserved;
             if timed || retry {
                 let now = wall_ms(drive.channel);

@@ -1150,20 +1150,12 @@ pub(super) async fn handle_text_message(
                 } else {
                     let wait_session_name = initial_diagnostic.tmux_session_name.clone();
                     let wait_cancel_token = cancel_token.clone();
-                    let wait_provider = provider.clone();
                     let wait_result = tokio::task::spawn_blocking(move || {
-                        match wait_provider {
-                            ProviderKind::Codex => crate::services::codex_tui::input::wait_until_codex_tui_input_ready(
-                                &wait_session_name,
-                                crate::services::codex_tui::input::PromptReadinessKind::Followup,
-                                Some(&wait_cancel_token),
-                            ),
-                            _ => crate::services::claude_tui::input::wait_for_prompt_ready(
-                                &wait_session_name,
-                                crate::services::claude_tui::input::PromptReadinessKind::Followup,
-                                Some(wait_cancel_token.as_ref()),
-                            ),
-                        }
+                        crate::services::codex_tui::input::wait_until_codex_tui_input_ready(
+                            &wait_session_name,
+                            crate::services::codex_tui::input::PromptReadinessKind::Followup,
+                            Some(&wait_cancel_token),
+                        )
                     }).await.unwrap_or_else(|join_err| {
                         Err(format!("wait_for_prompt_ready join error: {join_err}"))
                     });
@@ -1175,11 +1167,6 @@ pub(super) async fn handle_text_message(
                         Some(&current_path),
                         session_id.as_deref(),
                     );
-                    // #2416: cancellation may have flipped during the up-to-45s wait
-                    // (user stop reaction, watchdog, etc.). If it did, do NOT continue
-                    // to inject the prompt — fall into the busy-notice / cleanup branch
-                    // below by surfacing the initial diagnostic. Closes a Codex-flagged
-                    // HIGH on the Discord path mirroring the same fix in claude.rs.
                     match (
                         wait_result,
                         post_wait_diagnostic,
@@ -1192,7 +1179,7 @@ pub(super) async fn handle_text_message(
                                 channel_id = channel_id.get(),
                                 user_msg_id = user_msg_id.get(),
                                 tmux_session_name = %initial_diagnostic.tmux_session_name,
-                                "claude_tui follow-up: cancellation observed after busy wait; aborting injection"
+                                "codex_tui follow-up: cancellation observed after busy wait; aborting injection"
                             );
                             Some(initial_diagnostic)
                         }
@@ -1202,7 +1189,7 @@ pub(super) async fn handle_text_message(
                                 channel_id = channel_id.get(),
                                 user_msg_id = user_msg_id.get(),
                                 tmux_session_name = %initial_diagnostic.tmux_session_name,
-                                "claude_tui follow-up: busy at first check, became ready after wait_for_prompt_ready"
+                                "codex_tui follow-up: busy at first check, became ready after wait_for_prompt_ready"
                             );
                             None
                         }
@@ -1210,27 +1197,18 @@ pub(super) async fn handle_text_message(
                             tracing::warn!(
                                 channel_id = channel_id.get(),
                                 user_msg_id = user_msg_id.get(),
-                                "claude_tui follow-up: wait_for_prompt_ready returned Ok but post-wait diagnostic still busy"
+                                "codex_tui follow-up: wait_for_prompt_ready returned Ok but post-wait diagnostic still busy"
                             );
                             Some(diag)
                         }
                         (Err(err), diag_opt, _) => {
-                            let timed_out = match &provider {
-                                ProviderKind::Codex => {
-                                    crate::services::codex_tui::input::is_prompt_ready_timeout_error(
-                                        &err,
-                                    )
-                                }
-                                _ => crate::services::claude_tui::input::is_prompt_ready_timeout_error(
-                                    &err,
-                                ),
-                            };
+                            let timed_out = crate::services::codex_tui::input::is_prompt_ready_timeout_error(&err);
                             tracing::warn!(
                                 channel_id = channel_id.get(),
                                 user_msg_id = user_msg_id.get(),
                                 timed_out,
                                 error = %err,
-                                "claude_tui follow-up: wait_for_prompt_ready failed; emitting busy notice"
+                                "codex_tui follow-up: wait_for_prompt_ready failed; emitting busy notice"
                             );
                             Some(diag_opt.unwrap_or(initial_diagnostic))
                         }

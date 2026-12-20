@@ -12,6 +12,91 @@ use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_channels_antigravity_new_session_pg() {
+    use crate::server::routes::agents_turn_target::{
+        handoff_parent_turn_id, resolve_agent_turn_target,
+    };
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::test_support::HeadlessHost;
+    use poise::serenity_prelude::ChannelId;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::provider_channels_antigravity_new_session_pg"
+    )) {
+        return;
+    }
+    let agent = "thread-start-agent";
+    let channel = ChannelId::new(9_747_301);
+    let agy = channel.to_string();
+    let host = HeadlessHost::with_thread(
+        channel,
+        ChannelId::new(9_747_302),
+        ProviderKind::Antigravity,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx, provider_channels)
+         VALUES ($1, $1, 'claude', '101', '102', $2)",
+    )
+    .bind(agent)
+    .bind(json!({"claude":"101","codex":"102","antigravity":agy}))
+    .execute(&host.pool)
+    .await
+    .unwrap();
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    let capture = host.capture_turn(channel, "direct");
+    let request = json!({"channel_id":agy,"prompt":"direct-new-session","new_session":true});
+    let (status, body) = post(
+        &app,
+        &format!("/agents/{agent}/turn/start"),
+        &request.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel_id"], agy);
+    assert_eq!(body["session_cleared"], true);
+    let (prompt, previous) = capture.await;
+    assert!(prompt.contains("direct-new-session"));
+    assert_eq!(previous, None);
+    for (provider, id) in [
+        (None, Some(agy.as_str())),
+        (Some("antigravity"), None),
+        (Some("antigravity"), Some(agy.as_str())),
+    ] {
+        let target = resolve_agent_turn_target(&host.pool, None, agent, provider, id)
+            .await
+            .unwrap();
+        assert_eq!(target.provider, ProviderKind::Antigravity);
+        assert_eq!(target.channel_id, channel.get());
+        assert!(target.thread.is_none());
+    }
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(&host.pool, agent)
+        .await
+        .unwrap();
+    let parent = crate::db::turns::discord_turn_id(channel.get(), 42);
+    assert_eq!(
+        handoff_parent_turn_id(
+            &host.pool,
+            &host.registry,
+            bindings.as_ref(),
+            agent,
+            Some(&parent)
+        )
+        .await,
+        Some(parent)
+    );
+    outbox.abort();
+    drop(app);
+    host.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_thread_clear_busy_delivery_contract_pg() {
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::HeadlessHost;

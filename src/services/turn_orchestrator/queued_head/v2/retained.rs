@@ -6,7 +6,6 @@ use poise::serenity_prelude::MessageId;
 #[derive(PartialEq, Eq)]
 enum HeldWait {
     Ordinary,
-    TurnReroute,
     Readiness,
 }
 impl InputAttempt {
@@ -430,14 +429,6 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
-    pub fn reroute_not_sent(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-    ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::TurnReroute)
-    }
-
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
     pub fn hold_readiness_not_sent(
         &mut self,
@@ -499,7 +490,7 @@ impl Owner {
         {
             next.remember_unkeyed_attempt(key);
         }
-        if wait == HeldWait::TurnReroute || (pre_key_hold && wait == HeldWait::Ordinary) {
+        if pre_key_hold && wait == HeldWait::Ordinary {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
@@ -507,7 +498,7 @@ impl Owner {
         (next.admission_binds)
             .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
         self.commit(next)?;
-        self.held = (wait != HeldWait::TurnReroute).then_some(message);
+        self.held = Some(message);
         // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
         let (provider, owner) = (&attempt.provider, &attempt.target.owner);
         crate::services::tui_prompt_dedupe::withdraw_injected_steer(

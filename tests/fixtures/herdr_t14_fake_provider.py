@@ -502,6 +502,10 @@ try:
             atomic(CASE / "restored.json", {"turn": turn})
             continue
         ready(answer)
+        if scripted and step.get("idle_init"):
+            wait_file(CASE / "release")
+            append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": "init"})
+            atomic(CASE / "idle.json", {"turn": turn})
         if scripted and step.get("background"):
             background_turn(step.get("background_dialog"))
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.

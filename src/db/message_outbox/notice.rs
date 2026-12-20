@@ -10,7 +10,7 @@ pub(crate) async fn provider_rows(
     channel: &str,
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(
-        "SELECT provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
            FROM agents
           WHERE $1 IN (BTRIM(discord_channel_id), BTRIM(discord_channel_alt),
                        BTRIM(discord_channel_cc), BTRIM(discord_channel_cdx))",
