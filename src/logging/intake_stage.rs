@@ -19,6 +19,7 @@ struct Line<'a> {
     wait_ms: Option<u64>,
     held_ms: Option<u64>,
     result: Option<&'static str>,
+    fields: Option<&'a str>,
     reaction: Option<Reaction>,
 }
 
@@ -31,6 +32,7 @@ impl<'a> Line<'a> {
             wait_ms,
             held_ms: None,
             result: None,
+            fields: None,
             reaction: None,
         }
     }
@@ -76,6 +78,9 @@ fn write_line(message: u64, note: &Line<'_>, merged: Option<(u64, u64)>) {
     }
     if let Some(result) = note.result {
         let _ = write!(line, " result={result}");
+    }
+    if let Some(fields) = note.fields {
+        let _ = write!(line, " {fields}");
     }
     if let Some(Reaction {
         channel,
@@ -148,30 +153,35 @@ impl Span {
         }
     }
 
-    fn line(self, result: &'static str) -> Option<Line<'static>> {
+    fn line<'a>(self, result: &'static str, fields: Option<&'a str>) -> Option<Line<'a>> {
         let mut line = Line::new(
             self.message?,
             self.stage,
             Some(self.started.elapsed().as_millis() as u64),
         );
         line.result = Some(result);
+        line.fields = fields;
         Some(line)
     }
 
     pub fn finish(self, result: &'static str) {
-        if let Some(line) = self.line(result) {
+        self.finish_with_fields(result, None);
+    }
+
+    pub fn finish_with_fields(self, result: &'static str, fields: Option<&str>) {
+        if let Some(line) = self.line(result, fields) {
             emit(line);
         }
     }
 
     pub fn defer(self, result: &'static str) {
-        if let Some(line) = self.line(result) {
+        if let Some(line) = self.line(result, None) {
             defer_line(line);
         }
     }
 
     pub fn capture_exact(self, result: &'static str) -> impl FnOnce() {
-        let line = self.line(result);
+        let line = self.line(result, None);
         move || {
             if let Some(line) = line.filter(|line| is_discord_key(line.message)) {
                 write_line(line.message, &line, None);
