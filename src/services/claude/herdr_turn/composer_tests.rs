@@ -52,7 +52,7 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
 }
 
 #[test]
-fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
+fn herdr_claude_entry_holds_modal_and_busy_without_paste_or_enter() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
@@ -91,7 +91,6 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
         herdr_session: SESSION.into(),
     };
     for (name, screen) in [
-        ("draft", Some(pane("✻ Baked for 2s", "my unsent draft"))),
         (
             "modal",
             Some(pane(
@@ -105,13 +104,6 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
         ),
     ] {
         if let Some(capture) = screen.as_deref() {
-            if name == "draft" {
-                assert_eq!(
-                    composer_owner(capture),
-                    ComposerOwner::Person,
-                    "draft_fixture_has_measured_person_ownership_contract"
-                );
-            }
             if name == "modal" {
                 assert!(
                     crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(capture),
@@ -186,7 +178,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
             rig.sends().is_empty(),
             "composer_guard_zero_mutation_contract: {name}"
         );
-        if matches!(name, "draft" | "modal") {
+        if name == "modal" {
             let reads_after = rig
                 .requests()
                 .iter()
@@ -203,7 +195,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
             "an untouched refusal releases only its own transient hold"
         );
     }
-    let ready_screen = pane("✻ Baked for 2s", "").replace("❯", "\x1b[36m❯\x1b[0m");
+    let ready_screen = pane("✻ Baked for 2s", "my unsent draft").replace("❯", "\x1b[36m❯\x1b[0m");
     rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":ready_screen, "revision":2, "truncated":false}}));
     let plan = [
         TuiInputAction::PasteBuffer("after human draft".into()),
@@ -534,8 +526,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         json!({"type":"system","subtype":"turn_duration","timestamp":old}),
     ];
     let mcp = "✻ Baked for 2s\n\n ⚠ 1 MCP server needs authentication · run /mcp";
-    use crate::services::claude_tui::host_input::InputRefusal::{Unknown, Unproven, Waits};
-    // `None` is admitted. The capture can still protect a visible draft or modal.
+    use crate::services::claude_tui::host_input::InputRefusal::{Unproven, Waits};
     let cases = [
         ("idle", true, pane("✻ Baked for 2s", ""), None),
         ("stale MCP auth banner", true, pane(mcp, ""), None),
@@ -544,7 +535,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             "MCP banner + draft",
             true,
             pane(mcp, "a person's draft"),
-            Some(Unknown),
+            None,
         ),
         (
             "MCP banner + modal",
@@ -1058,7 +1049,6 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
     .unwrap();
     let meta = std::fs::metadata(&path).unwrap();
     record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
-    assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
     assert!(crate::services::claude_tui::dialog::dialog_kind(EFFORT_SELECTOR).is_none());
     let active = root.path().join("active.jsonl");
     let held = |matched_line| {
@@ -1084,7 +1074,7 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
         })
     );
     for draft in ["my unsent draft", "[User: x] pending"] {
-        assert_eq!(refusal(&path, &pane("done", draft)), Some(Screen::Unknown));
+        assert_eq!(refusal(&path, &pane("done", draft)), None);
     }
 }
 

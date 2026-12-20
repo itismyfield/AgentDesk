@@ -2,6 +2,39 @@ use super::dto::RateLimitsResponse;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
+pub async fn store_external_usage_pg(
+    pool: &PgPool,
+    provider: &str,
+    profile_id: &str,
+    data: Option<Value>,
+    captured_at_millis: Option<i64>,
+    observed_at_millis: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO rate_limit_cache_external
+           (provider, profile_id, data, captured_at_millis, observed_at_millis, available)
+         VALUES ($1, $2, $3::JSONB, $4, $5, $3::JSONB IS NOT NULL)
+         ON CONFLICT (provider, profile_id)
+         DO UPDATE SET data = COALESCE(EXCLUDED.data, rate_limit_cache_external.data),
+                       captured_at_millis = COALESCE(EXCLUDED.captured_at_millis, rate_limit_cache_external.captured_at_millis),
+                       observed_at_millis = EXCLUDED.observed_at_millis,
+                       available = EXCLUDED.available
+         WHERE EXCLUDED.observed_at_millis > rate_limit_cache_external.observed_at_millis
+           AND (NOT EXCLUDED.available OR rate_limit_cache_external.captured_at_millis IS NULL
+                OR EXCLUDED.captured_at_millis > rate_limit_cache_external.captured_at_millis
+                OR (EXCLUDED.captured_at_millis = rate_limit_cache_external.captured_at_millis
+                    AND EXCLUDED.data = rate_limit_cache_external.data))",
+    )
+    .bind(provider)
+    .bind(profile_id)
+    .bind(data)
+    .bind(captured_at_millis)
+    .bind(observed_at_millis)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() != 0)
+}
+
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
     RateLimitsResponse {
         providers: build_rate_limit_provider_payloads_pg(pool, now).await,
@@ -13,18 +46,29 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
         .await
         .unwrap_or_else(crate::services::provider_usage::policy::stale_sec);
 
-    let rows = match sqlx::query(
-        "SELECT provider, COALESCE(profile_id, 'default') AS profile_id, data, fetched_at
-         FROM rate_limit_cache
-         ORDER BY provider, profile_id",
+    let rows = sqlx::query(
+        "SELECT provider, profile_id, data, fetched_at, source, stale_sec, captured_at_millis, available, stale
+         FROM rate_limit_cache_at($1, $2)",
+    )
+    .bind(now.saturating_mul(1000))
+    .bind(stale_sec)
+    .fetch_all(pool)
+    .await;
+    provider_payloads(rows.unwrap_or_default())
+}
+
+pub(crate) async fn build_rate_limit_pressure_payloads_pg(pool: &PgPool) -> Vec<Value> {
+    let rows = sqlx::query(
+        "SELECT provider, profile_id, data, fetched_at, source, stale_sec, captured_at_millis, available,
+                FALSE AS stale
+         FROM rate_limit_cache_sources",
     )
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return Vec::new(),
-    };
+    .await;
+    provider_payloads(rows.unwrap_or_default())
+}
 
+fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
     let mut providers = Vec::new();
 
     for row in rows {
@@ -62,13 +106,21 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
             .get("reason")
             .and_then(|value| value.as_str())
             .map(str::to_string);
-        let stale = (now - fetched_at) > stale_sec;
+        let source: String = row.get("source");
+        let stale_sec: i32 = row.get("stale_sec");
+        let stale: bool = row.get("stale");
+        let captured_at_millis: Option<i64> = row.get("captured_at_millis");
+
         providers.push(json!({
             "provider": provider,
             "profile_id": profile_id,
             "buckets": buckets,
             "fetched_at": fetched_at,
             "stale": stale,
+            "source": source,
+            "stale_sec": stale_sec,
+            "captured_at_millis": captured_at_millis,
+            "available": row.get::<bool, _>("available"),
             "unsupported": unsupported,
             "reason": reason,
         }));
@@ -122,6 +174,85 @@ fn provider_sort_key(provider: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn effective_rate_limit_source_selects_per_account_and_falls_back_at_deadline_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, fetched_at, data)
+             VALUES ('claude', 'default', 2599, $1), ('claude', 'work', 2599, $2),
+                    ('antigravity', 'default', 2599, $1)
+             ON CONFLICT (provider, profile_id)
+             DO UPDATE SET data = EXCLUDED.data, fetched_at = EXCLUDED.fetched_at",
+        )
+        .bind(r#"{"buckets":[{"limit":100,"used":12}]}"#)
+        .bind(r#"{"buckets":[{"limit":100,"used":100}]}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO rate_limit_cache_external
+                (provider, profile_id, captured_at_millis, data, observed_at_millis, available)
+             VALUES ('claude', 'default', 1000000, $1::TEXT::JSONB, 1000000, TRUE),
+                    ('codex', 'default', 1000000, $1::TEXT::JSONB, 1000000, TRUE),
+                    ('claude', 'work', 2599001, $2::TEXT::JSONB, 2599001, TRUE),
+                    ('claude', 'unknown', NULL, NULL, 1000000, FALSE)",
+        )
+        .bind(r#"{"buckets":[{"limit":100,"used":100,"utilization":100}]}"#)
+        .bind(r#"{"buckets":[{"limit":100,"used":100,"utilization":100,"reset":2700}]}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for (now, source) in [(2569, "direct"), (2598, "external")] {
+            let rows = build_rate_limit_provider_payloads_pg(&pool, now).await;
+            assert_eq!(rows[1]["source"], source);
+        }
+        let rows = build_rate_limit_provider_payloads_pg(&pool, 2799).await;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["source"], "external");
+        assert_eq!(rows[0]["buckets"][0]["used"], 100);
+        assert_eq!(rows[0]["stale"], false);
+        assert_eq!(rows[1]["profile_id"], "work");
+        assert_eq!(rows[1]["source"], "direct");
+        assert_eq!(rows[2]["provider"], "codex");
+        assert_eq!(rows[2]["source"], "external");
+        assert_eq!(rows[3]["provider"], "antigravity");
+        assert_eq!(rows[3]["source"], "direct");
+
+        sqlx::query(
+            "UPDATE rate_limit_cache_external
+             SET available = FALSE, observed_at_millis = 2799000
+             WHERE provider = 'claude' AND profile_id = 'default'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rows = build_rate_limit_provider_payloads_pg(&pool, 2799).await;
+        assert_eq!(rows[0]["source"], "direct");
+
+        sqlx::query(
+            "UPDATE rate_limit_cache_external
+             SET available = TRUE, observed_at_millis = 2799001
+             WHERE provider = 'claude' AND profile_id = 'default'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rows = build_rate_limit_provider_payloads_pg(&pool, 2799).await;
+        assert_eq!(rows[0]["source"], "external");
+        assert_eq!(rows[0]["captured_at_millis"], 1000000);
+
+        let rows = build_rate_limit_provider_payloads_pg(&pool, 2800).await;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["source"], "direct");
+        assert_eq!(rows[0]["buckets"][0]["used"], 12);
+        assert_eq!(rows[0]["stale"], false);
+        assert_eq!(rows[2]["source"], "external");
+        assert_eq!(rows[2]["stale"], true);
+        db.drop().await;
+    }
 
     #[test]
     fn sort_provider_payloads_uses_stable_dashboard_order() {

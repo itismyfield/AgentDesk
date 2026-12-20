@@ -278,7 +278,7 @@ fn a_healed_held_queue_settles_and_keeps_its_card() {
         assert!(report.settled);
         assert!(report.stale.is_empty() && recorder.deleted().is_empty());
         assert_eq!(mapped(&shared, c, q), Some(p));
-        assert!(report.rewatched.contains(&q.get()));
+        assert!(report.queued.contains(&q.get()));
     });
 }
 
@@ -452,16 +452,8 @@ fn a_settle_rewatches_the_whole_restored_queue() {
     runtime().block_on(async {
         let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
         assert!(report.settled);
-        assert!(
-            report.rewatched.contains(&q.get()),
-            "{:?}",
-            report.rewatched
-        );
-        assert!(
-            report.rewatched.contains(&m.get()),
-            "{:?}",
-            report.rewatched
-        );
+        assert!(report.queued.contains(&q.get()), "{:?}", report.queued);
+        assert!(report.queued.contains(&m.get()), "{:?}", report.queued);
     });
 }
 

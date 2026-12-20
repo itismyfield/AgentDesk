@@ -1,2 +1,0 @@
-key: 753-input-single-path-hold-notice-grace
-| `input-single-path` 큐 안내 유예 (#9284) | `cc78ad16d0` | Before: 순간 거절·세션 전환·재시작 보류가 첫 거절 즉시 '큐에 들어갔습니다'를 게시해 `NoNoticeWithinGrace` RED. 전달 뒤에도 유예 안내를 청구하는 뮤턴트는 `NoNoticeAfterDelivery` RED | 사람 행동 대기(승인 창·모달·초안)만 즉시 1회, 그 밖은 hold-bound 시계 10초 뒤 아직 큐에 있을 때만 1회로 GREEN. 순서(`InOrder`)·중복 0(`DeliveredOnce`)·`GraceTold` 유지. [모델](input-single-path/HoldNoticeGrace.tla) |

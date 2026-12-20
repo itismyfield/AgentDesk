@@ -550,8 +550,6 @@ mod tests {
         assert_eq!(settled(&path), Some(b));
     }
 
-    /// After a settled stop a screen with no composer box (absent, garbled, leftover confirm text)
-    /// holds no input, live or on recheck; a read draft under a stash marker stays held, keyless.
     #[test]
     fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
         use crate::services::claude_tui::busy_inject::Screen;
@@ -564,31 +562,18 @@ mod tests {
             "\n\n{border}\n❯ 사람 초안 B\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  › stashed (ctrl+s to restore)"
         );
         let cases = [
-            ("none", serde_json::json!({"type":"ok"}), true),
-            (
-                "garbled",
-                read("unparseable pane without prompt or border"),
-                true,
-            ),
-            (
-                "confirm",
-                read("earlier output\n  Press Enter to confirm"),
-                true,
-            ),
-            ("stashed", read(&stashed), false),
+            ("none", serde_json::json!({"type":"ok"})),
+            ("garbled", read("unparseable pane without prompt or border")),
+            ("confirm", read("earlier output\n  Press Enter to confirm")),
+            ("stashed", read(&stashed)),
         ];
-        for (case, pane, passes) in cases {
+        for (case, pane) in cases {
             let (screen, run, keys) = after_settled_stop(case, pane);
-            if passes {
-                assert_eq!(
-                    (screen, run, keys),
-                    (Screen::Ready, InputRun::Applied, 2),
-                    "{case}"
-                );
-            } else {
-                assert_eq!((screen, keys), (Screen::Unknown, 0), "{case}");
-                assert_ne!(run, InputRun::Applied, "{case}");
-            }
+            assert_eq!(
+                (screen, run, keys),
+                (Screen::Ready, InputRun::Applied, 2),
+                "{case}"
+            );
         }
     }
 

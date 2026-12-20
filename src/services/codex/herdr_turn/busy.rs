@@ -2,7 +2,7 @@
 //! so one paste and one Enter reach the open model turn, or no key is sent.
 use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
 use crate::services::claude_tui::owner_input::{self, ReadyRefusal};
-use crate::services::codex_tui::busy_inject::screen::{self, Composer};
+use crate::services::codex_tui::busy_inject::screen;
 use crate::services::codex_tui::busy_inject::{
     Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, turn,
 };
@@ -43,7 +43,7 @@ pub fn inject(target: &HerdrTarget, request: &Request<'_>, ledger: &dyn Ledger) 
 }
 
 /// Both hosts share the owned screen policy; legacy steering still needs an empty editor.
-fn composer(target: &HerdrTarget) -> Result<bool, Veto> {
+fn composer(target: &HerdrTarget) -> Result<(), Veto> {
     let capture = target.capture_ansi(-80).ok_or(Veto::PaneUnavailable)?;
     if owner_input::active() {
         if capture.trim().is_empty() {
@@ -52,24 +52,20 @@ fn composer(target: &HerdrTarget) -> Result<bool, Veto> {
         if let Some(veto) = screen::delivery_veto(&capture) {
             return Err(veto);
         }
-        return Ok(screen::draft_may_be_present(&capture));
+        return Ok(());
     }
     let shown = screen::read(&capture);
     if shown.modal {
         return Err(Veto::Modal);
     }
-    if shown.composer != Composer::Empty || shown.attachments {
-        return Err(Veto::ComposerUnread);
-    }
-    screen::append_veto(&capture, &shown).map_or(Ok(false), Err)
+    Ok(())
 }
 
 fn locked(target: &HerdrTarget, request: &Request<'_>, text: &str, ledger: &dyn Ledger) -> Outcome {
     let not_sent = Outcome::NotSent;
-    let mut draft = match composer(target) {
-        Ok(draft) => draft,
-        Err(veto) => return not_sent(veto),
-    };
+    if let Err(veto) = composer(target) {
+        return not_sent(veto);
+    }
     let Ok(offset) = std::fs::metadata(request.rollout).map(|meta| meta.len()) else {
         return not_sent(Veto::TranscriptUnavailable);
     };
@@ -103,9 +99,8 @@ fn locked(target: &HerdrTarget, request: &Request<'_>, text: &str, ledger: &dyn 
     };
     // The turn and the composer are read again just before the owner's ready, as the tmux path
     // does; a failed read withdraws before the owner is asked at all.
-    match turn(request).and_then(|()| composer(target)) {
-        Ok(current) => draft |= current,
-        Err(veto) => return withdraw(veto),
+    if let Err(veto) = turn(request).and_then(|()| composer(target)) {
+        return withdraw(veto);
     }
     let ready = owner_input::ready_payload().map_err(|refusal| match refusal {
         ReadyRefusal::Target(_) | ReadyRefusal::PaneUnobserved => Veto::PaneUnavailable,
@@ -145,9 +140,6 @@ fn locked(target: &HerdrTarget, request: &Request<'_>, text: &str, ledger: &dyn 
     }
     if append::mark(request.nonce, request.rollout, Admission::Admitted).is_ok() {
         ledger.admitted();
-    }
-    if owner_input::active() && draft {
-        ledger.draft_delivered();
     }
     Outcome::Injected
 }
