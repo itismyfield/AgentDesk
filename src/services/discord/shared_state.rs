@@ -10,6 +10,7 @@ pub mod gateway_lease_diagnostics;
 pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
+pub mod selector_cwd;
 pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
 
 use std::sync::Arc;

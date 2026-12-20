@@ -247,6 +247,7 @@ pub(super) async fn handle_text_message(
                                     });
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
+                                let mut fresh_worktree = false;
                                 let wt_info = if needs_worktree {
                                     let reason = if is_thread {
                                         "thread session"
@@ -288,6 +289,7 @@ pub(super) async fn handle_text_message(
                                         }
                                         match create_git_worktree(&canonical, ch, provider.as_str()) {
                                             Ok((wt_path, branch)) => {
+                                                fresh_worktree = true;
                                                 let ts = chrono::Local::now().format("%H:%M:%S");
                                                 tracing::info!(
                                                     "  [{ts}] 🌿 Auto-start worktree ({reason}): {ch} → {}",
@@ -306,9 +308,10 @@ pub(super) async fn handle_text_message(
                                     None
                                 };
                                 let provider_isolation_applied =
-                                    provider_isolation_required && wt_info.is_some();
+                                    provider_isolation_required && fresh_worktree;
                                 (wt_info, provider_isolation_applied)
                             };
+                            let selected_worktree = wt_info.is_some();
                             let eff_path = wt_info
                                 .as_ref()
                                 .map(|wt| wt.worktree_path.clone())
@@ -330,15 +333,15 @@ pub(super) async fn handle_text_message(
                                     session.memento_context_loaded = false;
                                 }
                             }
-                            if provider_isolation_applied
-                                && let Some(key) =
-                                    build_adk_session_key(shared, channel_id, &provider, None).await
+                            if selected_worktree
+                                && let Some(key) = build_adk_session_key(shared, channel_id, &provider, None).await
                             {
-                                super::super::super::adk_session::clear_provider_session_id(
-                                    &key,
-                                    shared.api_port,
-                                )
-                                .await;
+                                super::super::super::session_runtime::restore_cwd::persist_session_cwd_to_db(
+                                    shared, &provider, &key, channel_id, &eff_path, restore_deadline,
+                                ).await;
+                                if provider_isolation_applied {
+                                    super::super::super::adk_session::clear_provider_session_id(&key, shared.api_port).await;
+                                }
                             }
                             let ts = chrono::Local::now().format("%H:%M:%S");
                             tracing::info!(

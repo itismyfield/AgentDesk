@@ -111,6 +111,7 @@ pub(super) fn run_bot_build_shared_data(
     );
     Arc::new(SharedData {
         engine: engine_runtime,
+        prior_selector_cwds: Default::default(),
         settings,
         api_timestamps,
         tmux_watchers,
