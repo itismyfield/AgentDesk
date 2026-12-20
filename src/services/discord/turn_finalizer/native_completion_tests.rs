@@ -530,6 +530,37 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
+        let refused: crate::services::turn_orchestrator::PendingQueueItem =
+            serde_json::from_value(json!({
+                "author_id": 7, "message_id": message + 1, "channel_id": channel,
+                "text": "refused input", "queued_generation": 1,
+            }))
+            .unwrap();
+        shared
+            .mailbox(ChannelId::new(channel))
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                assert!(owner.enqueue(&refused).map_err(String::from)?);
+                let front = owner.front().ok_or("refused front missing")?;
+                owner.grant_front(&front)?;
+                owner
+                    .claim_turn(front.1.message_id, &front)
+                    .ok_or("refused claim missing")?;
+                let number = owner.claim_number();
+                owner
+                    .start_failed(
+                        &front,
+                        number,
+                        std::slice::from_ref(&front.1),
+                        None,
+                        crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind::ProviderUnsupported,
+                        "fixture refusal",
+                    )?
+                    .map(drop)
+                    .ok_or_else(|| "refusal not committed".to_owned())
+            })
+            .await
+            .unwrap();
         let token = shared.token_hash.clone();
         let held = || persisted_holds_input(&ProviderKind::Claude, &token).unwrap();
         assert_eq!(held().get(&channel), Some(&Some(true)));
