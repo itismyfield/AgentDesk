@@ -442,6 +442,17 @@ pub mod projection {
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())?;
+            if outcome == crate::db::turns::TerminalOutcome::Completed {
+                let destination = ChannelId::from(lease.key.destination);
+                self.0
+                    .mailbox(destination)
+                    .settle_agy_delivery(
+                        destination,
+                        &self.0.token_hash,
+                        std::iter::once(id).chain(steered.iter().copied()).collect(),
+                    )
+                    .await?;
+            }
             owner.receipt_committed(&self.0, delivery).await
         }
 
