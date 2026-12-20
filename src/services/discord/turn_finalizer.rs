@@ -562,7 +562,7 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                             provider,
                             event,
                             ctx,
-                            evidence,
+                            *evidence,
                             &shared,
                         ))
                         .await

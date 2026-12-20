@@ -134,7 +134,7 @@ pub enum FinalizeMsg {
         provider: ProviderKind,
         event: TerminalEvent,
         ctx: FinalizeContext,
-        evidence: TerminalEvidence,
+        evidence: Box<TerminalEvidence>,
         shared: Arc<SharedData>,
         ack: oneshot::Sender<FinalizeOutcome>,
     },
