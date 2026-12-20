@@ -686,6 +686,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_clear_after_native_receipt_pg() {
+        await_within(Scenario::clear_after_receipt(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_clear_preserves_reference_and_rotates_session_pg() {
         for provider in ["claude", "codex"] {
             await_within(Scenario::clear_and_turn(provider), WAIT_CAP).await;
