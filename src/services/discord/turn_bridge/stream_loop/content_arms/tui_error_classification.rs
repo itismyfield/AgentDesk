@@ -56,7 +56,7 @@ mod tests {
             concat!(
                 "timeout waiting for claude tui follow-up prompt input readiness after 45s; ",
                 "reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; ",
-                "prompt_marker_detected=false; prompt_draft_detected=false; ",
+                "prompt_marker_detected=false; ",
                 "capture_available=true",
             ),
             "",
@@ -132,7 +132,7 @@ mod tests {
             concat!(
                 "timeout waiting for claude tui follow-up prompt input readiness after 45s; ",
                 "reason=prompt_marker_unconfirmed; previous_tui_turn_still_running=false; ",
-                "prompt_marker_detected=true; prompt_draft_detected=false; ",
+                "prompt_marker_detected=true; ",
                 "capture_available=true",
             ),
             "",

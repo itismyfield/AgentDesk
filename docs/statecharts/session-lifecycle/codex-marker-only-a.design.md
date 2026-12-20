@@ -34,7 +34,7 @@ admission은 물리 fence를 다시 취득하고 fresh proof를 재검증한 뒤
 
 실제 운반은 `owner_input::start_front`의 A controller → `OwnerTurn`(`owner_input.rs:472`) → `StreamingTurn`(`provider_dispatch.rs:52`) → **CodexHerdrTurn 생성(`provider_dispatch.rs:609`)** → `CodexHerdrTurn`(`codex/herdr_turn.rs:65`) → fresh launch → Pending/host/spawn 게시다. `StreamingTurn`은 Clone이므로 물리 guard 자체를 Clone하지 않는다. 내부 carrier의 `Arc<Mutex<Option<AStartGuard>>>`만 운반하고, Codex 생성 경계에서 **take 한 번**으로 guard를 이동한다. 두 번째 take·owner/path/epoch 불일치는 거절한다. A carrier가 있는데 take 결과가 None이면 새 guard 재탐색으로 보충하지 않는다. A와 무관한 기존 일반 입력은 carrier=None인 정상 경로를 유지한다. 일반 StreamingTurn 생성자 `headless_turn.rs`·[당시 intake 생성 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1769)에도 None 연결을 포함하고, owner_input.rs:439/1025와 provider_dispatch.rs의 `..turn` 복사/Clone은 같은 carrier를 보존한다. 같은 guard를 기존 launch/clear_fresh에 전달해 중첩 flock을 열지 않는다. 공개 요청 payload나 persisted provenance JSON에는 권한 토큰을 직렬화하지 않는다.
 
-Claude도 같은 물리 marker writer다. direct `claude/tui_session_launch.rs:34` cleanup 앞에서 outer fence를 취득해 owner/runtime→prepared host/nonce 게시→create/respawn(`:67`)까지 유지한다. wrapper `claude.rs:2594` cleanup 앞에서 취득해 marker→create(`:2677`)→spawn stamp(`:2707`)까지 운반하고 output tail 전에 놓는다. 중앙 writer 각각을 잠그는 것으로 이 전체 구간을 대체하지 않는다. 실패 복구도 같은 guard의 under-fence API를 사용하며, 기존 종료/재생성 권한은 바꾸지 않는다. giant에는 이 guard 연결만 둔다.
+Claude도 같은 물리 marker를 쓴다. 설계 기준의 [direct `prepare_and_create_claude_tui_session`](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34-L67)은 cleanup 전에 outer fence를 취득하고 owner/runtime과 prepared host/nonce를 게시한 뒤 create/respawn까지 유지한다. [wrapper `execute_streaming_local_tmux`](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude.rs#L2594-L2707)도 cleanup 전에 취득하고 marker 게시와 create를 거쳐 spawn stamp를 기록한 뒤 output tail 전에 놓는다. 개별 writer의 잠금만으로는 이 구간을 보호할 수 없다. 실패 복구도 같은 guard의 under-fence API를 사용하며 기존 종료·재생성 권한은 유지한다. giant에는 이 guard 연결만 둔다.
 
 A debt가 참조한 terminal identity의 **직접 만료 지점**은 `queued_head/v2/retained.rs:78`의 24시간 retain이다. 여기에 `not_expired || A_debt.references(identity)` 조건을 붙인다. 관련 settled bind 만료(`source_admission.rs:618`)와 prune도 같은 참조 판정으로 보호한다. outbox ack/명시 정산까지 pin을 유지하며, terminal history를 재발행할 queued input으로 바꾸지 않는다. `migration::anchor_terminals(:56)`는 기존 unanchored 시각 보정만 유지한다. pin을 TTL 재시작이나 영구 전체 history 보관으로 구현하지 않는다.
 
@@ -253,7 +253,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `turn_presence/activity/unbound.rs:199,319`, `activity/unbound/live.rs` (`publish_if_current` 재검증) | 기존 일반 판정 유지, 새 start 전용 projection은 fresh Reading에만 적용 | lookup 분리·AAdmission |
 | `input_owner/drive.rs:88`, `queued_head/v2.rs:398,411` | 중복 wake는 직렬 drive/front claim에 합류 | ARedeliver/ANoDuplicateEffects |
 | `input_owner/ingress.rs:440,453`, `owner_input.rs:250` | 새 원문 Accepted wake·prefer_person 보존. A receipt는 다른 front 권한이 아님 | AChange(front) |
-| `claude/tui_session_launch.rs:34,67`, `claude.rs:2594,2677,2707` | cleanup 앞에서 outer guard, 실제 create/respawn·spawn stamp까지 운반 | AFenceContender의 실제 구현 의무 |
+| `claude/tui_session_launch.rs`의 `prepare_and_create_claude_tui_session`, 설계 당시 `claude.rs`의 `execute_streaming_local_tmux` | cleanup 앞에서 outer guard, 실제 create/respawn·spawn stamp까지 운반 | AFenceContender의 실제 구현 의무 |
 | `provider_dispatch.rs:52,609`, `owner_input.rs:439,1025`, `headless_turn.rs`, [당시 intake 생성 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1769), `codex/herdr_turn.rs:65` | Clone carrier와 한번 take, 실제 생성 경계 누락 없이 전달 | AGrant/ACreate 연결·구현 시험 |
 | `queued_head/v2/retained.rs:78`, `source_admission.rs:618` | 직접 terminal/bind TTL에서 A debt pin | 모델 범위 밖 실제 TTL 회귀 |
 | `queue_io/input_owner/drive.rs:101,117`, `owner_input.rs:664,681` | 기존 awaited callback/boot future를 놓지 않고 bounded continuation | APartialUnlink/ARetryContinue/ARecover |
@@ -326,8 +326,8 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 
 | 파일:line | 함수 | 모델 관계 |
 |---|---|---|
-| `claude.rs:2594` | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `claude/tui_session_launch.rs:34` | prepare_and_create_claude_tui_session | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| [`claude.rs`의 wrapper cleanup](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude.rs#L2594) | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| [`claude/tui_session_launch.rs`의 direct cleanup](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34) | prepare_and_create_claude_tui_session | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `codex.rs:1520` | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `codex/absence_launch.rs:293` | execute_observed | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/clear_teardown/execution_cleanup.rs:298` | normal_end | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |

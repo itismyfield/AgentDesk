@@ -804,7 +804,7 @@ fn run_claude(
         } else {
             busy_inject::inject_report
         };
-        let report = report(pane, &request, Some(input.channel), timing);
+        let report = report(pane, &request, timing);
         let receipt = busy_inject::confirm(&request, &report, timing);
         (report.outcome, receipt)
     };
@@ -826,7 +826,6 @@ fn run_claude(
         }
         Ok((Outcome::Injected, Err(error))) => alert(error.reason()),
         Ok((Outcome::Failed(detail), _)) => alert(match detail {
-            busy_inject::WriteFailure::Stash => "stash_failed",
             busy_inject::WriteFailure::Paste => "paste_failed",
             busy_inject::WriteFailure::Enter => "enter_failed",
         }),

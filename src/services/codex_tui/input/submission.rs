@@ -1,7 +1,6 @@
 //! Complete current-composer evidence used by guarded prompt submission.
 
 use super::*;
-use tracing::Instrument;
 
 const MAX_UNFOLDED_SUBMISSION_CHARS: usize = 1000;
 const SUBMISSION_RESERVED_ROWS: usize = 10;
@@ -19,104 +18,6 @@ pub fn owned_prompt_plan(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
         TuiInputAction::PasteBuffer(text),
         TuiInputAction::Enter,
     ])
-}
-
-const DRAFT_NOTICE_KIND: &str = "codex.draft_preservation_unconfirmed";
-
-pub fn draft_notice_event(channel: u64, original: Option<(u64, u64)>) -> Option<String> {
-    let (primary, generation) = original?;
-    Some(format!(
-        "{DRAFT_NOTICE_KIND}:{channel}:{primary}:{generation}"
-    ))
-}
-
-/// Without an owner identity there is no stable notice key; no draft text leaves this path.
-pub fn notify_owned_draft(channel: u64) {
-    let Some(event) = draft_notice_event(
-        channel,
-        crate::services::claude_tui::owner_input::original_identity(),
-    ) else {
-        return;
-    };
-    let Some(pool) = crate::db::cancel_tombstones::global_pool() else {
-        return;
-    };
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        tracing::warn!(
-            channel,
-            "Codex draft notice has no active runtime after submission"
-        );
-        return;
-    };
-    let (done, settled) = std::sync::mpsc::sync_channel(1);
-    let deadline = crate::utils::bridge_deadline::current();
-    runtime.spawn(
-        async move {
-            let enqueue = enqueue_draft_notice(pool, channel, &event);
-            let result = match deadline {
-                Some(limit) if std::time::Instant::now() >= limit => {
-                    Err("draft notice work deadline exceeded".to_owned())
-                }
-                Some(limit) => match tokio::time::timeout_at(limit.into(), enqueue).await {
-                    Ok(result) if std::time::Instant::now() < limit => result,
-                    _ => Err("draft notice work deadline exceeded".to_owned()),
-                },
-                None => enqueue.await,
-            };
-            let _ = done.send(result);
-        }
-        .instrument(crate::logging::intake_timing::carry()),
-    );
-    let result = settled
-        .recv()
-        .map_err(|_| "draft notice task stopped".to_owned())
-        .and_then(std::convert::identity);
-    if let Err(error) = result {
-        tracing::warn!(channel, %error, "Codex draft notice enqueue failed after submission");
-    }
-}
-
-pub async fn enqueue_draft_notice(
-    pool: &sqlx::PgPool,
-    channel: u64,
-    event: &str,
-) -> Result<i64, String> {
-    use crate::services::message_outbox::{
-        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
-    };
-    use sha2::{Digest, Sha256};
-    let key = format!("codex-draft:{:x}", Sha256::digest(event.as_bytes()));
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-        "Codex에 입력을 전달했습니다. 기존 초안의 보존 여부는 확인하지 못했습니다.",
-    );
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: "codex",
-            source: "lifecycle_notifier",
-            reason_code: Some(DRAFT_NOTICE_KIND),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())
-}
-
-// Test seams for the draft-notice test mounted in the discord-layer test host.
-#[cfg(any(test, feature = "test-support"))]
-pub fn draft_notice_event_for_test(channel: u64, original: Option<(u64, u64)>) -> Option<String> {
-    draft_notice_event(channel, original)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn enqueue_draft_notice_for_test(
-    pool: &sqlx::PgPool,
-    channel: u64,
-    event: &str,
-) -> Result<i64, String> {
-    enqueue_draft_notice(pool, channel, event).await
 }
 
 /// A conservative screen budget; the core checks frame bytes before this payload callback.
@@ -160,20 +61,18 @@ pub(super) fn prompt_readiness_snapshot_with_pane(
     session_name: &str,
     bounded: bool,
 ) -> (PromptReadinessSnapshot, Option<String>) {
-    // One ANSI revision preserves the dim suggestion signal and its plain-text classification.
     let (pane_with_escapes, tmux_pane_alive) = if bounded {
         host_input::observe_prompt_submission(session_name, PROMPT_READY_CAPTURE_SCROLLBACK)
     } else {
         host_input::observe_legacy(session_name, PROMPT_READY_CAPTURE_SCROLLBACK)
     };
-    let (composer_marker_detected, prompt_draft_detected, pane_tail) = pane_with_escapes
+    let (composer_marker_detected, pane_tail) = pane_with_escapes
         .as_deref()
         .map(prompt_readiness_from_ansi_pane)
-        .unwrap_or_else(|| (false, false, "<capture unavailable>".to_string()));
+        .unwrap_or_else(|| (false, "<capture unavailable>".to_string()));
     (
         PromptReadinessSnapshot {
             composer_marker_detected,
-            prompt_draft_detected,
             tmux_pane_alive,
             capture_available: pane_with_escapes.is_some(),
             pane_tail,
@@ -188,18 +87,17 @@ pub(super) fn submission_snapshot_with_pane(
 ) -> (PromptReadinessSnapshot, Option<String>) {
     let (mut snapshot, pane) = prompt_readiness_snapshot_with_pane(session_name, true);
     if let Some(raw) = pane.as_deref() {
-        let (marker, draft, tail) = submission_readiness_from_ansi_pane(raw);
+        let (marker, tail) = submission_readiness_from_ansi_pane(raw);
         snapshot.composer_marker_detected = marker;
-        snapshot.prompt_draft_detected = draft;
         snapshot.pane_tail = tail;
     }
     (snapshot, pane)
 }
 
-pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, bool, String) {
+pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, String) {
     let plain = strip_ansi_escape_sequences(pane);
-    let state = super::composer_content::submission(pane, &plain);
-    (state.ready, state.draft, prompt_ready_debug_tail(&plain))
+    let state = super::composer_content::submission(&plain);
+    (state.ready, prompt_ready_debug_tail(&plain))
 }
 
 #[cfg(test)]

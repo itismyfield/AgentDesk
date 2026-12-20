@@ -564,7 +564,6 @@ pub(super) fn observe(
     };
     let unread = || PromptReadinessSnapshot {
         prompt_marker_detected: false,
-        prompt_draft_detected: false,
         tmux_pane_alive: false,
         capture_available: false,
         pane_tail: String::new(),
