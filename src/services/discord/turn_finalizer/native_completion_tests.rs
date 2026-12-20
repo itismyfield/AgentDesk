@@ -545,7 +545,6 @@ mod work_dispatch {
             WAIT_CAP,
         )
         .await
-        .unwrap()
         .unwrap();
         assert!(report.confirmed(), "{report:?}");
         assert_eq!(
