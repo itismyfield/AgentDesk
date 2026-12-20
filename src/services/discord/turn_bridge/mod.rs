@@ -126,7 +126,6 @@ use super::watcher_lifecycle_decision::should_resume_watcher_after_turn;
 use crate::db::session_status::{AWAITING_BG, AWAITING_USER, IDLE, TURN_ACTIVE};
 use bridge_entry_persist::bridge_stream_relay_suppressed;
 pub use bridge_entry_persist::spawn_turn_bridge;
-use bridge_entry_persist::unwind_and_notify;
 #[cfg(unix)]
 pub(in crate::services::discord) use completion_postlude::native_completion_scope;
 use context_window::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
@@ -400,7 +399,7 @@ pub fn spawn_turn_bridge_with_pin(
         inflight_state.long_running_placeholder_active = false;
         let (mut resumed_placeholder_clear_applied, mut entry_was_rowless) = (false, false);
         let anchor_text = super::formatting::build_processing_status_block(SPINNER[0]).to_string();
-        if let Err(notice) = bridge_entry_persist::establish_bridge_entry_authority(
+        if !bridge_entry_persist::establish_bridge_entry_authority(
             bridge_entry_persist::BridgeEntryAuthorityContext {
                 entry_was_rowless: &mut entry_was_rowless,
                 bridge: &mut bridge,
@@ -437,7 +436,7 @@ pub fn spawn_turn_bridge_with_pin(
         )
         .await
         {
-            return unwind_and_notify(&shared_owned, channel_id, &cancel_token, notice).await;
+            return bridge_entry_persist::unwind_refused_entry(&shared_owned, channel_id, &cancel_token).await;
         }
         let mut bridge_entry_watcher_owner_epoch_current = inflight_state
             .effective_relay_owner_kind()
