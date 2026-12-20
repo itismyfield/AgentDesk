@@ -321,7 +321,7 @@ async fn completes_before_panel(legacy: bool) {
     );
     assert!(
         !run.h.mock.messages.lock().unwrap()[&run.panel_id]
-            .1
+            .content
             .contains("✅ 완료")
     );
     run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)

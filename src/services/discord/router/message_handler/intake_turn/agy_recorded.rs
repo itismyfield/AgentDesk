@@ -598,6 +598,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let silent = send(
+            r#"{"prompt":"silent steer","origin_id":"acp-silent","metadata":{"silent":true}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(silent.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let routine = send(r#"{"prompt":"routine steer","source":"wake-watch","origin_id":"acp-routine","metadata":{"routine_id":"fixture","event":"ready"}}"#)
+            .await
+            .unwrap();
+        let status = routine.status();
+        let bytes = to_bytes(routine.into_body(), 1 << 20).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            (status, &answer["status"]),
+            (StatusCode::OK, &serde_json::json!("queued")),
+            "{answer}"
+        );
         let (first, second) = tokio::join!(send(&body), send(&body));
         for response in [first, second] {
             let response = response.unwrap();
@@ -615,13 +632,21 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(inputs, [crate::ui::ai_screen::sanitize_user_input(&prompt)]);
+        let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
+        assert_eq!(queue.len(), 1);
+        let queued = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
+            shared,
+            &ProviderKind::Antigravity,
+            channel,
+            queue[0].message_id,
+        )
+        .await
+        .removed
+        .unwrap();
+        let context = queued.reply_context.as_deref().unwrap_or_default();
         assert!(
-            shared
-                .mailbox(channel)
-                .snapshot()
-                .await
-                .intervention_queue
-                .is_empty()
+            context.contains("source: wake-watch") && context.contains("ready"),
+            "{context}"
         );
     }
 

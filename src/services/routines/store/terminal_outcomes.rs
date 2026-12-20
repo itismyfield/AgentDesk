@@ -2,7 +2,10 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{CloseRun, NextDueAtUpdate, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL, RoutineStore};
+use super::{
+    CloseOutcome, CloseRun, NextDueAtUpdate, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL,
+    RoutineStore,
+};
 
 impl RoutineStore {
     pub async fn finish_run(
@@ -154,7 +157,7 @@ impl RoutineStore {
         result: Value,
         checkpoint: Option<Value>,
         next_due_at: Option<DateTime<Utc>>,
-    ) -> Result<bool> {
+    ) -> Result<CloseOutcome> {
         self.close_run_guarded(
             run_id,
             CloseRun {
@@ -170,8 +173,34 @@ impl RoutineStore {
                 pause_reason: None,
             },
             Some(input),
+            false,
         )
         .await
+    }
+
+    pub(in crate::services::routines) async fn expire_run_if_due(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .close_run_guarded(
+                run_id,
+                CloseRun {
+                    run_status: "skipped",
+                    action: Some("skip"),
+                    result_json: None,
+                    error: None,
+                    checkpoint: None,
+                    last_result: None,
+                    next_due_at: NextDueAtUpdate::Clear,
+                    pause_routine: true,
+                    pause_reason: None,
+                },
+                None,
+                true,
+            )
+            .await?
+            == CloseOutcome::Expired)
     }
 
     #[cfg(any(test, feature = "test-support"))]

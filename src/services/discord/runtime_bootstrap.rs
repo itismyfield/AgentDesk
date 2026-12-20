@@ -108,6 +108,24 @@ pub(crate) struct RunBotContext {
     pub(crate) two_message_panel_enabled: bool,
 }
 
+pub(crate) async fn registered_gateway_holder(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    use gateway_lease_recovery::{gateway_holder_rows, gateway_lease_application_name_for};
+    let lock_id = gateway_lease::discord_gateway_lock_id(token_hash);
+    let mut matching = gateway_holder_rows(pool, lock_id, None)
+        .await?
+        .into_iter()
+        .filter_map(|(application, instance, pid)| {
+            let (instance, pid) = (instance?, u32::try_from(pid?).ok()?);
+            (application == gateway_lease_application_name_for(&instance, pid, provider))
+                .then_some(instance)
+        });
+    Ok(matching.next().filter(|_| matching.next().is_none()))
+}
+
 pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {
     serenity::GatewayIntents::GUILDS
         | serenity::GatewayIntents::GUILD_MESSAGES

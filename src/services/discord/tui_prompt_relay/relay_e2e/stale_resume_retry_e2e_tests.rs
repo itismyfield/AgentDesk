@@ -49,7 +49,7 @@ async fn stale_resume_retry_turns_first_placeholder_into_notice_and_answers_once
             let messages = messages.clone();
             Box::pin(async move {
                 let messages = messages.lock().expect("mock messages");
-                messages.values().any(|(_, content)| content == "ok")
+                messages.values().any(|message| message.content == "ok")
             })
         }
     })
@@ -109,8 +109,9 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
         move || {
             let messages = messages.clone();
             Box::pin(async move {
-                messages.lock().unwrap().values().any(|(reply, body)| {
-                    *reply == Some(B_MESSAGE_ID) && body.lines().last() == Some("ok")
+                messages.lock().unwrap().values().any(|message| {
+                    message.reply_to == Some(B_MESSAGE_ID)
+                        && message.content.lines().last() == Some("ok")
                 })
             })
         }

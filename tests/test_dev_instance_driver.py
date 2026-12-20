@@ -1,6 +1,7 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
 import contextlib
 import copy
+from datetime import datetime, timezone
 import importlib
 import importlib.util
 import io
@@ -42,6 +43,13 @@ class DriverTests(unittest.TestCase):
         self.write_record()
         fixture_json(self.root, 'runtime/resources-owner.json', {'sockets':{}})
         self.reads = []
+        self.claude_transcripts = []
+        def transcripts(url, deadline, **options):
+            if url == self.manifest['api']['self_url'] + '/api/agents/claude/transcripts?limit=10':
+                return {'agent_id':'claude', 'transcripts':self.claude_transcripts}
+            return identity.request_json(url, deadline, **options)
+        fixture = mock.patch('scripts.dev_instance.driver.request_json', side_effect=transcripts)
+        fixture.start(); self.addCleanup(fixture.stop)
 
     def credential(self,name,value):
         path=self.root/'credential'/name
@@ -79,7 +87,7 @@ class DriverTests(unittest.TestCase):
 
         with contextlib.redirect_stderr(io.StringIO()) as errors:
             result = driver.run(self.fixture.base, self.root.name, 'codex', 10, identity_request=unavailable)
-        self.assertEqual(result, {'status': 'UNEVALUABLE(identity)', 'transmissions': 0})
+        self.assertEqual(result, {'status': 'UNEVALUABLE(identity)', 'transmissions': 0, 'input_target': 'thread'})
         self.assertEqual(len(errors.getvalue().splitlines()), 1)
         self.assertIn('health', errors.getvalue())
         self.assertIn('ConnectionRefusedError', errors.getvalue())
@@ -88,7 +96,7 @@ class DriverTests(unittest.TestCase):
     def _codex_observed_requires_exact_turn_input_completion_and_transcript(self):
         from types import SimpleNamespace
         driver, _, rest = self.modules()
-        for missing in (None, "admission", "provider", "reaction", "empty_reaction", "custom_emoji",
+        for missing in (None, "direct", "admission", "provider", "reaction", "empty_reaction", "custom_emoji",
                         "foreign_input", "foreign_author", "old_turn", "foreign_channel", "assistant",
                         "unavailable", "over_bound", "no_opt_in"):
             with self.subTest(missing=missing):
@@ -99,12 +107,15 @@ class DriverTests(unittest.TestCase):
                 root, ids, marker = self.root, self.ids, []
                 thread, message = "900008", "900009"
                 parent = manifest["profile"]["channels"][1]
+                if missing == "direct":
+                    thread = parent
                 def discord(role, method, path, body=None):
                     if path.endswith("/threads"):
+                        self.assertNotEqual(missing, "direct")
                         return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
                     if method == "POST":
                         marker.append(body["content"].split()[-1])
-                        if missing != "admission":
+                        if missing not in ("admission", "direct"):
                             rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
                             rollout.parent.mkdir(parents=True, exist_ok=True)
                             rollout.write_text(json.dumps(dict(type="session_meta", payload=dict(id="owned"))) + "\n" +
@@ -130,7 +141,7 @@ class DriverTests(unittest.TestCase):
                     if missing == "unavailable":
                         raise ConnectionRefusedError()
                     turn_id = f"discord:{thread}:{'900007' if missing == 'old_turn' else message}"
-                    record = {"turn_id":turn_id, "provider":"codex",
+                    record = {"turn_id":turn_id, "provider":"codex", "session_key":"codex/fixture/node:test",
                         "channel_id":"900007" if missing == "foreign_channel" else thread,
                         "user_message":marker[0], "assistant_message":"" if missing == "assistant" else marker[0],
                         "events":"x"*(2*1024*1024 if missing == "over_bound" else 18000)}
@@ -147,8 +158,9 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver.time, "sleep", side_effect=lambda delay: now.__setitem__(0, now[0]+delay)), \
                      mock.patch.object(driver, "preserve_instance_log", return_value={"status":"SAVED"}):
                     result = driver.run(self.fixture.base, root.name, "codex", 2,
-                        rest_factory=lambda admitted, deadline: rest.Client(admitted, deadline, request=discord))
-                if missing is None:
+                        input_target="channel" if missing == "direct" else None, rest_factory=lambda admitted, deadline: rest.Client(admitted, deadline, request=discord))
+                if missing in (None, "direct"):
+                    self.assertEqual(result["input_target"], "channel" if missing == "direct" else "thread")
                     self.assertEqual(result["status"], "OBSERVED")
                     self.assertEqual(result.get("provider"), "codex")
                     self.assertEqual(result["message_id"], message)
@@ -174,7 +186,7 @@ class DriverTests(unittest.TestCase):
                 factory=mock.Mock()
                 with mock.patch.object(driver,'load_assertions') as imported:
                     result=self.execute(rest_factory=factory)
-                self.assertEqual(result,{'status':'UNEVALUABLE(identity)','transmissions':0})
+                self.assertEqual(result,{'status':'UNEVALUABLE(identity)','transmissions':0,'input_target':'thread'})
                 factory.assert_not_called();imported.assert_not_called()
         fixture_json(self.root,'manifest.json',original)
 
@@ -227,7 +239,7 @@ class DriverTests(unittest.TestCase):
                 admission.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
 
     def client(self,admitted,deadline):
-        root=self.root;ids=self.ids
+        root=self.root;ids=self.ids;records=self.claude_transcripts
         class Fake:
             sent=0
             def create_thread(self,channel,name):
@@ -237,6 +249,8 @@ class DriverTests(unittest.TestCase):
                 transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
                 transcript.parent.mkdir(parents=True, exist_ok=True)
                 fixture_json(root, transcript, dict(type='user', sessionId='native-session', message={'content':text}))
+                records[:] = [{'provider':'claude','channel_id':channel,'turn_id':f'discord:{channel}:900009',
+                               'session_key':'claude/fixture/node:thread','user_message':self.marker,'assistant_message':self.marker}]
                 if 'progress update' not in text:
                     with transcript.open('a') as output:
                         output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
@@ -250,7 +264,7 @@ class DriverTests(unittest.TestCase):
             def message(self, channel, message):
                 return self.original
             def messages(self,channel,after):
-                return [{'id':'900010','channel_id':channel,'type':0,
+                return [{'id':str(int(after)+1),'channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
 
@@ -327,6 +341,151 @@ class DriverTests(unittest.TestCase):
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
         self._codex_observed_requires_exact_turn_input_completion_and_transcript()
 
+    def test_channel_input_observes_only_the_parent_turn_and_its_herdr_launch(self):
+        from types import SimpleNamespace
+        driver, _, rest = self.modules()
+        client_type = rest.Client
+        parent, foreign = self.manifest["profile"]["channels"]
+        message, response = "900011", "900012"
+        nonce, session = "a" * 32, "private-claude-trial"
+        key = "claude/fixture/node:" + session
+        launch = (f'2026-12-19T01:00:00Z \x1b[32mINFO\x1b[0m agentdesk::services::session_host::herdr::launch_host: herdr launch evidence '
+                  f'pane=private-pane-title probed=Ok(ExpectedExecution {{ binding_provider: "claude", '
+                  f'binding_nonce: "{nonce}", root: ProcessStamp {{ pid: 3 }}, provenance: "private-path" }})')
+        folder = self.root / "runtime/binding_contexts/claude"
+        folder.mkdir(parents=True)
+        output = self.root / "logs/dcserver.stdout.log"
+        for case in ("ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
+                     "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel", "wrong_session",
+                     "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log"):
+            with self.subTest(case=case):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["profile"]["features"]["herdr_claude"] = case != "tmux"
+                admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
+                context = dict(schema=1, provider="claude", execution_nonce=nonce, channel_id=int(
+                    foreign if case == "wrong_channel" else parent), tmux_session="other" if case == "wrong_session" else session,
+                    owner_runtime_root=str(self.root), host="foreign" if case == "foreign_instance" else self.root.name)
+                output.write_text(launch + "\n" if case == "stale_launch" else "")
+                sent, clients, now = [], [], [1000.0]
+                both = case.startswith("both")
+                thread = self.client(admitted, None)
+
+                def discord(role, method, path, body=None):
+                    if both and path == f"/channels/{parent}/threads":
+                        return {"id":"900008", "type":11, "parent_id":parent, "owner_id":self.ids["notify_bot_token"]}
+                    if both and path == "/channels/900008/messages":
+                        return {"id":thread.send_prompt("900008", body["content"]), "channel_id":"900008",
+                                "author":{"id":self.ids["notify_bot_token"]}}
+                    if both and path == "/channels/900008/messages?after=900009&limit=100":
+                        return thread.messages("900008", "900009")
+                    if both and path == "/channels/900008/messages/900009":
+                        return thread.message("900008", "900009")
+                    if method == "POST":
+                        self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
+                        sent.append(body["content"].split()[-1])
+                        context['created_at'] = '2000-01-01T00:00:00Z' if case == 'old_incarnation' else datetime.now(timezone.utc).isoformat()
+                        fixture_json(folder, nonce + ".json", context)
+                        if case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
+                            with output.open("a") as stream:
+                                if case in ('unrelated_first', 'ambiguous_launch'):
+                                    other = "b" * 32
+                                    if case == "ambiguous_launch":
+                                        fixture_json(folder, other + ".json", {**context, "execution_nonce":other})
+                                    print(launch.replace(nonce, other), file=stream)
+                                line = launch.replace("Ok(", "Err(") if case == "failed_probe" else launch
+                                print(("INFO other::logger: quoted " if case == "quoted_log" else "") + line, file=stream)
+                        return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
+                    self.assertEqual((role, path), ("announce", f"/channels/{parent}/messages?after={message}&limit=100"))
+                    return [] if case in ("no_response", "both_timeout") else [{"id": response, "type": 0, "channel_id": parent,
+                        "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else "claude_bot_token"],
+                                   "bot": True}, "content": sent[0]}]
+
+                def factory(identity, deadline):
+                    clients.append(client_type(identity, deadline, request=discord))
+                    return clients[-1]
+
+                def transcript(url, deadline, *, max_body_bytes):
+                    self.assertEqual(url, manifest["api"]["self_url"] + "/api/agents/claude/transcripts?limit=10")
+                    return {"agent_id": "claude", "transcripts": [{"provider": "claude", "channel_id": parent,
+                        "turn_id": f"discord:{parent}:{'900007' if case == 'other_turn' else message}",
+                        "session_key": key, "user_message": sent[0],
+                        "assistant_message": "" if case == "no_assistant" else sent[0]}, *self.claude_transcripts]}
+
+                with mock.patch.object(driver, "admit", side_effect=[admitted, driver.IdentityRefused("already admitted")]), \
+                     mock.patch.object(driver, "request_json", side_effect=transcript), \
+                     mock.patch.object(driver.discord_rest, "Client", side_effect=factory), \
+                     mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
+                     mock.patch.object(driver.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
+                     contextlib.redirect_stdout(io.StringIO()) as captured:
+                    rc = driver.main(["--instance", self.root.name, "--provider", "claude",
+                                      "--timeout", "130" if case == "both_no_launch" else "2",
+                                      "--input-target", "both" if both else "channel"])
+                result = json.loads(captured.getvalue())
+                if both:
+                    self.assertEqual(rc == 0, case == "both")
+                    channel, reply = result["observations"]["channel"], result["observations"]["thread"]
+                    if case == "both_no_launch":
+                        self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
+                    else:
+                        self.assertIn("herdr launch evidence", channel["herdr_launch_log"])
+                    if case == "both_timeout":
+                        self.assertEqual(channel["status"], "UNEVALUABLE(response)")
+                        self.assertEqual((reply["status"], reply["transmissions"]), ("UNEVALUABLE(timeout)", 0))
+                    else:
+                        self.assertEqual(reply["status"], "OBSERVED")
+                        self.assertEqual(reply["admission"]["thread_id"], 900008)
+                    continue
+                self.assertEqual((result.get("input_target"), result.get("channel_id"), result.get("message_id")),
+                                 ("channel", parent, message))
+                self.assertNotIn("thread_id", result)
+                self.assertEqual((result["transmissions"], len(sent)), (1, 1))
+                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first"))
+                self.assertEqual(result["status"] == "OBSERVED", rc == 0)
+                if rc == 0:
+                    self.assertEqual(result["response_ids"], [response])
+                    self.assertEqual(result["admission"]["turn_id"], f"discord:{parent}:{message}")
+                if case == "ok":
+                    self.assertIn("herdr launch evidence", result["herdr_launch_log"])
+                    self.assertNotIn("private-path", result["herdr_launch_log"])
+                    self.assertNotIn("private-pane-title", result["herdr_launch_log"])
+                elif case == "no_response":
+                    self.assertEqual(result["status"], "UNEVALUABLE(response)")
+                    self.assertNotIn("response_ids", result)
+                elif case == "tmux":
+                    self.assertIsNone(result["herdr_launch_log"])
+                for refused in (foreign, "987654"):
+                    with self.assertRaises(driver.InstanceError):
+                        clients[0].send_prompt(refused, "forbidden")
+
+    def test_both_inputs_observe_distinct_turns_under_one_instance_identity(self):
+        parent = self.manifest["profile"]["channels"][0]
+
+        def factory(admitted, deadline):
+            client = self.client(admitted, deadline)
+            client.select_parent = lambda provider: parent
+            thread_prompt = client.send_prompt
+
+            def send(channel, text):
+                if channel != parent:
+                    return thread_prompt(channel, text)
+                client.marker = text.split()[-1]
+                self.claude_transcripts[:] = [dict(provider="claude", channel_id=parent,
+                    turn_id=f"discord:{parent}:900011", session_key="claude/fixture/node:parent",
+                    user_message=client.marker, assistant_message=client.marker)]
+                return "900011"
+
+            client.send_prompt = send
+            return client
+
+        result = self.execute(input_target="both", rest_factory=factory)
+        self.assertEqual(result["status"], "OBSERVED")
+        self.assertEqual(result["transmissions"], 3)
+        channel, thread = result["observations"]["channel"], result["observations"]["thread"]
+        self.assertEqual(channel["admission"]["turn_id"], f"discord:{parent}:900011")
+        self.assertEqual(channel["response_ids"], ["900012"])
+        self.assertEqual(thread["admission"]["thread_id"], 900008)
+        self.assertEqual(thread["response_ids"], ["900010"])
+
     def test_run_uses_manifest_observation_window_and_shorter_caller_limit(self):
         from types import SimpleNamespace
         driver, _, _ = self.modules()
@@ -384,7 +543,8 @@ class DriverTests(unittest.TestCase):
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
             'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
             'authors':self.manifest['profile']['bots'], 'transmissions':2, 'transmission_attempts':2,
-            'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'], 'completion_mark':'✅',
+            'input_target':'thread', 'transcript_persisted':True, 'completion_mark':'✅',
+            'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
             'admission':{
                 'provider':'claude', 'channel_id':900008, 'thread_id':900008,
                 'logical_channel_id':int(self.manifest['profile']['channels'][0]),
@@ -444,6 +604,10 @@ class DriverTests(unittest.TestCase):
         driver,_,_=self.modules()
         with mock.patch.object(driver,'MAX_OBSERVE_SECONDS',.03):
             result=self.execute(rest_factory=factory)
+        self.assertEqual(result['status'],'UNEVALUABLE(observation)')
+        with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .03), \
+             mock.patch.object(driver, 'request_json', return_value={'agent_id':'claude', 'transcripts':[]}):
+            result = self.execute(rest_factory=self.client)
         self.assertEqual(result['status'],'UNEVALUABLE(observation)')
 
     def test_uncertain_thread_mutation_is_not_reported_as_zero_transmissions(self):

@@ -55,6 +55,9 @@ pub struct AttachRoutineBody {
     pub discord_thread_id: Option<String>,
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
+    pub wake_on_check: Option<bool>,
+    pub one_shot: Option<bool>,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]

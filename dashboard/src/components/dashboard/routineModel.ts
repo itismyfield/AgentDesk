@@ -223,10 +223,15 @@ export function describeRoutineSchedule(
 
 export function statusTone(routine: RoutineRecord): "info" | "success" | "warn" | "neutral" | "danger" {
   if (routine.in_flight_run_id) return "info";
+  if (isRoutineClosed(routine)) return "neutral";
   if (routine.status === "enabled") return "success";
   if (routine.status === "paused") return "warn";
   if (routine.status === "detached") return "neutral";
   return "danger";
+}
+
+export function isRoutineClosed(routine: RoutineRecord): boolean {
+  return routine.status === "paused" && (routine.pause_reason === "completed" || routine.pause_reason === "expired");
 }
 
 export function statusLabel(routine: RoutineRecord, t: TFunction): string {
@@ -237,6 +242,8 @@ export function statusLabel(routine: RoutineRecord, t: TFunction): string {
     return t({ ko: "활성", en: "Active", ja: "有効", zh: "活跃" });
   }
   if (routine.status === "paused") {
+    if (routine.pause_reason === "completed") return t({ ko: "완료", en: "Completed", ja: "完了", zh: "已完成" });
+    if (routine.pause_reason === "expired") return t({ ko: "만료", en: "Expired", ja: "期限切れ", zh: "已过期" });
     return t({ ko: "일시정지", en: "Paused", ja: "一時停止", zh: "已暂停" });
   }
   if (routine.status === "detached") {
