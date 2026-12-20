@@ -38,9 +38,6 @@ fn unsettled_conversation_ids(root: &Path) -> io::Result<HashSet<Uuid>> {
 }
 
 fn delivery_complete(version: &Path, destination: u64, replay: &AgyReplay) -> bool {
-    let AgyOutcome::Sealed(spool) = &replay.outcome else {
-        return false;
-    };
     let journal = || -> Option<State> {
         let dir = checked_dir(version.parent()?.parent()?.join("agy-delivery")).ok()?;
         let path = dir.join(format!("{}.json", replay.key.id));
@@ -58,6 +55,15 @@ fn delivery_complete(version: &Path, destination: u64, replay: &AgyReplay) -> bo
         .then_some(state)
     };
     let Some(state) = journal() else {
+        return false;
+    };
+    if state.cleared() {
+        let key = state.lease().key;
+        return key.destination.get() == destination
+            && key.id.get() == replay.key.id
+            && key.nonce == replay.key.nonce;
+    }
+    let AgyOutcome::Sealed(spool) = &replay.outcome else {
         return false;
     };
     if state.ended != Some(Stage::Complete) || state.restore_plan().is_err() {
