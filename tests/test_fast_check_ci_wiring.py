@@ -66,6 +66,7 @@ UNREACHABLE_RUST_FILES = (
      "src/services/discord/turn_finalizer/transcript_lines/tests.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
+FAKE_WORKFLOW = MAIN_WORKFLOW.with_name("fake-e2e.yml")
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
@@ -332,13 +333,27 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for event in (dependabot, bot_actor):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
+    def test_main_push_requires_fake_discord_even_with_reused_sweep(self) -> None:
+        main = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIn("main", main[True]["push"]["branches"])
+        self.assertEqual(main["jobs"].get("fake_e2e"), {"uses": "./.github/workflows/fake-e2e.yml"})
+        jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        self.assertNotIn("needs", jobs["build"])
+        self.assertEqual(jobs["test"]["needs"], "build")
+        for job in jobs.values():
+            self.assertNotIn("if", job)
+            self.assertFalse(eval_expression(job["continue-on-error"], {"github.event_name": "push"}))
+        self.assertTrue(any("smoke_test::fake_discord::" in step.get("run", "") for step in jobs["test"]["steps"]))
+
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         context = {"github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests": "false"}
-        self.assertEqual(jobs["pr_fake_build"]["needs"], "changes")
-        self.assertIn("pr_fake_build", jobs["pr_fake_e2e"]["needs"])
-        self.assertTrue(eval_step_if(jobs["pr_fake_build"]["if"], context))
-        self.assertTrue(eval_step_if(jobs["pr_fake_e2e"]["if"], context))
+        call = jobs["fake_e2e"]
+        self.assertEqual(call["needs"], "changes")
+        self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
+        self.assertTrue(eval_step_if(call["if"], context))
+        for job in yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
+            self.assertTrue(eval_expression(job["continue-on-error"], {"github.event_name": "pull_request"}))
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -2293,6 +2308,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (root / "scripts").mkdir()
             (workflows / "ci-pr.yml").write_text(pr_workflow, encoding="utf-8")
             (workflows / "ci-main.yml").write_text(MAIN_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
+            shutil.copyfile(FAKE_WORKFLOW, workflows / FAKE_WORKFLOW.name)
             (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (root / SCCACHE_ACTION).parent.mkdir(parents=True)
