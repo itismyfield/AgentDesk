@@ -9,14 +9,18 @@ pub(super) async fn allows(
     if target.kind != TurnViewTargetKind::IntakeUserMessage {
         return false;
     }
-    let queued = super::super::mailbox_snapshot(shared, target.channel_id)
-        .await
-        .intervention_queue
-        .iter()
-        .any(|intervention| {
-            intervention.message_id == target.message_id
-                || intervention.source_message_ids.contains(&target.message_id)
-        });
+    let Some(mailbox) = shared.mailbox_peek(target.channel_id) else {
+        return false;
+    };
+    let message = target.message_id;
+    let queued = current == Some(TurnViewState::Pending)
+        && mailbox.v2_has_queued_input(message.get()).await == Ok(true)
+        || mailbox
+            .snapshot()
+            .await
+            .intervention_queue
+            .iter()
+            .any(|item| item.message_id == message || item.source_message_ids.contains(&message));
     if queued {
         tracing::info!(
             channel_id = target.channel_id.get(),

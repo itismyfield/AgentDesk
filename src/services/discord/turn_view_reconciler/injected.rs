@@ -128,10 +128,6 @@ impl TurnViewReconciler {
         if !reaction_lifecycle::is_real_discord_message_id(target.message_id) {
             return;
         }
-        if crate::services::tui_o::cutover::owns_output(target.channel_id.get()) {
-            retry_delivery(|| self.native_marker(shared, target, '📬')).await;
-            return;
-        }
         retry_delivery(|| {
             self.confirmed_injection_attempt(shared, provider, target, identity.clone())
         })
@@ -158,6 +154,17 @@ impl TurnViewReconciler {
                 shared.restart.current_generation,
             )
         });
+        if crate::services::tui_o::cutover::owns_output(target.channel_id.get()) {
+            return Box::pin(self.note_state_delivery(
+                shared,
+                target,
+                owner,
+                identity,
+                TurnViewState::Pending,
+                CONSUMED,
+            ))
+            .await;
+        }
         for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS
             .into_iter()
             .filter(|_| tracked)
@@ -176,22 +183,12 @@ impl TurnViewReconciler {
                 return delivery;
             }
         }
-        if crate::services::discord::turn_presence::supervisor::observes(
+        let observed = crate::services::discord::turn_presence::supervisor::observes(
             provider,
             target.channel_id.get(),
-        ) {
-            self.note_busy_injected(shared, target, identity).await
-        } else {
-            self.note_untracked_reaction(
-                shared,
-                target,
-                identity,
-                '➕',
-                true,
-                "busy_inject_reaction",
-            )
+        );
+        self.note_busy_injected(shared, target, identity, observed)
             .await
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -210,10 +207,8 @@ impl TurnViewReconciler {
         shared: &SharedData,
         target: TurnViewTarget,
         identity: TurnViewIdentity,
+        observed: bool,
     ) -> TurnViewDelivery {
-        if !reaction_lifecycle::is_real_discord_message_id(target.message_id) {
-            return TurnViewDelivery::Delivered;
-        }
         let delivery = self
             .note_untracked_reaction(
                 shared,
@@ -224,13 +219,15 @@ impl TurnViewReconciler {
                 "busy_inject_reaction",
             )
             .await;
-        self.injected
-            .channels
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(target.channel_id)
-            .or_default()
-            .insert(target.message_id, identity);
+        if observed {
+            self.injected
+                .channels
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .entry(target.channel_id)
+                .or_default()
+                .insert(target.message_id, identity);
+        }
         delivery
     }
 
