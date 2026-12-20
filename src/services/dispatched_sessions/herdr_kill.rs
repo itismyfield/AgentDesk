@@ -60,7 +60,7 @@ fn answer<R>(
     (name, detail): (&'static str, String),
     effects: Option<HerdrKillEffects<R>>,
 ) -> (StatusCode, Json<Value>) {
-    let termination = super::ForceKillTermination {
+    let termination = super::termination::ForceKillTermination {
         result: name,
         detail,
     };
@@ -82,7 +82,7 @@ fn answer<R>(
         let error = format!("herdr terminate retired the execution; {step}");
         return refused(StatusCode::INTERNAL_SERVER_ERROR, error);
     }
-    let body = json!(super::ForceKillResponse {
+    let body = json!(super::termination::ForceKillResponse {
         ok: true,
         tmux_killed: false,
         inflight_cleared: effects.inflight_cleared,
