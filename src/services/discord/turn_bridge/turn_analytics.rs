@@ -24,16 +24,26 @@ pub(super) fn terminal_receipt_outcome(label: &str) -> Option<TerminalOutcome> {
 /// Awaits the execution's receipt, retrying briefly; a message-less (TUI-direct) turn has no id and
 /// writes none. False when the commit failed and the row stays for boot or the next admission.
 pub(super) async fn record_terminal_receipt(
-    pg_pool: Option<&sqlx::PgPool>,
+    shared: &SharedData,
     (provider, channel_id, user_msg_id): (&ProviderKind, ChannelId, Option<MessageId>),
     role_binding: Option<&RoleBinding>,
     session_key: Option<&str>,
     inflight_state: &InflightTurnState,
     outcome: TerminalOutcome,
 ) -> bool {
-    let (Some(pool), Some(user_msg_id)) = (pg_pool, user_msg_id) else {
+    let (Some(pool), Some(user_msg_id)) = (shared.pg_pool.as_ref(), user_msg_id) else {
         return true;
     };
+    if !crate::services::discord::receipt_settle::legacy_receipt_allowed(
+        provider,
+        &shared.token_hash,
+        channel_id.get(),
+        user_msg_id.get(),
+    )
+    .await
+    {
+        return false;
+    }
     let turn_id = discord_turn_id(provider, channel_id, Some(user_msg_id), session_key, None);
     let channel = inflight_state
         .logical_channel_id

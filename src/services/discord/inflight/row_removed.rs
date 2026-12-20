@@ -125,7 +125,8 @@ pub(in crate::services::discord) fn projection_token(row: &InflightTurnState) ->
     let (token, locator) = row
         .session_key
         .as_deref()?
-        .strip_prefix("claude/")?
+        .strip_prefix(row.provider.as_str())?
+        .strip_prefix('/')?
         .split_once('/')?;
     (!token.is_empty() && !locator.is_empty()).then_some(token)
 }

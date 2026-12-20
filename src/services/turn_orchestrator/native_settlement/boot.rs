@@ -469,7 +469,26 @@ pub fn claims_projection(
     episode: (u64, u64, &str),
     execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
 ) -> Result<bool, StoreError> {
-    if token_hash.is_empty()
+    claims_input(runtime, "claude", token_hash, channel, |attr| {
+        attr.owning_episode.as_ref().is_some_and(|stored| {
+            (
+                stored.user_message_id,
+                stored.generation,
+                stored.turn_nonce.as_str(),
+            ) == episode
+        }) && execution.is_none_or(|exec| attr.key.attempt.target.execution() == Some(exec))
+    })
+}
+
+pub fn claims_input(
+    runtime: &Path,
+    provider: &str,
+    token_hash: &str,
+    channel: u64,
+    matches: impl Fn(&super::Attribution) -> bool,
+) -> Result<bool, StoreError> {
+    if !matches!(provider, "claude" | "codex" | "antigravity")
+        || token_hash.is_empty()
         || !token_hash
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -477,7 +496,7 @@ pub fn claims_projection(
         return Err(StoreError::InvalidNamespace);
     }
     let root = runtime.join("native-settlement");
-    let dir = root.join(format!("claude~{token_hash}"));
+    let dir = root.join(format!("{provider}~{token_hash}"));
     for parent in [&root, &dir] {
         match std::fs::symlink_metadata(parent) {
             Ok(metadata) if metadata.is_dir() => {}
@@ -486,7 +505,7 @@ pub fn claims_projection(
             Err(error) => return Err(StoreError::Unreadable(error.to_string())),
         }
     }
-    let namespace = format!("claude/{token_hash}");
+    let namespace = format!("{provider}/{token_hash}");
     let snapshot = dir.join(format!("{channel}.json"));
     let stamp = read_channel_stamp(&dir, &namespace, channel)?;
     if stamp.is_none()
@@ -503,8 +522,7 @@ pub fn claims_projection(
         channel,
         active.lineage,
         stamp.as_ref(),
-        episode,
-        execution,
+        matches,
     )
 }
 

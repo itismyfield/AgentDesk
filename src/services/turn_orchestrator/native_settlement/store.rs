@@ -473,8 +473,7 @@ pub(super) fn claims_projection(
     channel: u64,
     lineage: uuid::Uuid,
     stamp: Option<&BootStamp>,
-    episode: (u64, u64, &str),
-    execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
+    matches: impl Fn(&super::Attribution) -> bool,
 ) -> Result<bool, StoreError> {
     let _unopened = if stamp.is_none() {
         Some(reserve_path(path.to_path_buf())?)
@@ -500,15 +499,7 @@ pub(super) fn claims_projection(
             super::AttemptPhase::Retired { .. }
                 | super::AttemptPhase::NotSent { .. }
                 | super::AttemptPhase::Abandoned { .. }
-        ) && attempt.attribution.as_ref().is_some_and(|attr| {
-            attr.owning_episode.as_ref().is_some_and(|stored| {
-                (
-                    stored.user_message_id,
-                    stored.generation,
-                    stored.turn_nonce.as_str(),
-                ) == episode
-            }) && execution.is_none_or(|exec| attr.key.attempt.target.execution() == Some(exec))
-        })
+        ) && attempt.attribution.as_deref().is_some_and(&matches)
     }))
 }
 
