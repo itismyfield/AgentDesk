@@ -216,9 +216,17 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
         Some("discord:9999:1")
     );
     assert_eq!(
-        lookup("receipt-agent", vec!["9999".into()])
-            .await
-            .as_deref(),
+        lookup("receipt-agent", vec!["9999".into()]).await,
+        None
+    );
+    assert_eq!(lookup("other-agent", vec!["7340".into()]).await, None);
+    sqlx::query("UPDATE turns SET agent_id=NULL WHERE turn_id=$1")
+        .bind("discord:9999:1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup("receipt-agent", vec!["9999".into()]).await.as_deref(),
         Some("discord:9999:1")
     );
     pool.close().await;

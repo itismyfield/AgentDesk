@@ -381,6 +381,7 @@ pub async fn turn_origins_carried(
 /// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {
+    pub provider: Option<String>,
     pub turn_id: String,
     pub channel_id: String,
     pub terminal_outcome: String,
@@ -396,14 +397,15 @@ pub async fn find_origin_receipt(
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at FROM (
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 0 AS tier
+        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 1 AS tier
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
+         WHERE terminal_outcome IS NOT NULL AND ($2 = '' OR agent_id IS NULL OR agent_id = $2)
+           AND (channel_id = ANY($3) OR (cardinality($3::text[]) = 0 AND agent_id = NULLIF($2, '')))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )

@@ -463,6 +463,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
         ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
         ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "partial"),
@@ -483,12 +484,13 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         if !matches!(origin, "archive-duplicate" | "archive-single" | "no-record") {
             sqlx::query(
                 "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json)
-                 VALUES ($1, $2, 'answer-agent', $3, $4)",
+                 VALUES ($1, $2, $5, $3, $4)",
             )
             .bind(&turn_id)
             .bind(stored_channel.to_string())
             .bind(stored_provider)
             .bind(&events)
+            .bind(if origin == "foreign-transcript-agent" { "another-agent" } else { "answer-agent" })
             .execute(&pool)
             .await
             .unwrap();

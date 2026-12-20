@@ -846,7 +846,7 @@ mod tests {
             .join(format!("o_store/{channel_name}/agy-delivery"));
         let source = completion_key.map(|_| TranscriptSource {
             session_key: "agy-recorded-fixture".into(),
-            logical_channel: 833_900_099,
+            logical_channel: if restart { 833_900_099 } else { channel.get() },
             channel_name: None,
             dispatch_id: None,
             user_text: "original".into(),
@@ -1048,24 +1048,21 @@ mod tests {
             .await;
             if let Some(source) = &source {
                 let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                    "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at
-                   FROM turns WHERE turn_id=$1",
+                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM turns WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
-                let answer = crate::services::agents::input_result::final_answer(&pool, &receipt)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(answer.text, "recovered answer");
-                assert_eq!(answer.source, "agy_terminal_result");
-                assert_eq!(
-                    answer.boundary,
-                    json!({"turn_id": turn_id, "result_event_index": 0})
-                );
+                let details = crate::services::agents::input_result::terminal_details(&pool, &receipt, "fixture").await.unwrap();
+                if source.logical_channel == channel.get() {
+                    let answer = details.answer.unwrap();
+                    assert_eq!((answer.text.as_str(), answer.source), ("recovered answer", "agy_terminal_result"));
+                    assert_eq!(answer.boundary, json!({"turn_id": turn_id, "result_event_index": 0}));
+                } else {
+                    assert!(details.answer.is_none());
+                }
             }
         };
         if completion_key.is_some() {
