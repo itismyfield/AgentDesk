@@ -12,8 +12,35 @@ mod retry;
 use retry::DeadSessionCleanup;
 
 pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<SharedData>) {
-    let settings_snapshot = { shared.settings.read().await.clone() };
-    let provider = settings_snapshot.provider.clone();
+    let settings = { shared.settings.read().await.clone() };
+    let provider = settings.provider.clone();
+
+    if settings.agent.is_some() {
+        for binding in crate::services::discord::settings::list_registered_channel_bindings() {
+            if binding.channel_id == 0 {
+                continue;
+            }
+            let id = ChannelId::new(binding.channel_id);
+            if binding.owner_provider == provider
+                && binding.fallback_name.is_none()
+                && validate_bot_channel_routing_with_provider_channel(
+                    &settings, &provider, id, None, None, false,
+                )
+                .is_ok()
+                && let Ok(serenity::Channel::Guild(channel)) = id.to_channel(http.as_ref()).await
+                && channel.id == id
+                && matches!(
+                    channel.kind,
+                    serenity::ChannelType::Text | serenity::ChannelType::News
+                )
+            {
+                let mut core = shared.core.lock().await;
+                core.session_entry(id)
+                    .channel_name
+                    .get_or_insert(channel.name);
+            }
+        }
+    }
 
     let owner = provider.clone();
     let output = match tokio::time::timeout(
@@ -44,11 +71,9 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         return;
     }
 
-    // Build channel name → ChannelId map from Discord API (sessions map may be empty after restart)
     let mut name_to_channel: std::collections::HashMap<String, (ChannelId, String)> =
         std::collections::HashMap::new();
 
-    // Try from in-memory sessions first
     {
         let data = shared.core.lock().await;
         for (&ch_id, session) in &data.sessions {
@@ -81,7 +106,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         .iter()
         .any(|(session_name, _)| !name_to_channel.contains_key(*session_name))
     {
-        // Fetch guild channels via Discord API
         if let Ok(guilds) = http.get_guilds(None, None).await {
             for guild_info in &guilds {
                 if let Ok(channels) = guild_info.id.channels(http).await {
@@ -177,7 +201,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             (*channel_id, channel_name.clone())
         };
         if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
-            &settings_snapshot,
+            &settings,
             &provider,
             allowlist_channel_id,
             Some(&channel_name),

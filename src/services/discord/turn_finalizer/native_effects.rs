@@ -17,7 +17,6 @@ use super::terminal_handler::native_supply::native_completion::{
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
-use crate::domain::human_input::native_source::Execution;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
@@ -550,7 +549,7 @@ impl<'a> NativeEffectPorts<'a> {
         let projection = || {
             let exact = serde_json::to_vec(&(
                 claim.attempt(),
-                &claim.target().execution_nonce,
+                claim.execution_nonce(),
                 &row.updated_at,
                 row.save_generation,
             ))
@@ -737,8 +736,8 @@ fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
         || ticket
             .source
             .as_ref()
-            .and_then(|source| source.execution())
-            .is_none_or(|execution| claim.target().execution() != Some(execution))
+            .and_then(|source| source.target["execution_nonce"].as_str())
+            != Some(claim.execution_nonce())
         || claim.outcome().range != Some([proof.evidence.range.0, proof.evidence.range.1])
     {
         return Err("native effect source proof changed".into());
@@ -759,10 +758,7 @@ fn claim_row(claim: &EffectClaim) -> Result<InflightTurnState, String> {
         || episode.user_message_id != row.user_msg_id
         || episode.generation != row.born_generation
         || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
-        || claim
-            .target()
-            .execution()
-            .is_none_or(|execution| row.native_execution() != Some(execution))
+        || row.hosted_execution_nonce.as_deref() != Some(claim.execution_nonce())
     {
         return Err("native primary row changed".into());
     }
@@ -828,11 +824,9 @@ fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
         || row.updated_at.is_empty()
         || row.runtime_kind_unknown_on_disk
         || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
-        || row
-            .turn_nonce
-            .as_ref()
-            .is_none_or(|nonce| nonce.trim().is_empty())
-        || row.native_execution().is_none()
+        || [&row.turn_nonce, &row.hosted_execution_nonce]
+            .into_iter()
+            .any(|nonce| nonce.as_ref().is_none_or(|nonce| nonce.trim().is_empty()))
     {
         return None;
     }
@@ -852,7 +846,7 @@ fn same_projection(expected: &InflightTurnState, current: &InflightTurnState) ->
         && current.effective_finalizer_turn_id() == expected.effective_finalizer_turn_id()
         && current.born_generation == expected.born_generation
         && current.turn_nonce == expected.turn_nonce
-        && current.same_native_execution(expected)
+        && current.hosted_execution_nonce == expected.hosted_execution_nonce
         && current.session_key == expected.session_key
         && current.hosted_record_id == expected.hosted_record_id
         && current.host_locator == expected.host_locator
@@ -912,10 +906,8 @@ fn stage_projection(
                 || !inflight::InflightTurnIdentity::from_state(expected).matches_state(&row)
                 || row.session_key != expected.session_key
                 || row.effective_finalizer_turn_id() != expected.effective_finalizer_turn_id()
-                || ((expected.tmux_execution_nonce.is_some()
-                    || row.hosted_execution_nonce.is_some()
-                    || row.tmux_execution_nonce.is_some())
-                    && !row.same_native_execution(expected))
+                || (row.hosted_execution_nonce.is_some()
+                    && row.hosted_execution_nonce != expected.hosted_execution_nonce)
             {
                 return Ok(EffectConfirmation::ProjectionRetired);
             }
@@ -1140,17 +1132,7 @@ fn completion_context(
     );
     row.born_generation = episode.generation;
     row.turn_nonce = Some(episode.turn_nonce.clone());
-    match claim
-        .target()
-        .execution()
-        .ok_or("native execution missing")?
-    {
-        Execution::Herdr(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
-        Execution::Tmux { owner, nonce } => {
-            row.tmux_session_name = Some(owner.into());
-            row.tmux_execution_nonce = Some(nonce.into());
-        }
-    }
+    row.hosted_execution_nonce = Some(claim.execution_nonce().to_owned());
     row.session_key = field(context, "session_key")?;
     row.logical_channel_id = field(context, "logical_channel_id")?;
     row.started_at = field(context, "started_at")?;

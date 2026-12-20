@@ -369,7 +369,7 @@ pub async fn auto_restore_session_force(
     {
         // Session ID is restored from DB (sessions.claude_session_id column)
         // which is already loaded into DiscordSession.session_id at startup.
-        let session = restore_cwd::session_entry(&mut data.sessions, channel_id);
+        let session = data.session_entry(channel_id);
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
         session.channel_name = restore_ch_name.clone();
@@ -494,7 +494,7 @@ async fn apply_thread_bootstrap(
         return false;
     }
 
-    let session = restore_cwd::session_entry(&mut data.sessions, thread_channel_id);
+    let session = data.session_entry(thread_channel_id);
     session.channel_name = ch_name;
     session.category_name = cat_name;
     // Only honor the restore when a branch is recoverable. A detached / unknown

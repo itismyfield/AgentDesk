@@ -484,7 +484,7 @@ impl CompletionPayload {
                 current.user_msg_id == row.user_msg_id
                     && current.born_generation == row.born_generation
                     && current.turn_nonce == row.turn_nonce
-                    && current.same_native_execution(row)
+                    && current.hosted_execution_nonce == row.hosted_execution_nonce
                     && current.save_generation == row.save_generation
                     && current.updated_at == row.updated_at
             }) {

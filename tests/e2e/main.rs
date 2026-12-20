@@ -284,7 +284,27 @@ mod scenario {
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
-            if matches!(name, "new-thread" | "missing-workspace") {
+            if name == "upgrade-thread" {
+                config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
+                config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
+                config["session_hosts"]["herdr"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("default_endpoint");
+                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
+                config["agents"][0]["channels"][kind]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("name");
+                config["providers"]["codex"] = json!({"runtime":"tui"});
+                config["agents"].as_array_mut().unwrap().push(json!({
+                    "id":"other","name":"Other","provider":"codex","channels":{
+                        "codex":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
+                            "prompt_file":r.join("prompt.md"),"runtime":"tui"}
+                    }
+                }));
+            }
+            if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace") {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
@@ -424,7 +444,7 @@ mod scenario {
                 .ok_or_else(|| format!("wake-watch event={event} {status} {body}"))
         }
 
-        pub(crate) async fn drain(&mut self) {
+        pub(crate) async fn drain(&mut self) -> String {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -441,10 +461,11 @@ mod scenario {
                 })
             })
             .await;
+            self.runtime_log()
         }
 
-        pub(crate) async fn drain_and_upgrade(&mut self) {
-            self.drain().await;
+        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
+            let before = self.drain().await;
             let row: Value =
                 serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
             assert_eq!(row["restart_mode"], "drain_restart");
@@ -456,6 +477,11 @@ mod scenario {
                 row["native_stop_user_pin"].is_object()
             );
             self.restart().await;
+            before
+        }
+
+        fn runtime_log(&self) -> String {
+            fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
         async fn restart_with(&mut self, binary: PathBuf) {
@@ -794,16 +820,28 @@ mod scenario {
                 .await;
         }
 
-        pub(crate) async fn upgrade_completed(&self, event: &Value) {
+        pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
             poll_within(
                 async || {
                     self.assert_handled();
                     let done = self.reacted(event, "%E2%9C%85");
                     let busy = self.reacted(event, "%E2%8F%B3");
                     let inflight = self.inflight_path().try_exists().unwrap();
-                    (done && !busy && !inflight)
-                        .then_some(())
-                        .ok_or_else(|| format!("done={done} busy={busy} inflight={inflight}"))
+                    if !done || busy || inflight {
+                        return Err(format!("done={done} busy={busy} inflight={inflight}"));
+                    }
+                    if self.channel == THREAD_ID {
+                        let log = self.runtime_log();
+                        let current = log.strip_prefix(before).unwrap_or(&log);
+                        for channel in [THREAD_ID, CHANNEL_ID, CHANNEL_ID + 10] {
+                            let marker = format!("[turn_presence] activity channel={channel} ");
+                            let last = current.lines().rev().find(|line| line.contains(&marker));
+                            if !last.is_some_and(|line| line.contains(" to=idle ")) {
+                                return Err(format!("channel {channel} has not returned to idle"));
+                            }
+                        }
+                    }
+                    Ok(())
                 },
                 Duration::from_secs(12),
                 "upgraded turn completion",
@@ -841,7 +879,8 @@ mod scenario {
             binary: PathBuf,
         ) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let pane_env = if matches!(name, "new-thread" | "missing-workspace") {
+            let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
+            {
                 "TMUX_PANE"
             } else {
                 "HERDR_PANE_ID"
@@ -850,7 +889,10 @@ mod scenario {
                 "agentdesk":binary.canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart_with(binary).await;
-            if matches!(name, "thread" | "new-thread" | "missing-workspace") {
+            if matches!(
+                name,
+                "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
+            ) {
                 test.channel = THREAD_ID;
             }
             test

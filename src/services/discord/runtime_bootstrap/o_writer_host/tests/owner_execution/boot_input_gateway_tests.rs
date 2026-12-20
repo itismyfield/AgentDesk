@@ -333,7 +333,13 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
                     Err(TransientIntake::WriterStarting),
                 );
                 let event = gateway_message(f);
-                deliver_gateway(f, &event).await;
+                assert_route_reason(
+                    f.message,
+                    "transient",
+                    "WriterStarting",
+                    deliver_gateway(f, &event),
+                )
+                .await;
                 assert_one_custody(f);
                 let journal = pending_queue_file_path(
                     &ProviderKind::Claude,

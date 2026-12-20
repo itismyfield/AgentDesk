@@ -129,7 +129,8 @@ pub(crate) async fn admit_queued_intake(
     if matches!(
         &admission,
         IntakeAdmission::WriterBlocked {
-            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. }
+            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. },
+            ..
         }
     ) && crate::services::tui_input::input_key::is_discord_key(intervention.message_id.get())
         && super::intake_route::startup_failed(submission.provider.as_str(), channel_id.get())
@@ -163,7 +164,7 @@ pub(crate) async fn admit_queued_intake(
             }
         }
     }
-    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
+    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
     let transient = match &admission {
         IntakeAdmission::Transient(reason, _) => Some(*reason),
         _ => None,
@@ -208,7 +209,7 @@ pub(crate) async fn admit_queued_intake(
         }
         IntakeAdmission::DeferredOpenRoute { .. }
         | IntakeAdmission::Transient(..)
-        | IntakeAdmission::DeferredWriterBoot(_)
+        | IntakeAdmission::DeferredWriterBoot(..)
         | IntakeAdmission::WriterBlocked { .. }
         | IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::Blocked { .. } => {
@@ -415,7 +416,7 @@ pub(crate) async fn start_owner_front(
                 .await
                 .map_err(|error| Failure::from(error.to_string()))
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
+        IntakeAdmission::DeferredWriterBoot(..) => Err(held(Cause::WriterBoot, "writer_boot_held")),
         IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))

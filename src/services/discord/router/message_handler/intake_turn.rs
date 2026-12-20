@@ -318,9 +318,7 @@ pub(super) async fn handle_text_message(
                                 if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
                                     break 'auto_start (info.0, info.1, info.2, false);
                                 }
-                                let session = super::super::super::session_runtime::restore_cwd::session_entry(
-                                    &mut data.sessions, channel_id,
-                                );
+                                let session = data.session_entry(channel_id);
                                 session.current_path = Some(eff_path.clone());
                                 session.channel_name = ch_name;
                                 session.category_name = cat_name;

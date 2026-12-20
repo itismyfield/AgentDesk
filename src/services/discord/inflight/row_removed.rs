@@ -158,7 +158,7 @@ pub(super) fn claims_native_projection(
         token,
         row.channel_id,
         (anchor, row.born_generation, nonce),
-        row.native_execution(),
+        row.hosted_execution_nonce.as_deref(),
     )
     .map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
