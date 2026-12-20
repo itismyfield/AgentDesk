@@ -1278,6 +1278,90 @@ mod scenario {
             test
         }
 
+        async fn expect_writer(&self, blocked: bool) {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let alarm = format!("tui_o:blocked:{}", self.channel);
+            poll_within(
+                async || {
+                    let health = client
+                        .get(format!("{}/detail", self.health_url))
+                        .header(
+                            reqwest::header::ORIGIN,
+                            self.health_url.strip_suffix("/api/health").unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .json::<Value>()
+                        .await
+                        .unwrap();
+                    let reasons = &health["degraded_reasons"];
+                    let writers = &health["tui_o_writer_readiness"];
+                    let raised = reasons
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.as_str() == Some(alarm.as_str()));
+                    let ready = writers.as_array().unwrap().iter().any(|r| {
+                        r["channel_id"] == self.channel.to_string() && r["accepts"] == true
+                    });
+                    (raised == blocked && ready != blocked)
+                        .then_some(())
+                        .ok_or_else(|| format!("{reasons} {writers}"))
+                },
+                Duration::from_secs(12),
+                "writer alarm and intake",
+            )
+            .await
+            .unwrap();
+        }
+
+        pub(crate) async fn clear_rejected(restart: bool) {
+            use adk_runtime::services::tui_o::store::{OStore, ledger};
+            let mut test = Self::start_for(
+                "claude",
+                "clear",
+                json!({
+                    "before9935":{"answer":"refused9935"},
+                    "after9935":{"answer":"fresh9935"}
+                }),
+            )
+            .await;
+            *test.mock.invalid_post.lock().unwrap() = Some((test.channel, "refused9935".into()));
+            test.send("before9935");
+            test.expect_writer(true).await;
+            let replay = || {
+                let init = OStore::existing(test.root.path())
+                    .unwrap()
+                    .read_init(test.channel)
+                    .unwrap()
+                    .unwrap();
+                let snapshot = test.evidence.join("ledger.snapshot");
+                fs::copy(
+                    test.root
+                        .path()
+                        .join(format!("o_store/{}/ledger.jsonl", test.channel)),
+                    &snapshot,
+                )
+                .unwrap();
+                let state = ledger::recover(&snapshot, init.initial_anchor).unwrap();
+                assert_eq!(state.violation(), None);
+                state.blocked()
+            };
+            assert_eq!(replay().map(|(_, status)| status), Some(400));
+            test.send("!clear");
+            test.visible("세션을 초기화했어요.").await;
+            if restart {
+                assert_eq!(replay(), None);
+                test.restart().await;
+            }
+            test.expect_writer(false).await;
+            test.send("after9935");
+            test.visible("fresh9935").await;
+            assert_eq!(test.count("refused9935"), 0);
+            assert_eq!(test.count("fresh9935"), 1);
+        }
+
         pub(crate) async fn clear_and_turn(provider: &'static str) {
             let test = Self::start_for(
                 provider,
