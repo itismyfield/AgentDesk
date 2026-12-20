@@ -521,6 +521,7 @@ impl SupplyCapture {
             (through, prefix_hash),
             dev,
             ("fixture-pane", "incarnation-1"),
+            |event| vec![event],
         )
     }
     fn resume_at_scope(
@@ -530,6 +531,9 @@ impl SupplyCapture {
         (through, prefix_hash): (u64, String),
         dev: u64,
         (logical, execution): (&str, &str),
+        events: impl FnOnce(
+            crate::services::tui_o::writer::binding::BindingEvent,
+        ) -> Vec<crate::services::tui_o::writer::binding::BindingEvent>,
     ) -> Self {
         use crate::services::tui_o::{
             store::{InitSource, Initialized, OStore, StoreConfig},
@@ -572,9 +576,11 @@ impl SupplyCapture {
                 },
             },
         };
+        let events = events(event);
+        let seq = events.last().map_or(0, |event| event.seq);
         let bindings = Arc::new(SupplyBindings {
-            events: std::sync::Mutex::new(vec![event]),
-            notice: tokio::sync::watch::channel(1).0,
+            events: std::sync::Mutex::new(events),
+            notice: tokio::sync::watch::channel(seq).0,
         });
         std::fs::create_dir_all(root).unwrap();
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
@@ -1027,6 +1033,95 @@ mod native_redesign_red {
             matches!(posts.as_slice(), [reply] if reply.contains("fixture reply")),
             "{posts:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn pending_native_turn_settles_after_same_file_session_start_and_stop_pg() {
+        use crate::services::tui_o::writer::binding::{
+            BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, bound_source,
+        };
+        use sha2::Digest;
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let dir = root.join("runtime");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let shared = r3_boot(&root, &singleton, &pool, 1);
+        for (channel, between_executions) in [(9_054_301, false), (9_054_302, true)] {
+            let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
+            r3_keyed(&shared, channel, &id, &key).await;
+            assert!(!completed(&pool, &turn).await);
+            let capture = SupplyCapture::resume_at_scope(
+                &fixture.ticket,
+                &dir.join(format!("receipt-source-refresh-{channel}")),
+                true,
+                (0, hex::encode(sha2::Sha256::digest(b""))),
+                fixture.ticket.source.as_ref().unwrap().file[0],
+                ("fixture-pane", "incarnation-1"),
+                |event| {
+                    let source = bound_source(&event).unwrap();
+                    let row = |seq, record| BindingEvent {
+                        seq,
+                        record,
+                        ..event.clone()
+                    };
+                    let pending = BindingTarget::Pending {
+                        payload_session_id: source.session_id.clone(),
+                        payload_transcript_path: source.path.clone(),
+                    };
+                    let bound = |new, cause, old, hook_event: &str| BindingRecord::Bound {
+                        old,
+                        new,
+                        cause,
+                        parent_hint: None,
+                        evidence: BindingEvidence {
+                            hook_event: hook_event.into(),
+                            received_at: event.committed_at,
+                            reclaims: false,
+                        },
+                    };
+                    let source_target = || BindingTarget::Source(source.clone());
+                    let repin = |seq, cause, hook| {
+                        row(
+                            seq,
+                            bound(source_target(), cause, Some(source.clone()), hook),
+                        )
+                    };
+                    let mut startup = repin(3, BindingCause::Startup, "session_start");
+                    if between_executions {
+                        startup.execution_nonce = "other-incarnation".into();
+                    }
+                    vec![
+                        row(1, bound(pending, BindingCause::Startup, None, "")),
+                        row(
+                            2,
+                            BindingRecord::Resolved {
+                                resolves_seq: 1,
+                                source: source.clone(),
+                            },
+                        ),
+                        startup,
+                        repin(4, BindingCause::SameSessionVerified, "stop"),
+                    ]
+                },
+            );
+            let result = deliver_fixture(&shared, capture, &id).await;
+            if between_executions {
+                assert_eq!(
+                    result,
+                    Err(format!("native effect receipt not retired for {channel}"))
+                );
+            } else {
+                assert_eq!(result, Ok(true));
+            }
+            assert_eq!(completed(&pool, &turn).await, !between_executions);
+        }
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1797,6 +1892,7 @@ mod native_redesign_red {
             (0, hex::encode(Sha256::digest(b""))),
             file[0],
             ("successor-pane", "incarnation-2"),
+            |event| vec![event],
         );
         r3_poll(&mut right_writer, &shared).await;
         {
