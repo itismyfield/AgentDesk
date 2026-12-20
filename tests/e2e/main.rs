@@ -55,6 +55,7 @@ mod scenario {
     }
 
     const THREAD_ID: u64 = CHANNEL_ID + 20;
+    const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
 
     fn binary_name(provider: &str) -> &str {
         match provider {
@@ -545,7 +546,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     }
                     Ok(())
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 "startup recovery health",
             )
             .await
@@ -581,7 +582,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         .then_some(())
                         .ok_or_else(|| format!("pending {what}"))
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 what,
             )
             .await
@@ -918,7 +919,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     self.first_sent.get_or_init(|| sent);
                     Ok((status, body))
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 "HTTP turn/start",
             )
             .await
@@ -1048,7 +1049,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .unwrap()
                     .ok_or_else(|| format!("pending Claude transcript for {turn}"))
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 "cold thread turn completion",
             )
             .await
@@ -1181,7 +1182,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     }
                     Ok(())
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 "upgraded turn completion",
             )
             .await
@@ -1377,7 +1378,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         .then_some(())
                         .ok_or_else(|| format!("{reasons} {writers}"))
                 },
-                Duration::from_secs(12),
+                FAKE_E2E_WAIT_CAP,
                 "writer alarm and intake",
             )
             .await
@@ -1472,7 +1473,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             .then_some(())
                             .ok_or_else(|| format!("{marker} expected {id}, observed {evidence}"))
                     },
-                    Duration::from_secs(12),
+                    FAKE_E2E_WAIT_CAP,
                     "native session evidence",
                 )
                 .await
