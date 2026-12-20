@@ -220,6 +220,22 @@ fn reject_foreign_owner(local: &str, owners: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+pub(in crate::services::discord) fn herdr_codex(
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    herdr: bool,
+) -> bool {
+    use crate::services::provider_hosting::{
+        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
+    };
+    matches!(provider, ProviderKind::Codex)
+        && herdr
+        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
+        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
+            .driver
+            == ProviderSessionDriver::TuiHosting
+}
+
 /// Whether a Claude launch setting reaches this channel by restarting its local tmux TUI on the
 /// same session; a Herdr host, an undecided host and the non-TUI drivers keep their own paths.
 pub(in crate::services::discord) fn claude_local_tui_relaunch_applies(
@@ -353,11 +369,10 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         .check_settings_owner(provider, runtime_channel_id)
         .await?;
     let host = super::super::super::admin_host_guard::host_decision_of;
-    if matches!(provider, ProviderKind::Claude)
-        && host(shared, provider, runtime_channel_id.get())
-            .await
-            .is_herdr()
-    {
+    let herdr = host(shared, provider, runtime_channel_id.get())
+        .await
+        .is_herdr();
+    if matches!(provider, ProviderKind::Claude) && herdr {
         // A thread's pane takes the value its settings channel keeps.
         let store =
             super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id });
@@ -392,9 +407,12 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     candidate
         .channel_fast_mode_reset_pending
         .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
-    candidate
-        .channel_fast_mode_reset_pending
-        .insert(fast_mode_reset_pending_key(channel_id, provider));
+    let reset = !herdr_codex(provider, runtime_channel_id, herdr);
+    if reset {
+        candidate
+            .channel_fast_mode_reset_pending
+            .insert(fast_mode_reset_pending_key(channel_id, provider));
+    }
     candidate.try_save_bot_settings(token)?;
     super::super::control::forget_relaunch_failures(channel_id);
     *settings = candidate;
@@ -404,10 +422,12 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         shared.overrides.fast_mode_channels.remove(&channel_id);
     }
     clear_fast_mode_reset_pending_for_provider(shared, channel_id, provider);
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .insert(fast_mode_reset_pending_key(channel_id, provider));
+    if reset {
+        shared
+            .overrides
+            .fast_mode_session_reset_pending
+            .insert(fast_mode_reset_pending_key(channel_id, provider));
+    }
     sync_session_reset_pending(shared, channel_id);
     Ok(true)
 }

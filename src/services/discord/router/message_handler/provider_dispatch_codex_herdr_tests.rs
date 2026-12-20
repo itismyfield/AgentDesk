@@ -22,7 +22,9 @@ use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_tes
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{
+    HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+};
 use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
@@ -34,8 +36,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
-#[derive(Default)]
 struct Launcher {
+    rig: Arc<HerdrRig>,
     parent: Option<u64>,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
@@ -84,6 +86,10 @@ impl HerdrLaunchHost for Launcher {
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         let nonce = probe.execution_nonce.clone();
+        self.rig.run_provider(&context_of(&nonce), false);
+        self.rig.foreground(&[PROVIDER]);
+        self.rig.show_panes(&[PANE]);
+        self.rig.answer("pane.read", Value::Null);
         self.nonces.lock().unwrap().push(nonce.clone());
         let stamp = |pid, seconds| crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid,
@@ -118,6 +124,22 @@ impl CodexHerdrPorts for Ports<'_> {
     }
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.launcher.clone())
+    }
+
+    fn save_settings_resume(
+        &self,
+        record: &HostedExecution,
+        native: String,
+    ) -> Result<String, String> {
+        self.boot.save_settings_resume(record, native)
+    }
+
+    fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+        self.boot.cancel_settings_resume(operation)
+    }
+
+    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+        self.boot.effort_resume()
     }
 
     fn unplaced_lease(
@@ -310,6 +332,16 @@ impl Fixture {
         &self.owner.logical_key
     }
 
+    fn launcher(&self, parent: Option<u64>) -> Arc<Launcher> {
+        Arc::new(Launcher {
+            rig: self.rig.clone(),
+            parent,
+            creates: AtomicUsize::new(0),
+            nonces: Mutex::default(),
+            unsent: AtomicBool::new(false),
+        })
+    }
+
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
         Ports {
             endpoint: HerdrLaunchEndpoint {
@@ -358,7 +390,6 @@ impl Fixture {
             return None;
         }
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
-        self.rig.run_provider(&context_of(&nonce), false);
         if ready {
             self.rig.answer("pane.read", screen(READY));
         }
@@ -379,10 +410,14 @@ impl Fixture {
 
     /// SessionStart(startup) of `session`, relayed with the launch context at `context`.
     fn session_start(&self, context: &Path, session: &str, path: &Path) -> u16 {
+        self.session_hook(context, session, path, "startup")
+    }
+
+    fn session_hook(&self, context: &Path, session: &str, path: &Path, source: &str) -> u16 {
         let envelope = HookBindingEnvelope::capture_from_env("codex", |name| {
             (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.as_os_str().to_owned())
         });
-        let payload = json!({"session_id": session, "source": "startup",
+        let payload = json!({"session_id": session, "source": source,
             "hook_event_name": "SessionStart", "cwd": self.cwd, "transcript_path": path});
         let uri = format!("/hooks/codex/SessionStart?session_id={session}");
         self.started.store(true, Ordering::SeqCst);
@@ -480,7 +515,8 @@ impl Fixture {
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
-                let child = if child_scope.is_some() && matches!(row, HostedRecord::Legacy) {
+                let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
+                    || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
                     let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
                     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, load_hosted_execution_pg};
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
@@ -649,7 +685,7 @@ fn hold_of(nonce: &str) -> PathBuf {
 #[test]
 fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg() {
     let fx = Fixture::admitted("unclear");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     fx.rig.leave_sends_unanswered(true);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         fx.start_provider(&launcher, true);
