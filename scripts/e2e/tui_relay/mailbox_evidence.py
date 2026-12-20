@@ -63,6 +63,8 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
     relay_active_turn = str(relay.get("active_turn") or "").lower()
     if relay_active_turn not in {"", "none"}:
         reasons.append(f"relay_health.active_turn={relay_active_turn}")
+    if relay.get("delivery_active") is True:
+        reasons.append("relay_health.delivery_active=true")
     if relay.get("mailbox_has_cancel_token") is True:
         reasons.append("relay_health.mailbox_has_cancel_token=true")
     if _truthy_identity(relay.get("mailbox_active_user_msg_id")):
@@ -110,6 +112,7 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
         "relay_stall_state": mailbox.get("relay_stall_state"),
         "relay_health": {
             "active_turn": relay.get("active_turn"),
+            "delivery_active": relay.get("delivery_active"),
             "queue_depth": relay.get("queue_depth"),
             "mailbox_has_cancel_token": relay.get("mailbox_has_cancel_token"),
             "pending_discord_callback_msg_id": relay.get(
