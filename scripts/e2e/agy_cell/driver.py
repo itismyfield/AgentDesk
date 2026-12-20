@@ -50,7 +50,8 @@ def report(result, config, run_id, cell=None):
         completed.discard("stop_command")
     for name in ("input_while_busy", "restart_resume"):
         phase = result.get(name)
-        if isinstance(phase, dict) and phase.get("observed") is True and "input_while_busy" in inputs:
+        if (isinstance(phase, dict) and phase.get("observed") is True and "input_while_busy" in inputs
+                and (name != "restart_resume" or "restart_followup" in inputs)):
             completed.add(name)
         else:
             completed.discard(name)
@@ -60,7 +61,7 @@ def report(result, config, run_id, cell=None):
                  binary_sha256=result.get("binary_sha256"),
                  profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
                  assertions=[assertion(name, set(steps) <= completed if name == "scenario" else name in completed,
-                                       reasons) for name in (*steps, "scenario") if name != "stop_followup"])
+                                       reasons) for name in (*steps, "scenario") if name not in ("stop_followup", "restart_followup")])
     if "stop_command" in steps and value["status"] == "PASS" and any(
             item["status"] != "PASS" for item in value["assertions"]):
         value.update(status="FAIL", reason="incomplete_e66_assertions")
