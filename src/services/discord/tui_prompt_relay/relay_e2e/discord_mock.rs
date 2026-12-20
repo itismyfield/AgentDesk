@@ -228,6 +228,19 @@ impl DiscordMockState {
     }
 
     pub(crate) fn seed_history_message(&self, message: Value) {
+        let channel = message["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .expect("history message channel");
+        self.messages
+            .lock()
+            .expect("mock messages")
+            .entry(history_message_id(&message))
+            .or_insert_with(|| MintedMessage {
+                channel,
+                reply_to: None,
+                content: message["content"].as_str().unwrap_or_default().to_string(),
+            });
         self.history.lock().expect("mock history").push(message);
     }
 
@@ -704,13 +717,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let foreign = state
-            .messages
-            .lock()
-            .expect("mock messages")
-            .get(&id)
-            .is_some_and(|message| route_channel != Some(message.channel));
-        if foreign || state.deleted.lock().unwrap().contains(&id) {
+        let owned = match state.messages.lock().expect("mock messages").get(&id) {
+            Some(message) => route_channel == Some(message.channel),
+            None => state.seeded.lock().expect("seeded").contains_key(&id),
+        };
+        if !owned || state.deleted.lock().unwrap().contains(&id) {
             let missing = json!({"message": "Unknown Message", "code": 10008});
             return (StatusCode::NOT_FOUND, Json(missing)).into_response();
         }
@@ -732,17 +743,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         state.record(json!({"edit":payload,"id":id}));
         if payload.get("content").is_some() {
-            state
-                .messages
-                .lock()
-                .expect("mock messages")
-                .entry(id)
-                .or_insert_with(|| MintedMessage {
-                    channel: route_channel.unwrap_or_default(),
-                    reply_to: None,
-                    content: String::new(),
-                })
-                .content = content.to_string();
+            if let Some(message) = state.messages.lock().expect("mock messages").get_mut(&id) {
+                message.content = content.to_string();
+            } else if let Some(seeded) = state.seeded.lock().expect("seeded").get_mut(&id) {
+                *seeded = content.to_string();
+            }
         }
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
@@ -992,4 +997,52 @@ pub(crate) async fn start(
         format!("ws://{address}/gateway"),
         server,
     )
+}
+
+#[tokio::test]
+async fn restored_message_rejects_an_edit_through_another_channel() {
+    let (parent, thread, id) = (
+        940_487_400_000_101,
+        940_487_400_000_102,
+        940_487_400_000_103,
+    );
+    let state = DiscordMockState::new();
+    state.allow_channel(parent);
+    state.add_thread(thread, parent);
+    let mut restored = history_message_json(id, "기존 메시지", true);
+    restored["channel_id"] = json!(thread.to_string());
+    state.seed_history_message(restored);
+    let (proxy, _gateway, server) = start(state.clone()).await;
+    let client = reqwest::Client::new();
+    let edit = |channel: u64, text: &str| {
+        client
+            .patch(format!("{proxy}/api/v10/channels/{channel}/messages/{id}"))
+            .json(&json!({ "content": text }))
+            .send()
+    };
+    assert_eq!(edit(parent, "fixture answer").await.unwrap().status(), 404);
+    let unknown = client
+        .patch(format!(
+            "{proxy}/api/v10/channels/{parent}/messages/{}",
+            id + 1
+        ))
+        .json(&json!({ "content": "fixture answer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    assert_eq!(state.visible_in(parent, "fixture answer"), 0);
+    assert_eq!(state.visible_delivery_count("fixture answer"), 0);
+    let read = client
+        .get(format!("{proxy}/api/v10/channels/{thread}/messages/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(read["content"], "기존 메시지");
+    assert_eq!(edit(thread, "fixture answer").await.unwrap().status(), 200);
+    assert_eq!(state.visible_in(thread, "fixture answer"), 1);
+    server.abort();
 }
