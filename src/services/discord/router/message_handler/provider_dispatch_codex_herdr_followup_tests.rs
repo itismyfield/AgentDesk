@@ -9,7 +9,6 @@ mod activation;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION;
 use crate::services::discord::{self, SharedData, commands};
 use crate::services::provider::ProviderRuntimeExt;
-use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
 use poise::serenity_prelude::ChannelId;
 
 pub(super) async fn settings(
@@ -157,9 +156,6 @@ fn replace_turn<T>(
             .iter()
             .any(|r| r["method"] == SINGLE_PANE_TERMINATION);
         assert_eq!(terminated, replacing);
-        fx.rig.run_provider(&context_of(&nonce), false);
-        fx.rig.foreground(&[PROVIDER]);
-        fx.rig.show_panes(&[PANE]);
         fx.rig.answer("pane.read", screen(READY));
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 2
@@ -287,7 +283,7 @@ fn before_replacement(fx: &Fixture, ports: &mut Ports<'_>) {
 #[test]
 fn a_compact_staged_after_the_readiness_wait_keeps_the_followup_unwritten_pg() {
     let fx = Fixture::admitted("compact-race");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         let nonce = fx.start_provider(&launcher, true).unwrap();
         fx.answer(&nonce).unwrap();
@@ -383,7 +379,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     cache_window(272000);
     let shared = replacement_shared(&fx, "model-change");
     let select = |model: &str| select_model(&fx, &shared, model);
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&shared);
     select("gpt-6-luna");
@@ -585,7 +581,7 @@ fn a_confirmed_survivor_does_not_resume_after_its_later_exit_pg() {
     let (fx, mut writer) = with_writer("survivor");
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let shared = replacement_shared(&fx, "survivor");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&shared);
     let (id, path) = original_turn(&fx, &ports);
@@ -622,7 +618,7 @@ fn refuse_queue_write(fx: &Fixture, shared: &SharedData) {
 fn restored_idle_resume_cannot_override_a_goals_change_pg() {
     let (fx, mut writer) = with_writer("goals");
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let (id, path) = {
         let shared = replacement_shared(&fx, "goals");
         let mut ports = fx.ports(&launcher);
@@ -652,7 +648,7 @@ fn goals_change_preserves_a_required_continuation_and_leaves_older_resumes_alone
         let (fx, mut writer) = with_writer("continuation");
         let (_config, _home, _live) = fx.model_selection_env(Some(true));
         let shared = replacement_shared(&fx, "continuation");
-        let launcher = Arc::new(Launcher::default());
+        let launcher = fx.launcher(None);
         let mut ports = fx.ports(&launcher);
         ports.boot.shared = Some(&shared);
         let (id, path) = original_turn(&fx, &ports);
@@ -699,7 +695,7 @@ fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
     let (fx, mut writer) = with_writer("clear");
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let shared = replacement_shared(&fx, "clear");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&shared);
     let (id, path) = original_turn(&fx, &ports);
@@ -746,10 +742,7 @@ fn after_child_close_refusal(revert: bool) {
     fx.rt.block_on(sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
         .bind(format!("codex/{TOKEN}/{NODE}:{}", owner.logical_key)).bind(TOKEN)
         .bind(parent.to_string()).bind(test_support::wire(&bound)).execute(&fx.pool)).unwrap();
-    let launcher = Arc::new(Launcher {
-        parent: Some(parent),
-        ..Default::default()
-    });
+    let launcher = fx.launcher(Some(parent));
     let shared = replacement_shared(&fx, "child-options");
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&shared);
@@ -864,7 +857,7 @@ fn recall_after(command: &str, event: Option<OnClose>) -> Result<bool, String> {
     let (fx, mut writer) = with_writer(command);
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let shared = replacement_shared(&fx, command);
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&shared);
     let id = uuid::Uuid::new_v4().to_string();

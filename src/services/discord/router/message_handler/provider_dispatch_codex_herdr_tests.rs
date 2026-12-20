@@ -22,7 +22,9 @@ use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_tes
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{
+    HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+};
 use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
@@ -34,8 +36,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// An empty compact composer as Codex 0.160 draws it: a bare `›` with the status row below.
 const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace";
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
-#[derive(Default)]
 struct Launcher {
+    rig: Arc<HerdrRig>,
     parent: Option<u64>,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
@@ -84,6 +86,10 @@ impl HerdrLaunchHost for Launcher {
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         let nonce = probe.execution_nonce.clone();
+        self.rig.run_provider(&context_of(&nonce), false);
+        self.rig.foreground(&[PROVIDER]);
+        self.rig.show_panes(&[PANE]);
+        self.rig.answer("pane.read", Value::Null);
         self.nonces.lock().unwrap().push(nonce.clone());
         let stamp = |pid, seconds| crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid,
@@ -326,6 +332,16 @@ impl Fixture {
         &self.owner.logical_key
     }
 
+    fn launcher(&self, parent: Option<u64>) -> Arc<Launcher> {
+        Arc::new(Launcher {
+            rig: self.rig.clone(),
+            parent,
+            creates: AtomicUsize::new(0),
+            nonces: Mutex::default(),
+            unsent: AtomicBool::new(false),
+        })
+    }
+
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
         Ports {
             endpoint: HerdrLaunchEndpoint {
@@ -374,7 +390,6 @@ impl Fixture {
             return None;
         }
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
-        self.rig.run_provider(&context_of(&nonce), false);
         if ready {
             self.rig.answer("pane.read", screen(READY));
         }
@@ -633,7 +648,7 @@ fn stale_codex_herdr_turn_releases_only_after_its_own_rollout_completion_pg() {
     use std::os::unix::fs::MetadataExt;
 
     let fx = Fixture::admitted("stale-release");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     let mut source = None;
     let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         let nonce = fx.start_provider(&launcher, true).unwrap();
@@ -784,7 +799,7 @@ fn hold_of(nonce: &str) -> PathBuf {
 #[test]
 fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg() {
     let fx = Fixture::admitted("unclear");
-    let launcher = Arc::new(Launcher::default());
+    let launcher = fx.launcher(None);
     fx.rig.leave_sends_unanswered(true);
     let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         fx.start_provider(&launcher, true);
