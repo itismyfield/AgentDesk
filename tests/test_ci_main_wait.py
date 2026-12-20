@@ -18,7 +18,7 @@ class MainWaitTests(unittest.TestCase):
     def test_checkout_timeout_runs_full_sweep(self):
         reuse = JOBS["reuse_pr_sweep"]
         checkout, lookup = reuse["steps"][:2]
-        self.assertIn(checkout.get("timeout-minutes"), (1, 2))
+        self.assertEqual(checkout.get("timeout-minutes"), 2)
         self.assertIs(checkout["continue-on-error"], True)
         self.assertFalse(eval_step_if(lookup["if"], {f"steps.{checkout['id']}.outcome": "failure"}))
         reused = eval_step_if(reuse["outputs"]["reused"], {
@@ -37,7 +37,7 @@ class MainWaitTests(unittest.TestCase):
                 index = next(i for i, step in enumerate(steps)
                              if step.get("name", "").startswith(("Setup sccache", "Install ripgrep")))
                 setup, fallback = steps[index:index + 2]
-                self.assertIn(setup.get("timeout-minutes"), (1, 2))
+                self.assertEqual(setup.get("timeout-minutes"), 2 if job == "rust_tests" else 3)
                 self.assertIs(setup["continue-on-error"], True)
                 for outcome in ("failure", "success"):
                     context = {f"steps.{setup['id']}.outcome": outcome}
