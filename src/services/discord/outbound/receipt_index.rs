@@ -126,6 +126,7 @@ pub struct ReceiptIndex {
     /// relies on both properties.
     receipt_ranges: HashMap<ReceiptProjectionKey, Vec<(u64, u64)>>,
     frontier: Option<FrontierPrefix>,
+    delivery_claimed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +134,41 @@ pub enum CoverageProvenance {
     ExactReceipt,
     FrontierPrefix,
     Mixed,
+}
+
+impl ReceiptIndexRead {
+    pub fn settles_transcript(
+        self,
+        provider: &ProviderKind,
+        name: &str,
+        generation: i64,
+        eof: u64,
+    ) -> bool {
+        if eof == 0 {
+            return self.no_pending_delivery();
+        }
+        let Self::Ready(mut index) = self else {
+            return false;
+        };
+        index.frontier = index.frontier.filter(|prefix| {
+            prefix.end <= eof
+                && !index.receipt_ranges.keys().any(|key| {
+                    key.generation_mtime_ns == generation
+                        && (&key.provider != provider || key.tmux_session_name != name)
+                })
+        });
+        generation > 0
+            && !index.delivery_claimed
+            && index.covers(provider, name, generation, (0, eof))
+    }
+
+    pub fn no_pending_delivery(&self) -> bool {
+        match self {
+            Self::Ready(index) => !index.delivery_claimed,
+            Self::Absent => true,
+            Self::Unknown(_) => false,
+        }
+    }
 }
 
 impl ReceiptIndex {
@@ -143,7 +179,7 @@ impl ReceiptIndex {
     /// both together. An empty or inverted obligation is reported uncovered
     /// rather than trivially covered, so a degenerate range cannot be retired
     /// by this index.
-    pub(in crate::services::discord) fn covers(
+    pub fn covers(
         &self,
         provider: &ProviderKind,
         tmux_session_name: &str,
@@ -275,6 +311,7 @@ impl ReceiptIndex {
         }
 
         Ok(Self {
+            delivery_claimed: record.delivery_lease.is_some(),
             receipt_ranges,
             // Unconditional, and deliberately not gated on the receipt half having
             // produced rows: the frontier is an INDEPENDENT operand, so such a gate
