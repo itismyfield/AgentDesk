@@ -81,8 +81,6 @@ fn b2b_batch(f: &Fixture) -> Observation {
 }
 
 fn b2b_row(f: &Fixture) -> crate::services::discord::inflight::InflightTurnState {
-    use crate::domain::human_input::native_source::Execution;
-
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let source = f.ticket.source.as_ref().unwrap();
     let mut row = crate::services::discord::inflight::InflightTurnState::new(
@@ -94,17 +92,14 @@ fn b2b_row(f: &Fixture) -> crate::services::discord::inflight::InflightTurnState
         episode.user_message_id,
         "original".into(),
         Some(source.session_id.clone()),
-        source.target["owner"].as_str().map(str::to_owned),
+        Some("fixture-pane".into()),
         Some(source.transcript.display().to_string()),
         None,
         0,
     );
     row.turn_nonce = Some(episode.turn_nonce.clone());
     row.born_generation = episode.generation;
-    match source.execution().unwrap() {
-        Execution::Herdr(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
-        Execution::Tmux { nonce, .. } => row.tmux_execution_nonce = Some(nonce.into()),
-    }
+    row.hosted_execution_nonce = Some("incarnation-1".into());
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     crate::services::discord::inflight::load_inflight_state(
         &ProviderKind::Claude,

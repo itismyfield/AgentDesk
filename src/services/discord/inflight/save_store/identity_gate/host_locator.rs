@@ -8,7 +8,6 @@ type HostedBinding<'a> = (
     Option<i64>,
     Option<&'a str>,
     Option<&'a PersistedHostLocator>,
-    Option<&'a str>,
 );
 
 /// The binding as one comparable value; all `None` is a legacy row.
@@ -17,7 +16,6 @@ pub(super) fn hosted_binding(state: &InflightTurnState) -> HostedBinding<'_> {
         state.hosted_record_id,
         state.hosted_execution_nonce.as_deref(),
         state.host_locator.as_ref(),
-        state.tmux_execution_nonce.as_deref(),
     )
 }
 
@@ -27,33 +25,25 @@ pub(super) fn hosted_binding_write_admitted(
     durable: &InflightTurnState,
     requested: &InflightTurnState,
 ) -> bool {
-    durable.tmux_execution_nonce == requested.tmux_execution_nonce
-        && runtime_binding_admitted(durable, requested)
-}
-
-pub(super) fn runtime_binding_admitted(
-    durable: &InflightTurnState,
-    requested: &InflightTurnState,
-) -> bool {
     let requested_binding = hosted_binding(requested);
     match hosted_binding(durable) {
-        (None, None, None, None) => match requested_binding {
-            (None, None, None, None) => true,
-            (Some(_), Some(nonce), Some(PersistedHostLocator::Known(_)), None) => {
+        (None, None, None) => match requested_binding {
+            (None, None, None) => true,
+            (Some(_), Some(nonce), Some(PersistedHostLocator::Known(_))) => {
                 !nonce.trim().is_empty()
-            }
-            (None, None, None, Some(nonce)) => {
-                let owner = requested.tmux_session_name.as_deref().unwrap_or_default();
-                !nonce.trim().is_empty() && !owner.trim().is_empty()
             }
             _ => false,
         },
-        durable_binding => {
-            durable_binding == requested_binding
-                && (durable.tmux_execution_nonce.is_none()
-                    || durable.tmux_session_name == requested.tmux_session_name)
-        }
+        durable_binding => durable_binding == requested_binding,
     }
+}
+
+pub(super) fn copy_hosted_binding(target: &mut InflightTurnState, source: &InflightTurnState) {
+    target.hosted_record_id = source.hosted_record_id;
+    target
+        .hosted_execution_nonce
+        .clone_from(&source.hosted_execution_nonce);
+    target.host_locator.clone_from(&source.host_locator);
 }
 
 #[cfg(test)]
@@ -155,9 +145,7 @@ mod tests {
             ("another record", bound(row.clone(), 8, "nonce-a", TMUX)),
             ("binding erased", {
                 let mut erased = row.clone();
-                erased.hosted_record_id = None;
-                erased.hosted_execution_nonce = None;
-                erased.host_locator = None;
+                copy_hosted_binding(&mut erased, &legacy);
                 erased
             }),
         ];
