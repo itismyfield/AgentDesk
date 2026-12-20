@@ -490,6 +490,15 @@ impl TurnFinalizer {
         }
         rx.await.unwrap_or(false)
     }
+
+    #[cfg(unix)]
+    pub async fn pending_channels_for_health(
+        &self,
+    ) -> Option<std::collections::HashSet<ChannelId>> {
+        let (ack, rx) = oneshot::channel();
+        self.tx.send(FinalizeMsg::QueryHealthPending(ack)).ok()?;
+        rx.await.ok()
+    }
 }
 
 /// The single owning task. Owns the ledger and a NON-owning cached handle to
@@ -553,7 +562,7 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                             provider,
                             event,
                             ctx,
-                            evidence,
+                            *evidence,
                             &shared,
                         ))
                         .await
@@ -590,6 +599,15 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                             continue;
                         }
                         let _ = ack.send(outcome);
+                    }
+                    #[cfg(unix)]
+                    FinalizeMsg::QueryHealthPending(ack) => {
+                        let pending = ledger.iter()
+                            .filter(|(_, entry)| entry.phase != Phase::Finalized)
+                            .map(|(key, _)| key.channel_id)
+                            .chain(pending_admission.keys().map(|key| key.channel_id))
+                            .collect();
+                        let _ = ack.send(pending);
                     }
                     // #3016 S1: pure read of the actor-owned ledger — no mutation.
                     FinalizeMsg::QueryWatcherPending {
