@@ -74,6 +74,11 @@ impl ChannelMailboxHandle {
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
         channel: poise::serenity_prelude::ChannelId,
     ) -> Result<bool, String> {
+        if !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(
+            &persistence.provider,
+        ) {
+            return Ok(false);
+        }
         let (path, namespace) = v2_queue(persistence, channel)?;
         self.v2_turn(move |slot, v1_holds| {
             if slot.is_some() {
