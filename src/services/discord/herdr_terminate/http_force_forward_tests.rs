@@ -519,11 +519,6 @@ fn e08_non_owner_real_forward_once_pg() {
             let name = node.key.rsplit_once(':').unwrap().1;
             let token = test_turn::start(&node.shared, channel(), 51, "turn-a").await;
             token.bind_claude_tmux_session(name);
-            let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
-            row.session_key = Some(node.key.clone());
-            row.tmux_session_name = Some(name.into());
-            row.dispatch_id = Some(DISPATCH.into());
-            inflight::save_inflight_state(&row).unwrap();
             let wire = match case {
                 "issuer-restarted" => Wire {
                     restart: Some(ORIGIN),
