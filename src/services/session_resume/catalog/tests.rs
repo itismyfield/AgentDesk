@@ -187,7 +187,23 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
         )
     };
     assert!(resume().await.is_ok());
+    let offered = || {
+        provider_choices(
+            crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+            42,
+            f.current.display().to_string(),
+            None,
+            HashSet::new(),
+            PRIOR.into(),
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    assert!(
+        offered().await.iter().any(|item| item.session_id == PRIOR),
+        "resumable Codex rollout missing from autocomplete"
+    );
     backdate(Duration::from_secs(8 * 86400));
+    assert!(offered().await.is_empty());
     assert!(
         matches!(resume().await, Err(CodexTargetError::TranscriptMissing(reason)) if reason.contains("만료"))
     );

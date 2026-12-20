@@ -638,6 +638,37 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
 }
 
 #[test]
+fn codex_herdr_bound_session_restores_lost_selector_pg() {
+    use super::super::provider_isolation::restore_live_tui_provider_session_from_binding;
+    use poise::serenity_prelude::ChannelId;
+    let fx = Fixture::admitted("restore-selector");
+    let launcher = fx.launcher(None);
+    let mut source = None;
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        source = fx.answer(&nonce);
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    let (sid, _) = source.unwrap();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let shared = stop_runtime(&fx);
+    let key = format!("codex/{TOKEN}/{NODE}:{}", fx.logical());
+    let recovered = fx
+        .rt
+        .block_on(restore_live_tui_provider_session_from_binding(
+            &shared,
+            ChannelId::new(CHANNEL),
+            &ProviderKind::Codex,
+            Some(fx.logical()),
+            Some(&key),
+            None,
+        ));
+    assert_eq!(recovered.map(|(id, _)| id), Some(sid));
+}
+
+#[test]
 fn stale_codex_herdr_turn_releases_only_after_its_own_rollout_completion_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, load_hosted_execution_pg,

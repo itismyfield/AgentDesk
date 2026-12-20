@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::claude::herdr_turn::HoldRelease;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retire::{self, RetireRefusal};
-use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
+use crate::services::session_host::PaneReading;
 use crate::services::turn_host::HerdrRefusal;
 
 pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExecution> {
@@ -23,14 +23,9 @@ pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExe
 pub(in crate::services::discord) fn execution_alive(
     host: &TurnHost,
 ) -> Option<impl Fn() -> bool + Send + use<>> {
-    let record = record(host).filter(|record| record.state == HostedState::Bound)?;
-    let evidence = herdr_endpoints().view(record).zip(record.expected.clone());
-    Some(move || {
-        evidence.as_ref().is_some_and(|(view, expected)| matches!(
-        view.read_execution(), PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
-            if root == expected.root && provider == expected.provider_process
-    ))
-    })
+    crate::services::discord::router::message_handler::live_tui_binding::bound_execution_probe(
+        record(host)?,
+    )
 }
 
 /// Why the recovery left the row as it was.

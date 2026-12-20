@@ -5,7 +5,7 @@ use super::super::autocomplete::{authorized, complete, query_deadline};
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
-use crate::services::{provider::ProviderKind, session_resume::catalog};
+use crate::services::session_resume::catalog;
 
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
@@ -13,7 +13,7 @@ pub(super) async fn autocomplete_session(
 ) -> CreateAutocompleteResponse {
     let deadline = query_deadline(ctx).await;
     complete(ctx, partial, async {
-        if !matches!(ctx.data().provider, ProviderKind::Claude) || !authorized(ctx).await {
+        if !authorized(ctx).await {
             return Vec::new();
         }
         let shared = &ctx.data().shared;
@@ -39,29 +39,21 @@ pub(super) async fn autocomplete_session(
         let Ok(live) = load_live_bound_session_ids_pg(pool).await else {
             return Vec::new();
         };
-        let partial = partial.to_string();
-        let home = catalog::claude_home();
-        let others = catalog::transcript_homes();
-        let channel = ctx.channel_id().get();
-        tokio::task::spawn_blocking(move || {
-            let launch = catalog::predicted_launch(&others, Some(channel), "");
-            let launch = launch
-                .as_ref()
-                .map(Option::as_deref)
-                .map_err(String::as_str);
-            let others = catalog::offered_homes(others, home.as_deref(), launch);
-            catalog::choices(
-                &cwd,
-                context.claude_session_id.as_deref(),
-                &live,
-                home.as_deref(),
-                &others,
-                &partial,
-                deadline - std::time::Duration::from_millis(200),
-            )
-        })
+        let Some(kind) = crate::services::tui_o::cutover::intake_route::provider_kind(
+            ctx.data().provider.as_str(),
+        ) else {
+            return Vec::new();
+        };
+        catalog::provider_choices(
+            kind,
+            ctx.channel_id().get(),
+            cwd,
+            context.claude_session_id,
+            live,
+            partial.to_owned(),
+            deadline - std::time::Duration::from_millis(200),
+        )
         .await
-        .unwrap_or_default()
         .into_iter()
         .map(|choice| (choice.label, choice.session_id))
         .collect()

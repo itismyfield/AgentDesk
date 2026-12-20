@@ -201,7 +201,7 @@ fn suffix(entry: &Entry, prompt: &str) -> bool {
         }
 }
 
-fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
+pub(super) fn complete(record: &serde_json::Value) -> Option<(String, String, Option<String>)> {
     if record.get("type")?.as_str()? != "event_msg"
         || record.pointer("/payload/type")?.as_str()? != "item_completed"
         || record.pointer("/payload/item/type")?.as_str()? != "UserMessage"
