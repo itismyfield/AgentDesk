@@ -82,12 +82,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
             #[cfg(unix)]
             {
-                super::followup::rewatch_legacy_draft_holds(
-                    &shared_for_tmux2,
-                    &provider_for_restore,
-                )
-                .await;
-
                 // Clean up recovery markers
                 super::tmux::clear_recovery_handled_channels(&shared_for_tmux2).await;
             }

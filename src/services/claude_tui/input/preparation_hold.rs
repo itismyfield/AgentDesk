@@ -39,10 +39,6 @@ impl PreparationHold {
     }
 
     pub(crate) fn before(session: &str, reason: &'static str, detail: String) -> Self {
-        crate::services::claude_tui::composer_lock::guard_draft(
-            session,
-            crate::services::claude_tui::composer_lock::DraftGuard::RecoveryRequired,
-        );
         Self {
             target: session.into(),
             reason,
@@ -59,10 +55,6 @@ impl PreparationHold {
     }
 
     pub(crate) fn uncertain(session: &str, detail: String) -> Self {
-        crate::services::claude_tui::composer_lock::guard_draft(
-            session,
-            crate::services::claude_tui::composer_lock::DraftGuard::RecoveryRequired,
-        );
         Self {
             target: session.into(),
             reason: "submission_uncertain",
@@ -114,13 +106,6 @@ pub(crate) fn readiness_failure(session: &str, error: String) -> SubmissionError
         if error == reason {
             return SubmissionError::Held(PreparationHold::before(session, reason, error));
         }
-    }
-    if !is_prompt_ready_timeout_error(&error) {
-        return guarded_outcome::readiness_error(session, error);
-    }
-    let capture = host_input::observe_draft(session);
-    if let Some(reason) = composer_refusal(session, capture.as_deref()) {
-        return SubmissionError::Held(PreparationHold::before(session, reason, error));
     }
     guarded_outcome::readiness_error(session, error)
 }

@@ -338,13 +338,6 @@ pub(crate) fn warm_draft(prompt: &str) -> String {
         "╰{}╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send",
         "─".repeat(198)
     ));
-    let parsed = crate::services::codex_tui::input::submission_draft_in_pane(&pane)
-        .expect("every fixture prompt row must remain inside the composer frame");
-    assert_eq!(
-        parsed.split_whitespace().collect::<String>(),
-        canonical.split_whitespace().collect::<String>(),
-        "the fixture must prove the complete actual admitted prompt",
-    );
     assert!(
         crate::services::codex_tui::input::prompt_submission_fits_pane(
             &canonical,

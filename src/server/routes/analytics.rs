@@ -1,3 +1,5 @@
+pub(super) mod ingest;
+
 use axum::{
     Json,
     extract::{Query, State},

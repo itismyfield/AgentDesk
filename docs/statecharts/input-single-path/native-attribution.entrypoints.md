@@ -617,8 +617,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_bridge/finalize_epilogue.rs:168` | `finalize_and_drain_queued_turns` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_bridge/finalize_epilogue.rs:217` | `finalize_and_drain_queued_turns` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/turn_orchestrator/followup/mod.rs:78` | `schedule_retry_if_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/turn_orchestrator/followup/draft_release.rs:102` | `watch_draft_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/turn_orchestrator/followup/draft_release.rs:106` | `watch_draft_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [기준 SHA의 즉시 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/turn_bridge/followup_requeue/draft_release.rs#L145-L147) (#9791에서 제거) | `watch_draft_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [기준 SHA의 지연 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/turn_bridge/followup_requeue/draft_release.rs#L149-L151) (#9791에서 제거) | `watch_draft_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_completion_events.rs:19` | `module` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_completion_events.rs:66` | `queue_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_completion_events.rs:71` | `queue_is_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
