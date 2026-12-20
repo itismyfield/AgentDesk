@@ -112,7 +112,7 @@ DNS/연결/전송/본문 수신·decode와 대체 키 호출은 같은 판정 de
 
 정상 바이너리 경로는 `src/main.rs:12` → `src/lib.rs:257` → `src/cli/run.rs:148` → 위 진입점이며, 초기 `process_boot`는 OnceLock/시각/UUID 관측뿐이다(`src/services/process_boot.rs:10`). env 제거 보장은 **이후 child 환경 상속 차단**이다. 처음부터 env에 들어온 값의 OS process-view/메모리 원본 소거까지 보장하지 않는다. 기존 `src/cli/dcserver.rs:270`의 process 관측 경로는 넓히지 않는다.
 
-**기동 argv·handle.** ProgramArguments는 `src/cli/init.rs:507`의 `[bin, dcserver]` 그대로다. 새 내부 CLI 모드·외부 wrapper·self re-exec·AppState 필드를 추가하지 않는다. `scripts/deploy-release.sh:1287`의 바이너리/policies 롤백과 같은 plist 재사용, `:400`의 tmux 폴백, `:3648`의 커스텀 label, `src/cli/dcserver.rs:291`의 argv 판별은 변경하지 않는다. 설치는 기존 `install_*` 경로, 소비자 helper는 `&DecisionGate` 주입으로 통일한다. 같은 argv self re-exec 대안도 환경 재주입/child 상속 문제가 남아 비채택한다.
+**기동 argv·handle.** ProgramArguments는 `src/cli/init.rs:507`의 `[bin, dcserver]` 그대로다. 새 내부 CLI 모드·외부 wrapper·self re-exec·AppState 필드를 추가하지 않는다. `scripts/lib/deploy_rollback.sh`의 `_rollback_release_binary`가 바이너리 복구 후 기존 plist로 재시작하는 동작, `scripts/lib/deploy_sign_config.sh`의 `start_release_tmux_fallback`, `scripts/deploy-release.sh`의 커스텀 `PLIST_REL` 처리, `src/cli/dcserver.rs:291`의 argv 판별은 변경하지 않는다. 설치는 기존 `install_*` 경로, 소비자 helper는 `&DecisionGate` 주입으로 통일한다. 같은 argv self re-exec 대안도 환경 재주입/child 상속 문제가 남아 비채택한다.
 
 **기동 1줄·비밀값 0.** 가용성은 실패 사유와 관계없이 `Off(MissingKey)`지만, boot 진단은 안전한 `KeyLookupOutcome`으로 분리한다. 누락/빈 값/agent-op 없음은 `Off(no_key)`, 시간 초과는 `Off(lookup_timeout)`, 조회 비정상 종료는 `Off(auth_failed)`를 INFO 한 줄에 구분한다. `auth_failed`는 금고 인증/자격증명 조회 실패의 넓은 범주이며 stderr를 읽지 않고 항목 없음과 실제 인증 만료를 정확히 구분했다고 주장하지 않는다. 예: `판정 API 꺼짐(키 없음) outcome=Off(no_key)`. 성공은 값 없이 사용 가능/출처 범주만 한 줄로 기록한다. 실제 요청의 401/403과 구조화된 키 오류는 인증 오류로 분류한다. 대체 키를 쓴 경우에는 그 결과를 반환한다.
 

@@ -13,13 +13,11 @@ from pathlib import Path
 import sys
 release, dashboard = (Path(p).read_text() for p in sys.argv[1:3])
 out = Path(sys.argv[3])
-start = release.index('echo "▸ [timing] phase=release-binary')
-end = release.index('# Stage agent prompt files', start)
-out.joinpath('build').write_text(release[start:end])
-out.joinpath('swap').write_text(release.split('# Atomic swap: old → .old, staged → dist, cleanup', 1)[1].split('rm -rf "$ADK_REL/skills.old"', 1)[0])
+assert release.index("\n_stage_release_dashboard\n") < release.index("\n_swap_release_dashboard\n")
 out.joinpath('standalone').write_text(dashboard.split('# Build\n', 1)[1])
 PY
 
+. "${DEPLOY_SH%/*}/lib/deploy_assets.sh"
 REPO="$WORK/repo"
 mkdir -p "$REPO/dashboard"
 git -C "$REPO" init -q
@@ -95,10 +93,8 @@ run_case() (
     if [ -n "$recorded" ]; then printf '%s\n' "$recorded" >"$ADK_REL/dashboard/dist/.build-commit"; fi
     # shellcheck disable=SC2034 # Consumed by the extracted build block.
     BINARY_PHASE_STARTED="$SECONDS" PEER_BINARY_ACCEPTED=0
-    # shellcheck disable=SC1091
-    . "$WORK/build" >"$ADK_REL/build.log"
-    # shellcheck disable=SC1091
-    . "$WORK/swap" >"$ADK_REL/swap.log"
+    _stage_release_dashboard >"$ADK_REL/build.log"
+    _swap_release_dashboard >"$ADK_REL/swap.log"
     if [ "$scenario" = newer ]; then
         [ ! -s "$TRACE" ] || fail 'newer dashboard was rebuilt'
         [ "$(cat "$ADK_REL/dashboard/dist/index.html")" = deployed ] || fail 'newer dist was replaced'
@@ -138,8 +134,7 @@ run_dashboard_load_gate() (
         set +e
         (
             set -e
-            # shellcheck disable=SC1091
-            . "$WORK/build"
+            _stage_release_dashboard
         ) >"$ADK_REL/build.log" 2>&1
         rc=$?
         set -e

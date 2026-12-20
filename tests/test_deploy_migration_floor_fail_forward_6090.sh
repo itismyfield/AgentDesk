@@ -28,7 +28,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_rollback.sh" "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
 }
 
 # shellcheck source=/dev/null

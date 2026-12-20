@@ -17,10 +17,7 @@ impl GuardedClearOutcome {
         settled: bool,
         before_remove: impl FnOnce(&InflightTurnState) -> bool,
     ) -> (Self, SnapshotClearDetail) {
-        let nonce = snapshot.hosted_execution_nonce.as_deref();
-        let matches = |row: &InflightTurnState| {
-            nonce.is_some_and(|n| !n.is_empty()) && row.hosted_execution_nonce.as_deref() == nonce
-        };
+        let matches = |row: &InflightTurnState| snapshot.same_native_execution(row);
         Self::checked(provider, snapshot, settled, matches, before_remove)
     }
 
@@ -88,10 +85,7 @@ impl InflightTurnState {
         self.restart_mode.is_none()
             || (self.prior_drain_restart()
                 && self.user_msg_id != 0
-                && self
-                    .hosted_execution_nonce
-                    .as_ref()
-                    .is_some_and(|nonce| !nonce.is_empty()))
+                && self.native_execution().is_some())
     }
 }
 

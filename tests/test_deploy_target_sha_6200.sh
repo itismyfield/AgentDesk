@@ -26,7 +26,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_source.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh"
 }
 
 # The top-level validation block, from its assignment to the closing `fi`.
@@ -266,7 +266,7 @@ DEPLOY_PEER_ENV_CHECK="$(_deploy_peer_env_prelude)"
 case "$DEPLOY_PEER_ENV_CHECK" in
     *AGENTDESK_DEPLOY_TARGET_SHA*) fail_test "an unset target must not appear in the peer prelude; got '$DEPLOY_PEER_ENV_CHECK'" ;;
 esac
-if ! grep -qF "export AGENTDESK_DEPLOY_TARGET_SHA=" "$DEPLOY_SH"; then
+if ! grep -qF "export AGENTDESK_DEPLOY_TARGET_SHA=" "${DEPLOY_SH%/*}/lib/deploy_lock.sh"; then
     fail_test "the detached helper must export AGENTDESK_DEPLOY_TARGET_SHA so the relaunched deploy keeps the pin"
 fi
 

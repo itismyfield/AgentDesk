@@ -12,7 +12,7 @@ mod channel_clear_boundary;
 pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
-    fetch_recent_channel_prompt_context, record_recent_context_boundary,
+    fetch_recent_channel_prompt_context, record_recent_context_boundary, without_context_restore,
 };
 
 #[derive(Debug, Clone)]

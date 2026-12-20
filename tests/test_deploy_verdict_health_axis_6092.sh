@@ -293,7 +293,7 @@ fi
 # Nothing may build the set except through the wrapper, or a call site could
 # supply its own structural proof and drift from the body.
 PEER_VERDICT_SH="$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
-for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" "$PEER_VERDICT_SH" \
+for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" "$REPO_ROOT/scripts/lib/"deploy_*.sh \
     "$REPO_ROOT/scripts/_defaults.sh"; do
     [ -e "$f" ] || continue
     builders=$(grep -n "_health_json_deploy_nonblocking_ere " "$f" \

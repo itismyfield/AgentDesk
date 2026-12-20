@@ -403,7 +403,7 @@ pub async fn find_origin_receipt(
             SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = $2 OR channel_id = ANY($3))
+         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )
