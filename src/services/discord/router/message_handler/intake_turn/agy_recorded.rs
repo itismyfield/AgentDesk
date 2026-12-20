@@ -632,15 +632,17 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(inputs, [crate::ui::ai_screen::sanitize_user_input(&prompt)]);
-        let (queued, more, _lease) = crate::services::discord::mailbox_take_next_soft_intervention(
+        let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
+        assert_eq!(queue.len(), 1);
+        let queued = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
             shared,
             &ProviderKind::Antigravity,
             channel,
+            queue[0].message_id,
         )
         .await
-        .into_intervention()
+        .removed
         .unwrap();
-        assert!(!more);
         let context = queued.reply_context.as_deref().unwrap_or_default();
         assert!(
             context.contains("source: wake-watch") && context.contains("ready"),
