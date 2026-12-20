@@ -714,8 +714,7 @@ mod scenario {
 
         async fn http_start_and_post(&self, answer: &str) -> String {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
-            let request =
-                json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let (status, body) = poll_within(
                 async || {
@@ -749,23 +748,40 @@ mod scenario {
             assert_eq!(body["ok"], true);
             assert_eq!(body["channel_id"], request["channel_id"]);
             let turn = body["turn_id"].as_str().unwrap();
-            assert!(turn.starts_with(&format!("discord:{}:", self.channel)), "{body}");
+            assert!(
+                turn.starts_with(&format!("discord:{}:", self.channel)),
+                "{body}"
+            );
             self.visible(answer).await;
             assert_eq!(self.count(answer), 1);
-            let events = fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
-            let post = events.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|row| row["event"]["channel"] == self.channel
-                    && row["event"]["post"]["content"].as_str().is_some_and(|text| text.contains(answer)))
+            let events =
+                fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+            let post = events
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|row| {
+                    row["event"]["channel"] == self.channel
+                        && row["event"]["post"]["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(answer))
+                })
                 .expect("answer POST in requested channel");
-            assert!(post["event"]["post"]["message_reference"].is_null(), "{post}");
+            assert!(
+                post["event"]["post"]["message_reference"].is_null(),
+                "{post}"
+            );
             turn.to_owned()
         }
 
         pub(crate) async fn idle_channel_http_start() {
-            let t = Self::start("idle-http", json!({
-                "cold9747":{"answer":"channel-ok9747"},
-                "next9747":{"answer":"followup-ok9747"}
-            })).await;
+            let t = Self::start(
+                "idle-http",
+                json!({
+                    "cold9747":{"answer":"channel-ok9747"},
+                    "next9747":{"answer":"followup-ok9747"}
+                }),
+            )
+            .await;
             t.http_start_and_post("channel-ok9747").await;
             t.send("next9747");
             t.visible("followup-ok9747").await;
