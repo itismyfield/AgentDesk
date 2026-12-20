@@ -4,8 +4,7 @@ use std::path::Path;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-use super::{AskError, OptionRow};
-use crate::db::decisions::requests::Image;
+use crate::db::decisions::requests::{Image, OptionRow};
 
 pub(crate) const RULE: &str = "images: up to 4 static PNG/JPEG files, max 2 MiB each and 16 megapixels, file required (CLI local path, API Base64), optional caption (1–1024 UTF-16 units), place context or option:<key> or omit for end";
 const LIMIT: usize = 2 << 20;
@@ -74,12 +73,8 @@ struct Upload {
 pub(super) async fn validate(
     value: &Value,
     options: &[OptionRow],
-) -> Result<(Vec<Image>, Vec<Vec<u8>>), AskError> {
-    let invalid = || AskError::Invalid(RULE);
-    let items = value
-        .as_array()
-        .filter(|v| v.len() <= 4)
-        .ok_or_else(invalid)?;
+) -> Option<(Vec<Image>, Vec<Vec<u8>>)> {
+    let items = value.as_array().filter(|v| v.len() <= 4)?;
     let mut images = Vec::new();
     let mut uploads = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -87,31 +82,30 @@ pub(super) async fn validate(
             file,
             caption,
             place,
-        } = serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+        } = serde_json::from_value(item.clone()).ok()?;
         if let Some(place) = &place
             && place != "context"
             && !place
                 .strip_prefix("option:")
                 .is_some_and(|key| options.iter().any(|o| o.key.as_deref() == Some(key)))
         {
-            return Err(invalid());
+            return None;
         }
         if caption.as_ref().is_some_and(|s| {
             s.trim().is_empty() || s.contains('\0') || s.encode_utf16().count() > 1024
         }) {
-            return Err(invalid());
+            return None;
         }
-        let bytes = STANDARD.decode(file).map_err(|_| invalid())?;
+        let bytes = STANDARD.decode(file).ok()?;
         if bytes.len() > LIMIT {
-            return Err(invalid());
+            return None;
         }
         let (bytes, extension) = tokio::task::spawn_blocking(move || {
             let extension = image_format(&bytes)?;
             Some((bytes, extension))
         })
         .await
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
+        .ok()??;
         images.push(Image {
             filename: format!("decision-{index}.{extension}"),
             caption,
@@ -119,5 +113,5 @@ pub(super) async fn validate(
         });
         uploads.push(bytes);
     }
-    Ok((images, uploads))
+    Some((images, uploads))
 }

@@ -274,11 +274,7 @@ async fn render(
         crate::services::discord::http::dispatch_channel_edit(http, thread, starter, edit).await?;
     } else {
         let message = layout(request, sections, rows, mentions);
-        crate::services::discord::outbound::raw_output::request(
-            thread,
-            http.edit_message(thread, starter, &message, vec![]),
-        )
-        .await?;
+        crate::services::discord::http::dispatch_v2_edit(http, thread, starter, &message).await?;
     }
     discussion::rendered(pool, request.request_id, &text).await?;
     Ok(thread)

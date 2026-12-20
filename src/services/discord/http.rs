@@ -338,6 +338,19 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
+pub async fn dispatch_v2_edit(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    message: &super::a2ui::DiscordMessage,
+) -> serenity::Result<Message> {
+    super::outbound::raw_output::request(
+        channel_id,
+        http.edit_message(channel_id, message_id, message, Vec::new()),
+    )
+    .await
+}
+
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,

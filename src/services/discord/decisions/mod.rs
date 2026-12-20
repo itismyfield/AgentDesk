@@ -148,7 +148,9 @@ pub(crate) async fn store(
     if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
         items.push(true.into());
     }
-    let (images, uploads) = images::validate(&ask.images, &options).await?;
+    let (images, uploads) = images::validate(&ask.images, &options)
+        .await
+        .ok_or(AskError::Invalid(images::RULE))?;
     if !images.is_empty() {
         payload.as_array_mut().unwrap().push(ask.images.clone());
     }
