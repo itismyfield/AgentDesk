@@ -139,14 +139,43 @@ pub(super) fn retry_screen(
     session: &str,
     path: &Path,
     awaiting_clear: Option<&str>,
+    bound: bool,
     capture: impl FnOnce() -> Option<String>,
 ) -> Screen {
     let proof = || match awaiting_clear {
         Some(nonce) => readiness::clear_wakeable(session, nonce, path).then_some(()),
+        None if bound => readiness::followup_target(session, Some(path)).then_some(()),
         None => readiness::observe_restored(session, Some(path)).map(drop),
     };
     check_ready(session, path, proof, capture, Some)
         .map_or(Screen::Unknown, |((), screen, _)| screen)
+}
+
+pub(super) fn run_attached(
+    session: &str,
+    attached: &super::Attached,
+    plan: &[TuiInputAction],
+    cancel: Option<&CancelToken>,
+) -> InputRun {
+    let path = attached.transcript.as_path();
+    let target = &attached.target;
+    if !attached.bound || attached.awaiting_clear {
+        return run_ready(session, path, target, plan, cancel);
+    }
+    if cancel_requested(cancel) {
+        return InputRun::Cancelled { confirmed: 0 };
+    }
+    use crate::services::claude::herdr_stop_restored;
+    let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    MODAL_DETAIL.set(None);
+    let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
+        return InputRun::Refused(InputRefusal::Unknown);
+    };
+    let pane = target.capture_ansi(-80);
+    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    submit_reserved(reservation, screen, pane, session, || {
+        run_herdr(target, plan, cancel)
+    })
 }
 
 pub fn run_ready(
@@ -215,6 +244,16 @@ pub(crate) fn when_idle(
         };
         return InputRun::Refused(InputRefusal::Waits(cause));
     };
+    submit_reserved(reservation, screen, pane, session, send)
+}
+
+fn submit_reserved(
+    reservation: readiness::Reservation,
+    screen: Screen,
+    pane: Option<String>,
+    session: &str,
+    send: impl FnOnce() -> InputRun,
+) -> InputRun {
     if screen != Screen::Ready {
         reservation.not_sent();
         if let Screen::Modal {

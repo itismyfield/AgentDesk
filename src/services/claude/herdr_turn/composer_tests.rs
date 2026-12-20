@@ -954,7 +954,7 @@ Sonnet 5.5's safeguards flagged this session.
                 .unwrap_or_default()
         };
         let recheck =
-            super::super::first_input::held_input_screen(&logical, &target, false, NONCE, &path);
+            super::super::first_input::held_input_screen(&logical, &target, false, false, NONCE, &path);
         let kept = if kind == Some(DialogKind::SessionPaused) {
             vec![screen.clone()]
         } else {
@@ -1025,7 +1025,7 @@ Sonnet 5.5's safeguards flagged this session.
             for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
                 rig.answer("pane.read", read("recent_unwrapped", screen));
                 super::super::first_input::held_input_screen(
-                    &logical, &target, false, NONCE, &path,
+                    &logical, &target, false, false, NONCE, &path,
                 );
                 assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
             }

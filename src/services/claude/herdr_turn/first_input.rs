@@ -360,7 +360,7 @@ fn write(
                 .transpose();
             let run = clear.map_or_else(std::convert::identity, |_| {
                 let _ = composer::take_touched();
-                composer::run_ready(logical, path, &attached.target, &plan, cancel)
+                composer::run_attached(logical, &attached, &plan, cancel)
             });
             record_outcome(record.clone(), &run);
             run
@@ -396,10 +396,11 @@ fn write(
             let pane = attached.target.clone();
             let watched_session = logical.to_owned();
             let clearing = attached.awaiting_clear;
+            let bound = attached.bound;
             let epoch = attached.nonce.clone();
             let path = path.to_path_buf();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || held_input_screen(&watched_session, &pane, clearing, &epoch, &path),
+                move || held_input_screen(&watched_session, &pane, clearing, bound, &epoch, &path),
             ));
             use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
@@ -699,12 +700,11 @@ pub(super) fn observe_cold_for_tests(
     observe(turn, &Handle::current(), submitted, sender)
 }
 
-/// A held input's recheck: a settled stop's own prompt is cleared first, then the same
-/// restart-aware proof and screen check the composer admits.
 pub(crate) fn held_input_screen(
     session: &str,
     pane: &HerdrTarget,
     clearing: bool,
+    bound: bool,
     epoch: &str,
     path: &Path,
 ) -> crate::services::claude_tui::busy_inject::Screen {
@@ -720,7 +720,7 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    composer::retry_screen(session, path, clearing.then_some(epoch), || {
+    composer::retry_screen(session, path, clearing.then_some(epoch), bound, || {
         pane.capture_ansi(-80)
     })
 }
