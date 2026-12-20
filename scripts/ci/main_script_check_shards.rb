@@ -42,12 +42,11 @@ expected_shards.each do |job_id, shard|
   steps = Array(job["steps"])
   if shard == "guards"
     expected = PrNextestWiring.script_python_steps(shard, python_action)
-    errors << "#{label} must install pinned Python quality tools" unless steps[1, 2] == expected
+    errors << "#{label} must install pinned Python quality tools" unless steps[2, 2] == expected
   elsif steps.any? { |step| step.to_s.include?("scripts/ci/python-quality-requirements.txt") }
     errors << "#{label} must not install guards-only Python quality tools"
   end
-  checkout = steps.first
-  errors << "#{label} must check out full history first" unless checkout.is_a?(Hash) && checkout["uses"] == checkout_action && checkout["with"] == {"fetch-depth" => 0, "persist-credentials" => false}
+  errors << "#{label} must check out full history first" unless steps.first(2) == PrNextestWiring.checkout_pair(checkout_action, 0)
   runs = steps.select { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }
   run = runs.first
   unless runs.length == 1 && run["name"] == "Run script checks" && run["run"] == "./scripts/ci-script-checks.sh"

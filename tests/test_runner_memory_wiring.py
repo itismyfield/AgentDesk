@@ -54,7 +54,10 @@ class RunnerMemoryWiring(unittest.TestCase):
         steps = job["steps"]
         names = [s.get("name") for s in steps]
         self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
-        self.assertEqual(names[1], NAMES[0])
+        if workflow == "ci-main.yml" or (workflow == "ci-pr.yml" and job_id == "test_non_lib"):
+            self.assertEqual(names[1:3], ["Retry checkout", NAMES[0]])
+        else:
+            self.assertEqual(names[1], NAMES[0])
         self.assertEqual(names[-2:], NAMES[-2:])
         if job_id in ("lint", "pg15_owner_proof"):
             saved, uploaded = [names.index(name) for name in CHECKPOINT]
