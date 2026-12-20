@@ -1,4 +1,5 @@
 use super::SharedData;
+use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
@@ -6,6 +7,22 @@ use crate::services::turn_orchestrator::native_settlement::{
 };
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
+
+impl InflightTurnState {
+    pub(in crate::services::discord) fn native_execution(&self) -> Option<Execution<'_>> {
+        Execution::projection(
+            self.hosted_execution_nonce.as_deref(),
+            self.tmux_execution_nonce.as_deref(),
+            self.tmux_session_name.as_deref(),
+            self.hosted_record_id.is_some() || self.host_locator.is_some(),
+        )
+    }
+
+    pub(in crate::services::discord) fn same_native_execution(&self, other: &Self) -> bool {
+        self.native_execution()
+            .is_some_and(|execution| other.native_execution() == Some(execution))
+    }
+}
 
 pub(super) async fn recover_terminated(
     owner: &crate::services::discord::native_owners::ChannelOwner,
@@ -153,19 +170,6 @@ async fn settle_owned(
         .ok_or("native control attempt missing")?;
     if !input.phase.unresolved() {
         return Ok(());
-    }
-    let exact = input.attribution.as_ref().is_some_and(|attribution| {
-        attribution.owning_episode.as_ref().is_some_and(|episode| {
-            row.channel_id == state.settlement().channel()
-                && row.user_msg_id == episode.user_message_id
-                && row.born_generation == episode.generation
-                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                && row.hosted_execution_nonce.as_deref()
-                    == Some(attribution.key.attempt.target.execution_nonce.as_str())
-        })
-    });
-    if !exact {
-        return Err("native control row changed".into());
     }
     let provider = row
         .provider_kind()
