@@ -44,7 +44,7 @@ def _descendants(pid):
         result = subprocess.run(["/usr/bin/pgrep", "-P", str(pending.pop())], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=5)
         if result.returncode not in (0, 1):
-            raise InstanceError("instance tmux pane processes cannot be listed")
+            raise InstanceError("instance pane processes cannot be listed")
         children = {int(value) for value in result.stdout.split()} - found
         found |= children
         pending.extend(children)
@@ -295,12 +295,13 @@ class ResourceOwner:
             for kind, child in reversed(list(zip(self._kinds, self.items))):
                 if kind in self._close_order:
                     continue
-                if kind == "herdr" and self._herdr is not None:
-                    self._herdr.close(deadline=deadline)
-                elif kind == "tmux":
-                    panes = _descendants(child.pid)
+                if kind in ("tmux", "herdr"):
+                    panes = _descendants(child.pid) if child.poll() is None else set()
                     self._adopt_pane_sockets(panes)
-                    self._stop(child, deadline)
+                    if kind == "herdr" and self._herdr is not None:
+                        self._herdr.close(deadline=deadline)
+                    else:
+                        self._stop(child, deadline)
                     for pid in panes:
                         while _alive(pid):
                             if time.monotonic() >= deadline:
@@ -335,10 +336,9 @@ class ResourceOwner:
                 self.sockets[str(directory / name)] = (metadata.st_dev, metadata.st_ino)
 
     def witness(self):
-        server = next((child for kind, child in zip(self._kinds, self.items)
-                       if kind == "tmux" and child.poll() is None), None)
-        if server is not None:
-            self._adopt_pane_sockets(_descendants(server.pid))
+        for kind, child in zip(self._kinds, self.items):
+            if kind in ("tmux", "herdr") and child.poll() is None:
+                self._adopt_pane_sockets(_descendants(child.pid))
         sockets = {}
         for path, identity in self.sockets.items():
             try:
