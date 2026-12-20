@@ -80,7 +80,7 @@ async fn resolve_agent_id_from_channel_name_pg(
     }
 
     let rows = sqlx::query(
-        "SELECT id, provider, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
          FROM agents",
     )
     .fetch_all(pool)
@@ -89,13 +89,7 @@ async fn resolve_agent_id_from_channel_name_pg(
 
     for row in rows {
         let id: String = row.try_get("id").ok()?;
-        let bindings = AgentChannelBindings {
-            provider: row.try_get("provider").ok()?,
-            discord_channel_id: row.try_get("discord_channel_id").ok()?,
-            discord_channel_alt: row.try_get("discord_channel_alt").ok()?,
-            discord_channel_cc: row.try_get("discord_channel_cc").ok()?,
-            discord_channel_cdx: row.try_get("discord_channel_cdx").ok()?,
-        };
+        let bindings = AgentChannelBindings::from_row(&row).ok()?;
         if bindings
             .all_channels()
             .iter()
