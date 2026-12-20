@@ -638,7 +638,7 @@ async fn clear_channel_session_state_with_audit(
     )
     .await
     {
-        return Ok(match result {
+        let report = match result {
             Ok(progress) => ClearReport::from_native(&progress),
             Err(detail) => {
                 let mut report = ClearReport::default();
@@ -646,7 +646,8 @@ async fn clear_channel_session_state_with_audit(
                 report.fail("native_clear", &detail);
                 report
             }
-        });
+        };
+        return clear_teardown::finish(channel_id.get(), report).await;
     }
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
@@ -689,7 +690,7 @@ async fn clear_channel_session_state_with_audit(
         ))
         .await
     {
-        return Ok(report);
+        return clear_teardown::finish(channel_id.get(), report).await;
     }
     if let Some(audit) = audit.as_deref_mut() {
         // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
@@ -753,7 +754,7 @@ async fn clear_channel_session_state_with_audit(
     .await;
 
     drop(first_pause);
-    Ok(report)
+    clear_teardown::finish(channel_id.get(), report).await
 }
 
 /// /stop — Cancel in-progress AI request

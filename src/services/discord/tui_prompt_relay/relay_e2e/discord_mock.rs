@@ -72,6 +72,7 @@ pub(crate) struct DiscordMockState {
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
     pub(super) hold_edit: HeldEdit,
+    pub(crate) invalid_post: HeldEdit,
     pub(crate) unconfirmed_write: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
@@ -130,6 +131,7 @@ impl DiscordMockState {
             note_held: Arc::new(Notify::new()),
             release_held_note: Arc::new(Notify::new()),
             hold_edit: Arc::new(Mutex::new(None)),
+            invalid_post: Arc::default(),
             unconfirmed_write: Arc::default(),
             edit_held: Arc::new(Notify::new()),
             release_held_edit: Arc::new(Notify::new()),
@@ -622,6 +624,19 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .lock()
             .expect("channel posts")
             .push((channel_id, content.clone()));
+        if state
+            .invalid_post
+            .lock()
+            .unwrap()
+            .take_if(|(id, text)| *id == channel_id && content.contains(text.as_str()))
+            .is_some()
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"message":"Invalid Form Body","code":50035})),
+            )
+                .into_response();
+        }
         if matches!(content.as_str(), "..." | "⠋ 계속 처리 중") {
             let index = state.placeholder_posts.fetch_add(1, Ordering::SeqCst);
             if index == 0 && state.park_first_placeholder.load(Ordering::SeqCst) {
