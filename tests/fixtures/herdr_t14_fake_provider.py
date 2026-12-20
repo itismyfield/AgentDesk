@@ -240,7 +240,7 @@ def ready(answer=""):
         text = answer + "\r\n" + line + "\r\n❯ \r\n" + line + "\r\n  🤖 Opus(H) │ 7% │ MCP: 2"
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
 
-def background_turn():
+def background_turn(modal):
     wait_file(CASE / "background")
     turn = str(uuid.uuid4())
     def message(role, text, stop=None):
@@ -253,6 +253,11 @@ def background_turn():
     message("assistant", "working9884")
     ready("✻ Working… (esc to interrupt)")
     atomic(CASE / "streaming.json", {"turn": turn})
+    if modal:
+        os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
+        atomic(CASE / "blocked.json", {"turn": turn})
+        wait_dialog_release(CASE / "release")
+        ready("✻ Working… (esc to interrupt)")
     frame = bytearray()
     while not (CASE / "finish-background").exists():
         if not select.select([0], [], [], 0.025)[0]:
@@ -436,7 +441,7 @@ try:
             continue
         ready(answer)
         if scripted and step.get("background"):
-            background_turn()
+            background_turn(step.get("background_dialog"))
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:
         extra = os.read(0, 1)

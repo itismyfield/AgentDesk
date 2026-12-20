@@ -995,7 +995,7 @@ mod fake_discord {
                 let t = Scenario::start(
                     "background9884",
                     json!({
-                        "warm9884":{"answer":"ready9884","background":true,"approval":modal},
+                        "warm9884":{"answer":"ready9884","background":true,"background_dialog":modal},
                         "next9884":{"answer":"fresh9884"}
                     }),
                 )
@@ -1023,7 +1023,6 @@ mod fake_discord {
                     }).await;
                     t.assert_inputs(&["warm9884"]);
                     t.release();
-                    t.until("provider opened background turn", || streaming.exists()).await;
                 }
                 let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
                 let mut markers = vec!["warm9884", "wake9884"];
