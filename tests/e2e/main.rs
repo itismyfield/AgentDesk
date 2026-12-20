@@ -712,6 +712,88 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        pub(crate) async fn cold_thread_http_start() {
+            let t = Self::start(
+                "new-thread",
+                json!({"cold9747":{"answer":"thread-ok9747"}}),
+            )
+            .await;
+            let thread = THREAD_ID.to_string();
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            assert!(
+                !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1)",
+                )
+                .bind(&thread)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                "the initial turn must target a thread without a sessions row"
+            );
+            assert!(t.receipts("inputs").is_empty());
+
+            let origin = t.health_url.strip_suffix("/api/health").unwrap();
+            let request = json!({"channel_id":thread,"prompt":"cold9747","origin_id":"fixture-9747"});
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (status, body) = poll_within(
+                async || {
+                    t.assert_handled();
+                    let sent = chrono::Utc::now();
+                    let response = client
+                        .post(format!("{origin}/api/agents/scenario/turn/start"))
+                        .header(reqwest::header::ORIGIN, origin)
+                        .json(&request)
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body: Value = response.json().await.unwrap();
+                    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        && body["status"] == "thread_execution_unavailable"
+                        && body["error"] == "thread_output_unready"
+                        && body["retryable"] == true
+                    {
+                        return Err(body.to_string());
+                    }
+                    t.first_sent.get_or_init(|| sent);
+                    Ok((status, body))
+                },
+                Duration::from_secs(12),
+                "cold thread turn/start",
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["channel_id"], request["channel_id"]);
+            let turn = body["turn_id"].as_str().unwrap();
+            assert!(turn.starts_with(&format!("discord:{THREAD_ID}:")), "{body}");
+            let (input, answer) = poll_within(
+                async || {
+                    t.assert_handled();
+                    sqlx::query_as::<_, (String, String)>(
+                        "SELECT user_message, assistant_message FROM session_transcripts
+                         WHERE turn_id = $1 AND channel_id = $2 AND provider = 'claude'
+                           AND assistant_message <> ''",
+                    )
+                    .bind(turn)
+                    .bind(&thread)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+                    .ok_or_else(|| format!("pending Claude transcript for {turn}"))
+                },
+                Duration::from_secs(12),
+                "cold thread turn completion",
+            )
+            .await
+            .unwrap();
+            assert_eq!(input, "cold9747");
+            assert_eq!(answer, "thread-ok9747");
+            t.assert_inputs(&["cold9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn refused_thread() {
             let t = Self::start(
                 "missing-workspace",
