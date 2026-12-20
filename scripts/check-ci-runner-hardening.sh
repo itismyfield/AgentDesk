@@ -1169,17 +1169,15 @@ if action
   end
 end
 
-cache_jobs = {pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}
-cache_jobs.each do |path, bounded|
+{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"
     setup = MAIN_CACHE_SETUP.merge("name" => name)
-    setup = setup.merge("if" => "runner.environment == 'github-hosted'") if job_id == "rust_build"
+    setup["if"] = "runner.environment == 'github-hosted'" if job_id == "rust_build"
     steps = Array(jobs.dig(job_id, "steps"))
-    pair = [setup, MAIN_CACHE_FALLBACK]
     matches = steps.select { |step| step.is_a?(Hash) && (step["name"] == name || step["uses"] == local_action) }
-    errors << "#{path} job #{job_id} must retain exactly one #{name.inspect} step using #{local_action} and its fallback" unless matches == pair && steps.each_cons(2).include?(pair)
+    errors << "#{path} job #{job_id} must retain exactly one #{name.inspect} step using #{local_action} and its fallback" unless matches == [setup, MAIN_CACHE_FALLBACK] && steps.each_cons(2).include?(matches)
   end
   jobs.each do |job_id, job|
     steps = Array(job.is_a?(Hash) ? job["steps"] : nil)
@@ -1190,7 +1188,6 @@ cache_jobs.each do |path, bounded|
       errors << "#{label} must install sccache through #{local_action}" if uses.downcase.start_with?("mozilla-actions/sccache-action")
       errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error") && !bounded.include?(job_id)
       next unless uses.downcase.start_with?("taiki-e/install-action") && step.dig("with", "tool").to_s.split(",").any? { |tool| tool.strip.match?(/\Aripgrep(@|\z)/) }
-
       id = step["id"].to_s
       errors << "#{label} must set an id and continue-on-error: true so its fallback can run" unless !id.empty? && step["continue-on-error"] == true
       errors << "#{label} must cap ripgrep installation at two minutes" if path == main_path && step["timeout-minutes"] != 2
