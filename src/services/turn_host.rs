@@ -160,8 +160,9 @@ pub(crate) fn returned(_logical: &str, _nonce: &str) -> bool {
 }
 
 pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
-    let (Some(pool), Some(session_key)) = (pool, session_key) else {
-        return Err("no database or session key".into());
+    let pool = pool.filter(|pool| !pool.is_closed()).ok_or("no database")?;
+    let Some(session_key) = session_key else {
+        return Ok(None);
     };
     match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(session_key)).await {
         HostedLookup::Found(observed) => Ok(Some(observed)),
@@ -169,6 +170,10 @@ pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -
         HostedLookup::Unknown(detail) => Err(detail),
         HostedLookup::Conflict(kind) => Err(format!("{kind:?}")),
     }
+}
+
+async fn read_planned_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
+    read_row(pool, Some(session_key.ok_or("no planned session key")?)).await
 }
 
 /// Called again right before spawn, after [`refusal_before_turn`]. Admission and O readiness are
@@ -607,7 +612,7 @@ async fn configured_plan(
     }
     let read = match observed {
         Some(read) => read,
-        None => read_row(pool, session_key).await,
+        None => read_planned_row(pool, session_key).await,
     };
     if herdr_trace(&read) == Some(None) {
         let detail = "hosted execution record is unreadable".into();
@@ -668,7 +673,7 @@ async fn recorded_turn(
         {
             return held("owner");
         }
-        let read = read_row(pool, session_key).await;
+        let read = read_planned_row(pool, session_key).await;
         if herdr_trace(&read) == Some(None) {
             let detail = "hosted execution record is unreadable".into();
             return Err(HerdrRefusal::HostedRowUnreadable { detail });
