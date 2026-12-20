@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use std::time::Instant;
 
-use super::{SharedData, adk_session};
+use super::{SharedData, adk_session, session_identity::SessionIdentity};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
@@ -86,6 +86,40 @@ pub async fn candidates(
     candidates_pg(pool, hash, provider, raw, channel).await
 }
 
+pub(super) fn matches_namespace(
+    owner: &SessionIdentity,
+    hash: &str,
+    provider: &ProviderKind,
+) -> bool {
+    !owner.namespaced
+        || (owner.provider_from_key.as_deref() == Some(provider.as_str())
+            && owner.token_hash.as_deref() == Some(hash))
+}
+
+pub async fn can_restore(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    key: &str,
+) -> bool {
+    let hash = shared.token_hash.as_str();
+    let owned = |key: &str| {
+        SessionIdentity::parse(key).is_some_and(|id| matches_namespace(&id, hash, provider))
+    };
+    if !owned(key) {
+        return false;
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return true;
+    };
+    let alternate = adk_session::legacy_session_key_from_namespaced(key)
+        .unwrap_or_else(|| format!("{}/{hash}/{key}", provider.as_str()));
+    let raw = [key.to_owned(), alternate];
+    candidates_pg(pool, hash, provider, raw, Some(channel))
+        .await
+        .is_ok_and(|[primary, _]| owned(&primary))
+}
+
 pub(super) async fn before_deadline<T>(
     deadline: Option<Instant>,
     operation: impl Future<Output = T>,
@@ -149,18 +183,12 @@ pub(super) async fn candidates_pg(
     {
         return Err("session locator ownership does not match".into());
     }
-    let parsed = super::session_identity::SessionIdentity::parse(&primary)
-        .ok_or("invalid primary locator")?;
+    let parsed = SessionIdentity::parse(&primary).ok_or("invalid primary locator")?;
+    let legacy = format!("{}:{}", parsed.host, parsed.tmux_name);
     let alternate = if parsed.namespaced {
-        format!("{}:{}", parsed.host, parsed.tmux_name)
+        legacy
     } else {
-        format!(
-            "{}/{}/{}:{}",
-            provider.as_str(),
-            hash,
-            parsed.host,
-            parsed.tmux_name
-        )
+        format!("{}/{hash}/{legacy}", provider.as_str())
     };
     if resolve_session_row_pg(pool, Some(&alternate), Some(provider.as_str()), canonical)
         .await
@@ -213,11 +241,8 @@ pub async fn verified_thread_key(
         .await
         .ok()?;
     let key = prefer_current(shared, provider, channel, row.as_ref(), preferred).await;
-    let parsed = super::session_identity::SessionIdentity::parse(&key)?;
-    if parsed.namespaced
-        && (parsed.provider_from_key.as_deref() != Some(provider.as_str())
-            || parsed.token_hash.as_deref() != Some(shared.token_hash.as_str()))
-    {
+    let parsed = SessionIdentity::parse(&key)?;
+    if !matches_namespace(&parsed, &shared.token_hash, provider) {
         return None;
     }
     let expected = row.filter(|(_, primary)| primary == &key);
