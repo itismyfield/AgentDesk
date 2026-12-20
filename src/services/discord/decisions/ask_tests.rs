@@ -112,6 +112,35 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     db.drop().await;
 }
 
+#[tokio::test]
+async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (capability, scope) = ("requester-hash", (7, 7));
+    let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
+        "options": [{"label": "Proceed"}, {"label": "Pause"}]});
+    let ask: Ask = serde_json::from_value(body.clone()).unwrap();
+    let (id, ..) = store(&pool, &ask, scope, capability).await.unwrap();
+    let before = json!(["a", 7, "r", "t", "", ask.stored_options().unwrap()]);
+    sqlx::query("UPDATE decision_requests SET payload_sha256 = $1")
+        .bind(hex::encode(Sha256::digest(before.to_string().as_bytes())))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (same, created, _) = store(&pool, &ask, scope, capability).await.unwrap();
+    assert_eq!((same, created), (id, false));
+    let mut record_only = body;
+    record_only["record_only"] = json!(true);
+    let record_only: Ask = serde_json::from_value(record_only).unwrap();
+    assert!(matches!(
+        store(&pool, &record_only, scope, capability).await,
+        Err(AskError::Conflict)
+    ));
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 mod forum {
     use std::sync::{Arc, Mutex};

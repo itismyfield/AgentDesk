@@ -35,7 +35,7 @@ impl Scope {
             Some(channel) => (channel.parse::<u64>())
                 .map_err(|_| "decision ask: target.channel_id must be a numeric channel id")?
                 .to_string(),
-            None if body["record_only"] == true => String::new(),
+            None if body["target"].is_null() && body["record_only"] == true => String::new(),
             None => return Err("decision ask: the body needs target.channel_id".into()),
         };
         Ok(Self {

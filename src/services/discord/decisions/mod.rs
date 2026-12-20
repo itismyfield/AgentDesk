@@ -134,15 +134,17 @@ pub(crate) async fn store(
     let key = (ask.idempotency_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
         .unwrap_or(request_ref);
-    let payload = serde_json::json!([
+    let mut payload = serde_json::json!([
         ask.agent_id,
         target_channel_id,
-        ask.record_only,
         request_ref,
         title,
         ask.context,
         options
     ]);
+    if let (true, Some(items)) = (ask.record_only, payload.as_array_mut()) {
+        items.push(true.into());
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
