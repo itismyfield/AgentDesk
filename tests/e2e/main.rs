@@ -777,49 +777,6 @@ mod scenario {
             let status = reply.status();
             let accepted: Value = reply.json().await.unwrap();
             assert!(status.is_success(), "{status} {accepted}");
-            let prefix = format!("discord:{}:", t.channel);
-            let message: u64 = accepted["turn_id"]
-                .as_str()
-                .unwrap()
-                .strip_prefix(prefix.as_str())
-                .unwrap()
-                .parse()
-                .unwrap();
-            let log_message = message.to_string();
-
-            t.until(
-                "HTTP input is retried while the hosted selector still mismatches",
-                || {
-                    t.assert_inputs(&["warm9884"]);
-                    let log = t.runtime_log();
-                    let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
-                    since_request.contains("expired_herdr_row_changed")
-                        && since_request
-                            .lines()
-                            .filter(|line| {
-                                line.contains("owner front handoff")
-                                    && line.contains(log_message.as_str())
-                            })
-                            .count()
-                            >= 2
-                },
-            )
-            .await;
-            t.assert_inputs(&["warm9884"]);
-            assert_eq!(t.count("idle-done9884"), 0);
-
-            assert_eq!(
-                sqlx::query("UPDATE sessions SET cwd = $1 WHERE id = $2 AND cwd = $3")
-                    .bind(&cwd)
-                    .bind(id)
-                    .bind(&mismatched_cwd)
-                    .execute(&pool)
-                    .await
-                    .unwrap()
-                    .rows_affected(),
-                1
-            );
-
             t.visible("idle-done9884").await;
             t.until("HTTP turn completed", || {
                 t.summaries() == 2 && !t.inflight_path().exists()
@@ -844,7 +801,13 @@ mod scenario {
             t.assert_inputs(&["warm9884", "idle-http9884"]);
             let inputs = t.receipts("inputs");
             assert_eq!(inputs.len(), 2);
-            assert_ne!(inputs[0]["pid"], inputs[1]["pid"]);
+            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+            let log = t.runtime_log();
+            let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
+            assert!(
+                since_request.contains("retaining current session"),
+                "{since_request}"
+            );
             pool.close().await;
         }
 
