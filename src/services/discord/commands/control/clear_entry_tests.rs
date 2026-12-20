@@ -104,16 +104,16 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Self {
-        Self::start_with_api(Recorder::start().await).await
+        Self::start_with_api(Recorder::start().await, PROVIDER).await
     }
 
-    async fn start_with_api(api: Recorder) -> Self {
+    async fn start_with_api(api: Recorder, provider: ProviderKind) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
-        shared.settings.write().await.provider = PROVIDER;
+        shared.settings.write().await.provider = provider;
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let rest = format!("http://127.0.0.1:{}", api.port);
@@ -121,7 +121,7 @@ impl Rig {
         let data = Data {
             shared,
             token: "clear-entry-test".into(),
-            provider: PROVIDER,
+            provider,
         };
         Self {
             api,
@@ -139,20 +139,20 @@ impl Rig {
     }
 
     fn persistence(&self) -> QueuePersistenceContext {
-        QueuePersistenceContext::new(&PROVIDER, &self.shared().token_hash, None)
+        QueuePersistenceContext::new(&self.data.provider, &self.shared().token_hash, None)
     }
 
     fn file(&self, channel: ChannelId, extension: &str) -> std::path::PathBuf {
         let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
         let name = format!("{}.{extension}", channel.get());
-        root.join(PROVIDER.as_str())
+        root.join(self.data.provider.as_str())
             .join(&self.shared().token_hash)
             .join(name)
     }
 
     async fn key(&self, channel: ChannelId) -> String {
         let key = crate::services::discord::adk_session::build_adk_session_key;
-        key(self.shared(), channel, &PROVIDER, None)
+        key(self.shared(), channel, &self.data.provider, None)
             .await
             .expect("session key")
     }
@@ -177,7 +177,7 @@ impl Rig {
                       VALUES ($1, $2, 'idle', 'sid')";
         let stored = sqlx::query(stored)
             .bind(self.key(channel).await)
-            .bind(PROVIDER.as_str());
+            .bind(self.data.provider.as_str());
         stored
             .execute(&self.pool)
             .await
@@ -678,7 +678,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     }))
     .await;
 
-    let rig = Rig::start_with_api(api).await;
+    let rig = Rig::start_with_api(api, PROVIDER).await;
     let outage_channel = ChannelId::new(1_479_671_304_341_000_000);
     let outage_name = format!("adk-clear-outage-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), outage_channel, &outage_name).await;
@@ -1723,7 +1723,7 @@ fn v2_snapshot(channel: ChannelId) -> Value {
 }
 
 async fn run_v2_clear(entry: Entry) {
-    let rig = Rig::start().await;
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     for (n, adopted) in [false, true].into_iter().enumerate() {
         let (channel, _) = rig.channel(30 + n as u64, Fault::Clean).await;
         let mailbox = rig.shared().mailbox(channel);
