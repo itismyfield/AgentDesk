@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f9
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 315f957a3bdb81432728610da99625f4d6381586d9f478035e7288a2f1ba4870 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 68091e6c32bd35ae4e2ac6e8222de97252040dccb812867fb0b026f98bc774ef || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -698,7 +698,6 @@ end
 
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
-  **PrNextestWiring.fake_uploads(upload_action),
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr", upload_action),
   "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
   "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
@@ -1018,7 +1017,7 @@ if main_jobs["test_non_lib"].is_a?(Hash)
   end
   errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
 end
-PrNextestWiring.check_fake_e2e(pr_jobs, errors)
+PrNextestWiring.check_fake_e2e(main_jobs, pr_jobs, cached_yaml(PrNextestWiring::FAKE_WORKFLOW), errors)
 jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
 jobs_outside_non_lib.each do |job_id, job|
   next unless job.is_a?(Hash)
@@ -1315,6 +1314,8 @@ if retired_runner_reference?(document) || implicit_retired_reference
   exit 1
 end
 jobs.each do |job_id, job|
+  next if path == main_path && job_id == "fake_e2e" && job == PrNextestWiring::MAIN_FAKE
+  next if path == pr_path && job_id == "fake_e2e" && job == PrNextestWiring::PR_FAKE
   allowed_runner = if path == pr_path && PrNextestWiring::SCRIPT_JOBS.include?(job_id)
     PrNextestWiring::SCRIPTS_RUNNER
   elsif path == pr_path && PrNextestWiring::WORKER_JOBS.include?(job_id)
