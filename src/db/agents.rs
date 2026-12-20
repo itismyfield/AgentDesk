@@ -217,6 +217,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn provider_channels_antigravity_binding_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let agent = "multi-provider";
+        insert_agent_channels_for_tests(&pool, agent, Some("101"), Some("102")).await;
+        sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = $2")
+            .bind(serde_json::json!({"claude":"101","codex":"102","antigravity":" 103 "}))
+            .bind(agent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let bindings = load_agent_channel_bindings_pg(&pool, agent)
+            .await
+            .unwrap()
+            .unwrap();
+        let all = load_all_agent_channel_bindings_pg(&pool).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(bindings, all[agent]);
+        let mut channels = bindings.all_channels();
+        channels.sort();
+        assert_eq!(channels, ["101", "102", "103"]);
+        let agy = ProviderKind::Antigravity;
+        assert_eq!(
+            bindings.provider_specific_channel(&agy).as_deref(),
+            Some("103")
+        );
+        assert_eq!(bindings.provider_for_channel(|id| id == "103"), Some(agy));
+        assert_eq!(
+            bindings
+                .channel_for_provider(Some("antigravity"))
+                .as_deref(),
+            Some("103")
+        );
+    }
+
     #[test]
     fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
         for id in ["gemini", "grok", "opencode", "qwen"] {
