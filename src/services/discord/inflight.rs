@@ -125,10 +125,6 @@ pub use self::rebind_reap::{
     reap_rebind_origin_resuming, rebind_origin_deadline_secs_env,
     should_reap_abandoned_rebind_origin, sweep_reap_dead_watcher_rebind_origin_resuming,
 };
-// Parent-internal helper (private in the parent before the move): re-imported so
-// inflight-core resolves it unchanged, WITHOUT widening it to the discord module.
-#[cfg(test)]
-use self::rebind_reap::reap_abandoned_rebind_origin_locked_in_root;
 // Symbols only referenced by the in-file `#[cfg(test)]` modules (their lib callers
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
@@ -641,17 +637,21 @@ pub enum InflightSignal {
 pub mod synthetic_carry_forward_fixture_tests;
 
 #[cfg(test)]
-fn saved_rows(root: &Path, provider: &ProviderKind) -> Vec<InflightTurnState> {
-    let entries = match fs::read_dir(store::inflight_provider_dir(root, provider)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => panic!("{error}"),
-    };
-    entries
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .map(|path| read_inflight_state_content(&path).unwrap())
-        .collect()
+mod test_rows {
+    use super::{InflightTurnState, Path, ProviderKind, fs, read_inflight_state_content, store};
+
+    pub(super) fn saved_rows(root: &Path, provider: &ProviderKind) -> Vec<InflightTurnState> {
+        let entries = match fs::read_dir(store::inflight_provider_dir(root, provider)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("{error}"),
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| read_inflight_state_content(&path).unwrap())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -682,7 +682,7 @@ mod stall_recovery_tests {
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
         refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
-        saved_rows, validate_inflight_state_for_save,
+        test_rows::saved_rows, validate_inflight_state_for_save,
     };
     use super::{
         INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
@@ -2210,9 +2210,10 @@ mod rebind_origin_reap_tests {
     use super::{
         InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
         TurnSource, WatcherLiveness, proven_dead_from_signals,
-        reap_abandoned_rebind_origin_locked_in_root,
-        reap_dead_watcher_rebind_origin_locked_in_root, save_inflight_state_in_root, saved_rows,
+        reap_dead_watcher_rebind_origin_locked_in_root,
+        rebind_reap::reap_abandoned_rebind_origin_locked_in_root, save_inflight_state_in_root,
         should_reap_abandoned_rebind_origin, should_reap_dead_watcher_rebind_origin,
+        test_rows::saved_rows,
     };
     use crate::services::platform::tmux::PaneLiveness;
     use crate::services::provider::ProviderKind;
@@ -2510,7 +2511,9 @@ mod rebind_origin_reap_tests {
 
 #[cfg(test)]
 mod recovery_relay_attempts_tests {
-    use super::{InflightTurnState, inflight_state_path, save_inflight_state_in_root, saved_rows};
+    use super::{
+        InflightTurnState, inflight_state_path, save_inflight_state_in_root, test_rows::saved_rows,
+    };
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
 

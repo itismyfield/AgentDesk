@@ -210,7 +210,7 @@ mod tests {
 
     use super::clear_status_panel_if_owned_generation_in_root as clear_if_owned;
     use crate::services::discord::inflight::{
-        InflightTurnIdentity, InflightTurnState, save_inflight_state_in_root, saved_rows,
+        InflightTurnIdentity, InflightTurnState, save_inflight_state_in_root, test_rows::saved_rows,
     };
     use crate::services::provider::ProviderKind;
 

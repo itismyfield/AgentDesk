@@ -127,13 +127,8 @@ impl WriterTurn {
             #[cfg(unix)]
             if primary && wait_for_completion {
                 let mailbox = shared.mailbox(channel_id);
-                super::provider_dispatch::start_failure::token_released(
-                    &shared,
-                    channel_id,
-                    &mailbox,
-                    &cancel_token,
-                )
-                .await?;
+                super::turn_lifecycle::token_released(&shared, channel_id, &mailbox, &cancel_token)
+                    .await?;
             }
             Ok::<_, String>(())
         })

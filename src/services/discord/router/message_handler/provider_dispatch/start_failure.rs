@@ -378,7 +378,7 @@ impl Failure {
                             fact(channel, &nonce, "row_removed");
                         };
                         let released = async {
-                            let result = token_released(
+                            let result = super::super::turn_lifecycle::token_released(
                                 &shared,
                                 channel,
                                 &mailbox,
@@ -636,35 +636,6 @@ pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<Com
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
-
-pub(in crate::services::discord) async fn token_released(
-    shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
-    mailbox: &ChannelMailboxHandle,
-    expected: &Arc<CancelToken>,
-) -> Result<(), String> {
-    let finished = shared.mailboxes.turn_finished(channel);
-    let wait = finished.wait();
-    tokio::pin!(wait);
-    let ready = futures::poll!(&mut wait).is_ready();
-    let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-    if active
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, expected))
-    {
-        if !ready {
-            wait.await;
-        }
-        let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-        if active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, expected))
-        {
-            return Err("turn-finished signal did not release the failed token".into());
-        }
-    }
-    Ok(())
-}
 
 #[cfg(any(test, feature = "test-support"))]
 type FactSender = (

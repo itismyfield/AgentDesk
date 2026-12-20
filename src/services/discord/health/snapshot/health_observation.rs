@@ -11,13 +11,14 @@ use tokio::time::{Instant, timeout_at};
 
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
-use super::super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
+use super::super::relay_snapshot::{
+    RelayHealthBuildInput, RelayThreadProofSnapshot, build_relay_health_snapshot,
+};
 use super::super::session_enrichment::{self, SessionEnrichment};
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::{HealthRegistry, ProviderEntry};
 use super::{
-    DiscordHealthSnapshot, HealthStatus, RelayThreadProofSnapshot, relay_active_turn,
-    trace_relay_health_classification,
+    DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};

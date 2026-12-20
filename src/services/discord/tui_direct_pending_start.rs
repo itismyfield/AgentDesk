@@ -203,8 +203,6 @@ pub async fn pause_retirement_recheck_for_tests(site: &'static str, channel: u64
     foreign_recovery::barriers::pause(site, channel).await;
 }
 pub use foreign_recovery::demote_stale_foreign_inflight_if_current;
-#[cfg(test)]
-use foreign_recovery::submit_stale_foreign_inflight_cancel;
 
 /// #3296 codex r3: choose the foreign identity an aborted-anchor marker pins.
 /// The worker's LAST-VIEW identity is PRIMARY — that row was observed LIVE

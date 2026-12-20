@@ -1,8 +1,23 @@
-use super::snapshot::RelayThreadProofSnapshot;
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
 use crate::services::provider::ProviderKind;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RelayThreadProofSnapshot {
+    pub(super) parent_channel_id: Option<u64>,
+    pub(super) thread_channel_id: Option<u64>,
+    pub(super) stale_thread_proof: bool,
+}
+
+impl RelayThreadProofSnapshot {
+    pub(super) fn counterpart_channel_id(&self, polled_channel_id: u64) -> Option<u64> {
+        [self.thread_channel_id, self.parent_channel_id]
+            .into_iter()
+            .flatten()
+            .find(|counterpart| *counterpart != polled_channel_id)
+    }
+}
 
 pub(super) struct RelayHealthBuildInput {
     pub(super) provider: String,

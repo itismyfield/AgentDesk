@@ -179,34 +179,6 @@ pub struct DiscordHealthSnapshot {
     persisted_queues: PersistedQueues,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RelayThreadProofSnapshot {
-    pub(super) parent_channel_id: Option<u64>,
-    pub(super) thread_channel_id: Option<u64>,
-    pub(super) stale_thread_proof: bool,
-}
-
-impl RelayThreadProofSnapshot {
-    /// #5071 relay-tail S1 (I-4): the OTHER end of this channel's parent/thread
-    /// axis, if it has one.
-    ///
-    /// Either field can hold it — `dispatch.thread_parents` is keyed parent →
-    /// thread, so a PARENT resolves its thread through the lookup and a THREAD
-    /// resolves its parent through the reverse scan over the values. For a
-    /// channel that is one end of one axis exactly one field is populated —
-    /// the scope this reader was written for. r2 review (legB P2): nothing
-    /// here proves a channel cannot be a key AND a value, so when both are
-    /// populated the array order below decides it, taking the THREAD side.
-    /// The polled channel itself is filtered out so a self-edge can never
-    /// read as an axis.
-    fn counterpart_channel_id(&self, polled_channel_id: u64) -> Option<u64> {
-        [self.thread_channel_id, self.parent_channel_id]
-            .into_iter()
-            .flatten()
-            .find(|counterpart| *counterpart != polled_channel_id)
-    }
-}
-
 fn relay_active_turn(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
 ) -> RelayActiveTurn {

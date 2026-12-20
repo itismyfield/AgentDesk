@@ -1,3 +1,4 @@
+use super::foreign_recovery::submit_stale_foreign_inflight_cancel;
 use super::*;
 
 /// The presence index (`PRESENT`) and the durable store root are PROCESS-WIDE
