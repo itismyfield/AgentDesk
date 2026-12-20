@@ -412,6 +412,14 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     .await
     .unwrap();
     assert!(!adopted);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let cleared = shared
+        .mailbox(kept)
+        .clear_or_refused(shared.queue_persistence_context(&provider, kept))
+        .await
+        .unwrap();
+    assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
+    assert!(cleared.persistence.count_unknown);
     assert_eq!(std::fs::read(path).unwrap(), before);
     assert!(
         shared
