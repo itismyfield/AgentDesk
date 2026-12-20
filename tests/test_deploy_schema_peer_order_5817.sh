@@ -31,7 +31,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh"
 }
 
 # shellcheck source=/dev/null

@@ -121,8 +121,10 @@ pub fn waiting_origin(
     // An empty token hash keeps its file directly under the provider directory.
     let name = format!("{channel}.json");
     let dirs = tokens
-        .flatten()
-        .map(|token| token.path())
+        .map(|token| token.map(|token| token.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| format!("read {}: {error}", dir.display()))?
+        .into_iter()
         .filter(|path| path.is_dir());
     for path in std::iter::once(dir.join(&name)).chain(dirs.map(|token| token.join(&name))) {
         let raw = match std::fs::read_to_string(&path) {
@@ -130,8 +132,19 @@ pub fn waiting_origin(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("read {}: {error}", path.display())),
         };
-        let SnapshotRead::ReadOnlyV2(snapshot) = inspect(&raw)? else {
-            continue;
+        let snapshot = match inspect(&raw)? {
+            SnapshotRead::ReadOnlyV2(snapshot) => snapshot,
+            SnapshotRead::Legacy(items, meta) => {
+                let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
+                if items.iter().chain(head.map(|h| &h.original)).any(|item| {
+                    item.source_message_queued_generations
+                        .iter()
+                        .any(|source| source.origin_id.as_deref() == Some(origin))
+                }) {
+                    return Ok(Some(Waiting::Accepted));
+                }
+                continue;
+            }
         };
         let names = |origins: &[String]| origins.iter().any(|o| o == origin);
         let mut owed = snapshot.owed_drop_receipts.iter();

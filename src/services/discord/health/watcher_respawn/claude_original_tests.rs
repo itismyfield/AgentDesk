@@ -146,6 +146,7 @@ impl Fixture {
                 tmux_session: self.tmux.clone(),
             },
             now,
+            &E2eCells::default(),
         );
     }
 

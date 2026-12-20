@@ -256,11 +256,13 @@ class PromptRoutes(unittest.TestCase):
             self.assertIn('inspection_unavailable: no_prompt_files', output.getvalue())
 
     def run_staging(self, *, strict=False, boundary='direct', source='configured', deploy=None):
-        deploy = deploy or Path(os.environ.get('AGENTDESK_TEST_DEPLOY_SH', REPO / 'scripts/deploy-release.sh')).read_text()
+        entry = Path(os.environ.get('AGENTDESK_TEST_DEPLOY_SH', REPO / 'scripts/deploy-release.sh'))
+        deploy = deploy or entry.read_text()
+        lib = entry.parent / 'lib'
+        self.assertLess(deploy.index('\n_stage_release_prompts\n'), deploy.index('\n_stage_release_assets\n'))
         parser = deploy.split('# Parse flags non-destructively', 1)[1].split('case "$DEPLOY_FAST"', 1)[0]
         parser = parser[parser.index('\n'):]
-        staging = deploy.split('\n# Stage agent prompt files atomically', 1)[1]
-        seam = staging[staging.index('\n'):staging.index('\n# Stage managed skills')]
+        seam = '_stage_release_prompts\n'
         release = self.root / 'release'
         staged = release / 'config/agents.new'
         for directory in (staged, release / 'runtime/self_hosted_deploy'):
@@ -283,8 +285,8 @@ class PromptRoutes(unittest.TestCase):
         script = '#!/bin/bash\nset -euo pipefail\n'
         script += ''.join(f'{key}={shlex.quote(str(value))}\n' for key, value in variables.items())
         script += '. "$SCRIPT_DIR/_defaults.sh"\n' + parser + '\n'
-        for name in ('_acquire_release_deploy_lock', '_spawn_detached_helper'):
-            script += name + '() {' + deploy.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+        for module in ('deploy_lock.sh', 'deploy_assets.sh'):
+            script += f'. {shlex.quote(str(lib / module))}\n'
         script += '''
 rm() { [ "$*" = "-rf $ADK_REL/config/agents.new" ]; }
 rsync() { printf 'STAGED\n' >> "$REPO/events"; cp -a "$2"/. "$3"; }

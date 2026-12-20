@@ -881,8 +881,8 @@ runtime/discord_external_relay_verdicts/<provider>/<channel_id>.json
   dcserver는 `ExternalVerdictStale`을 `/api/health/detail`에 노출한다.
 - 이것은 **판정을 악화시키지 않는다**(§4.3-3 원칙과 동일 — 감사자의 부재는
   배달 실패의 증거가 아니다). 그러나 **그 자체로 별도 알람**이다.
-- `deploy-release.sh`는 이미 plist를 설치/갱신한다 [확인 `deploy-release.sh:3101-3160`].
-  배포 경로는 이미 닫혀 있다.
+- 설계 당시 `scripts/deploy-release.sh`의 `_install_relay_watchdog_plist`가 plist를 설치·갱신했다.
+  `a45157a78a`에서 설치를 폐지했고, 현재는 배포 성공 뒤 `WATCHDOG_LABEL`로 이전 작업과 plist를 정리한다.
 
 ---
 
@@ -1350,9 +1350,9 @@ in-band와 out-of-band가 서로 다른 의무 집합을 갖고, **둘 중 하�
 같은 `.jsonl` 입력에 대해 Rust 프로버와 Python 워치독이 **바이트 동일한
 range 집합**을 산출해야 하며, 불일치는 CI 실패다.
 
-**이것이 이 설계에서 가장 깨지기 쉬운 지점이라고 판단한다.** 두 언어, 두 배포
-경로(`cargo` vs `deploy-release.sh`가 스크립트를 복사 [확인 `deploy-release.sh:3106-3110`]),
-두 리뷰 문화. **fixture 게이트 없이 S1을 머지하면 안 된다.**
+**이것이 이 설계에서 가장 깨지기 쉬운 지점이라고 판단한다.** 설계 당시에는 Rust 프로버를
+`cargo`로 빌드했고, Python 워치독은 `scripts/deploy-release.sh`가 `WATCHDOG_BIN`에 복사했다.
+두 언어의 배포와 리뷰 절차가 달랐다. **fixture 게이트 없이 S1을 머지하면 안 된다.**
 
 ### A5. "이것도 결국 증상 패치 아닌가?"
 

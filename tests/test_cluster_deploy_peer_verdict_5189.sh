@@ -48,7 +48,7 @@ extract_function() {
 . "$PEER_VERDICT_SH"
 
 # Exercise the production functions without executing the deploy script.
-eval "$(extract_function _emit_terminal_deploy_marker)"
+eval "$(extract_function _emit_terminal_deploy_marker "${DEPLOY_SH%/*}/lib/deploy_lock.sh")"
 
 failures=0
 fail_test() {
@@ -128,7 +128,7 @@ run_bounded() {
     return 0
 }
 
-poll_stmt="$(grep -F 'until [ -f ' "$DEPLOY_SH" | head -1)"
+poll_stmt="$(grep -F 'until [ -f ' "${DEPLOY_SH%/*}/lib/deploy_lock.sh" | head -1)"
 if [ -z "$poll_stmt" ]; then
     fail_test "could not find the one-shot wait command the script prints for the operator"
 else
@@ -652,7 +652,7 @@ fi
 # success-returning statements (e.g. echo that should be before not after the verdict call).
 
 # First, the structural check (text exists in the function).
-peer_deploy_body="$(extract_function _deploy_to_one_peer)"
+peer_deploy_body="$(extract_function _deploy_to_one_peer "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
 case "$peer_deploy_body" in
     *_wait_for_peer_deploy_verdict*) : ;;
     *) fail_test "_deploy_to_one_peer must use the observed peer verdict after SSH launches the deploy" ;;
@@ -664,8 +664,8 @@ esac
 
 # Now test rc propagation: load the function, stub its dependencies, and verify
 # that when _wait_for_peer_deploy_verdict fails (rc=1), _deploy_to_one_peer also fails.
-eval "$(extract_function _prepare_peer_binary)"
-eval "$(extract_function _deploy_to_one_peer)"
+eval "$(extract_function _prepare_peer_binary "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
+eval "$(extract_function _deploy_to_one_peer "${DEPLOY_SH%/*}/lib/deploy_peers.sh")"
 
 # Stub git to match actual invocation: git -C "$REPO" rev-parse HEAD
 # $1="-C", $2=$REPO path, $3="rev-parse", $4="HEAD"
@@ -745,7 +745,7 @@ else
     esac
 fi
 
-if grep -q 'Cluster Deploy Complete (all peers healthy)' "$DEPLOY_SH"; then
+if grep -q 'Cluster Deploy Complete (all peers healthy)' "${DEPLOY_SH%/*}/lib/deploy_peers.sh"; then
     fail_test "the cluster verdict must not claim all peers healthy without naming the verified verdict"
 fi
 
