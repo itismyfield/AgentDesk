@@ -1,7 +1,6 @@
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RelayThreadProofSnapshot {
@@ -46,12 +45,20 @@ pub(super) struct RelayHealthBuildInput {
 pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> RelayHealthSnapshot {
     let observed_at_ms = chrono::Utc::now().timestamp_millis();
     #[cfg(unix)]
-    let recorded = input.mailbox_has_cancel_token
-        && input.provider == ProviderKind::Antigravity.as_str()
-        && crate::services::tui_o::writer::agy_delivery::custody_open(input.channel_id);
+    let writer_active = input.mailbox_has_cancel_token
+        && match input.provider.as_str() {
+            "claude" | "codex" => {
+                crate::services::tui_o::cutover::owns_output(input.channel_id)
+                    && crate::services::tui_o::writer::host::channel_accepts(input.channel_id)
+            }
+            "antigravity" => {
+                crate::services::tui_o::writer::agy_delivery::custody_open(input.channel_id)
+            }
+            _ => false,
+        };
     #[cfg(not(unix))]
-    let recorded = false;
-    let delivery_active = input.delivery_active || recorded;
+    let writer_active = false;
+    let delivery_active = input.delivery_active || writer_active;
     let last_relay_ts_ms = (input.last_relay_ts_ms > 0).then_some(input.last_relay_ts_ms);
     RelayHealthSnapshot {
         provider: input.provider,

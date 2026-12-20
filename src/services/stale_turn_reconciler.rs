@@ -338,7 +338,6 @@ async fn reconcile_terminal_tmux_candidate_pg(
             AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $2
             AND status = $3
-            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') =
                 COALESCE(BTRIM($4::TEXT), '')
             AND last_heartbeat IS NOT DISTINCT FROM $5",
@@ -532,7 +531,6 @@ async fn reconcile_candidate_pg(pool: &PgPool, candidate: &StaleTurnCandidate) -
             AND hosted_execution IS NULL
             AND COALESCE(provider, 'claude') = $3
             AND status = $4
-            AND hosted_execution IS NULL
             AND COALESCE(BTRIM(active_dispatch_id), '') =
                 COALESCE(BTRIM($5::TEXT), '')
             AND last_heartbeat IS NOT DISTINCT FROM $6
