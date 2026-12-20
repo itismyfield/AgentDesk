@@ -86,6 +86,14 @@ pub(crate) async fn read_on_tx(
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
     channel_custody_lock::lock(tx, id).await?;
+    read_without_custody(tx, id, context).await
+}
+
+pub(crate) async fn read_without_custody(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+    context: &Context,
+) -> Result<Shared, sqlx::Error> {
     let home = home_rows(tx, id, &context.policy_channel).await?;
     let (now, nodes): (i64, Value) = sqlx::query_as(
         "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,

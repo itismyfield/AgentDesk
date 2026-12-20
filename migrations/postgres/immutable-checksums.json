@@ -1200,6 +1200,11 @@
       "path": "migrations/postgres/0249_decision_record_only.sql",
       "sha256": "fce542c2b3eef68b38260720eefbe887e00ddbe7d0737f06593864291d16e82d",
       "version": 249
+    },
+    {
+      "path": "migrations/postgres/0250_routine_lifecycle.sql",
+      "sha256": "b4a55502c69af4ba4ec13f0ba2d55a8d28ed595b0873d80227aa74d6f27bffb1",
+      "version": 250
     }
   ],
   "version": 1

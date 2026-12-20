@@ -29,6 +29,7 @@ impl RoutineStore {
                 updated_at = NOW()
             WHERE id = $1
               AND status IN ('enabled', 'paused')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
             "#,
         )
         .bind(routine_id)
@@ -63,6 +64,8 @@ impl RoutineStore {
                     FROM routines
                     WHERE id = $1
                       AND status = 'paused'
+                      AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
                     FOR UPDATE
                     "#,
                 )
@@ -90,6 +93,7 @@ impl RoutineStore {
                         updated_at = NOW()
                     WHERE id = $1
                       AND status = 'paused'
+                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
                     "#,
                 )
                 .bind(routine_id)
@@ -108,6 +112,8 @@ impl RoutineStore {
                     updated_at = NOW()
                 WHERE id = $1
                   AND status = 'paused'
+                  AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                  AND (expires_at IS NULL OR expires_at > clock_timestamp())
                 "#,
             )
             .bind(routine_id)

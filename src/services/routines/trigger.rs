@@ -4,9 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::{Result as AnyResult, bail};
 use serde_json::{Value, json};
 
-use super::loader::LoadedRoutineScript;
+use super::RoutineAction;
+use super::loader::{DETECTION_HEADER, LoadedRoutineScript, WAKE_PROMPT_LIMIT, wake_prompt};
 use crate::services::process::{
     GroupOutput, GroupStop, capture_group_output, configure_child_process_group,
 };
@@ -14,6 +16,45 @@ use crate::utils::format::safe_prefix;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_OUTPUT_LIMIT: usize = 4096;
+pub(super) fn wake_action(script: &LoadedRoutineScript) -> AnyResult<RoutineAction> {
+    let result = run_check(script);
+    if result["status"] != "exited" {
+        bail!(
+            "wake check {}",
+            result["error"].as_str().unwrap_or("timeout")
+        );
+    }
+    if result["exitCode"].as_i64().is_none() {
+        bail!("wake check terminated without an exit code");
+    }
+    if result["exitCode"] != 0 {
+        return RoutineAction::validate(json!({"action": "skip", "reason": "check_not_met"}));
+    }
+    let mut prompt = wake_prompt(&script.metadata)?.to_owned();
+    let output = result["stdout"].as_str().unwrap_or_default();
+    if !output.is_empty() {
+        prompt.push_str(DETECTION_HEADER);
+        let room = WAKE_PROMPT_LIMIT - prompt.encode_utf16().count();
+        if result["stdoutTruncated"] == true || output.encode_utf16().count() > room {
+            let mut room = room - 1;
+            prompt.extend(
+                output
+                    .chars()
+                    .take_while(|ch| match room.checked_sub(ch.len_utf16()) {
+                        Some(left) => {
+                            room = left;
+                            true
+                        }
+                        None => false,
+                    }),
+            );
+            prompt.push('…');
+        } else {
+            prompt.push_str(output);
+        }
+    }
+    RoutineAction::validate(json!({"action": "agent", "prompt": prompt}))
+}
 
 pub(super) fn run_check(script: &LoadedRoutineScript) -> Value {
     let started = Instant::now();
