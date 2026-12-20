@@ -900,6 +900,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "constraint:routines_wake_lifecycle_check",
             ],
         ),
+        (
+            251,
+            &[
+                "not_null_column:decision_requests.images",
+                "not_null_column:decision_requests.uploads",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
