@@ -14,6 +14,19 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    pub async fn v2_has_queued_input(&self, message: u64) -> Result<bool, String> {
+        self.v2_request(move |slot| {
+            Ok(slot.as_ref().is_some_and(|owner| {
+                let queue = &owner.snapshot;
+                let injecting = queue.head_injection.iter().flat_map(|head| head.members());
+                queue.items.iter().chain(injecting).any(|item| {
+                    item.message_id == message || item.source_message_ids.contains(&message)
+                })
+            }))
+        })
+        .await
+    }
+
     /// Tests the live V2 owner and any candidate save it has yet to settle, without recovery.
     pub async fn v2_holds_source(&self, message: u64) -> Result<bool, String> {
         self.v2_request(move |slot| {
