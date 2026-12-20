@@ -104,6 +104,8 @@ pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
+#[cfg(unix)]
+pub use pending_queue_persistence::queued_recovery::channel_has_recovery_work;
 pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;

@@ -106,7 +106,7 @@ pub fn context_presence(provider: &str, nonce: &str) -> ContextPresence {
 
 pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
     for path in [
-        session_host::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path_read_only(tmux, "spawn_nonce"),
         session_host::legacy_tmp_session_path(tmux, "spawn_nonce"),
     ] {
         match fs::read_to_string(path) {

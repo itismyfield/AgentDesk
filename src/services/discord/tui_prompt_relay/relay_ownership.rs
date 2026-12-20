@@ -6,6 +6,48 @@ pub(super) enum RelayEmissionKind {
     ObservedPrompt,
 }
 
+#[cfg(unix)]
+pub(super) fn herdr_source(name: &str) -> bool {
+    use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+    crate::services::tui_prompt_dedupe::herdr_execution_listed(name)
+        || read_host_kind_marker(name) == HostKindMarker::Known(HostKind::Herdr)
+}
+
+#[cfg(unix)]
+pub(super) fn codex_poll_source_retired(channel: u64, name: &str) -> bool {
+    use crate::services::session_host::with_tmux_source_authority;
+    use crate::services::tui_prompt_dedupe::{
+        self as dedupe,
+        binding_context::{SpawnNonceMarker, observe_spawn_nonce_marker},
+        binding_events::codex::source_ahead,
+    };
+
+    with_tmux_source_authority(name, |authority| {
+        if dedupe::owner_channel_for_tmux_session(name) != Some(channel) {
+            return false;
+        }
+        let Some(binding) =
+            dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
+        else {
+            return false;
+        };
+        let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(name) else {
+            return false;
+        };
+        binding.runtime_kind == RuntimeHandoffKind::CodexTui
+            && matches!(
+                source_ahead(
+                    channel,
+                    name,
+                    &nonce,
+                    binding.session_id.as_deref(),
+                    std::path::Path::new(&binding.output_path)
+                ),
+                Ok(Some(_))
+            )
+    })
+}
+
 /// Early-return RAII guard for [`relay_observed_prompt`]: armed right after
 /// [`record_observed_external_turn_lease`] records & stores a (possibly
 /// `BridgeAdapter`-owned, hence delivery-blocking) lease, it clears that exact
