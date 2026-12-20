@@ -333,6 +333,8 @@ try:
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
     seq = 0
+    bracket = False
+    absorbing = False
     while scripted or seq < 3:
         if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
             prompt = args[-1]
@@ -352,12 +354,21 @@ try:
         raw.clear()
         if not scripted and PROVIDER == "codex" and seq == 1:
             startup()
-        turn = str(uuid.uuid4())
-        if PROVIDER == "claude":
+        if absorbing:
+            for row in [
+                {"type": "queue-operation", "operation": "enqueue", "content": prompt},
+                {"type": "queue-operation", "operation": "remove", "content": prompt, "reason": "absorbed_mid_turn"},
+                {"type": "attachment", "uuid": str(uuid.uuid4()), "attachment": {
+                    "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": "human"}}},
+            ]:
+                append(source, dict(row, timestamp=stamp(), sessionId=session))
+        else:
+            turn = str(uuid.uuid4())
+        if PROVIDER == "claude" and not absorbing:
             append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": turn,
                 "message": {"role": "user", "content": prompt}})
             direct = {"prompt": prompt, "prompt_id": turn}
-        else:
+        elif PROVIDER == "codex":
             for record in [
                 {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
                 {"type": "turn_context", "payload": {"turn_id": turn}},
@@ -371,9 +382,11 @@ try:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
-            if step.get("pause_before_hook"):
-                wait_file(CASE / "release")
-            hook("UserPromptSubmit", direct)
+            if not absorbing:
+                if step.get("pause_before_hook"):
+                    wait_file(CASE / "release")
+                hook("UserPromptSubmit", direct)
+            absorbing = False
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
             if "exit" in step:
                 raise SystemExit(step["exit"])
@@ -416,6 +429,9 @@ try:
                 atomic(CASE / "streaming.json", {"turn": turn})
                 if step.get("join"):
                     joined_input(turn)
+                if step.get("absorb_next"):
+                    absorbing = True
+                    continue
                 (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
         else:
             if seq == 2:

@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy, inflight};
 use super::{LegacyTmuxName, StopOutcome, StopTarget, bind_judged_legacy, stop_active_turn_on};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
@@ -208,13 +210,14 @@ impl ChannelStop {
             .is_some_and(|handle| handle.same_actor(&self.mailbox))
     }
 
+    fn turn_in_progress(&self) -> bool {
+        self.same_actor()
+            && !self.token.cancelled.load(Ordering::Acquire)
+            && !self.token.is_completion_cleanup()
+    }
+
     async fn rejudge_native(&self, reason: &str) -> Option<super::NativeStop> {
-        if !self.same_actor()
-            || self
-                .token
-                .cancelled
-                .load(std::sync::atomic::Ordering::Acquire)
-            || self.token.is_completion_cleanup()
+        if !self.turn_in_progress()
             || self.token.tmux_session_name().as_deref() != self.legacy_name()
             || !self
                 .legacy_name()
@@ -273,6 +276,7 @@ pub enum CommandStop {
     Native(super::NativeStop),
     Observed(bool),
     HostRefused,
+    ActiveTurnRefused,
     AlreadyStopping,
     Stop(ChannelStop),
     Session(super::SessionStop),
@@ -308,7 +312,7 @@ pub async fn begin_slash_stop(
     let judgement = ChannelStop::judge(shared, provider, channel, None, false).await;
     #[cfg(unix)]
     let cancelled_herdr = herdr_turn(&judgement)
-        .filter(|token| token.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        .filter(|token| token.cancelled.load(Ordering::Acquire))
         .cloned();
     #[cfg(not(unix))]
     let cancelled_herdr = None;
@@ -443,7 +447,10 @@ async fn begin_judged_stop(
         };
     }
     if keeps_turn(&judgement) {
-        return CommandStop::HostRefused;
+        return match judgement {
+            Ok(Some(stop)) if stop.turn_in_progress() => CommandStop::ActiveTurnRefused,
+            _ => CommandStop::HostRefused,
+        };
     }
     let Ok(Some(stop)) = judgement else {
         return CommandStop::NoActiveTurn;

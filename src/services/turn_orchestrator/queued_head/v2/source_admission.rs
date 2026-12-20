@@ -890,7 +890,7 @@ impl super::super::super::ChannelMailboxHandle {
         history: bool,
     ) -> Result<(Admitted, PendingQueueItem, bool), AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        self.v2_turn_with_activity(move |slot, v1_holds, turn_active| {
+        self.v2_turn(move |slot, v1_holds| {
             let Some(owner) = slot.as_mut() else {
                 return Ok(Err(AdmitError::NotCommitted("V2 not adopted".into())));
             };
@@ -911,7 +911,6 @@ impl super::super::super::ChannelMailboxHandle {
             Ok(admitted.map(|admitted| {
                 let opened = admitted == Admitted::Queued
                     && !v1_holds
-                    && !turn_active
                     && owner.snapshot.head_injection.is_none()
                     && matches!(owner.snapshot.items.as_slice(), [head] if head.message_id == chosen.message_id);
                 (admitted, chosen, opened)

@@ -13,6 +13,7 @@ pub(super) const fn for_state(state: TurnViewState) -> &'static [char] {
         TurnViewState::Queued | TurnViewState::QueuedMerged => QUEUED,
         TurnViewState::QueuedReconcile => QUEUED_RECONCILE,
         TurnViewState::Pending => PENDING,
+        TurnViewState::Joined => &['➕'],
         TurnViewState::Completed => COMPLETED,
         TurnViewState::Failed => FAILED,
         TurnViewState::Stopped => STOPPED,
