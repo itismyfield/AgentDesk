@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    final_answer, start_metadata_with_delegation, start_metadata_with_origin,
+    TerminalDetails, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -455,13 +455,38 @@ fn status_line(state: &Value) -> String {
     }
 }
 
-/// The card for one ended delegation: its outcome and the verified final answer, else a pointer
-/// to the worker channel.
-fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, answer: Option<&str>) -> String {
-    let outcome = outcome_label(&receipt.terminal_outcome);
+fn result_card(
+    origin: &DelegationOrigin,
+    receipt: &OriginReceipt,
+    details: &TerminalDetails,
+) -> String {
+    let outcome = match details.status {
+        "partial" if receipt.terminal_outcome != "empty" => "⚠️ 부분 결과",
+        "failed" | "cancelled" => outcome_label(details.status),
+        _ => outcome_label(&receipt.terminal_outcome),
+    };
+    let blocked = if details.blocked == Some(true) {
+        " · ⛔ 막힘"
+    } else {
+        ""
+    };
+    let action = details
+        .next_human_action
+        .as_deref()
+        .map_or_else(String::new, |action| {
+            let mut chars = action.chars();
+            let preview: String = chars.by_ref().take(160).collect();
+            let ellipsis = if chars.next().is_some() { "…" } else { "" };
+            format!("\n다음 조치: {preview}{ellipsis}")
+        });
+    let preview_chars = ANSWER_PREVIEW_CHARS.saturating_sub(action.chars().count());
+    let answer = details
+        .summary
+        .as_deref()
+        .or_else(|| details.answer.as_ref().map(|a| a.text.as_str()));
     let body = match answer {
-        Some(text) if text.chars().count() > ANSWER_PREVIEW_CHARS => {
-            let cut: String = text.chars().take(ANSWER_PREVIEW_CHARS).collect();
+        Some(text) if text.chars().count() > preview_chars => {
+            let cut: String = text.chars().take(preview_chars).collect();
             format!(
                 "{cut}…\n전체 답은 워커 채널 <#{}>에 있습니다.",
                 receipt.channel_id
@@ -471,7 +496,7 @@ fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, answer: Optio
         None => format!("결과는 워커 채널 <#{}>에서 확인하세요.", receipt.channel_id),
     };
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
-    format!("📬 **위임 결과** · `{worker}` · {outcome}\n{body}\n-# origin `{id}`")
+    format!("📬 **위임 결과** · `{worker}` · {outcome}{blocked}\n{body}{action}\n-# origin `{id}`")
 }
 
 /// Stages a result card for each recently ended delegation without one, from committed receipts
@@ -488,13 +513,14 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
         String,
         String,
         Option<String>,
+        Option<String>,
         String,
         chrono::DateTime<chrono::Utc>,
         String,
         Option<String>,
         Option<sqlx::types::Json<CallerRoute>>,
     )> = sqlx::query_as(
-        "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
+        "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
                 (SELECT a.action FROM audit_logs a
                   WHERE a.entity_type = $8 AND a.entity_id = o.origin
@@ -534,6 +560,7 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
         turn_id,
         channel_id,
         agent_id,
+        provider,
         terminal_outcome,
         terminal_confirmed_at,
         origin_id,
@@ -557,11 +584,12 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
         let receipt = OriginReceipt {
             turn_id,
             channel_id,
+            provider,
             terminal_outcome,
             terminal_confirmed_at,
         };
-        let answer = final_answer(pool, &receipt).await?;
-        let content = result_card(&origin, &receipt, answer.as_ref().map(|a| a.text.as_str()));
+        let details = terminal_details(pool, &receipt, &origin.worker_agent).await?;
+        let content = result_card(&origin, &receipt, &details);
         let target = format!("channel:{}", origin.requester_channel);
         let message = OutboxMessage {
             target: &target,

@@ -666,6 +666,7 @@ mod tests {
             HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner,
             HostedState, install_pending_pg, load_hosted_execution_pg, test_support,
         };
+        use crate::services::agents::input_result::terminal_details;
         use crate::services::agy_acp::relay::{
             Action, Controller, Direction, Header, Relay, output, steering_tests,
         };
@@ -846,7 +847,7 @@ mod tests {
             .join(format!("o_store/{channel_name}/agy-delivery"));
         let source = completion_key.map(|_| TranscriptSource {
             session_key: "agy-recorded-fixture".into(),
-            logical_channel: 833_900_099,
+            logical_channel: if restart { 833_900_099 } else { channel.get() },
             channel_name: None,
             dispatch_id: None,
             user_text: "original".into(),
@@ -1048,23 +1049,20 @@ mod tests {
             .await;
             if let Some(source) = &source {
                 let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
-                    "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at
-                   FROM turns WHERE turn_id=$1",
+                    "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM turns WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
-                let answer = crate::services::agents::input_result::final_answer(&pool, &receipt)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(answer.text, "recovered answer");
-                assert_eq!(answer.source, "agy_terminal_result");
+                let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
+                let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
+                let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
+                let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
                 assert_eq!(
-                    answer.boundary,
-                    json!({"turn_id": turn_id, "result_event_index": 0})
+                    parts,
+                    (source.logical_channel == channel.get()).then_some(expected)
                 );
             }
         };

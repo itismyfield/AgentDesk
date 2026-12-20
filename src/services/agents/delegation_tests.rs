@@ -174,6 +174,23 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
     }
+    let partial = json!({
+        "status":"partial", "summary":"Draft ready", "blocked":true,
+        "unresolved_items":["pending review"], "next_human_action":"Approve the draft"
+    });
+    let events = json!([{"kind":"result", "status":"success", "content":partial.to_string()}]);
+    sqlx::query("UPDATE turns SET provider = 'claude' WHERE turn_id = 'discord:7340901:10'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json)
+         VALUES ('discord:7340901:10', '7340902', 'worker-b', 'claude', $1)",
+    )
+    .bind(events)
+    .execute(&pool)
+    .await
+    .unwrap();
     let caller_turn = "discord:7340901:13";
     end_turn(&pool, caller_turn, &origins, TerminalOutcome::Completed).await;
     let result = lookup(&pool, "worker-a", &caller_id, &[]).await.unwrap();
@@ -224,9 +241,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
-        ("✅ 완료", "<#7340901>", &queued_before),
-        ("✅ 완료", "<#7340902>", &not_its_worker),
-        ("✅ 완료", "<#7340901>", &caller_id),
+        ("⚠️ 부분 결과", "<#7340901>", &queued_before),
+        (
+            "⚠️ 부분 결과 · ⛔ 막힘",
+            "Draft ready\n다음 조치: Approve the draft",
+            &not_its_worker,
+        ),
+        ("⚠️ 부분 결과", "<#7340901>", &caller_id),
     ];
     for ((_, _, content), (outcome, body, origin)) in staged.iter().zip(expect) {
         let has = |part: &str| content.contains(part);
