@@ -12,12 +12,11 @@ use crate::services::turn_orchestrator::native_settlement::{
     ClearProgress, ClearTargets, Control, SelectorExpectation, SelectorResult,
 };
 use adk_discord::services::discord::{
-    inflight,
     native_owners::ChannelOwner,
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
     shared_state::PortFuture,
-    turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts},
+    turn_finalizer::{native_control::cancel_captured, native_effects::NativeEffectPorts},
 };
 use poise::serenity_prelude::ChannelId;
 
@@ -424,9 +423,7 @@ async fn settle(
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
         if pending {
-            let row = inflight::load_inflight_state_read_only_result(provider, channel.get())?
-                .ok_or("native clear captured row missing")?;
-            cancel_owned(owner, &episode.attempt, &row).await?;
+            cancel_captured(owner, provider, channel.get(), &episode.attempt).await?;
         }
         let mut state = owner.lock().await;
         let cancelled = state

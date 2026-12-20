@@ -24,18 +24,37 @@ pub(super) async fn recover_terminated(
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>()
     };
-    if attempts.is_empty() {
-        return Ok(());
-    }
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        &crate::domain::provider::ProviderKind::Claude,
-        channel,
-    )?
-    .ok_or("native terminated projection missing")?;
     for id in attempts {
-        cancel_owned(owner, &id, &row).await?;
+        cancel_captured(
+            owner,
+            &crate::domain::provider::ProviderKind::Claude,
+            channel,
+            &id,
+        )
+        .await?;
     }
     Ok(())
+}
+
+pub async fn cancel_captured(
+    store: &crate::services::discord::native_owners::ChannelOwner,
+    provider: &crate::domain::provider::ProviderKind,
+    channel: u64,
+    id: &AttemptId,
+) -> Result<(), String> {
+    let ticket = store
+        .lock()
+        .await
+        .native_ticket(id)
+        .ok_or("native control ticket missing")?;
+    let row = super::active_supply::capture_row(provider, channel, &ticket)?;
+    settle_owned(
+        &mut *store.lock().await,
+        id,
+        row.as_ref(),
+        Settle::Cancelled,
+    )
+    .await
 }
 
 pub async fn cancel_owned(
@@ -43,7 +62,7 @@ pub async fn cancel_owned(
     id: &AttemptId,
     row: &crate::services::discord::inflight::InflightTurnState,
 ) -> Result<(), String> {
-    settle_owned(&mut *store.lock().await, id, row, Settle::Cancelled).await
+    settle_owned(&mut *store.lock().await, id, Some(row), Settle::Cancelled).await
 }
 
 enum Settle {
@@ -68,7 +87,7 @@ impl crate::services::discord::native_owners::ChannelOwner {
                 return Err("closed episode registrations changed".into());
             }
             let _pin = pin()?;
-            settle_owned(&mut state, id, row, Settle::Closed(range)).await?;
+            settle_owned(&mut state, id, Some(row), Settle::Closed(range)).await?;
         }
         (owners.effects().drive)(shared, self, id).await
     }
@@ -117,7 +136,7 @@ pub(super) async fn operator_release(
     settle_owned(
         &mut *owner.lock().await,
         &id,
-        row,
+        Some(row),
         Settle::Operator(hold_bound_notice),
     )
     .await?;
@@ -141,7 +160,7 @@ pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Resu
 async fn settle_owned(
     state: &mut ChannelStore,
     id: &AttemptId,
-    row: &InflightTurnState,
+    row: Option<&InflightTurnState>,
     settle: Settle,
 ) -> Result<(), String> {
     use crate::services::turn_orchestrator::native_settlement::{
@@ -154,24 +173,28 @@ async fn settle_owned(
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let exact = input.attribution.as_ref().is_some_and(|attribution| {
-        attribution.owning_episode.as_ref().is_some_and(|episode| {
-            row.channel_id == state.settlement().channel()
-                && row.user_msg_id == episode.user_message_id
-                && row.born_generation == episode.generation
-                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                && row.hosted_execution_nonce.as_deref()
-                    == Some(attribution.key.attempt.target.execution_nonce.as_str())
-        })
-    });
+    let attribution = input.attribution.as_ref();
+    let episode = attribution.and_then(|attribution| attribution.owning_episode.as_ref());
+    let exact = attribution
+        .zip(episode)
+        .is_some_and(|(attribution, episode)| {
+            row.is_none_or(|row| {
+                row.channel_id == state.settlement().channel()
+                    && row.user_msg_id == episode.user_message_id
+                    && row.born_generation == episode.generation
+                    && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                    && row.hosted_execution_nonce.as_deref()
+                        == Some(attribution.key.attempt.target.execution_nonce.as_str())
+            })
+        });
     if !exact {
         return Err("native control row changed".into());
     }
-    let provider = row
-        .provider_kind()
-        .ok_or("native control provider unavailable")?;
-    let row_json = Some(capture_effect_row(row.clone()).map_err(|error| error.to_string())?);
-    let confirmed_at = match (&settle, row.terminal_receipt) {
+    let row_json = row
+        .map(|row| capture_effect_row(row.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let confirmed_at = match (&settle, row.and_then(|row| row.terminal_receipt)) {
         (Settle::Closed(_), Some(stamp)) => stamp.confirmed_at,
         _ => chrono::Utc::now(),
     };
@@ -204,9 +227,21 @@ async fn settle_owned(
         joined: Vec::new(),
         row: row_json,
         proof: None,
-        origins: crate::services::discord::receipt_settle::receipt_origins(
-            row, &provider, terminal,
-        ),
+        origins: match row {
+            Some(row) => crate::services::discord::receipt_settle::receipt_origins(
+                row,
+                &row.provider_kind()
+                    .ok_or("native control provider unavailable")?,
+                terminal,
+            ),
+            None => serde_json::from_value(
+                episode
+                    .and_then(|episode| episode.extra.get("execution"))
+                    .ok_or("native control row missing")?["input_origin_ids"]
+                    .clone(),
+            )
+            .map_err(|error| error.to_string())?,
+        },
         confirmed_at,
         reason,
     };
