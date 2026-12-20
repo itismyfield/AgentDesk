@@ -1038,7 +1038,7 @@ mod native_redesign_red {
     #[tokio::test]
     async fn pending_native_turn_settles_after_same_file_session_start_and_stop_pg() {
         use crate::services::tui_o::writer::binding::{
-            bound_source, BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+            BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, bound_source,
         };
         use sha2::Digest;
 
@@ -1064,7 +1064,11 @@ mod native_redesign_red {
                 ("fixture-pane", "incarnation-1"),
                 |event| {
                     let source = bound_source(&event).unwrap();
-                    let row = |seq, record| BindingEvent { seq, record, ..event.clone() };
+                    let row = |seq, record| BindingEvent {
+                        seq,
+                        record,
+                        ..event.clone()
+                    };
                     let pending = BindingTarget::Pending {
                         payload_session_id: source.session_id.clone(),
                         payload_transcript_path: source.path.clone(),
@@ -1082,7 +1086,10 @@ mod native_redesign_red {
                     };
                     let source_target = || BindingTarget::Source(source.clone());
                     let repin = |seq, cause, hook| {
-                        row(seq, bound(source_target(), cause, Some(source.clone()), hook))
+                        row(
+                            seq,
+                            bound(source_target(), cause, Some(source.clone()), hook),
+                        )
                     };
                     let mut startup = repin(3, BindingCause::Startup, "session_start");
                     if between_executions {
@@ -1090,7 +1097,13 @@ mod native_redesign_red {
                     }
                     vec![
                         row(1, bound(pending, BindingCause::Startup, None, "")),
-                        row(2, BindingRecord::Resolved { resolves_seq: 1, source: source.clone() }),
+                        row(
+                            2,
+                            BindingRecord::Resolved {
+                                resolves_seq: 1,
+                                source: source.clone(),
+                            },
+                        ),
                         startup,
                         repin(4, BindingCause::SameSessionVerified, "stop"),
                     ]
