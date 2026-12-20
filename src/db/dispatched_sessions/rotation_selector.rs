@@ -78,6 +78,8 @@ pub struct SelectorSnapshot {
     clear_generation: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     bound_provider_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_transcript: Option<(String, std::path::PathBuf)>,
     row: SelectorRow,
 }
 
@@ -203,6 +205,7 @@ pub async fn capture_selector_pg(
             discord_token_hash: discord_token_hash.to_owned(),
             channel_id: channel_id.to_owned(),
             clear_generation: fence.generation,
+            previous_transcript: None,
             bound_provider_session: expected_execution
                 .and_then(|(_, session)| session)
                 .map(str::to_owned),
@@ -297,7 +300,11 @@ pub async fn clear_selector_pg(
                     |session_id| crate::db::session_transcripts::PreviousProviderSession {
                         provider: owner.provider.to_owned(),
                         session_id: session_id.to_owned(),
-                        path: None,
+                        path: snapshot
+                            .previous_transcript
+                            .as_ref()
+                            .filter(|(id, _)| id == session_id)
+                            .map(|(_, path)| path.clone()),
                     },
                 );
             crate::db::session_transcripts::record_native_context_boundary_tx(
