@@ -1090,6 +1090,7 @@ mod fake_discord {
                 .await;
                 t.send("warm9636");
                 t.visible("ready9636").await;
+                t.settled_tmux_session().await;
                 std::fs::write(t.evidence.join("background"), "").unwrap();
                 t.until("native turn", || t.evidence.join("streaming.json").exists())
                     .await;

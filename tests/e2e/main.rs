@@ -453,6 +453,18 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .await;
         }
 
+        pub(crate) async fn settled_tmux_session(&self) {
+            self.until("warm turn closed", || !self.inflight_path().exists())
+                .await;
+            let channel = self.channel.to_string();
+            self.until("live tmux channel binding", || {
+                self.runtime_log().lines().any(|line| {
+                    line.contains("channel binding observed") && line.contains(&channel)
+                })
+            })
+            .await;
+        }
+
         fn inflight_path(&self) -> PathBuf {
             self.root
                 .path()
