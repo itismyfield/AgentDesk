@@ -108,7 +108,8 @@ class DriverTests(unittest.TestCase):
                             rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
                             rollout.parent.mkdir(parents=True, exist_ok=True)
                             rollout.write_text(json.dumps(dict(type="session_meta", payload=dict(id="owned"))) + "\n" +
-                                json.dumps(dict(type="event_msg", payload=dict(type="user_message", message=body["content"]))))
+                                json.dumps(dict(type="response_item", payload=dict(type="message", role="user",
+                                    content=[dict(type="input_text", text=body["content"])]))))
                         (root/"logs/dcserver.stdout.log").write_text("" if missing == "admission" else
                             "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
@@ -248,6 +249,38 @@ class DriverTests(unittest.TestCase):
                 return [{'id':'900010','channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
+
+    def test_partial_transcript_completes_on_next_poll(self):
+        driver, _, _ = self.modules()
+        path = provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'
+        def factory(admitted, deadline):
+            child = self.client(admitted, deadline)
+            messages = child.messages
+            def observe(channel, after):
+                with path.open('a') as output:
+                    output.write('\n{"type":"assistant"' if now[0] == 0 else '}\n\n')
+                rows = messages(channel, after)
+                if now[0] == 0:
+                    rows[0]['id'] = '900011'
+                return rows
+            child.messages = observe
+            return child
+        now = [0]
+        with mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
+             mock.patch.object(driver.time, 'sleep', side_effect=lambda delay: now.__setitem__(0, now[0]+delay)):
+            result = self.execute(rest_factory=factory)
+        self.assertEqual(result['status'], 'OBSERVED', result)
+        self.assertEqual(result['transmissions'], 2)
+        self.assertIn('900010', result['response_ids'])
+
+    def test_normal_turn_accepts_delivery_after_hold(self):
+        driver, _, _ = self.modules()
+        log = (b'owner front handoff channel_id=900008 message_id=900009 delivered=false held=true at_ms=1\n'
+               b'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=2\n')
+        with mock.patch.object(driver, 'instance_log', return_value=log):
+            result = self.execute(rest_factory=self.client)
+        self.assertEqual(result['status'], 'OBSERVED', result)
+        self.assertEqual(result['response_ids'], ['900010'])
 
     def test_busy_wake_requires_direct_handoffs_before_terminal(self):
         driver, _, _ = self.modules()
@@ -413,9 +446,12 @@ class DriverTests(unittest.TestCase):
         child=mock.Mock();child.create_thread.side_effect=TimeoutError('synthetic response loss')
         result=self.execute(rest_factory=lambda *args:child)
         self.assertEqual(result['status'],'UNEVALUABLE(observation)')
-        self.assertEqual(result['observation_error'], 'synthetic response loss')
+        self.assertIn('synthetic response loss', result['observation_error'])
         self.assertIsNone(result['transmissions'])
         self.assertEqual(result['transmission_attempts'],1)
+        child.create_thread.side_effect = TimeoutError()
+        result = self.execute(rest_factory=lambda *args: child)
+        self.assertIn('TimeoutError', result['observation_error'])
 
     def test_ambiguous_session_cannot_prove_admission(self):
         driver, _, _ = self.modules()
@@ -744,7 +780,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
                 result, restart = self.observe()
                 expected = {"status": "UNEVALUABLE(steering)", "transmissions": 0}
                 if value.get("second_write"):
-                    expected["observation_error"] = "recorded ACP steering was sent more than once"
+                    self.assertIn("recorded ACP steering was sent more than once", result.pop("observation_error"))
                 self.assertEqual((result, restart), (expected, []))
 
     def test_bot_cannot_stand_in_for_declared_human_steering(self):

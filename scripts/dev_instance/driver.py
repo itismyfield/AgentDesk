@@ -1,6 +1,6 @@
 """One allowed-bot Discord turn for an admitted instance; no runtime lifecycle authority."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import http.client
 import importlib
 import json
@@ -19,8 +19,7 @@ from .config import provider_home
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
 from .identity import request_json
-from .manifest import child_environment
-from .manifest import read_json
+from .manifest import child_environment, read_json
 from .profile import AGY_ACP_PROFILE, snowflake
 
 MAX_OBSERVE_SECONDS = 600
@@ -37,28 +36,29 @@ def load_assertions(bots):
 
 
 def transcript_request(path, provider, marker):
-    data = read_regular_text(path)
-    if marker not in data:
-        return None, False
     session_id, session, active = None, None, False
-    for line in data.splitlines():
-        row = json.loads(line)
-        if provider == 'claude':
-            if row.get('sessionId') != path.stem:
-                continue
-            if row.get('type') == 'user' and marker in line:
-                session, active = path.stem, True
-            if isinstance(row.get('message'), dict) and row['message'].get('stop_reason') in ('end_turn', 'stop_sequence'):
-                active = False
-        else:
-            event = row.get('payload', {})
-            if row.get('type') == 'session_meta':
-                session_id = event.get('id')
-            if event.get('type') == 'user_message' and marker in line and session_id and path.stem.endswith(f'-{session_id}'):
-                session, active = session_id, True
-            if event.get('type') in ('task_complete', 'turn_aborted', 'task_started'):
-                active = False
-    return session, active
+    try:
+        data = read_regular_text(path)
+        if marker not in data:
+            return None, False
+        for line in filter(str.strip, data.splitlines()):
+            match provider, json.loads(line):
+                case 'claude', {'sessionId': sid, 'type': 'user'} if sid == path.stem and marker in line:
+                    session, active = sid, True
+                case 'claude', {'sessionId': sid, 'message': {'stop_reason': 'end_turn' | 'stop_sequence'}} if sid == path.stem:
+                    active = False
+                case 'codex', {'type': 'session_meta', 'payload': {'id': str(sid)}} if path.stem.endswith(f'-{sid}'):
+                    session_id = sid
+                case 'codex', {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': list(parts)}}:
+                    if any(p.get('type') == 'input_text' and marker in p.get('text', '') for p in parts if isinstance(p, dict)):
+                        session, active = session_id, True
+                case 'codex', {'payload': {'type': 'task_complete' | 'turn_aborted' | 'task_started'}}:
+                    active = False
+                case _, row if not isinstance(row, dict):
+                    return None, False
+        return session, active
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None, False
 
 
 def transcript_witness(root, provider, marker):
@@ -72,11 +72,11 @@ def transcript_witness(root, provider, marker):
 
 
 def admission_witness(manifest, provider, parent, thread, message, marker):
-    if message not in handoffs(manifest, thread, {message}):
-        return None
-    if proof := transcript_witness(Path(manifest['root']), provider, marker):
-        return dict(proof, channel_id=int(thread), thread_id=int(thread), logical_channel_id=int(parent),
-                    user_msg_id=int(message), request_owner_user_id=int(manifest['profile']['bots']['driver']))
+    with suppress(OSError, ValueError):
+        if message in handoffs(manifest, thread, {message}):
+            if proof := transcript_witness(Path(manifest['root']), provider, marker):
+                return dict(proof, channel_id=int(thread), thread_id=int(thread), logical_channel_id=int(parent),
+                            user_msg_id=int(message), request_owner_user_id=int(manifest['profile']['bots']['driver']))
 
 
 def observation_seconds(manifest, provider='claude'):
@@ -144,20 +144,19 @@ def inject_wake(manifest, provider, thread, marker, deadline):
         conn.close()
 
 
-def handoffs(manifest, thread, ids):
+def handoffs(manifest, thread, ids, *, direct=False):
     log = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest).decode(errors='replace'))
     observed = {}
     for line in log.splitlines():
         if not re.search(rf'\bchannel_id={thread}\b', line):
             continue
-        if 'owner front held' in line:
+        if direct and 'owner front held' in line:
             raise InstanceError('owner held input')
         if 'owner front handoff' not in line:
             continue
         fields = dict(re.findall(r'(\w+)=(\w+)', line))
-        mid = fields.get('message_id')
-        if mid in ids:
-            if mid in observed or fields.get('held') != 'false' or fields.get('delivered') != 'true':
+        if (mid := fields.get('message_id')) in ids and (direct or fields.get('delivered') == 'true'):
+            if direct and (mid in observed or fields.get('held') != 'false' or fields.get('delivered') != 'true'):
                 raise InstanceError('owner did not deliver directly')
             observed[mid] = int(fields['at_ms'])
     return observed
@@ -277,7 +276,7 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
         try:
             return run_agy(admitted, deadline, rest_factory or discord_rest.Client, summary)
         except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            return dict(summary, observation_error=str(error))
+            return dict(summary, observation_error=repr(error))
     try:
         with load_assertions(manifest['profile']['bots']) as assertions:
             client = (rest_factory or discord_rest.Client)(admitted,deadline)
@@ -307,7 +306,7 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                             complete = (completion_check_mark(client.message(thread, message))
                                         and codex_transcript_persisted(manifest, thread, message, marker, deadline))
                         except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
-                            summary["observation_error"] = str(error)
+                            summary["observation_error"] = repr(error)
                             complete = False
                         if complete and time.monotonic() < deadline:
                             summary.pop('observation_error', None)
@@ -326,7 +325,7 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                                 summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
                                 wake = inject_wake(manifest, provider, thread, second, deadline)
                                 summary.update(transmissions=3, api_input_id=wake)
-                            times = handoffs(manifest, thread, {str(message), wake})
+                            times = handoffs(manifest, thread, {message, wake}, direct=True)
                             if 'handoffs_ms' not in summary:
                                 if not active_request(witness, marker):
                                     return summary
@@ -346,12 +345,12 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                     except assertions.AssertionError:pass
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
     except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException) as error:
-        summary.update(transmissions=None, observation_error=str(error))
+        summary.update(transmissions=None, observation_error=repr(error))
     finally:
         if f'{provider}_login' in manifest:
             try:summary['log_capture'] = preserve_instance_log(manifest, provider)
             except (InstanceError, OSError, ValueError, TypeError) as error:
-                summary['log_capture'] = {'status': 'REFUSED', 'observation_error': str(error)}
+                summary['log_capture'] = {'status': 'REFUSED', 'observation_error': repr(error)}
     # No DELETE/archive: public threads auto-archive without broader bot permissions.
     return summary
 
@@ -442,7 +441,7 @@ def observe_agy_acp(base, instance_id, original, steering, marker, timeout, *, r
                             "original": str(original), "steering": str(steering), "response_ids": replies}
             time.sleep(min(0.25, max(0, deadline-time.monotonic())))
     except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-        result['observation_error'] = str(error)
+        result['observation_error'] = repr(error)
     return result
 
 
