@@ -333,7 +333,7 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
             100
         );
         assert_eq!(after["terminal_identities"], seeded["terminal_identities"]);
-        let held = persistence::v2_held_sources(&agy.provider, &agy.token_hash, channel);
+        let held = super::super::v2_held_sources(&agy.provider, &agy.token_hash, channel);
         assert!(held.owed.contains(&100) && held.owed.contains(&301));
 
         let boot = persistence::load_pending_queues_checked(&agy.provider, &agy.token_hash);
