@@ -352,6 +352,8 @@ try:
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
             if not absorbing:
+                if step.get("pause_before_hook"):
+                    wait_file(CASE / "release")
                 hook("UserPromptSubmit", direct)
             absorbing = False
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
@@ -434,6 +436,11 @@ try:
             append(source, complete)
         if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
+            if "move_after_stop" in step:
+                destination = (ROOT / step["move_after_stop"]).resolve(strict=True)
+                assert destination.is_relative_to(ROOT)
+                os.chdir(destination)
+                atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
