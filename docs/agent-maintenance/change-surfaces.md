@@ -541,10 +541,8 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     wiring in the root loop; -18 from
     #3998 S1-f2 retiring the watcher terminal controller rollout flag and
     collapsing the cutover call to structural inputs only; +59 from #4019 R2
-    identity-guarded watcher exits — the real stall/auth/overload exit
-    release helper lives in `tmux_watcher/stall_exit.rs`, while the root carries
-    only pinned-snapshot capture, three helper calls, monitor-token release before
-    labelled watcher-loop breaks, and the 0-id finalize submit predicate; +33 from
+    identity-guarded watcher exits (#8705 later removed the unused stall-exit
+    helper); +33 from
     #3805 P2 PR-D review fixes — watcher re-anchor now reloads the current inflight row
     and calls the sibling watcher-ownership gate so Managed bridge-owned turns are
     never watcher-reanchored; watcher panel sends are durably pre-registered in

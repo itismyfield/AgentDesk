@@ -17,10 +17,6 @@ pub use self::activity::{
 
 #[path = "codex_tui_restore.rs"]
 pub mod codex_restore;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use codex_restore::commit_codex_watcher_restore_for_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use codex_restore::commit_codex_watcher_restore_to_empty_registry_for_tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LivenessProbeOutcome {
     /// No dead marker observed; the tmux pane liveness check answered.
@@ -81,12 +77,11 @@ pub(super) use self::output_policy::*;
 mod claims;
 #[rustfmt::skip]
 #[cfg(any(test, feature = "test-support"))]
-pub use self::claims::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_replace_watcher, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
+pub use self::claims::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
 pub(super) use self::claims::*;
 pub use self::claims::{
-    ThreadFollowUpParent, WatchWithheld, WatcherClaimIncarnation,
-    claim_or_replace_watcher_for_host, claim_or_reuse_watcher_for_host,
-    thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live,
+    ThreadFollowUpParent, WatchWithheld, WatcherClaimIncarnation, claim_or_reuse_watcher_for_host,
+    thread_follow_up_parent_from_live,
 };
 
 #[cfg(any(test, feature = "test-support"))]

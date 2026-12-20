@@ -75,39 +75,8 @@ pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, Str
 }
 
 #[cfg(unix)]
-type ChannelWaits = dashmap::DashMap<RowKey, tokio::sync::oneshot::Sender<()>>;
-#[cfg(unix)]
-static CHANNEL_WAITS: std::sync::LazyLock<ChannelWaits> =
-    std::sync::LazyLock::new(Default::default);
-
-/// One scheduling waiter per row path. Recheck the hold while registering so a concurrent unlink
-/// either signals the waiter or is already visible. A new judgement supersedes the old waiter.
-#[cfg(unix)]
-pub fn when_channel_row_clears(
-    provider: &ProviderKind,
-    channel: u64,
-    held: impl FnOnce() -> bool,
-) -> Option<tokio::sync::oneshot::Receiver<()>> {
-    let path = inflight_state_path(&inflight_runtime_root()?, provider, channel);
-    let entry = row_key(&path).map(|key| CHANNEL_WAITS.entry(key));
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if held() {
-        entry?.insert(tx);
-    } else {
-        if let Some(dashmap::mapref::entry::Entry::Occupied(previous)) = entry {
-            previous.remove();
-        }
-        let _ = tx.send(());
-    }
-    Some(rx)
-}
-
-#[cfg(unix)]
 pub(in crate::services::discord) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
     let Some(key) = row_key(path) else { return };
-    if let Some((_, tx)) = CHANNEL_WAITS.remove(&key) {
-        let _ = tx.send(());
-    }
     let Some(pin) = pin else { return };
     let mut watches = watches().lock().unwrap_or_else(|e| e.into_inner());
     watches.retain(|weak| {
