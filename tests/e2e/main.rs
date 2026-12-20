@@ -394,10 +394,10 @@ mod scenario {
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
-                cmd.env("RUST_MIN_STACK", "8388608")
-                    .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+                cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }
             cmd.arg("dcserver")
+                .env("RUST_MIN_STACK", "8388608")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
