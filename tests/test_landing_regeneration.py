@@ -385,6 +385,20 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(self.git("show", f"HEAD:{REASONS}").stdout, FORMATS[REASONS][0])
         self.run_regen(check=True, pr_head=True)
 
+    def test_landing_keeps_member_windows_loss_and_prunes_obsolete_scope(self) -> None:
+        header = FORMATS[REASONS][0]
+        obsolete = "crate gone | removed | [platform=windows] previous batch\n"
+        fresh = "crate live | removed | [platform=windows] member\n"
+        self.removal_project("#[cfg(windows)] #[test] fn live() {}\n", obsolete)
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", "\n")
+        self.write(REASONS, header + obsolete + fresh)
+        self.git("commit", "-am", "drop live on Windows")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{REASONS}").stdout, header + fresh)
+
     def test_regeneration_drops_only_landed_removals_from_merged_reasons(self) -> None:
         name = REASONS
         header = FORMATS[name][0]
@@ -394,7 +408,8 @@ p.write_text(json.dumps(data)+'\\n')
                     "crate scoped | removed | [platform=windows] keep scope\n"
                     "crate win | removed | Windows only\n")
         fresh = "crate lost | removed | this batch\n"
-        native = ('#[cfg(target_os = "macos")] #[test] fn mac() {}\n'
+        native = ('#[cfg(unix)] #[test] fn scoped() {}\n'
+                  '#[cfg(target_os = "macos")] #[test] fn mac() {}\n'
                   '#[cfg(windows)] #[test] fn win() {}\n')
         self.removal_project(native + "mod missing;\n#[test] fn lost() {}\n", landed + retained)
         self.git("switch", "-c", "member")
