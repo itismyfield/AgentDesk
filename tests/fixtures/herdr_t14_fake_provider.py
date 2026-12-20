@@ -64,7 +64,7 @@ def stamp():
 def record_input(prompt, **fields):
     frame = re.search(r"^\[User: ", prompt, re.MULTILINE)
     current = prompt[frame.start():] if frame else prompt
-    append(CASE / "provider-inputs.jsonl", dict(fields, pid=os.getpid(), at=stamp(), prompt=prompt, current=current))
+    append(CASE / "provider-inputs.jsonl", dict({"at": stamp()}, **fields, pid=os.getpid(), prompt=prompt, current=current))
     return current
 
 if PROVIDER == "antigravity":
@@ -278,7 +278,7 @@ def joined_input(turn):
     append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
         "message": {"role": "user", "content": prompt}})
     hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
-    append(CASE / "provider-inputs.jsonl", {"at": received, "pid": os.getpid(), "turn": turn, "prompt": prompt})
+    record_input(prompt, at=received, turn=turn)
 
 def ready(answer=""):
     if PROVIDER == "codex":
