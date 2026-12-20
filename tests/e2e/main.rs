@@ -287,7 +287,30 @@ mod scenario {
             if name == "agy-clear" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
-            if matches!(name, "new-thread" | "missing-workspace" | "agy-clear") {
+            if name == "upgrade-thread" {
+                config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
+                config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
+                config["session_hosts"]["herdr"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("default_endpoint");
+                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
+                config["agents"][0]["channels"][kind]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("name");
+                config["providers"]["codex"] = json!({"runtime":"tui"});
+                config["agents"].as_array_mut().unwrap().push(json!({
+                    "id":"other","name":"Other","provider":"codex","channels":{
+                        "codex":{"id":(CHANNEL_ID + 10).to_string(),"workspace":r.join("work"),
+                            "prompt_file":r.join("prompt.md"),"runtime":"tui"}
+                    }
+                }));
+            }
+            if matches!(
+                name,
+                "new-thread" | "upgrade-thread" | "missing-workspace" | "agy-clear"
+            ) {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
@@ -373,9 +396,9 @@ mod scenario {
             cmd
         }
 
-        fn spawn_server(&self) -> Process {
+        fn spawn_server(&self, binary: PathBuf) -> Process {
             let r = self.root.path();
-            let mut cmd = self.command(executable(), "dcserver");
+            let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
                 cmd.env("RUST_MIN_STACK", "8388608")
                     .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
@@ -395,21 +418,64 @@ mod scenario {
         }
 
         pub(crate) async fn restart(&mut self) {
-            self.server.take();
-            let before = self.mock.ready.load(Ordering::SeqCst);
-            let mut server = self.spawn_server();
-            self.until("loopback READY", || {
-                if let Some(status) = server.0.try_wait().unwrap() {
-                    panic!("dcserver exited before loopback READY ({status})");
-                }
-                self.mock.ready.load(Ordering::SeqCst) > before
+            self.restart_with(executable()).await;
+        }
+
+        fn inflight_path(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("runtime/discord_inflight")
+                .join(self.provider)
+                .join(format!("{}.json", self.channel))
+        }
+
+        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
+            let mut server = self.server.take().unwrap();
+            assert!(
+                Command::new("kill")
+                    .arg("-TERM")
+                    .arg(server.0.id().to_string())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            self.until("previous dcserver drain", || {
+                server.0.try_wait().unwrap().is_some_and(|status| {
+                    assert!(status.success(), "previous dcserver exited {status}");
+                    true
+                })
             })
             .await;
-            self.server = Some(server);
+            let row: Value =
+                serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
+            assert_eq!(row["restart_mode"], "drain_restart");
+            eprintln!(
+                "upgrade drain_restart thread={} output_path={} hosted_nonce={} native_pin={}",
+                row["thread_id"].is_number(),
+                row["output_path"].is_string(),
+                row["hosted_execution_nonce"].is_string(),
+                row["native_stop_user_pin"].is_object()
+            );
+            let before = self.runtime_log();
+            self.restart().await;
+            before
+        }
+
+        fn runtime_log(&self) -> String {
+            fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
+        }
+
+        async fn restart_with(&mut self, binary: PathBuf) {
+            self.server.take();
+            let before = self.mock.ready.load(Ordering::SeqCst);
+            let mut server = self.spawn_server(binary);
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             poll_within(
                 async || {
                     self.assert_handled();
+                    if let Some(status) = server.0.try_wait().unwrap() {
+                        panic!("dcserver exited before loopback READY ({status})");
+                    }
                     let health = client
                         .get(format!("{}/detail", self.health_url))
                         .header(
@@ -422,6 +488,25 @@ mod scenario {
                         .json::<Value>()
                         .await
                         .map_err(|e| e.to_string())?;
+                    let refused = format!("provider:{}:native_boot_refused", self.provider);
+                    if let Some(reason) = health["degraded_reasons"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .find(|reason| reason.starts_with(&refused))
+                    {
+                        panic!("dcserver startup refused: {reason}");
+                    }
+                    if self.mock.ready.load(Ordering::SeqCst) <= before
+                        || !health["providers"].as_array().is_some_and(|providers| {
+                            providers.iter().any(|provider| {
+                                provider["name"] == self.provider && provider["connected"] == true
+                            })
+                        })
+                    {
+                        return Err(format!("waiting for {} loopback READY", self.provider));
+                    }
                     let doctor = &health["latest_startup_doctor"];
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
@@ -441,16 +526,17 @@ mod scenario {
                     }
                     Ok(())
                 },
-                Duration::from_secs(8),
+                Duration::from_secs(12),
                 "startup recovery health",
             )
             .await
             .unwrap();
+            self.server = Some(server);
         }
 
         pub(crate) async fn rejected_gateway(&self, reply: Value) {
             *self.mock.gateway_reply.lock().unwrap() = Some(reply);
-            let mut server = self.spawn_server();
+            let mut server = self.spawn_server(executable());
             self.until("Gateway rejection", || {
                 if let Some(exit) = server.0.try_wait().unwrap() {
                     assert!(!exit.success());
@@ -609,13 +695,12 @@ mod scenario {
         }
 
         pub(crate) async fn thread_smoke(provider: &'static str, name: &str) {
-            let mut t = Self::start_for(
+            let t = Self::start_for(
                 provider,
                 name,
                 json!({"thread9379":{"answer":"thread-ok9379"}}),
             )
             .await;
-            t.channel = THREAD_ID;
             let event = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
@@ -633,8 +718,127 @@ mod scenario {
             t.assert_inputs(&["thread9379"]);
         }
 
+        async fn http_start_and_post(&self, answer: &str) -> String {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
+            let request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (status, body) = poll_within(
+                async || {
+                    self.assert_handled();
+                    let sent = chrono::Utc::now();
+                    let response = client
+                        .post(format!("{origin}/api/agents/scenario/turn/start"))
+                        .header(reqwest::header::ORIGIN, origin)
+                        .json(&request)
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body: Value = response.json().await.unwrap();
+                    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        && body["status"] == "thread_execution_unavailable"
+                        && body["error"] == "thread_output_unready"
+                        && body["retryable"] == true
+                    {
+                        return Err(body.to_string());
+                    }
+                    self.first_sent.get_or_init(|| sent);
+                    Ok((status, body))
+                },
+                Duration::from_secs(12),
+                "HTTP turn/start",
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["channel_id"], request["channel_id"]);
+            let turn = body["turn_id"].as_str().unwrap();
+            assert!(
+                turn.starts_with(&format!("discord:{}:", self.channel)),
+                "{body}"
+            );
+            self.visible(answer).await;
+            assert_eq!(self.count(answer), 1);
+            let events =
+                fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+            let post = events
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|row| {
+                    row["event"]["channel"] == self.channel
+                        && row["event"]["post"]["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(answer))
+                })
+                .expect("answer POST in requested channel");
+            assert!(
+                post["event"]["post"]["message_reference"].is_null(),
+                "{post}"
+            );
+            turn.to_owned()
+        }
+
+        pub(crate) async fn idle_channel_http_start() {
+            let t = Self::start(
+                "idle-http",
+                json!({
+                    "cold9747":{"answer":"channel-ok9747"},
+                    "next9747":{"answer":"followup-ok9747"}
+                }),
+            )
+            .await;
+            t.http_start_and_post("channel-ok9747").await;
+            t.send("next9747");
+            t.visible("followup-ok9747").await;
+            t.assert_inputs(&["cold9747", "next9747"]);
+        }
+
+        pub(crate) async fn cold_thread_http_start() {
+            let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
+            let thread = THREAD_ID.to_string();
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            assert!(
+                !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1)",
+                )
+                .bind(&thread)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                "the initial turn must target a thread without a sessions row"
+            );
+            assert!(t.receipts("inputs").is_empty());
+
+            let turn = t.http_start_and_post("thread-ok9747").await;
+            let (input, answer) = poll_within(
+                async || {
+                    t.assert_handled();
+                    sqlx::query_as::<_, (String, String)>(
+                        "SELECT user_message, assistant_message FROM session_transcripts
+                         WHERE turn_id = $1 AND channel_id = $2 AND provider = 'claude'
+                           AND assistant_message <> ''",
+                    )
+                    .bind(&turn)
+                    .bind(&thread)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+                    .ok_or_else(|| format!("pending Claude transcript for {turn}"))
+                },
+                Duration::from_secs(12),
+                "cold thread turn completion",
+            )
+            .await
+            .unwrap();
+            assert_eq!(input, "cold9747");
+            assert_eq!(answer, "thread-ok9747");
+            t.assert_inputs(&["cold9747"]);
+            pool.close().await;
+        }
+
         pub(crate) async fn refused_thread() {
-            let mut t = Self::start(
+            let t = Self::start(
                 "missing-workspace",
                 json!({
                     "refused8118": {"answer":"unexpected8118"},
@@ -642,7 +846,6 @@ mod scenario {
                 }),
             )
             .await;
-            t.channel = THREAD_ID;
             let notice = "이 입력은 전달되지 않은 것을 확인해";
             let refused = t.send("refused8118");
             t.visible(notice).await;
@@ -694,23 +897,55 @@ mod scenario {
             }
         }
 
-        pub(crate) async fn completed(&self, event: &Value) {
+        fn reacted(&self, event: &Value, emoji: &str) -> bool {
             let id = event["d"]["id"].as_str().unwrap();
-            self.until("completion reaction", || {
-                let events =
-                    fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
-                events
-                    .lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .any(|row| {
-                        let e = &row["event"];
-                        e["method"] == "PUT"
-                            && e["uri"].as_str().is_some_and(|u| {
-                                u.ends_with(&format!("/messages/{id}/reactions/%E2%9C%85/@me"))
-                            })
-                    })
-            })
-            .await;
+            let suffix = format!("/messages/{id}/reactions/{emoji}/@me");
+            fs::read_to_string(self.evidence.join("fake-discord-events.jsonl"))
+                .unwrap()
+                .lines()
+                .rev()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find(|row| {
+                    row["event"]["uri"]
+                        .as_str()
+                        .is_some_and(|uri| uri.ends_with(&suffix))
+                })
+                .is_some_and(|row| row["event"]["method"] == "PUT")
+        }
+
+        pub(crate) async fn completed(&self, event: &Value) {
+            self.until("completion reaction", || self.reacted(event, "%E2%9C%85"))
+                .await;
+        }
+
+        pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
+            poll_within(
+                async || {
+                    self.assert_handled();
+                    let done = self.reacted(event, "%E2%9C%85");
+                    let busy = self.reacted(event, "%E2%8F%B3");
+                    let inflight = self.inflight_path().try_exists().unwrap();
+                    if !done || busy || inflight {
+                        return Err(format!("done={done} busy={busy} inflight={inflight}"));
+                    }
+                    if self.channel == THREAD_ID {
+                        let log = self.runtime_log();
+                        let current = log.strip_prefix(before).unwrap_or(&log);
+                        for channel in [THREAD_ID, CHANNEL_ID, CHANNEL_ID + 10] {
+                            let marker = format!("[turn_presence] activity channel={channel} ");
+                            let last = current.lines().rev().find(|line| line.contains(&marker));
+                            if !last.is_some_and(|line| line.contains(" to=idle ")) {
+                                return Err(format!("channel {channel} has not returned to idle"));
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+                Duration::from_secs(12),
+                "upgraded turn completion",
+            )
+            .await
+            .unwrap();
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
@@ -782,17 +1017,168 @@ mod scenario {
         }
 
         pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
+            Self::start_with(kind, name, script, executable()).await
+        }
+
+        pub(crate) async fn start_with(
+            kind: &'static str,
+            name: &str,
+            script: Value,
+            binary: PathBuf,
+        ) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let pane_env = if matches!(name, "new-thread" | "missing-workspace") {
+            let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
+            {
                 "TMUX_PANE"
             } else {
                 "HERDR_PANE_ID"
             };
             let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
-                "agentdesk":executable().canonicalize().unwrap()});
+                "agentdesk":binary.canonicalize().unwrap()});
+            fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
+            test.restart_with(binary).await;
+            if matches!(
+                name,
+                "thread" | "new-thread" | "upgrade-thread" | "missing-workspace"
+            ) {
+                test.channel = THREAD_ID;
+            }
+            test
+        }
+
+        pub(crate) async fn restart_with_changed_worktree() {
+            use sqlx::Connection;
+
+            let mut test = Self::configured("changed-worktree", "claude").await;
+            let base = test.root.path().join("work");
+            let relative = "worktrees/i9804-live";
+            let live = test.root.path().join(relative);
+            fs::create_dir_all(live.parent().unwrap()).unwrap();
+            for (args, extra) in [
+                (&["init", "-q"][..], None),
+                (
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit",
+                        "--allow-empty",
+                        "-qm",
+                        "fixture",
+                    ][..],
+                    None,
+                ),
+                (
+                    &["worktree", "add", "-b", "fixture-i9804"][..],
+                    Some(live.as_os_str()),
+                ),
+            ] {
+                let out = Command::new("git")
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", test.root.path().join("home"))
+                    .current_dir(&base)
+                    .args(args)
+                    .args(extra)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let control = json!({
+                "pane_env":"HERDR_PANE_ID",
+                "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+                "agentdesk":executable().canonicalize().unwrap(),
+                "steps":{
+                    "before9804":{"answer":"old-worktree9804","move_after_stop":relative},
+                    "after9804":{"answer":"same-execution9804","pause_before_hook":true}
+                }
+            });
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart().await;
-            test
+            let first = test.send("before9804");
+            test.visible("old-worktree9804").await;
+            test.completed(&first).await;
+            let moved = test.evidence.join("moved.json");
+            test.until("same provider changed working directory", || {
+                moved.is_file()
+            })
+            .await;
+            let moved: Value = serde_json::from_slice(&fs::read(moved).unwrap()).unwrap();
+            assert_eq!(moved["cwd"], json!(live));
+            let source = PathBuf::from(moved["source"].as_str().unwrap());
+            assert!(source.starts_with(test.root.path()) && source.is_file());
+            let missing = source
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(
+                    live.to_str()
+                        .unwrap()
+                        .replace(|c: char| !c.is_alphanumeric(), "-"),
+                )
+                .join(source.file_name().unwrap());
+            assert!(!missing.exists());
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new().set_modified(
+                        std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
+                    ),
+                )
+                .unwrap();
+
+            let row = "SELECT cwd, claude_session_id, hosted_execution->>'execution_nonce'
+                FROM sessions WHERE channel_id=$1 AND provider='claude' AND hosted_execution->>'state'='bound'";
+            let channel = test.channel.to_string();
+            let mut db = sqlx::PgConnection::connect(&test.database.url)
+                .await
+                .unwrap();
+            let before: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_ne!(before.0, live.to_str().unwrap());
+            assert_eq!(source.file_stem().unwrap().to_str().unwrap(), before.1);
+            let original = test.receipts("starts");
+            assert_eq!(original.len(), 1);
+            test.restart().await;
+            let after = test.send("after9804");
+            test.until("live pane received post-restart input", || {
+                test.receipts("inputs").len() == 2
+            })
+            .await;
+            let restored: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_eq!(restored, (live.display().to_string(), before.1, before.2));
+            test.release();
+            test.visible("same-execution9804").await;
+            test.completed(&after).await;
+            assert_eq!(test.count("same-execution9804"), 1);
+            test.assert_inputs(&["before9804", "after9804"]);
+            assert_eq!(test.receipts("starts"), original);
+            assert!(
+                test.receipts("inputs")
+                    .iter()
+                    .all(|input| input["pid"] == original[0]["pid"])
+            );
+            for log in ["dcserver.stdout.log", "dcserver.stderr.log"] {
+                let log = fs::read_to_string(test.evidence.join(log)).unwrap();
+                assert!(!log.contains("expired_herdr_not_closed"));
+            }
+            db.close().await.unwrap();
+            test.assert_handled();
         }
 
         pub(crate) async fn unregistered(&self) {

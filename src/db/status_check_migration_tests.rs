@@ -878,6 +878,18 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             246,
             &["validated_constraint:public.message_outbox:message_outbox_transport_state_check"],
         ),
+        (
+            247,
+            &[
+                "table:rate_limit_cache_external",
+                "table:rate_limit_cache_sources",
+                "function:rate_limit_cache_at",
+            ],
+        ),
+        (
+            248,
+            &["enum:public.agent_quality_event_type:agy_delivery_unconfirmed_post"],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -978,6 +990,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                      AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+            "enum" => {
+                "SELECT EXISTS(SELECT 1 FROM pg_enum
+                   WHERE enumtypid=to_regtype(split_part($1, ':', 1))
+                     AND enumlabel=split_part($1, ':', 2))"
+            }
             "validated_constraint" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_constraint
                    WHERE conrelid=to_regclass(split_part($1, ':', 1))

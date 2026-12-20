@@ -1,7 +1,7 @@
 use crate::services::tmux_common as screen;
 
 pub fn foreground_tool_running(pane: &str) -> bool {
-    if !screen::tmux_capture_indicates_claude_tui_exact_empty_composer(pane) {
+    if !screen::tmux_capture_indicates_claude_tui_prompt_marker(pane) {
         return false;
     }
     let lines: Vec<_> = pane
@@ -49,8 +49,7 @@ pub fn foreground_tool_running(pane: &str) -> bool {
 }
 
 pub fn veto(pane: &str) -> bool {
-    screen::tmux_capture_indicates_claude_tui_prompt_draft(pane)
-        || screen::tmux_capture_indicates_claude_tui_interactive_modal(pane)
+    screen::tmux_capture_indicates_claude_tui_interactive_modal(pane)
 }
 
 fn chrome_rows(pane: &str) -> Vec<&str> {
@@ -69,16 +68,15 @@ fn chrome_rows(pane: &str) -> Vec<&str> {
     chrome.map(|(_, row)| *row).collect()
 }
 
-pub fn legacy_evidence(pane: &str) -> (bool, bool, bool) {
+pub fn legacy_evidence(pane: &str) -> (bool, bool) {
     let rows = chrome_rows(pane);
     let spinner = screen::tmux_capture_indicates_claude_tui_structured_spinner(&rows.join("\n"));
     let offered = screen::tmux_recent_lines_show_claude_tui_interrupt_chrome(&rows);
     let active = (screen::tmux_capture_indicates_claude_tui_actively_streaming(pane)
         && (spinner || offered))
-        || (spinner && screen::tmux_capture_indicates_claude_tui_exact_empty_composer(pane));
+        || (spinner && screen::tmux_capture_indicates_claude_tui_prompt_marker(pane));
     (
         screen::tmux_capture_indicates_claude_tui_ready_for_input(pane),
         active,
-        screen::tmux_capture_indicates_claude_tui_prompt_draft(pane),
     )
 }

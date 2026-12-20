@@ -491,9 +491,16 @@ async fn busy_target(
             .await
             .map_err(|_| unobserved())?
             .ok_or_else(unobserved)?;
-        let session = token.tmux_session_name().ok_or_else(unobserved)?;
         let key =
             crate::services::discord::adk_session::turn_session_key(shared, id, provider).await;
+        let session = token
+            .tmux_session_name()
+            .or_else(|| {
+                key.as_deref().and_then(
+                    crate::services::discord::session_identity::tmux_name_from_session_key,
+                )
+            })
+            .ok_or_else(unobserved)?;
         RunningTarget {
             channel,
             session,
@@ -554,27 +561,14 @@ async fn hand_running(
             .await;
     let live = match row.as_ref() {
         Some(row) => busy_source::live_source(&provider, &host, &session, row),
-        None => {
-            let active = mailbox.cancel_token().await.map_err(|_| unobserved())?;
-            if !active
-                .as_ref()
-                .zip(token.as_ref())
-                .is_some_and(|(current, held)| {
-                    Arc::ptr_eq(current, held)
-                        && current.tmux_session_name().as_deref() == Some(session.as_str())
-                })
-            {
-                return Err(unobserved());
+        None => match &host {
+            TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
+            TurnHost::Tmux => {
+                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
+                    .map(|bound| (bound.output_path, bound.session_id))
             }
-            match &host {
-                TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
-                TurnHost::Tmux => {
-                    crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
-                        .map(|bound| (bound.output_path, bound.session_id))
-                }
-                _ => return Err(unobserved()),
-            }
-        }
+            _ => return Err(unobserved()),
+        },
     };
     submit_busy_front(
         (mailbox, pool, provider, runtime),
@@ -629,10 +623,10 @@ async fn submit_busy_front(
     }
     let active = mailbox.cancel_token().await.map_err(|_| unobserved())?;
     let holder = if let Some(expected) = expected {
-        if !active
-            .as_ref()
-            .is_some_and(|token| Arc::ptr_eq(token, &expected))
-        {
+        if !active.as_ref().is_some_and(|token| {
+            Arc::ptr_eq(token, &expected)
+                && token.tmux_session_name().is_none_or(|name| name == session)
+        }) {
             return Err(unobserved());
         }
         (!channel_input(origin, None)).then_some(expected)
@@ -1801,7 +1795,6 @@ fn run(
                 name: r.name,
                 nonce,
                 text: turn.prompt.into(),
-                draft_notice: draft_notice(turn, &r.sources),
             }
             .leaf(),
         ),
@@ -1872,23 +1865,6 @@ fn run(
         attempt: r.attempt,
     };
     submit((&r.mailbox, r.clock), front, prepared, leaf, r.native)
-}
-
-/// Posts the original's one notice that a draft beside its paste may not be kept; the outbox key
-/// is the original's, so a later attempt of it posts nothing.
-fn draft_notice(turn: &StreamingTurn<'_>, sources: &[String]) -> Option<effect::DraftNotice> {
-    let pool = turn.pool?.clone();
-    let runtime = tokio::runtime::Handle::try_current().ok()?;
-    let (provider, channel) = (turn.provider.as_str().to_string(), turn.channel_id);
-    let sources = sources.to_vec();
-    Some(Box::new(move || {
-        runtime.spawn(async move {
-            let post = crate::services::discord::queue_io::retained_notice::draft_unproven;
-            if let Err(error) = post(&pool, &provider, channel, &sources).await {
-                tracing::warn!(channel_id = channel, %error, "draft notice not enqueued");
-            }
-        });
-    }))
 }
 
 #[cfg(test)]

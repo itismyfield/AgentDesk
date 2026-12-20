@@ -4,14 +4,14 @@
 
 | Transition | Implementation |
 | --- | --- |
-| Boot → No / Yes / Unread | `src/services/claude_tui/readiness/wait.rs:76` polls the dialog, `readiness/dialog.rs:40` observes pane identity and capture, `startup_dialog.rs:95` checks the existing home rule, and `startup_dialog.rs:116` reads the two options and selection. |
-| No → Exited (before) | At `b8739b605e`, `src/services/claude_tui/startup_dialog.rs:94` plans unconditional approval for an allowed path and `src/services/claude_tui/input/draft_hold.rs:123` rechecks only the dialog identity before Enter. |
-| No → Moved | `src/services/claude_tui/input/draft_hold.rs:156` takes the composer lock, `input/draft_hold.rs:185` checks the pin and the menu again, and `input/draft_hold.rs:189` sends the direction given by `startup_dialog.rs:152`. |
-| Moved → No | `src/services/claude_tui/input/draft_hold.rs:194` returns to the bounded wait when the same menu still shows No. `readiness/dialog.rs:79` applies the retry cap before another navigation. |
-| Moved → Yes | `src/services/claude_tui/input/draft_hold.rs:192` recaptures after the existing settle and `startup_dialog.rs:161` checks the same choices with Yes selected. |
-| Moved → Unread / Replaced | `src/services/claude_tui/input/draft_hold.rs:162` checks pane identity around capture and compares the dialog. Lines 192–200 end the wait on a failed check. `src/services/session_host/tmux_host/input.rs:284` also checks the pin at key submission. |
-| Yes → Dismissed | `src/services/claude_tui/input/draft_hold.rs:171` checks owner approval, cancellation and the first-key gate. Line 202 sends one Enter. `readiness/dialog.rs:79` suppresses another trust key once Enter is confirmed. |
-| Dismissed → SessionStart → payload | `src/services/claude_tui/readiness/dialog.rs:64` admits an unobstructed capture after confirmation. `readiness/wait.rs:77` requires current readiness evidence, then `input/submission.rs:35` passes to the existing payload writer. An unconfirmed wait keeps payload writes at zero. |
+| Boot → No / Yes / Unread | `prepare` in `readiness/wait.rs` calls `DialogWait::poll` in `readiness/dialog.rs`. In `startup_dialog.rs`, `plan_startup_dialog_response` checks the workspace policy and `TrustMenu::read` reads the choices and selection. |
+| No → Exited (before) | At `b8739b605e` the [workspace policy](https://github.com/itismyfield/AgentDesk/blob/b8739b605ecfe751cd2c85c16a85a87f90844355/src/services/claude_tui/startup_dialog.rs#L94-L100) allowed Enter for an approved path. The [dialog check](https://github.com/itismyfield/AgentDesk/blob/b8739b605ecfe751cd2c85c16a85a87f90844355/src/services/claude_tui/input/draft_hold.rs#L123-L138) did not check which option was selected. |
+| No → Moved | [`confirm_workspace_trust`](../../../src/services/claude_tui/input/startup_dialog.rs) takes the composer lock, rechecks the pane pin and menu, and sends the direction given by `TrustMenu::selection_order`. |
+| Moved → No | If the menu is unchanged, `confirm_workspace_trust` returns `Ok(false)`. `DialogWait::poll` limits further navigation attempts. |
+| Moved → Yes | After the settle interval, `confirm_workspace_trust` reads the menu again. `TrustMenu::confirmed_by` requires the same choices with Yes selected. |
+| Moved → Unread / Replaced | A changed pane or dialog, failed capture or unreadable menu ends confirmation with an error. `pinned` in `src/services/session_host/tmux_host/input.rs` also checks the pane at key submission. |
+| Yes → Dismissed | `confirm_workspace_trust` checks owner approval, cancellation and the first-key gate before sending Enter. `DialogWait::poll` suppresses further trust keys after confirmation. |
+| Dismissed → SessionStart → payload | `DialogWait::poll` waits for an unobstructed capture. `prepare` requires current readiness evidence before `send_inner` in `input/submission.rs` submits the payload. |
 
 Relative paths within a row are under `src/services/claude_tui/` unless shown in full.
 
@@ -19,8 +19,8 @@ Relative paths within a row are under `src/services/claude_tui/` unless shown in
 
 | Entry | Path through this change |
 | --- | --- |
-| tmux owner, first input | `src/services/claude_tui/hosting/fresh_lifecycle.rs:202` → `src/services/claude/first_input.rs:71` reserves the owner's frame and execution → `first_input.rs:18` → fresh readiness. The menu uses the existing owner readiness and first-key record at `src/services/claude_tui/input/draft_hold.rs:171`. |
-| tmux existing, first input | `src/services/claude_tui/hosting/fresh_lifecycle.rs:210` → `src/services/claude/first_input.rs:18` → `src/services/claude_tui/input.rs:223` → `input/submission.rs:35` → fresh readiness. Both tmux first-input entries send menu keys through `busy_inject/stash.rs:118` → `src/services/session_host/traits.rs:10` → `src/services/session_host/tmux_host/input.rs:284`. |
+| tmux owner, first input | `src/services/claude_tui/hosting/fresh_lifecycle.rs` → `submit_owned` → `submit_on_created_pane` → `submit` in `src/services/claude/first_input.rs`. `confirm_workspace_trust` in `input/startup_dialog.rs` uses the owner’s readiness and first-key gate. |
+| tmux existing, first input | `submit` in `src/services/claude/first_input.rs` → `send_prompt_with_readiness` in `input.rs` → `send_inner` in `input/submission.rs`. Both tmux entries send `PinnedInput::StartupKey` via `key` in `busy_inject/stash.rs` and `pinned` in `src/services/session_host/tmux_host/input.rs`. |
 | tmux existing, follow-up readiness | `src/services/discord/router/message_handler/intake_turn.rs:1530` → `src/services/claude_tui/input.rs:347` with Followup uses the same dialog wait. |
 | tmux owner and existing, proven warm follow-up | `src/services/claude_tui/hosting/warm_followup.rs:124` and `hosting/warm_followup.rs:248` use ProvenWarmFollowup. `readiness/dialog.rs:33` returns before startup handling. |
 | Herdr owner and existing, first input | `src/services/claude/herdr_turn/first_input.rs:123` and `first_input.rs:74` use Herdr's own readiness. `src/services/session_host/submit.rs:273` routes typed Keys to the existing Herdr adapter. |

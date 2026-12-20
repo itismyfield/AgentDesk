@@ -218,6 +218,7 @@ pub struct Unfinished {
     pub lease: TurnLease,
     pub execution: Uuid,
     pub sealed: bool,
+    pub(super) empty_reservation: bool,
 }
 
 pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
@@ -225,11 +226,11 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
         .into_iter()
         .filter(|state| !state.is_terminal())
         .filter_map(|state| {
-            let execution = state.live.as_ref()?.execution_nonce;
             Some(Unfinished {
                 lease: state.lease(),
-                execution,
+                execution: state.live.as_ref()?.execution_nonce,
                 sealed: state.sealed(),
+                empty_reservation: state.empty_reservation().is_some(),
             })
         })
         .collect())
@@ -263,7 +264,8 @@ pub(super) fn close_turn(
         (current == epoch).then(|| {
             let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
             if closed {
-                crate::services::tui_o::alarm::clear_agy_post(turn.lease.key);
+                crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
+                    .clear_agy_post(turn.lease.key, None);
             }
             Ok(closed)
         })
@@ -308,14 +310,9 @@ pub async fn close_for_clear(
         .filter(|turn| turn.execution == expected_exec)
     {
         let mut retry = LockRetry::new();
-        loop {
-            match close_turn(root, gate, epoch, turn, false) {
-                Err(error) => {
-                    if !retry.wait(&error).await {
-                        return Err(error);
-                    }
-                }
-                Ok(_) => break,
+        while let Err(error) = close_turn(root, gate, epoch, turn, false) {
+            if !retry.wait(&error).await {
+                return Err(error);
             }
         }
     }
@@ -335,19 +332,14 @@ pub(super) fn seal_unbound(
     execution: Uuid,
 ) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states.iter().find(|state| state.lease() == lease) else {
-        return Ok(());
-    };
-    let Some(live) = state
-        .live
-        .as_ref()
-        .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
+    let Some(live) = states
+        .iter()
+        .find(|state| state.lease() == lease)
+        .and_then(|state| state.empty_reservation())
+        .filter(|live| live.execution_nonce == execution)
     else {
         return Ok(());
     };
-    if state.last_seq != 0 || state.sealed() {
-        return Ok(());
-    }
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
         .and_then(|mut activity| activity.seal_unsent())
         .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
@@ -404,9 +396,7 @@ pub async fn finish_recorded(
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
             Ok(Progress::Complete) => {
-                if let Some(router) = port.alarm_router() {
-                    router.clear_agy_post(plan.key, None);
-                }
+                super::clear_post_alarm(port, plan.key, None);
                 return Ok(true);
             }
             Ok(Progress::UnconfirmedPost(incident)) => {

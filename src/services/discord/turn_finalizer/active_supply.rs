@@ -11,6 +11,7 @@ use super::terminal_handler::{
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
@@ -106,6 +107,39 @@ impl Port {
         }
         Ok(matches)
     }
+}
+
+pub(super) fn capture_row(
+    provider: &ProviderKind,
+    channel: u64,
+    ticket: &Ticket,
+) -> Result<Option<InflightTurnState>, String> {
+    let Some(episode) = &ticket.owning_episode else {
+        return Ok(None);
+    };
+    if episode.extra.contains_key("execution") {
+        return Ok(None);
+    }
+    let key = TurnKey::new(
+        ChannelId::new(channel),
+        episode.user_message_id,
+        episode.generation,
+    )
+    .with_episode_nonce(Some(&episode.turn_nonce));
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native result source missing")?;
+    let row = inflight::load_inflight_state_read_only_result(provider, channel)?
+        .ok_or("native result row not exact")?;
+    let from_pin = row.native_execution().is_none();
+    let row = row.native_projection();
+    if !native_row_matches(&row, key, source)
+        || from_pin && !inflight::historical_input_verified(&row)
+    {
+        return Err("native result row not exact".into());
+    }
+    Ok(Some(row))
 }
 
 fn store_error(error: StoreError) -> String {
@@ -257,35 +291,6 @@ impl Port {
         Ok(true)
     }
 
-    fn capture_row(
-        &self,
-        ticket: &Ticket,
-    ) -> Result<Option<crate::services::discord::inflight::InflightTurnState>, String> {
-        let Some(episode) = &ticket.owning_episode else {
-            return Ok(None);
-        };
-        if episode.extra.contains_key("execution") {
-            return Ok(None);
-        }
-        let key = TurnKey::new(
-            ChannelId::new(self.channel),
-            episode.user_message_id,
-            episode.generation,
-        )
-        .with_episode_nonce(Some(&episode.turn_nonce));
-        let source = ticket
-            .source
-            .as_ref()
-            .ok_or("native result source missing")?;
-        let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &self.shared.provider,
-            self.channel,
-        )?
-        .filter(|row| native_row_matches(row, key, source))
-        .ok_or("native result row not exact")?;
-        Ok(Some(row))
-    }
-
     async fn publish(
         &self,
         observed: Observation,
@@ -347,7 +352,7 @@ impl Port {
                 }
             }
         }
-        let row = self.capture_row(&proof.ticket)?;
+        let row = capture_row(&self.shared.provider, self.channel, &proof.ticket)?;
         let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
@@ -519,7 +524,7 @@ impl Port {
             let ticket = state
                 .native_ticket(&id)
                 .ok_or("native abstention original missing")?;
-            let row = self.capture_row(&ticket)?;
+            let row = capture_row(&self.shared.provider, self.channel, &ticket)?;
             let capture = EffectCapture {
                 joined: Vec::new(),
                 origins: row

@@ -618,29 +618,44 @@ fn writer_kind(provider: &str) -> Option<RuntimeHandoffKind> {
 }
 
 /// Gateway custody and channel execution use independent gates on managed hosts.
-pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
-    let gateway = ownership::gate(provider);
-    if !matches!(gateway.current(), GatewayOwnership::Owned { .. })
-        || host::channel_startup_failure(channel).is_some()
-    {
-        return false;
+pub(super) fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'static str> {
+    if intake_route::fresh_input_refused(detail) {
+        return Err("fresh_input_refused");
     }
-    let Some(snapshot) = cutover::boot_snapshot() else {
-        return false;
-    };
+    match ownership::gate(provider).current() {
+        GatewayOwnership::Owned { .. } => {}
+        GatewayOwnership::Lost => return Err("gateway_lost"),
+        GatewayOwnership::Unknown => return Err("gateway_unknown"),
+        GatewayOwnership::ExecutionOwned { .. } => return Err("not_gateway_owner"),
+    }
+    if host::channel_startup_failure(channel).is_some() {
+        return Err("startup_failed");
+    }
+    let snapshot = cutover::boot_snapshot().ok_or("boot_snapshot_missing")?;
     if !writer_kind(provider).is_some_and(|kind| snapshot.kind(channel) == Some(kind)) {
-        return false;
+        return Err("writer_kind_mismatch");
     }
     let Some(permit) = snapshot
         .execution(channel)
         .and_then(|view| view.permit.ok())
     else {
-        // Only an absent execution view, never a failed one, lets a prelaunch root take custody.
-        return snapshot.execution(channel).is_none() && intake_route::prelaunch_reserved(channel);
+        if snapshot.execution(channel).is_some() {
+            return Err("execution_unverified");
+        }
+        return intake_route::prelaunch_reserved(channel)
+            .then_some(())
+            .ok_or("execution_missing");
     };
-    permit.identity.provider() == provider
-        && permit.identity.raw_channel_id() == channel.to_string()
-        && permit.gate().current().epoch().is_some()
+    if permit.identity.provider() != provider
+        || permit.identity.raw_channel_id() != channel.to_string()
+    {
+        return Err("execution_identity_mismatch");
+    }
+    match permit.gate().current() {
+        GatewayOwnership::Lost => Err("execution_lost"),
+        GatewayOwnership::Unknown => Err("execution_unknown"),
+        GatewayOwnership::Owned { .. } | GatewayOwnership::ExecutionOwned { .. } => Ok(()),
+    }
 }
 
 fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
@@ -677,9 +692,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
             }
             true
         }
-        Ok(IntakeRoute::Hold(detail)) => {
-            !intake_route::fresh_input_refused(&detail) && can_hold(provider.as_str(), channel)
-        }
+        Ok(IntakeRoute::Hold(detail)) => check_hold(provider.as_str(), channel, &detail).is_ok(),
         _ => false,
     }
 }

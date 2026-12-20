@@ -31,7 +31,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
 }
 
 for fn in _deploy_peer_env_prelude _extract_yaml_server_port_shell _prepare_peer_binary _deploy_to_one_peer; do

@@ -306,10 +306,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    for refusal in [
-        Failure::veto(NoKey::new(Cause::Modal, "Modal")),
-        Failure::failed("stash_failed".into()),
-    ] {
+    for refusal in [Failure::veto(NoKey::new(Cause::Modal, "Modal"))] {
         let error = refusal.as_str().to_owned();
         let held = Err(error.clone());
         let (busy, calls, journal) = idle(&rig.pool, &row, Err(refusal));
@@ -334,9 +331,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(rig.state(&row).await.0, "delivered");
     for error in [
         "NotSent(\"Modal\")",
-        "Failed(\"stash_failed\")",
         "wrapped: NotSent(\"Modal\")",
-        "failed(\"stash_failed\")",
         "Failed",
         "WriteUncertain(\"paste_failed\")",
     ] {

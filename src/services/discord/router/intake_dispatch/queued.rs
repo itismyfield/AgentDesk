@@ -129,7 +129,8 @@ pub(crate) async fn admit_queued_intake(
     if matches!(
         &admission,
         IntakeAdmission::WriterBlocked {
-            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. }
+            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. },
+            ..
         }
     ) && crate::services::tui_input::input_key::is_discord_key(intervention.message_id.get())
         && super::intake_route::startup_failed(submission.provider.as_str(), channel_id.get())
@@ -163,7 +164,7 @@ pub(crate) async fn admit_queued_intake(
             }
         }
     }
-    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
+    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
     let transient = match &admission {
         IntakeAdmission::Transient(reason, _) => Some(*reason),
         _ => None,
@@ -208,7 +209,7 @@ pub(crate) async fn admit_queued_intake(
         }
         IntakeAdmission::DeferredOpenRoute { .. }
         | IntakeAdmission::Transient(..)
-        | IntakeAdmission::DeferredWriterBoot(_)
+        | IntakeAdmission::DeferredWriterBoot(..)
         | IntakeAdmission::WriterBlocked { .. }
         | IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::Blocked { .. } => {
@@ -415,7 +416,7 @@ pub(crate) async fn start_owner_front(
                 .await
                 .map_err(|error| Failure::from(error.to_string()))
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
+        IntakeAdmission::DeferredWriterBoot(..) => Err(held(Cause::WriterBoot, "writer_boot_held")),
         IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
@@ -531,12 +532,18 @@ async fn finish_admitted(
     if owner.dispatch_lease.superseded_by_clear() {
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    match agy_input::with_claim(
+    let origins = owner
+        .original
+        .source_message_queued_generations
+        .iter()
+        .filter(|source| source.origin.as_deref() == Some("http_start"))
+        .filter_map(|source| source.origin_id.clone())
+        .collect();
+    let start = agy_input::with_claim(
         admitted.agy_input,
         Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
-    )
-    .await
-    {
+    );
+    match super::QUEUED_START_ORIGINS.scope(origins, start).await {
         Err(error) => match error.downcast::<super::QueuedTransitionBusyHandoff>() {
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.

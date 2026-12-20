@@ -18,7 +18,7 @@ const settle = <T,>(promise: Promise<T>, set: (value: T | null) => void) => prom
 const DETAIL_SESSION_POLL_MS = 30_000;
 
 interface RestSessionSnapshot {
-  agentSessions: DispatchedSession[];
+  agentSessions: Awaited<ReturnType<typeof api.getAgentDispatchedSessions>>;
   globalSessions: DispatchedSession[];
 }
 
@@ -246,9 +246,9 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
     if (restSnapshot === null) return null;
 
     const rawAgent: RawSessionInput[] = restSnapshot.agentSessions.map((s) => {
-      const hasOwnerField = s.linked_agent_id !== undefined || s.agent_id !== undefined;
+      const hasOwnerField = s.agent_id !== undefined;
       const explicitOwner = hasOwnerField
-        ? (trimOrNull(s.linked_agent_id) ?? trimOrNull(s.agent_id))
+        ? trimOrNull(s.agent_id)
         : agentId;
       return {
         ...s,

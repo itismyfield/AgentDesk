@@ -440,8 +440,10 @@ where
                             .as_deref()
                             .is_none_or(|owner| Some(owner) == node.as_deref()) =>
                 {
+                    let awaiting_unbound =
+                        !explicit_clear && active.is_none() && turn.empty_reservation;
                     match HostedRecord::decode(raw.as_ref()) {
-                        HostedRecord::Legacy => active.is_none(),
+                        HostedRecord::Legacy => active.is_none() && !awaiting_unbound,
                         HostedRecord::Known(record)
                             if record.owner.provider == scope.provider.as_str()
                                 && record.owner.channel_id == channel.to_string()
@@ -450,7 +452,8 @@ where
                                 && Path::new(&record.owner.runtime_root) == scope.root =>
                         {
                             uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
-                                id != turn.execution || record.state == HostedState::Retired
+                                id != turn.execution
+                                    || (record.state == HostedState::Retired && !awaiting_unbound)
                             })
                         }
                         _ => false,

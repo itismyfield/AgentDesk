@@ -22,8 +22,9 @@ PROFILES = scenario.AGY_PROFILES
 
 
 def assertion(name, complete, reasons):
-    return {"key": f"E-66/{name}", "status": "PASS" if complete and name not in reasons else "FAIL",
-            "complete": complete}
+    passed = complete and name not in reasons and (name != "scenario" or not reasons)
+    return {"key": f"E-66/{name}", "status": "PASS" if passed else "FAIL", "complete": complete,
+            **({"reasons": reasons[name]} if name in reasons else {})}
 
 
 def report(result, config, run_id, cell=None):
@@ -44,25 +45,23 @@ def report(result, config, run_id, cell=None):
     reasons, inputs = result.get("reasons") or {}, result.get("inputs") or {}
     steps = scenario.step_names("E-66", cell == "agy-acp" if cell is not None else "stop_command" in result)
     completed = set(inputs)
-    assertions = [name for name in steps if name not in ("stop_followup", "restart_followup")]
-    if "restart_resume" in steps:
-        assertions.insert(assertions.index("restart_resume"), "input_while_busy")
     stop = result.get("stop_command")
     if not isinstance(stop, dict) or stop.get("observed") is not True or "stop_followup" not in inputs:
         completed.discard("stop_command")
-    restart = result.get("restart_resume")
-    if not isinstance(restart, dict) or restart.get("observed") is not True or "restart_followup" not in inputs:
-        completed.discard("restart_resume")
-    busy = result.get("input_while_busy")
-    if isinstance(busy, dict) and busy.get("observed") is True:
-        completed.add("input_while_busy")
+    for name in ("input_while_busy", "restart_resume"):
+        phase = result.get(name)
+        if (isinstance(phase, dict) and phase.get("observed") is True and "input_while_busy" in inputs
+                and (name != "restart_resume" or "restart_followup" in inputs)):
+            completed.add(name)
+        else:
+            completed.discard(name)
     evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
     write_json(evidence, result)
     value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
                  binary_sha256=result.get("binary_sha256"),
                  profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
-                 assertions=[assertion(name, set(steps + tuple(assertions)) <= completed if name == "scenario"
-                                       else name in completed, reasons) for name in (*assertions, "scenario")])
+                 assertions=[assertion(name, set(steps) <= completed if name == "scenario" else name in completed,
+                                       reasons) for name in (*steps, "scenario") if name not in ("stop_followup", "restart_followup")])
     if "stop_command" in steps and value["status"] == "PASS" and any(
             item["status"] != "PASS" for item in value["assertions"]):
         value.update(status="FAIL", reason="incomplete_e66_assertions")
@@ -85,13 +84,19 @@ def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensu
     base = base or safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec(SPEC)
 
-    def scenario_run(uuid, restart=None):
-        options = {"restart": restart} if restart is not None else {}
-        return execute(base, uuid, spec, profiles=(cell,), budget_until=until, **options)
-
     def action():
         try:
-            return live(config, ensure(config, head), head, scenario_run, owned_acp_restart=cell == "agy-acp")
+            uuid = ensure(config, head)
+            deadline = until
+
+            def scenario_run(uuid, **options):
+                return execute(base, uuid, spec, profiles=(cell,), budget_until=deadline, **options)
+
+            if cell == "agy-acp":
+                wall_end = clock() + instance.WALL_TIMEOUT_S
+                deadline = wall_end if until is None else min(until, wall_end)
+                return live(config, uuid, head, scenario_run, agy_acp_restart_once=True)
+            return live(config, uuid, head, scenario_run)
         except (InstanceError, OSError, ValueError, KeyError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
 

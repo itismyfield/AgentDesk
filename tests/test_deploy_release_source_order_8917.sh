@@ -21,7 +21,7 @@ extract_function() {
         printing && heredoc && /^PY$/ { heredoc = 0; next }
         printing && /<<.?PY.?$/ { heredoc = 1; next }
         printing && !heredoc && /^}$/ { exit }
-    ' "${2:-$DEPLOY_SH}"
+    ' "${2:-${DEPLOY_SH%/*}/lib/deploy_rollback.sh}" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
 }
 
 for fn in _rollback_release_binary _manifest_latest_migration_name _migration_floor_may_advance \
@@ -63,7 +63,7 @@ setup_root() {
 }
 
 echo "== the backup step pairs the live record with .prev =="
-region="$(awk '/^# >>> BEGIN release-source backup$/ {p=1} p {print} /^# <<< END release-source backup$/ {exit}' "$DEPLOY_SH")"
+region="$(awk '/^# >>> BEGIN release-source backup$/ {p=1} p {print} /^# <<< END release-source backup$/ {exit}' "${DEPLOY_SH%/*}/lib/deploy_rollback.sh")"
 if [ -z "$region" ]; then
     fail "release-source backup region is missing"
 else

@@ -15,7 +15,13 @@ pub async fn prepare_channel_input(
 ) -> Result<(), NoKey> {
     if let Some(actor) = actor {
         let current = shared.mailbox(key.channel_id).snapshot().await;
-        if key.generation != shared.restart.current_generation
+        if ticket.channel_id != key.channel_id.get()
+            || ticket.owning_episode.as_ref().is_none_or(|episode| {
+                episode.user_message_id != key.user_msg_id
+                    || episode.generation != key.generation
+                    || !key.matches_episode_nonce(Some(episode.turn_nonce.as_str()))
+            })
+            || key.generation != shared.restart.current_generation
             || current.active_user_message_id.map(|id| id.get()) != Some(key.user_msg_id)
             || !key.matches_episode_nonce(current.active_turn_nonce.as_deref())
             || !current
@@ -146,47 +152,21 @@ pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
     }
 }
 
-pub fn legacy_quiescent(
-    owned: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
-    base: &std::path::Path,
-    namespace: &str,
+pub fn adopt_legacy(
+    active: &crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
 ) -> Result<(), crate::services::turn_orchestrator::native_settlement::StoreError> {
-    use crate::domain::provider::ProviderKind;
     use crate::services::discord::inflight::native_activation_custody;
-    use crate::services::tui_input::human_frame::history::v2::native::{
-        Disposition, Settlement, legacy_activation_records,
-    };
+    use crate::services::tui_input::human_frame::history::v2::native::legacy_activation_records;
     use crate::services::tui_o::writer::host::process_readiness;
-    use crate::services::turn_orchestrator::native_settlement::boot::{
-        confirm_legacy_file, legacy_queue_quiescent,
+    use crate::services::turn_orchestrator::native_settlement::{
+        StoreError, boot::confirm_legacy_file,
     };
-
-    use crate::services::turn_orchestrator::native_settlement::StoreError;
-
-    let base = base
-        .canonicalize()
-        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
-    if !owned.covers(&base) || !namespace.starts_with("claude/") {
-        return Err(StoreError::Corrupt(
-            "legacy native settlement scope mismatch".into(),
-        ));
-    }
+    let base = active.legacy_root()?;
     let history_path = base.join("runtime/injected_frames.json");
     let history = match std::fs::symlink_metadata(&history_path) {
         Ok(metadata) if metadata.is_file() => {
-            if history_path
-                .canonicalize()
-                .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
-                != history_path
-            {
-                return Err(StoreError::Corrupt(
-                    "legacy native history not owned".into(),
-                ));
-            }
-            let history = legacy_activation_records(&history_path, "claude")
-                .map_err(StoreError::Reservation)?;
-            confirm_legacy_file(&base, &history_path)?;
-            history
+            confirm_legacy_file(base, &history_path)?;
+            legacy_activation_records(&history_path, "claude").map_err(StoreError::Reservation)?
         }
         Ok(_) => {
             return Err(StoreError::Corrupt(
@@ -196,56 +176,17 @@ pub fn legacy_quiescent(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
     };
-    let custody = native_activation_custody(&base, &ProviderKind::Claude, |file| {
-        confirm_legacy_file(&base, file).map_err(LegacyCustodyError)
+    let custody = native_activation_custody(base, &ProviderKind::Claude, |file| {
+        confirm_legacy_file(base, file).map_err(LegacyCustodyError)
     })
     .map_err(|error| error.0)?;
     let writer = process_readiness();
-    let complete = |saved: &Settlement| {
-        if saved.not_sent() {
-            return saved.outcome.is_none()
-                && !saved.cleanup_complete
-                && saved.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-                && !saved.extra.contains_key("control_intent");
-        }
-        saved.closed_episode_acked()
-            || saved.cleanup_complete
-                && saved
-                    .outcome
-                    .as_ref()
-                    .is_some_and(|outcome| match &outcome.disposition {
-                        Disposition::WithdrawnNotExecuted => saved.withdrawal_notice,
-                        Disposition::TransferredUnverified => false,
-                        _ => true,
-                    })
-    };
-    let outstanding =
-        |channel| format!("legacy native settlement still owes work in channel {channel}");
-    let same_identity = |current: &Settlement, captured: &Settlement| {
-        let (exact, old) = (&current.ticket, &captured.ticket);
-        exact.channel_id == old.channel_id
-            && exact.key == old.key
-            && exact.owning_episode == old.owning_episode
-            && exact.extra == old.extra
-            && old
-                .source
-                .as_ref()
-                .is_none_or(|source| exact.source.as_ref() == Some(source))
-            && captured
-                .outcome
-                .as_ref()
-                .is_none_or(|outcome| current.outcome.as_ref() == Some(outcome))
-            && (!captured.not_sent() || current.not_sent())
-            && (captured.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-                || !current.not_sent())
-    };
-    let mut exact = std::collections::BTreeMap::new();
-    let key = |scope: &str, saved: &Settlement| {
-        serde_json::to_string(&saved.ticket.key)
-            .map(|attempt| (scope.to_owned(), saved.ticket.channel_id, attempt))
-            .map_err(|error| StoreError::Corrupt(error.to_string()))
-    };
-    for record in &history {
+    let mut records = std::collections::BTreeMap::new();
+    for record in history
+        .iter()
+        .chain(&custody)
+        .filter(|record| record.namespace == active.namespace())
+    {
         let saved = &record.settlement;
         let channel = saved.ticket.channel_id;
         if writer.is_hosted(channel) {
@@ -253,46 +194,37 @@ pub fn legacy_quiescent(
                 "legacy native writer still holds channel {channel}"
             )));
         }
-        if !complete(saved)
-            || exact
-                .insert(key(&record.namespace, saved)?, saved)
-                .is_some()
+        let slot = records
+            .entry((channel, saved.ticket.key.to_string()))
+            .or_insert(Some(record));
+        if saved.outcome.is_some() || saved.cleanup_complete || saved.not_sent() {
+            *slot = None;
+        }
+    }
+    let mut live = std::collections::BTreeMap::new();
+    for record in records.into_values().flatten() {
+        let saved = &record.settlement;
+        let ticket = &saved.ticket;
+        let channel = ticket.channel_id;
+        if saved.extra.get("any_key") == Some(&serde_json::Value::Bool(true))
+            && !saved.extra.contains_key("control_intent")
+            && let Ok(evidence) = record.evidence()
+            && evidence.candidate
+            && evidence.barrier.is_none()
+            && let Ok(Some(_)) =
+                super::active_supply::capture_row(&ProviderKind::Claude, channel, ticket)
+            && let Some(ordinal) =
+                super::terminal_handler::native_supply::source_binding::legacy_ordinal(ticket)
         {
-            return Err(StoreError::Reservation(outstanding(channel)));
+            live.entry(channel)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some((evidence, ordinal)));
         }
     }
-    for record in custody.iter().filter(|row| complete(&row.settlement)) {
-        let saved = &record.settlement;
-        match exact.entry(key(&record.namespace, saved)?) {
-            std::collections::btree_map::Entry::Occupied(mut current) => {
-                if !same_identity(current.get(), saved) {
-                    if !same_identity(saved, current.get()) {
-                        return Err(StoreError::Reservation(outstanding(
-                            saved.ticket.channel_id,
-                        )));
-                    }
-                    current.insert(saved);
-                }
-            }
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(saved);
-            }
-        }
-    }
-    for record in &custody {
-        let saved = &record.settlement;
-        let channel = saved.ticket.channel_id;
-        let captured = exact.get(&key(&record.namespace, saved)?);
-        if writer.is_hosted(channel) {
-            return Err(StoreError::Unconfirmed(format!(
-                "legacy native writer still holds channel {channel}"
-            )));
-        }
-        if !captured.is_some_and(|current| same_identity(current, saved)) {
-            return Err(StoreError::Reservation(outstanding(channel)));
-        }
-    }
-    legacy_queue_quiescent(owned, &base, namespace, |channel| writer.is_hosted(channel))
+    active.adopt_legacy_queues(
+        |channel| writer.is_hosted(channel),
+        |channel| live.remove(&channel).flatten(),
+    )
 }
 
 struct LegacyCustodyError(crate::services::turn_orchestrator::native_settlement::StoreError);

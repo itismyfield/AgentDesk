@@ -47,6 +47,7 @@ fn p7340_start_route_origin_reaches_the_started_execution_pg() {
         };
         let body = crate::server::routes::agents::StartAgentTurnBody {
             prompt: "caller rendered original".into(),
+            new_session: false,
             metadata: None,
             source: Some("imessage".into()),
             provider: None,
@@ -57,7 +58,8 @@ fn p7340_start_route_origin_reaches_the_started_execution_pg() {
         let (status, axum::Json(answer)) = crate::server::routes::agents::start_agent_turn(
             axum::extract::State(state),
             axum::extract::Path(AGENT.to_string()),
-            axum::Json(body),
+            None,
+            Ok(axum::Json(body)),
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{answer}");

@@ -28,6 +28,8 @@ mod config;
 pub(crate) mod control;
 mod diagnostics;
 mod fast_mode;
+#[cfg(test)]
+pub(in crate::services::discord) use fast_mode::fast_save_notice;
 mod help;
 mod inspect;
 mod model_picker;

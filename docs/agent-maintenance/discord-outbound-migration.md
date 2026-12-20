@@ -1,4 +1,3 @@
-<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
 > Last refreshed: 2026-12-17 (manual: #8813 removed DM delivery from the API, CLI and outbound transport.)
@@ -271,8 +270,6 @@ directly.
 
 | Key | State | v3 ready? | Owner | Source of truth |
 |---|---|---|---|---|
-| `dispatch_outbox` | `migrated_v3` | yes | dispatch / outbox squad | §3.A |
-| `review_notifications` | `migrated_v3` | yes | dispatch / review squad | §3.A |
 | `manual_notification` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | outbound | §3.A + §3.B.attachment |
 | `placeholder_sends` | `mixed` (gateway/turn_bridge = `migrated_v3`; tmux watcher = `direct`) | partial | tmux / turn-bridge squad | §3.A + §3.B.placeholder |
 | `dashboard_discord_proxy` | n/a (read-only) | not applicable | dashboard squad | §3.C |
@@ -300,9 +297,6 @@ These callsites already use the unified delivery engine. Rows marked
 
 | File:line | Producer | Notes |
 |---|---|---|
-| `src/services/dispatches/discord_delivery/transport.rs` (`post_dispatch_message_to_channel_with_delivery`) | `dispatch_outbox` | **migrated_v3**. Builds a v3 `DiscordOutboundMessage` with `OutboundTarget::Channel`, `DiscordOutboundPolicy::dispatch_outbox()`, and summary-based minimal fallback. Correlation = `dispatch:<id>`, semantic = `dispatch:<id>:notify`. |
-| `src/services/dispatches/discord_delivery/orchestration.rs` (`send_review_result_message_via_http`) | `review_notifications` | **migrated_v3**. Pass/Unknown verdict followups use `DiscordOutboundPolicy::review_notification()`. Correlation = `review:<card_id>`, semantic = `review:<dispatch>:<verdict>:<api_base>`. Per-producer static `review_followup_deduper()`. |
-| `src/services/dispatches/outbox_route.rs` (`post_dispatch_completion_summary`) | final dispatch thread callback | **migrated_v3**. Ensures the dispatch thread is postable, then posts the completion summary through v3 with a per-producer `dispatch_completion_summary_deduper()`. |
 | `src/services/issue_announcements.rs` (`send_issue_announcement_message`) | issue announcements | **migrated_v3**. Review-style policy, `OutboundOperation::Edit` for edits, and the shared process-wide outbound deduper. |
 | `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI channel text helper | **migrated_v3**. Used by `discord-sendmessage`. Shared outbound deduper; the CLI path uses `without_idempotency()`. |
 | `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (announce) or `deliver_chunked_manual_notification` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
@@ -317,11 +311,7 @@ These callsites already use the unified delivery engine. Rows marked
 | `src/integration_tests/discord_flow/scenarios.rs` (removed in #3035 Phase 1) | integration test harness | Mock-Discord roundtrip for §1.2 validation; legacy-sqlite-only harness deleted. |
 | `src/integration_tests/agents_setup_e2e.rs` (removed in #3035 Phase 1) | integration test | Wizard-ready E2E; legacy-sqlite-only harness deleted. |
 
-Total **direct migrated_v3 production families: 12** (`dispatch_outbox`,
-`review_notifications`, final dispatch completion summaries, issue
-announcements, monitoring status, meeting notifications, routine Discord
-summaries, CLI text helper, short manual notifications, intake reaction-control replies, and gateway/turn-bridge
-placeholder sends/edits, plus durable task-notification cards).
+#9278 removed the `dispatch_outbox`, `review_notifications` and final dispatch thread summary producers.
 
 No production caller uses the removed legacy facade. Verify with
 `git grep -n 'deliver_outbound' -- src tests`.

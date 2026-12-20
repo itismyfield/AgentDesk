@@ -1,6 +1,6 @@
 use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -16,8 +16,7 @@ use crate::server::dto::agents::{
 };
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
-    mark_session_disconnected_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json, mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
@@ -49,6 +48,8 @@ pub struct TranscriptQuery {
 #[derive(Debug, Deserialize)]
 pub struct StartAgentTurnBody {
     pub prompt: String,
+    #[serde(default)]
+    pub new_session: bool,
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
     #[serde(default)]
@@ -369,16 +370,16 @@ pub async fn agent_skills(
 pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDispatchedSessionsResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
     let guild_id = state
         .config
         .onboarding
         .effective_guild_id(&state.config.discord);
-    match load_agent_dispatched_sessions_pg_json(pool, &id, guild_id).await {
+    match load_agent_dispatched_sessions_pg(pool, &id, guild_id).await {
         Ok(sessions) => Ok((
             StatusCode::OK,
-            Json(json!(AgentDispatchedSessionsResponse { sessions })),
+            Json(AgentDispatchedSessionsResponse { sessions }),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(e)) => {
@@ -410,8 +411,13 @@ pub async fn agent_turn(
 pub async fn start_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<StartAgentTurnBody>,
+    principal: Option<Extension<crate::api_caller_observability::RequestPrincipal>>,
+    body: Result<Json<StartAgentTurnBody>, axum::extract::rejection::JsonRejection>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(error) => return super::respond::fail(StatusCode::BAD_REQUEST, error.body_text()),
+    };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
@@ -441,18 +447,24 @@ pub async fn start_agent_turn(
         return refused;
     }
 
-    let provider_override = body
-        .provider
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-    let channel_override = body
-        .channel_id
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+    let provider_override = body.provider.as_deref().map(str::trim);
+    if let Some(raw) = provider_override
+        && crate::services::provider::ProviderKind::from_str(raw).is_none()
+    {
+        return super::respond::fail(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported provider override: {raw}"),
+        );
+    }
+    let channel_override = body.channel_id.as_deref().map(str::trim);
+    if let Some(raw) = channel_override
+        && (!raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<u64>().unwrap_or(0) == 0)
+    {
+        return super::respond::fail(
+            StatusCode::FORBIDDEN,
+            format!("channel override {raw} is not allowed for agent {id}"),
+        );
+    }
 
     // Security: this endpoint runs the turn as the path agent `:id`. Client
     // metadata must not be able to rebind the turn to another agent's identity
@@ -493,12 +505,12 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": "postgres pool unavailable"})),
         );
     };
-    let target = match super::agents_turn_target::resolve_agent_turn_target(
+    let mut target = match super::agents_turn_target::resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
         &id,
-        provider_override.as_deref(),
-        channel_override.as_deref(),
+        provider_override,
+        channel_override,
     )
     .await
     {
@@ -515,13 +527,19 @@ pub async fn start_agent_turn(
     };
     let channel_id_num = target.channel_id;
     if let Some(response) = super::agents_turn_target::check_http_start(
-        state.health_registry.as_deref(),
-        &target,
+        &mut target,
         (body.source.as_deref(), metadata.as_ref()),
-        notice.as_deref(),
+        &id,
+        channel_override,
     )
     .await
     {
+        super::imessage_input_notice::not_echoed(
+            notice.as_deref(),
+            channel_id_num,
+            "start",
+            "invalid_target_or_metadata",
+        );
         return response;
     }
 
@@ -538,46 +556,117 @@ pub async fn start_agent_turn(
         );
     };
 
-    let start_result = super::agents_turn_target::start_headless_turn_on_target(
-        registry,
-        target,
-        prompt.to_string(),
-        body.source,
-        metadata,
-    )
-    .await;
-
-    if start_result.is_err() {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id_num,
-            "start",
-            "backend_error",
-        );
+    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref())
+        .filter(|_| {
+            !metadata
+                .as_ref()
+                .is_some_and(|value| value.get("routine_id").is_some())
+        });
+    let start = match target
+        .prepare_http_start(registry, body.source, metadata)
+        .await
+    {
+        Ok(start) => start,
+        Err(error) => {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "runtime_unavailable",
+            );
+            return start_error(error);
+        }
+    };
+    let success = |turn_id: String, status: &str, cleared: bool| {
+        let mut response = json!({"ok":true, "turn_id":turn_id, "status":status, "channel_id":channel_id_num.to_string()});
+        if cleared {
+            response["session_cleared"] = json!(true);
+        }
+        (StatusCode::OK, Json(response))
+    };
+    let _origin_guard = if let Some(origin) = origin {
+        use super::receipt::KeyedLocks;
+        static STARTS: std::sync::LazyLock<KeyedLocks> =
+            std::sync::LazyLock::new(KeyedLocks::default);
+        let guard = STARTS
+            .lock_for(&format!("{channel_id_num}:{origin}"))
+            .lock_owned()
+            .await;
+        match start.previous(pool, &origin).await {
+            Ok(Some((turn_id, status))) => return success(turn_id, status, false),
+            Ok(None) => Some(guard),
+            Err(error) => {
+                super::imessage_input_notice::not_echoed(
+                    notice.as_deref(),
+                    channel_id_num,
+                    "start",
+                    "backend_error",
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"ok":false,"error":error,"retryable":true})),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    if body.new_session {
+        let caller = principal
+            .and_then(|Extension(principal)| principal.claimed_agent_id)
+            .unwrap_or_else(|| "anonymous".into());
+        if let Err(error) = Box::pin(start.clear(&format!("api:{caller}"))).await {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "clear_unconfirmed",
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok":false, "status":"clear_unconfirmed", "session_cleared":false,
+                    "error":error, "retryable":true
+                })),
+            );
+        }
     }
-    match start_result {
-        Ok((turn_id, status)) => {
+    match Box::pin(start.start(prompt.to_string())).await {
+        Ok(outcome) => {
             super::imessage_input_notice::echo(
                 pool,
                 channel_id_num,
-                &format!("turn:{turn_id}"),
+                &format!("turn:{}", outcome.turn_id),
                 notice.as_deref(),
             )
             .await;
-            (
-                StatusCode::OK,
-                Json(json!({"ok":true, "turn_id":turn_id, "status":status})),
-            )
+            success(outcome.turn_id, outcome.status.as_str(), body.new_session)
         }
-        Err(crate::services::discord::HeadlessTurnStartError::Conflict(error)) => (
+        Err(error) => {
+            super::imessage_input_notice::not_echoed(
+                notice.as_deref(),
+                channel_id_num,
+                "start",
+                "backend_error",
+            );
+            start_error(error)
+        }
+    }
+}
+
+fn start_error(
+    error: crate::services::discord::HeadlessTurnStartError,
+) -> (StatusCode, Json<Value>) {
+    match error {
+        crate::services::discord::HeadlessTurnStartError::Conflict(error) => (
             StatusCode::CONFLICT,
             Json(json!({"ok": false, "error": error, "status": "conflict"})),
         ),
-        Err(crate::services::discord::HeadlessTurnStartError::InvalidTarget(error)) => (
+        crate::services::discord::HeadlessTurnStartError::InvalidTarget(error) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"ok": false, "error": error, "status": "invalid_target"})),
         ),
-        Err(crate::services::discord::HeadlessTurnStartError::Internal(error)) => (
+        crate::services::discord::HeadlessTurnStartError::Internal(error) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "ok": false,

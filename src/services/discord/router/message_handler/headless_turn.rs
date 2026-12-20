@@ -1,10 +1,9 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 use super::provider_dispatch::producer_panic;
-use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
-use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
+use crate::services::discord::live_bridge;
 use crate::services::provider::{ProviderRuntimeExt, session_prompt};
 
 mod admission;
@@ -89,6 +88,15 @@ async fn start_reserved_headless_turn_admitted(
     };
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+    if reservation.http_input
+        && is_dm_hint == Some(false)
+        && early_thread_parent.as_ref().map(|parent| parent.0)
+            != metadata_parent_channel_id(metadata.as_ref())
+    {
+        return Err(HeadlessTurnStartError::Internal(
+            "thread_parent_unverified".into(),
+        ));
+    }
     if early_thread_parent
         .as_ref()
         .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
@@ -104,8 +112,9 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         None
     };
-    let mut resolved_role_binding = resolve_thread_role_binding(
-        channel_id,
+    let binding_name = if early_thread_parent.is_some() && is_dm_hint == Some(false) {
+        None
+    } else {
         early_channel_name
             .as_deref()
             .or(channel_name_hint.as_deref())
@@ -116,7 +125,12 @@ async fn start_reserved_headless_turn_admitted(
                     &settings_provider,
                 )
                 .as_deref(),
-            ),
+            )
+            .map(str::to_owned)
+    };
+    let mut resolved_role_binding = resolve_thread_role_binding(
+        channel_id,
+        binding_name.as_deref(),
         early_thread_parent.as_ref(),
     );
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
@@ -179,9 +193,13 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
+    let cold_parent_name = early_thread_parent
+        .as_ref()
+        .and_then(|(_, name)| name.as_deref())
+        .filter(|_| early_channel_name.is_none());
     let refusal = async || {
         replay_request.host_refusal(
-            replay_request.refusal().await,
+            replay_request.refusal(cold_parent_name).await,
             recorded_ready || separate,
             #[cfg(unix)]
             local_channel,
@@ -223,13 +241,17 @@ async fn start_reserved_headless_turn_admitted(
     if prepared_herdr && let Some(refusal) = refusal().await {
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
+    let http_input = reservation.http_input && !replay_start::retrying();
+    if http_input && let Some(outcome) = Box::pin(replay_request.offer_busy()).await? {
+        return Ok(outcome);
+    }
     let identity = (
         provider.clone(),
         role_binding.as_ref().map(|b| b.role_id.clone()),
     );
     let claim = super::super::turn_start::claim_reserved_headless_turn;
     let front = owner.as_ref().map(|owner| owner.front().clone());
-    let (session_transition_guard, cancel_token) = claim(
+    let (session_transition_guard, cancel_token) = match claim(
         shared,
         channel_id,
         request_owner,
@@ -237,7 +259,12 @@ async fn start_reserved_headless_turn_admitted(
         identity,
         front,
     )
-    .await?;
+    .await
+    {
+        Ok(claim) => claim,
+        Err(_) if http_input => return Box::pin(replay_request.enqueue()).await,
+        Err(busy) => return Err(busy.into()),
+    };
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
     let mut selector_generation = None;
     let (mut session_id, mut memento_context_loaded, mut current_path) = {
@@ -760,7 +787,11 @@ async fn start_reserved_headless_turn_admitted(
         request_owner.get(),
         user_msg_id.get(),
         placeholder_msg_id.get(),
-        prompt.to_string(),
+        if http_input {
+            decision_drain::turn_input(prompt)
+        } else {
+            prompt.to_string()
+        },
         session_id.clone(),
         inflight_tmux_name,
         inflight_output_path,
@@ -866,10 +897,18 @@ async fn start_reserved_headless_turn_admitted(
         &mut inflight_state,
         &turn_host,
     );
-    let original_registration =
-        register_headless_original(shared, &provider, &inflight_state, &cancel_token)
+    let registration = if http_input {
+        inflight_state.followup_preserve_on_cancel = true;
+        live_bridge::register_or_requeue(shared, &provider, &inflight_state, &cancel_token).await
+    } else {
+        live_bridge::register_without_requeue(shared, &provider, &inflight_state, &cancel_token)
             .await
-            .map_err(|_| HeadlessTurnStartError::original_start_deferred())?;
+    };
+    let original_registration = match registration {
+        Ok(registration) => registration,
+        Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),
+        Err(false) => return Err(HeadlessTurnStartError::original_start_deferred()),
+    };
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
@@ -884,13 +923,20 @@ async fn start_reserved_headless_turn_admitted(
         }).await?;
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
-    let agy_foreground = replay_request
+    let agy_foreground = match replay_request
         .save_inflight_claim(
             &mut inflight_state,
             &cancel_token,
             early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+            http_input,
         )
-        .await?;
+        .await?
+    {
+        super::foreign_row::Headless::Proceed(foreground) => foreground,
+        super::foreign_row::Headless::Queued => {
+            return Ok(HeadlessTurnStartOutcome::queued(turn_id));
+        }
+    };
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1120,4 +1166,4 @@ async fn start_reserved_headless_turn_admitted(
 }
 
 #[cfg(all(test, unix))]
-mod replay_start_tests;
+pub(super) mod replay_start_tests;
