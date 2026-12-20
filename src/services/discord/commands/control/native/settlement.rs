@@ -14,6 +14,7 @@ use crate::services::turn_orchestrator::native_settlement::{
 use adk_discord::services::discord::{
     inflight,
     native_owners::ChannelOwner,
+    previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
     shared_state::PortFuture,
     turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts},
@@ -309,7 +310,7 @@ async fn settle(
                     .as_ref()
                     .and_then(|ep| state.native_ticket(&ep.attempt))
                     .and_then(|ticket| ticket.source);
-                let selector =
+                let mut selector =
                     crate::db::dispatched_sessions::rotation_selector::capture_selector_pg(
                         pool,
                         row.session_id(),
@@ -331,6 +332,9 @@ async fn settle(
                     )
                     .await?
                     .ok_or("native clear selector unconfirmed")?;
+                selector.previous_transcript = for_hosted_execution(pool, provider, channel, &row)
+                    .await?
+                    .and_then(|previous| Some((previous.session_id, previous.path?)));
                 let host = record
                     .map(|execution| {
                         Ok::<_, String>(ClearHostTarget {
