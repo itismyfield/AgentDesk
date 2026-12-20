@@ -1,4 +1,12 @@
 # Change Surfaces
+<!-- doc-path-refs: removed src/services/discord/health/rebind_request.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/recovery/stall_alert.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/watcher_respawn.rs src/services/discord/inflight/clear_store/abandon.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/crash_resume_guard.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/codex_tui_replay.rs src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/test_barriers.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs src/services/discord/recovery_engine/rebind_runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
 

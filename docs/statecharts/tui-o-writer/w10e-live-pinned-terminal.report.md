@@ -1,4 +1,6 @@
 # W10e 라이브 pinned 완료 본문 상태 차트 보고서
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/idle_captured_response.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/unadopted_answer.rs -->
 
 범위는 `docs/design/i7651/b-plan.md:19`의 W10e 중 라이브 완료 본문이다. 확인된 Claude·Codex TUI 답이 O 게시 권위 없이 `run_terminal_outcome_delivery`에 도달하면 짧은 답과 긴 답 모두 `dispatch_pinned_terminal!`에 들어가지 않고 기존 미정산 보존 경로로 간다. D08 완료 전이 `D08TerminalLong(retired)`을 재사용한다. W10e 게시는 `retired = FALSE`의 `lp' = lp + 1`이고, 제거 뒤(`retired = TRUE`)에는 미채택 답의 완료 전이가 막혀 행이 남는다. 남은 행은 After에만 둔 `D08RetainedRecovery`가 receipt 한 건(`attempts' = 1`)으로 정산한다.
 

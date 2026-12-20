@@ -1,4 +1,10 @@
 # #8325 / #8962: 정지·격리·재시도 결정표
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/crash_resume_guard.rs src/services/discord/recovery_engine/herdr_before_start_restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/herdr_row_end_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/restore_inflight/replay_hold.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs src/services/discord/recovery_engine/restore_persist_outcome.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/routing_orphan.rs src/services/discord/startup_reclaim.rs -->
 
 ## 판정 계약
 

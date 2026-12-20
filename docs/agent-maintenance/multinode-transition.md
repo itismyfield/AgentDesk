@@ -4,6 +4,7 @@
 <!-- doc-path-refs: removed src/server/routes/dispatches/outbox.rs src/server/routes/dispatches/thread_reuse.rs src/services/auto_queue/runtime.rs src/services/dispatches/discord_delivery/guard.rs -->
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_queue.rs -->
 # Multinode Transition
+<!-- doc-path-refs: removed src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/commands/voice.rs src/services/discord/voice_barge_in/progress_playback.rs src/services/discord/voice_lifecycle.rs src/voice/cancel_tombstone.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/tts/edge.rs -->
 

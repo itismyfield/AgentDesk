@@ -1,4 +1,5 @@
 # Runtime Invariants
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
 
 This document records runtime invariants that must hold across the AgentDesk
 Discord runtime. Violations should surface through `debug_assert!` in dev/test

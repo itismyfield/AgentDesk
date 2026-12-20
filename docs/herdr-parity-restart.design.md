@@ -1,6 +1,7 @@
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/dispatches/thread_reuse.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 # Herdr `/restart` 사용자 동작 일치 설계
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 
 기준: `origin/main` = `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`, 2026-11-13 KST.
 대상 이슈: [#8128](https://github.com/itismyfield/AgentDesk/issues/8128).

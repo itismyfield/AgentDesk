@@ -1,4 +1,5 @@
 # Native input completion entrypoints
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/analytics_transcript.rs -->
 
 This table describes the channel-owned v4 settlement path. The [v3 finalizer entrypoint inventory at the Bundle A baseline](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/docs/statecharts/input-single-path/native-completion.entrypoints.md) is historical: its native finalizer messages, shared receipt mutations, held resubmissions and boot imports are not a fallback.
 
