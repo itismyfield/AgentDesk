@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f9
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb f92626893dae55f615c0173ae95c417c358602cf3b42889564111e481d859fdb || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 315f957a3bdb81432728610da99625f4d6381586d9f478035e7288a2f1ba4870 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -936,6 +936,9 @@ errors.each { |message| warn "#{path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
 end
 
+MAIN_CACHE_SETUP = {"id" => "cache_setup", "timeout-minutes" => 2, "continue-on-error" => true, "uses" => "./.github/actions/sccache-or-nothing"}.freeze
+MAIN_CACHE_FALLBACK = {"name" => "Build uncached after setup timeout", "if" => "steps.cache_setup.outcome == 'failure'", "uses" => MAIN_CACHE_SETUP["uses"], "with" => {"enabled" => "false"}}.freeze
+
 def validate_main_lint_and_nextest(main_path, pr_path, nightly_path, memory_json)
 main = cached_yaml(main_path)
 main_jobs = main.fetch("jobs", {})
@@ -945,8 +948,8 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-expected_concurrency = {"group" => 'ci-main-${{ github.ref }}', "cancel-in-progress" => false}
-errors << "main must retain its per-ref concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
+expected_concurrency = {"group" => 'ci-main-${{ github.sha }}', "cancel-in-progress" => false}
+errors << "main must retain its per-SHA concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
 reuse_shape = PrNextestWiring.job_fingerprint(main_jobs["reuse_pr_sweep"])
 errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA
 tests_name = "Non-lib tests and doctests"
@@ -964,6 +967,7 @@ tests_name = "Non-lib tests and doctests"
   Array(job["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
+    next if step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
     label = "job #{job_id} step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
@@ -1009,6 +1013,9 @@ errors << "job test_non_lib must retain the exact non-lib tests and doctests ste
 errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
 if main_jobs["test_non_lib"].is_a?(Hash)
   expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
+  expected_pr["steps"] = test_steps.reject { |step| step == MAIN_CACHE_FALLBACK }.map do |step|
+    step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") ? step.slice("name", "uses") : step
+  end
   errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
 end
 PrNextestWiring.check_fake_e2e(pr_jobs, errors)
@@ -1116,12 +1123,10 @@ errors.each { |message| warn message }
 exit(errors.empty? ? 0 : 1)
 end
 
-# During a GitHub release outage, sccache falls back to an uncached build and PR ripgrep
-# falls back to the OS package manager. Both fallbacks emit a warning annotation.
 def validate_tool_download_fallbacks(pr_path, main_path, action_path)
 errors = []
 sccache_action = "mozilla-actions/sccache-action"
-local_action = "./.github/actions/sccache-or-nothing"
+local_action = MAIN_CACHE_SETUP.fetch("uses")
 warning = /^echo "::warning[ :]/
 
 begin
@@ -1162,24 +1167,19 @@ workflow_jobs.each do |path, jobs|
   jobs.each do |job_id, job|
     Array(job.is_a?(Hash) ? job["steps"] : nil).each do |step|
       next unless step.is_a?(Hash)
-
       uses = step["uses"].to_s
       label = "#{path} job #{job_id} step #{(step["name"] || uses).inspect}"
       errors << "#{label} must install sccache through #{local_action}" if uses.downcase.start_with?("mozilla-actions/sccache-action")
-      errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error")
+      errors << "#{label} must not set continue-on-error; the action owns the fallback" if uses == local_action && step.key?("continue-on-error") && !(path == main_path && %w[rust_build lint test_non_lib scripts].include?(job_id))
     end
   end
 end
 
-main_cache_steps = {
-  "lint" => {"name" => "Setup sccache"},
-  "test_non_lib" => {"name" => "Setup sccache"},
-  "scripts" => {"name" => "Setup sccache for lib inventory"},
-}
-main_cache_steps.each do |job_id, expected|
+%w[lint test_non_lib scripts].each do |job_id|
+  expected = {"name" => job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"}
   steps = Array(workflow_jobs.dig(main_path, job_id, "steps"))
   matches = steps.select { |step| step.is_a?(Hash) && (step["name"] == expected["name"] || step["uses"] == local_action) }
-  errors << "#{main_path} job #{job_id} must retain exactly one #{expected['name'].inspect} step using #{local_action}" unless matches == [expected.merge("uses" => local_action)]
+  errors << "#{main_path} job #{job_id} must retain exactly one #{expected['name'].inspect} step using #{local_action}" unless matches == [expected.merge(MAIN_CACHE_SETUP), MAIN_CACHE_FALLBACK] && steps.each_cons(2).include?(matches)
 end
 
 workflow_jobs.fetch(pr_path).each do |job_id, job|
