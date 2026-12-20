@@ -829,6 +829,44 @@ mod scenario {
             test
         }
 
+        pub(crate) async fn clear_and_turn(provider: &'static str) {
+            let test = Self::start_for(provider, "clear", json!({
+                "before9054":{"answer":"prior9054"},
+                "after9054":{"answer":"fresh9054"}
+            })).await;
+            let origin = test.health_url.strip_suffix("/api/health").unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let mut inputs = Vec::new();
+            for (marker, reply) in [("before9054", "prior9054"), ("after9054", "fresh9054")] {
+                if !inputs.is_empty() {
+                    test.send("!clear");
+                    test.visible("세션을 초기화했어요.").await;
+                }
+                test.send(marker);
+                test.visible(reply).await;
+                let input = test.receipts("inputs").pop().unwrap();
+                assert!(input["prompt"].as_str().unwrap().contains(marker));
+                let id = input["session_id"].as_str().unwrap();
+                poll_within(async || {
+                    let evidence = client.get(format!("{origin}/api/agents/{}/session-evidence", test.channel))
+                        .header(reqwest::header::ORIGIN, origin).send().await.unwrap()
+                        .error_for_status().unwrap().json::<Value>().await.unwrap();
+                    (evidence["raw_provider_session_id"] == id).then_some(())
+                        .ok_or_else(|| format!("{marker} expected {id}, observed {evidence}"))
+                }, Duration::from_secs(12), "native session evidence").await.unwrap();
+                inputs.push(input);
+            }
+            let [prior, fresh] = inputs.as_slice() else { unreachable!() };
+            assert_ne!(prior["session_id"], fresh["session_id"]);
+            assert_eq!(fresh["seq"], 1);
+            let path = PathBuf::from(prior["source"].as_str().unwrap());
+            assert!(path.is_file());
+            let id = prior["session_id"].as_str().unwrap();
+            let reference = format!("[직전 세션 provider={provider} session_id={id} path={path:?}]");
+            assert!(fresh["prompt"].as_str().unwrap().contains(&reference), "{fresh}");
+            test.assert_handled();
+        }
+
         pub(crate) async fn unregistered(&self) {
             reqwest::Client::builder()
                 .no_proxy()
