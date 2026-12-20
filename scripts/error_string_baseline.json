@@ -19,9 +19,6 @@
     "==": 1,
     "starts_with": 1
   },
-  "src/services/claude_tui/input/preparation_hold.rs": {
-    "==": 1
-  },
   "src/services/cluster/intake_worker.rs": {
     "starts_with": 1
   },
