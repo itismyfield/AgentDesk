@@ -213,6 +213,29 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 
 #[cfg(unix)]
 #[test]
+fn idle_followup_without_current_terminal_is_delivered_once_9284() {
+    use super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
+    use super::super::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("previous answer");
+    r.terminal();
+    r.append(json!({"type":"system","subtype":"init","timestamp":Utc::now()}));
+    assert_eq!(observe_claude_jsonl_turn_state(&r.path), TuiTurnState::Idle);
+    let tmux = ScriptedTmux::new(&view("", false));
+    tmux.set_dead(false);
+    let previous = FOLLOWUP_TIMEOUT_FOR_TESTS.replace(Some(Duration::ZERO));
+    let result = r.send();
+    FOLLOWUP_TIMEOUT_FOR_TESTS.set(previous);
+    assert_eq!(result, Ok(()), "idle follow-up held before payload");
+    assert_eq!(tmux.body(), "one original");
+    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     use super::super::guarded_outcome::SubmissionError;
     use super::super::host_input::{InputRefusal, InputRun, SpyGuard, SpyState};

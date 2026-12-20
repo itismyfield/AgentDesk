@@ -1292,6 +1292,24 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_thread_after_new_session_claude_pg() {
+        await_within(
+            Scenario::discord_after_idle_new_session("new-thread"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_after_new_session_claude_pg() {
+        await_within(
+            Scenario::discord_after_idle_new_session("idle-channel"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_codex_pg() {
         await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
     }
