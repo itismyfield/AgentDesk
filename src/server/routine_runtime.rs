@@ -342,31 +342,49 @@ pub(super) async fn is_local_routine(
     registry: Option<&HealthRegistry>,
     (_, agent, mode): (String, Option<String>, Option<String>),
 ) -> anyhow::Result<bool> {
-    use crate::services::routines::provider_choice::{
-        AgentProviderChannels, ProviderChoice, channel_snowflake,
-    };
     if !cluster.is_clustered() {
         return Ok(true);
     }
-    let Some(agent) = agent.filter(|_| mode.as_deref() != Some("script")) else {
-        return Ok(cluster.leader_epoch().is_some());
+    let target = routine_target(
+        store,
+        registry,
+        agent.as_deref(),
+        mode.as_deref(),
+        cluster.leader_epoch().map(|_| cluster.instance_id()),
+    )
+    .await?;
+    Ok(target.as_deref() == Some(cluster.instance_id()))
+}
+
+pub(super) async fn routine_target(
+    store: &crate::services::routines::RoutineStore,
+    registry: Option<&HealthRegistry>,
+    agent: Option<&str>,
+    mode: Option<&str>,
+    script_node: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, ProviderChoice, channel_snowflake,
+    };
+    let Some(agent) = agent.filter(|_| mode != Some("script")) else {
+        return Ok(script_node.map(str::to_owned));
     };
     let Some(registry) = registry else {
-        return Ok(false);
+        return Ok(None);
     };
-    let channels = match AgentProviderChannels::load(store.pool(), &agent).await {
+    let channels = match AgentProviderChannels::load(store.pool(), agent).await {
         Ok(channels) => channels,
         Err(error) => {
             tracing::warn!(%error, "routine placement channel unavailable");
-            return Ok(false);
+            return Ok(None);
         }
     };
     let Some((route, channel)) = channels
-        .route(&agent, &ProviderChoice::default())
+        .route(agent, &ProviderChoice::default())
         .ok()
         .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(bot_hash) = crate::services::discord::health::routine_ports::routine_bot_hash(
         registry,
@@ -375,7 +393,7 @@ pub(super) async fn is_local_routine(
     )
     .await
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(gateway) = crate::services::discord::registered_gateway_holder(
         store.pool(),
@@ -384,7 +402,7 @@ pub(super) async fn is_local_routine(
     )
     .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     Ok(
         crate::services::cluster::intake_router_hook::routine_execution_target(
@@ -392,11 +410,9 @@ pub(super) async fn is_local_routine(
             route.provider.as_str(),
             &channel.to_string(),
             &gateway,
-            mode.as_deref() != Some("channel"),
+            mode != Some("channel"),
         )
-        .await?
-        .as_deref()
-            == Some(cluster.instance_id()),
+        .await?,
     )
 }
 

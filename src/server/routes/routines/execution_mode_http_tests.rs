@@ -1031,8 +1031,13 @@ mod placement {
             .bind(assigned.then_some("mac-a")).execute(&f.pool).await.unwrap();
         let registry = Arc::new(HealthRegistry::new());
         let bot = register_inject_runtime(&registry, &[8484012], None).await;
-        let lease =
-            crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+        if mode == "thread" {
+            use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+            f.home(&OwnerIdentity::new("claude", &f.channel), Some("mac-b"))
+                .await;
+        }
+        let gateway =
+            || crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash);
         state.health_registry = Some(registry.clone());
         let store = super::super::helpers::routine_store(&state).unwrap();
         let mut worker = state.clone();
@@ -1066,6 +1071,15 @@ mod placement {
                 format!("/api/routines/{id}/run-now")
             };
             let send = || conditional_request(&app, "POST", &path, peer, r#"{"value":42}"#);
+            assert_eq!(send().await.0, StatusCode::CONFLICT);
+            let runs: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM routine_runs WHERE routine_id=$1")
+                    .bind(id)
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(runs, 0);
+            let lease = gateway().await;
             let (status, _, result) = send().await;
             assert_eq!(status, StatusCode::OK, "{result}");
             let outcome = if hook { &result } else { &result["outcome"] };
@@ -1074,7 +1088,9 @@ mod placement {
                 assert_eq!(send().await.2["reason"], "duplicate_delivery");
             }
             server.abort();
+            lease.unlock().await.unwrap();
         } else {
+            let lease = gateway().await;
             for (node, expected) in [("mac-a", 0), ("mac-b", 1)] {
                 let cluster = ClusterRuntime::test_node(node, node == "mac-a");
                 let claimed = store
@@ -1090,8 +1106,8 @@ mod placement {
                     .unwrap();
                 assert_eq!(claimed.len(), expected, "{node}");
             }
+            lease.unlock().await.unwrap();
         }
-        lease.unlock().await.unwrap();
         f.finish().await;
     }
 }

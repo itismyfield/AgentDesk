@@ -1,7 +1,9 @@
 use axum::{
     Json,
+    body::Bytes,
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 
@@ -484,24 +486,119 @@ pub async fn delete_routine(
     delete_routine_response(&routine_id, result)
 }
 
+pub(super) async fn forward_run(
+    state: &AppState,
+    store: &RoutineStore,
+    id: &str,
+    placement: &crate::services::routines::store::RunPlacement,
+    headers: &HeaderMap,
+    hook: Option<(&str, Bytes)>,
+) -> AppResult<Option<Response>> {
+    use crate::services::session_forwarding::{
+        ForwardCallerContext, ForwardResolution, encode_path_segment, enforce_receiver_fence,
+        resolve_forward_target, trusted_request,
+    };
+    if !state.config.cluster.enabled {
+        return Ok(None);
+    }
+    let local = state
+        .cluster_instance_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty());
+    let unavailable = || AppError::conflict("routine execution node unavailable");
+    let local = local.ok_or_else(unavailable)?;
+    let target = crate::server::routine_runtime::routine_target(
+        store,
+        state.health_registry.as_deref(),
+        placement.agent_id.as_deref(),
+        placement.execution_mode.as_deref(),
+        Some(local),
+    )
+    .await
+    .map_err(store_error)?
+    .filter(|id| !id.trim().is_empty())
+    .ok_or_else(unavailable)?;
+    if let Err(error) = enforce_receiver_fence(headers, Some(&target), Some(local)) {
+        return Ok(Some(error.into_response()));
+    }
+    let context = ForwardCallerContext::from(state);
+    let peer = match resolve_forward_target(&context, Some(&target), store.pool()).await {
+        ForwardResolution::Local => return Ok(None),
+        ForwardResolution::Unavailable { status, body } => {
+            return Ok(Some((status, Json(body)).into_response()));
+        }
+        ForwardResolution::Forward(peer) => peer,
+    };
+    let suffix = hook.as_ref().map_or_else(
+        || "run-now".to_owned(),
+        |(token, _)| format!("hook/{}", encode_path_segment(token)),
+    );
+    let path = format!("/api/routines/{}/{suffix}", encode_path_segment(id));
+    let mut request = match trusted_request(&context, &peer, reqwest::Method::POST, &path) {
+        Ok(request) => request,
+        Err(error) => return Ok(Some(error.into_response())),
+    };
+    if let Some((_, body)) = hook {
+        for name in ["content-type", "idempotency-key", "x-github-delivery"] {
+            if let Some(value) = headers.get(name) {
+                request = request.header(name, value.clone());
+            }
+        }
+        request = request.body(body);
+    }
+    let failed = |_| {
+        AppError::new(
+            StatusCode::BAD_GATEWAY,
+            crate::error::ErrorCode::Dispatch,
+            "routine forwarding failed",
+        )
+    };
+    let result = request.send().await.map_err(failed)?;
+    let status = result.status();
+    let mut response_headers = HeaderMap::new();
+    for name in [header::CONTENT_TYPE, header::RETRY_AFTER] {
+        if let Some(value) = result.headers().get(&name) {
+            response_headers.insert(name, value.clone());
+        }
+    }
+    Ok(Some(
+        (
+            status,
+            response_headers,
+            result.bytes().await.map_err(failed)?,
+        )
+            .into_response(),
+    ))
+}
+
 pub async fn run_routine_now(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
-) -> AppResult<Json<Value>> {
+    headers: HeaderMap,
+) -> AppResult<Response> {
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
-    let routine = require_routine(&store, &routine_id).await?;
+    let routine = store
+        .run_placement(&routine_id, None)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| missing("", &routine_id))?;
     if routine.wake_on_check {
         return Err(AppError::conflict(
             "wake_on_check runs only on its scheduled execution node",
         ));
     }
+    if let Some(response) =
+        forward_run(&state, &store, &routine_id, &routine, &headers, None).await?
+    {
+        return Ok(response);
+    }
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
 
     let claimed = store
-        .claim_run_now(&routine_id)
+        .claim_placed_run_now(&routine_id, &routine)
         .await
         .map_err(store_error)?
         .ok_or_else(|| {
@@ -511,9 +608,7 @@ pub async fn run_routine_now(
         })?;
 
     let (outcome, discord_log) = run_now_core(&state, &store, &loader, claimed, None).await?;
-    Ok(Json(
-        json!({ "outcome": outcome, "discord_log": discord_log }),
-    ))
+    Ok(Json(json!({ "outcome": outcome, "discord_log": discord_log })).into_response())
 }
 
 pub(super) async fn run_now_core(
