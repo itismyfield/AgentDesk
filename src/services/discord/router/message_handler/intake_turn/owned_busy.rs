@@ -428,8 +428,7 @@ impl OwnerTurn {
         (dir, native): (&str, Option<String>),
     ) {
         use super::super::super::{
-            provider_isolation::live_tui_provider_session_recovery,
-            tui_followup::claude_followup_transcript,
+            live_tui_binding::verified_session, tui_followup::claude_followup_transcript,
         };
         use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
         let Some(session) = session else {
@@ -453,7 +452,7 @@ impl OwnerTurn {
                     .map(|path| (path, native))
             }
             Some(CodexTui) if matches!(host, TurnHost::Tmux) => {
-                live_tui_provider_session_recovery(provider, id, Some(&session))
+                verified_session(provider, id, Some(&session))
                     .filter(|(_, sid)| native.as_ref().is_none_or(|expected| expected == sid))
                     .map(|(path, sid)| (path, Some(sid)))
             }

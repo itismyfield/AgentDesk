@@ -9,7 +9,7 @@ fn start(ring: &mut ToolActivityRing, name: &str, id: &str) {
     for event in
         status_events_from_tool_use_with_id(name, r#"{"description":"audit source"}"#, Some(id))
     {
-        ring.apply(&event, None);
+        ring.apply_with_slots(&event, None, &mut []);
     }
 }
 
@@ -17,12 +17,16 @@ fn start(ring: &mut ToolActivityRing, name: &str, id: &str) {
 fn accuracy_unknown_result_preserves_pending_and_completed_rows() {
     let mut ring = ToolActivityRing::default();
     start(&mut ring, "Read", "done");
-    ring.apply(&observation(None, None, Some("done"), Some(true)), None);
+    ring.apply_with_slots(
+        &observation(None, None, Some("done"), Some(true)),
+        None,
+        &mut [],
+    );
     start(&mut ring, "Read", "active");
     for event in status_events_from_json(
         &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"not-in-ring","content":"PRIVATE_RESULT"}]}}),
     ) {
-        ring.apply(&event, None);
+        ring.apply_with_slots(&event, None, &mut []);
     }
     let out = ring.render(6);
     assert!(
@@ -33,7 +37,11 @@ fn accuracy_unknown_result_preserves_pending_and_completed_rows() {
         !out.contains('?') && !out.contains("PRIVATE_RESULT"),
         "{out}"
     );
-    ring.apply(&observation(None, None, Some("active"), Some(false)), None);
+    ring.apply_with_slots(
+        &observation(None, None, Some("active"), Some(false)),
+        None,
+        &mut [],
+    );
     assert!(ring.render(6).contains("실패 1"));
     assert_eq!(
         ring.rows.iter().filter(|r| r.result == Some(true)).count(),
@@ -160,7 +168,7 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
             )
         };
         for event in &events {
-            ring.apply(event, None);
+            ring.apply_with_slots(event, None, &mut []);
         }
         live.push_status_events(channel, events);
         if id == "wait-1" && payload["type"] == "function_call_output" {
@@ -212,7 +220,11 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
     for index in 0..7 {
         let id = format!("spawn-{index}-later");
         start(&mut ring, "spawn_agent", &id);
-        ring.apply(&observation(None, None, Some(&id), Some(true)), None);
+        ring.apply_with_slots(
+            &observation(None, None, Some(&id), Some(true)),
+            None,
+            &mut [],
+        );
     }
     let out = ring.render(6);
     assert!(out.contains("▶ Read") && out.contains("실행 1"), "{out}");
@@ -226,10 +238,10 @@ fn accuracy_claude_background_task_closes_on_task_notification() {
         r#"{"description":"audit source","run_in_background":true}"#,
         Some("claude-task"),
     ) {
-        ring.apply(&event, None);
+        ring.apply_with_slots(&event, None, &mut []);
     }
     for event in status_events_from_tool_result_with_id(Some("Task"), false, Some("claude-task")) {
-        ring.apply(&event, None);
+        ring.apply_with_slots(&event, None, &mut []);
     }
     let out = ring.render(6);
     assert!(
@@ -242,7 +254,7 @@ fn accuracy_claude_background_task_closes_on_task_notification() {
         "audit finished",
         Some("claude-task"),
     ) {
-        ring.apply(&event, None);
+        ring.apply_with_slots(&event, None, &mut []);
     }
     let out = ring.render(6);
     assert!(
@@ -276,7 +288,7 @@ fn accuracy_original_timestamp_survives_replay_and_sixty_second_clock_shift() {
     let observe = || {
         let mut ring = ToolActivityRing::default();
         for event in status_events_from_json(&value) {
-            ring.apply(&event, None);
+            ring.apply_with_slots(&event, None, &mut []);
         }
         ring.render(6)
     };
@@ -310,7 +322,7 @@ fn accuracy_numeric_record_times_are_seconds_and_settle_elapsed_from_record_time
         let mut ring = ToolActivityRing::default();
         for record in records {
             for event in status_events_from_json(record) {
-                ring.apply(&event, None);
+                ring.apply_with_slots(&event, None, &mut []);
             }
         }
         ring

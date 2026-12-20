@@ -70,11 +70,6 @@ impl ToolActivityRing {
         self.total == 0
     }
 
-    #[cfg(test)]
-    pub(super) fn apply(&mut self, event: &StatusEvent, cwd: Option<&str>) {
-        self.apply_with_slots(event, cwd, &mut []);
-    }
-
     pub(super) fn apply_with_slots(
         &mut self,
         event: &StatusEvent,

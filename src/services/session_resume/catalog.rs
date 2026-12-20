@@ -552,7 +552,7 @@ pub struct ResumeChoice {
 }
 
 pub fn provider_choices(
-    provider: &crate::services::provider::ProviderKind,
+    kind: crate::services::agent_protocol::RuntimeHandoffKind,
     channel: u64,
     cwd: &str,
     current: Option<&str>,
@@ -564,8 +564,8 @@ pub fn provider_choices(
         agent_protocol::RuntimeHandoffKind,
         codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
     };
-    match crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()) {
-        Some(RuntimeHandoffKind::ClaudeTui) => {
+    match kind {
+        RuntimeHandoffKind::ClaudeTui => {
             let home = claude_home();
             let others = transcript_homes();
             let launch = predicted_launch(&others, Some(channel), "");
@@ -587,9 +587,9 @@ pub fn provider_choices(
                 deadline,
             )
         }
-        Some(RuntimeHandoffKind::CodexTui) => {
+        RuntimeHandoffKind::CodexTui => {
             let homes = crate::services::discord::org_schema::launch_homes(
-                provider.clone(),
+                crate::services::provider::ProviderKind::Codex,
                 Some(channel),
                 "",
             )

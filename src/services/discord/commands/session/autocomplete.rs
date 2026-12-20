@@ -40,11 +40,15 @@ pub(super) async fn autocomplete_session(
             return Vec::new();
         };
         let partial = partial.to_string();
-        let provider = ctx.data().provider.clone();
+        let Some(kind) = crate::services::tui_o::cutover::intake_route::provider_kind(
+            ctx.data().provider.as_str(),
+        ) else {
+            return Vec::new();
+        };
         let channel = ctx.channel_id().get();
         tokio::task::spawn_blocking(move || {
             catalog::provider_choices(
-                &provider,
+                kind,
                 channel,
                 &cwd,
                 context.claude_session_id.as_deref(),
