@@ -7734,7 +7734,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required, target_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -7832,10 +7832,16 @@
         "required": true,
         "type": "string"
       },
-      "target": {
-        "description": "{channel_id}: the agent's channel or a thread under it",
+      "record_only": {
+        "description": "true: record the choice and opinions for GET only and never send them to a session",
         "location": "body",
-        "required": true,
+        "required": false,
+        "type": "boolean"
+      },
+      "target": {
+        "description": "{channel_id}: the agent's channel or a thread under it; optional when record_only",
+        "location": "body",
+        "required": false,
         "type": "object"
       },
       "title": {
@@ -7849,7 +7855,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -7904,6 +7910,7 @@
           }
         ],
         "publication": "disabled",
+        "record_only": false,
         "ref": "deploy-window",
         "request_id": "00000000-0000-4000-8000-000000000002",
         "selected_at": null,
