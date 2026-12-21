@@ -231,7 +231,7 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
                 assert_eq!(
                     report.reply(),
-                    format!("세션을 초기화했어요.\n대기 메시지 1건을 비웠어요.\n{RETRY_FAILED}")
+                    format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
                 );
             }
             assert_eq!(
