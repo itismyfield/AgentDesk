@@ -3,48 +3,6 @@ use crate::config::TestRuntimeRootGuard;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 
-/// An earlier execution whose provider runs while `alive`; each `/exit` attempt is counted.
-#[derive(Default)]
-struct Earlier {
-    alive: bool,
-    unknown: bool,
-    answer: Option<ExitSend>,
-    exits_on_send: bool,
-    sends: usize,
-}
-
-impl EarlierExecution for Earlier {
-    fn liveness(&mut self) -> Liveness {
-        match (self.unknown, self.alive) {
-            (true, _) => Liveness::Unknown("probe failed".into()),
-            (false, true) => Liveness::Running,
-            (false, false) => Liveness::Ended,
-        }
-    }
-
-    fn send_exit(&mut self) -> ExitSend {
-        self.sends += 1;
-        let answer = self.answer.clone().unwrap_or(ExitSend::Sent);
-        if answer == ExitSend::Sent && self.exits_on_send {
-            self.alive = false;
-        }
-        answer
-    }
-}
-
-const WAIT: Duration = Duration::from_millis(60);
-
-#[test]
-fn an_earlier_execution_that_outlives_its_exit_stops_the_turn_without_another_exit() {
-    let mut earlier = Earlier {
-        alive: true,
-        ..Earlier::default()
-    };
-    let error = end_by_exit(&mut earlier, WAIT).unwrap_err();
-    assert!(error.contains("did not exit"), "{error}");
-    assert_eq!(earlier.sends, 1);
-}
-
 #[test]
 fn o_reads_only_a_cursor_its_own_bind_would_continue() {
     let _root = TestRuntimeRootGuard::new();

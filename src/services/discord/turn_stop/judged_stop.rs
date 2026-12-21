@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy, inflight};
-use super::{LegacyTmuxName, StopOutcome, StopTarget, bind_judged_legacy, stop_active_turn_on};
+use super::{StopOutcome, StopTarget, stop_active_turn_on};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::turn_orchestrator::{CancelActiveTurnResult, ChannelMailboxHandle};
 
@@ -34,9 +34,7 @@ pub struct ChannelStop {
     channel: ChannelId,
     token: Arc<CancelToken>,
     mailbox: ChannelMailboxHandle,
-    incarnation: Option<super::native_stop::SourceIncarnation>,
     target: StopTarget,
-    bind_name: Option<LegacyTmuxName>,
     tombstone_name: Option<String>,
 }
 
@@ -76,18 +74,9 @@ impl ChannelStop {
         {
             stop.target = target;
         }
-        if unbound {
-            stop.bind_name = stop.target.legacy_name().cloned();
-        }
-        let watcher = shared.tmux_watchers.channel_binding(&channel);
-        stop.tombstone_name = watcher
-            .map(|binding| binding.tmux_session_name)
-            .or_else(|| {
-                let providers = [ProviderKind::Claude, ProviderKind::Codex];
-                providers
-                    .iter()
-                    .find_map(|p| inflight_name(p, channel).ok().flatten())
-            });
+        stop.tombstone_name = [ProviderKind::Claude, ProviderKind::Codex]
+            .iter()
+            .find_map(|provider| inflight_name(provider, channel).ok().flatten());
         Ok(Some(stop))
     }
 
@@ -113,14 +102,7 @@ impl ChannelStop {
             channel,
             token,
             mailbox,
-            incarnation: if *provider == ProviderKind::Claude {
-                name.as_deref()
-                    .map(super::native_stop::SourceIncarnation::capture)
-            } else {
-                None
-            },
             target: StopTarget::judge(name, approved),
-            bind_name: None,
             tombstone_name: None,
         }
     }
@@ -132,12 +114,8 @@ impl ChannelStop {
     pub fn session(&self) -> Option<&str> {
         match &self.target {
             StopTarget::Refused { name, .. } => Some(name),
-            target => target.legacy_name().map(LegacyTmuxName::as_str),
+            _ => None,
         }
-    }
-
-    pub fn legacy_name(&self) -> Option<&str> {
-        self.target.legacy_name().map(LegacyTmuxName::as_str)
     }
 
     pub fn token(&self) -> &Arc<CancelToken> {
@@ -177,31 +155,11 @@ impl ChannelStop {
     }
 
     async fn record(&self, decision: &StopCancel) {
-        let cancelled_now = match decision {
-            StopCancel::Published(_) => true,
-            StopCancel::AlreadyStopping(_) => false,
-            StopCancel::NotCurrent | StopCancel::Herdr(_) => return,
-        };
-        let name = self.tombstone_name.as_deref();
-        let record = crate::services::discord::record_turn_stop_tombstone;
-        record(self.channel, name, CANCEL_REASON).await;
-        if let (true, Some(name)) = (cancelled_now, self.bind_name.as_ref()) {
-            let reason = "text command stop mailbox lookup";
-            bind_judged_legacy(&self.provider, &self.token, name, reason);
+        if matches!(decision, StopCancel::Published(_) | StopCancel::AlreadyStopping(_)) {
+            crate::services::discord::record_turn_stop_tombstone(
+                self.channel, self.tombstone_name.as_deref(), CANCEL_REASON,
+            ).await;
         }
-    }
-
-    pub async fn native(&self, reason: &str) -> Option<super::NativeStop> {
-        super::NativeStop::begin(
-            &self.shared,
-            &self.provider,
-            self.channel,
-            &self.mailbox,
-            &self.token,
-            self.legacy_name()?,
-            reason,
-        )
-        .await
     }
 
     fn same_actor(&self) -> bool {
@@ -214,26 +172,6 @@ impl ChannelStop {
         self.same_actor()
             && !self.token.cancelled.load(Ordering::Acquire)
             && !self.token.is_completion_cleanup()
-    }
-
-    async fn rejudge_native(&self, reason: &str) -> Option<super::NativeStop> {
-        if !self.turn_in_progress()
-            || self.token.tmux_session_name().as_deref() != self.legacy_name()
-            || !self
-                .legacy_name()
-                .zip(self.incarnation.as_ref())
-                .is_some_and(|(name, incarnation)| incarnation.matches(name))
-            || !self
-                .mailbox
-                .cancel_token()
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|token| Arc::ptr_eq(&token, &self.token))
-        {
-            return None;
-        }
-        self.native(reason).await
     }
 
     pub async fn stop(&self, policy: TmuxCleanupPolicy, reason: &str) -> StopOutcome {
@@ -273,13 +211,11 @@ fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
 
 pub enum CommandStop {
     NoActiveTurn,
-    Native(super::NativeStop),
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
     AlreadyStopping,
     Stop(ChannelStop),
-    Session(super::SessionStop),
     #[cfg(unix)]
     Herdr(super::codex_stop_delivery::HerdrStop),
 }
@@ -417,13 +353,6 @@ async fn begin_judged_stop(
     #[cfg(not(unix))]
     let _ = reason;
     if matches!(judgement, Ok(None))
-        && let Some(shadow) = super::session_stop::stop_provider(provider)
-        && !crate::services::tui_o::turn_mode::transcript_turns(channel.get())
-        && let Some(reason) = reason
-    {
-        return super::owned_input_stop::interrupt(shared, channel, reason, provider, shadow).await;
-    }
-    if matches!(judgement, Ok(None))
         && crate::services::tui_o::turn_mode::transcript_turns(channel.get())
     {
         #[cfg(unix)]
@@ -444,13 +373,7 @@ async fn begin_judged_stop(
                 RestartedStop::Observed(sent) => CommandStop::Observed(sent),
             };
         }
-        let session = super::SessionStop::judge(shared, provider, channel).await;
-        return match (reason, session) {
-            (Some(reason), CommandStop::Session(stop)) if *provider == ProviderKind::Claude => {
-                CommandStop::Observed(stop.interrupt(reason).await.sent_keys)
-            }
-            (_, other) => other,
-        };
+        return CommandStop::NoActiveTurn;
     }
     if keeps_turn(&judgement) {
         return match judgement {
@@ -461,11 +384,6 @@ async fn begin_judged_stop(
     let Ok(Some(stop)) = judgement else {
         return CommandStop::NoActiveTurn;
     };
-    if let Some(reason) = reason
-        && let Some(native) = stop.native(reason).await
-    {
-        return CommandStop::Native(native);
-    }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     {
         super::judged_stop_test_support::after_native().await;
@@ -474,12 +392,6 @@ async fn begin_judged_stop(
     let decision = stop.cancel_user().await;
     #[cfg(all(any(test, feature = "test-support"), unix))]
     let decision = super::judged_stop_test_support::after_stop_decision(decision);
-    if matches!(decision, StopCancel::NotCurrent)
-        && let Some(reason) = reason
-        && let Some(native) = stop.rejudge_native(reason).await
-    {
-        return CommandStop::Native(native);
-    }
     match decision {
         StopCancel::NotCurrent => CommandStop::NoActiveTurn,
         StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,

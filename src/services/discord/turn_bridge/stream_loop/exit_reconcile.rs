@@ -10,31 +10,6 @@ pub(in crate::services::discord::turn_bridge) enum StreamLoopOutcome {
     NativeSettled,
 }
 
-/// Guarded input stays held through cancellation; Legacy fence refusals still yield to user stops.
-pub(in crate::services::discord::turn_bridge) fn held_before_submit(
-    creator_state: &crate::services::discord::inflight::InflightTurnState,
-    cancelled: bool,
-) -> bool {
-    if creator_state
-        .managed_submission_capability()
-        .is_some_and(|attempt| {
-            attempt.matches_attempt(creator_state) && attempt.preparation_hold().is_some()
-        })
-    {
-        return false;
-    }
-    if creator_state
-        .managed_submission_capability()
-        .is_some_and(|submission| submission.guarded_hold())
-    {
-        return true;
-    }
-    !cancelled
-        && creator_state
-            .managed_submission_capability()
-            .is_some_and(|submission| submission.refusal().is_some())
-}
-
 /// A Herdr turn whose input may have been submitted, or that took a user stop, ends only on its
 /// provider's admitted terminal; EOF, a dead pane or a disconnect leave the turn, row and slot held.
 /// The one exception is a sealed before-start proof, which the bridge settles as a policy close.
@@ -153,7 +128,7 @@ fn saved_exit_candidate_projection<'a>(
             watcher_owner_channel_id: &mut *state.watcher_owner_channel_id,
             watcher_owns_assistant_relay: &mut *state.watcher_owns_assistant_relay,
             watcher_relay_available_for_turn: &mut *state.watcher_relay_available_for_turn,
-            watcher_delivery_pin: &mut *state.watcher_delivery_pin,
+
             standby_relay_owns_output: &mut *state.standby_relay_owns_output,
             status_panel_msg_id: &mut *state.status_panel_msg_id,
             status_panel_generation: &mut *state.status_panel_generation,

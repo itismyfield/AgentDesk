@@ -31,9 +31,9 @@ pub struct TestInstance {
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
     #[cfg(any(test, feature = "test-support"))]
-    pub tmux: TmuxHost,
+    pub tmux: TestTmuxHost,
     #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) tmux: TmuxHost,
+    pub(crate) tmux: TestTmuxHost,
     #[cfg(any(test, feature = "test-support"))]
     pub herdr: HerdrHost,
     #[cfg(not(any(test, feature = "test-support")))]
@@ -46,7 +46,8 @@ mod tmux_host {
 
     #[derive(Debug, Deserialize, PartialEq)]
     #[serde(deny_unknown_fields)]
-    pub struct TmuxHost {
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
+    pub struct TestTmuxHost {
         #[cfg(any(test, feature = "test-support"))]
         pub socket: PathBuf,
         #[cfg(not(any(test, feature = "test-support")))]
@@ -60,9 +61,9 @@ mod tmux_host {
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use tmux_host::TmuxHost;
+pub(crate) use tmux_host::TestTmuxHost;
 #[cfg(any(test, feature = "test-support"))]
-pub use tmux_host::TmuxHost;
+pub use tmux_host::TestTmuxHost;
 
 mod herdr_host {
     use super::*;
@@ -280,7 +281,7 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.identity"));
     }
-    let tmux: TmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
+    let tmux: TestTmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
         .map_err(|_| rejected("declaration.tmux"))?;
     let herdr: HerdrHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
         .map_err(|_| rejected("declaration.herdr"))?;

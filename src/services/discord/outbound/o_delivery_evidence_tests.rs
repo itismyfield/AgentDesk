@@ -783,7 +783,6 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
         .await
         .is_some()
     );
-    crate::services::discord::tmux::tmux_watcher::o_evidence_tests::assert_receipted_fixture_suppressed(&f,&pool).await;
     sqlx::query("DELETE FROM o_piece_receipts")
         .execute(&pool)
         .await

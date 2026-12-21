@@ -75,7 +75,7 @@ fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
 }
 
 fn tombstone(channel: ChannelId) -> Option<Option<String>> {
-    let stop = crate::services::discord::tmux::recent_turn_stop_for_channel(channel);
+    let stop = crate::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel);
     stop.map(|stop| stop.tmux_session_name)
 }
 
@@ -165,9 +165,3 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
         assert_eq!(tombstone(channel), None);
     });
 }
-
-#[path = "native_stop_contract_tests.rs"]
-mod native_contract;
-
-#[path = "native_stop_ownership_tests.rs"]
-mod ownership;

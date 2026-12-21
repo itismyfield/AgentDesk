@@ -5,10 +5,8 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    reset_source: &str,
     reset_provider_state: bool,
     clear_history: bool,
-    recreate_tmux: bool,
     start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
     let Some(_transition) = provider_reset_transition(shared, channel_id, start) else {
@@ -18,8 +16,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         return ManagedReset::Refused(reason.to_owned());
     }
     let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
-    let (reset, recreate) = (reset_provider_state, recreate_tmux);
-    if let Some(reason) = refusal(shared, provider, channel_id, reset, recreate, None).await {
+    if let Some(reason) = refusal(shared, provider, channel_id, reset_provider_state, false, None).await {
         return ManagedReset::Refused(reason);
     }
     let expected = start.and_then(|(_, token)| token);
@@ -27,12 +24,30 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         Some(mailbox) => mailbox.cancel_token().await,
         None => Ok(None),
     };
-    if !active.is_ok_and(|token| {
-        token
-            .as_ref()
-            .is_none_or(|t| expected.is_some_and(|e| Arc::ptr_eq(t, e)))
-    }) {
-        return ManagedReset::Refused("활성 턴 소유권이 확인되지 않아 세션을 유지했어요".into());
+    let Ok(active) = active else {
+        return unverified_reset();
+    };
+    if active
+        .as_ref()
+        .is_some_and(|token| !expected.is_some_and(|expected| Arc::ptr_eq(token, expected)))
+    {
+        return unverified_reset();
+    }
+    if reset_provider_state
+        && (active.as_ref().is_some_and(|token| {
+            token.tmux_session_name().is_some()
+                || token.herdr_interrupt_state().is_some()
+                || token.captured_child_process().is_some_and(|process| {
+                    !process.identity.is_some_and(|identity| {
+                        identity.probe(process.pid)
+                            == crate::services::process::ProcessIdentityProbe::GoneOrReused
+                    })
+                })
+        }) || !crate::services::discord::host_teardown_gate::expiry_inflight_empty(
+            provider, channel_id,
+        ))
+    {
+        return unverified_reset();
     }
     let tmux_name = {
         let mut data = shared.core.lock().await;
@@ -52,29 +67,19 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
 
     if reset_provider_state {
         let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-        let close_row = provider.uses_managed_tmux_backend()
-            && tmux_name
-                .as_deref()
-                .is_some_and(reset_managed_process_session);
         let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key
             && let Err(error) =
-                finish(shared.pg_pool.as_ref(), shared.api_port, &key, close_row).await
+                finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await
         {
             tracing::warn!(%error, "session reset write failed");
         }
     }
 
-    if recreate_tmux && let Some(name) = tmux_name.as_deref() {
-        crate::services::discord::commands::tmux_recreate::recreate_channel_tmux(
-            shared,
-            provider,
-            channel_id,
-            name,
-            reset_source,
-        )
-        .await;
-    }
-
     ManagedReset::Applied(tmux_name)
+}
+
+
+fn unverified_reset() -> ManagedReset {
+    ManagedReset::Refused("활성 턴 소유권이 확인되지 않아 세션을 유지했어요".into())
 }

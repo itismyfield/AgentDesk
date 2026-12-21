@@ -1,10 +1,7 @@
 //! Runtime membership and exact owner evidence pinned across asynchronous observations.
-use super::super::cross_runtime_owners::{OwnerEvidence, WatcherEvidence};
+use super::super::cross_runtime_owners::OwnerEvidence;
 use super::*;
 use crate::services::discord::shared_state::health_ports::{RuntimeHealth, UnboundRuntimeSnapshot};
-use crate::services::discord::tmux_watcher_registry::{
-    owner_observation_epoch, with_owner_publication,
-};
 use crate::services::session_host::legacy_tmp_session_path;
 
 #[derive(Clone)]
@@ -81,7 +78,6 @@ impl Membership {
 pub struct OwnerInputs {
     shared: Weak<SharedData>,
     membership: Membership,
-    epoch: u64,
     evidence: OwnerEvidence,
     nonces: BTreeMap<String, Result<Option<Vec<u8>>, String>>,
 }
@@ -114,21 +110,12 @@ impl OwnerInputs {
     pub(super) async fn collect(
         shared: &Arc<SharedData>,
         membership: Membership,
-        epoch: u64,
         names: &[String],
         channel: u64,
     ) -> Result<Self, String> {
-        let watchers = membership
-            .with_current(|| {
-                with_owner_publication(epoch, |guard| {
-                    WatcherEvidence::capture(guard, shared, &membership.snapshot.entries, names)
-                })
-            })
-            .and_then(std::convert::identity)
-            .map_err(rejected)?;
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let evidence =
-            OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries, channel).await?;
+            OwnerEvidence::collect(names, pool, &membership.snapshot.entries, channel).await?;
         let nonces = names
             .iter()
             .map(|name| (name.clone(), nonce(name)))
@@ -136,7 +123,6 @@ impl OwnerInputs {
         let result = Self {
             shared: Arc::downgrade(shared),
             membership,
-            epoch,
             evidence,
             nonces,
         };
@@ -152,7 +138,6 @@ impl OwnerInputs {
         let mut owners = self.evidence.effective_owners(target);
         for (name, owner) in &mut owners {
             if *owner != Some(target)
-                && self.evidence.watchers.local.get(name) == Some(&None)
                 && self.nonces.get(name).is_some_and(Result::is_err)
             {
                 *owner = None;
@@ -175,9 +160,6 @@ impl OwnerInputs {
     }
 
     pub(super) fn admission_guard(&self, name: &str, target: u64) -> Result<(), &'static str> {
-        let watchers = &self.evidence.watchers;
-        let own =
-            |owner: Option<&Option<u64>>| owner.is_some_and(|o| o.is_none_or(|o| o == target));
         let routines = self
             .evidence
             .routines
@@ -195,17 +177,6 @@ impl OwnerInputs {
                 return Err("routine_foreign");
             }
         }
-        if !own(watchers.local.get(name)) {
-            return Err("local_claim");
-        }
-        if watchers.registered.is_empty()
-            || !watchers
-                .registered
-                .iter()
-                .all(|owners| own(owners.get(name)))
-        {
-            return Err("registered_claim");
-        }
         if !matches!(self.nonces.get(name), Some(Ok(_))) {
             return Err("nonce_read");
         }
@@ -215,8 +186,6 @@ impl OwnerInputs {
     pub(super) fn changed_field(&self, other: &Self) -> Option<&'static str> {
         if !self.membership.same(&other.membership) {
             Some("owner.membership")
-        } else if self.epoch != other.epoch {
-            Some("owner.epoch")
         } else if self.evidence != other.evidence {
             Some("owner.evidence")
         } else if self.nonces != other.nonces {
@@ -224,10 +193,6 @@ impl OwnerInputs {
         } else {
             None
         }
-    }
-
-    pub fn local_conflict(&self, name: &str) -> bool {
-        self.evidence.local_conflict(name)
     }
 
     pub(super) fn matches_historical_nonce(&self, name: &str, binding: Option<&str>) -> bool {
@@ -239,36 +204,15 @@ impl OwnerInputs {
     }
 
     pub fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
-        self.with_epoch(self.epoch, publish)
-    }
-
-    fn with_epoch<R>(&self, epoch: u64, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
             return Err("membership");
         }
-        self.membership
-            .with_current(|| {
-                with_owner_publication(epoch, |guard| {
-                    let names: Vec<_> = self.evidence.watchers.local.keys().cloned().collect();
-                    let fresh = WatcherEvidence::capture(
-                        guard,
-                        &shared,
-                        &self.membership.snapshot.entries,
-                        &names,
-                    );
-                    if fresh != self.evidence.watchers {
-                        return Err("owner_epoch");
-                    }
-                    Ok(publish())
-                })
-            })
-            .and_then(std::convert::identity)
-            .and_then(std::convert::identity)
+        self.membership.with_current(publish)
     }
 
     pub(super) fn poll_current(&self) -> Result<(), &'static str> {
-        self.with_epoch(owner_observation_epoch().ok_or("owner_epoch")?, || ())
+        self.with_current(|| ())
     }
 
     pub fn files_current(&self) -> bool {
@@ -294,10 +238,6 @@ impl OwnerInputs {
         self.evidence.routines.is_ok()
             && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
     }
-}
-
-pub(super) fn epoch() -> Result<u64, String> {
-    owner_observation_epoch().ok_or_else(|| rejected("owner_epoch"))
 }
 
 pub(super) fn rejected(reason: &'static str) -> String {

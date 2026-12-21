@@ -124,7 +124,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
-    pub(crate) use adk_runtime::services::tmux_diagnostics;
+
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
@@ -166,7 +166,6 @@ pub mod services {
     pub mod session_selector_validity;
     pub mod slo;
     pub mod stale_turn_reconciler;
-    pub mod tmux_turn_liveness;
     pub mod tool_output_guard;
     pub mod turn_cancel_finalizer;
     pub mod turn_cancel_queue_guard;
@@ -197,9 +196,6 @@ pub mod services {
     mod krx_config_tests {
         #[path = "krx_config_tests/logging_filter_tests.rs"]
         mod logging_filter_tests;
-        #[cfg(unix)]
-        #[path = "krx_config_tests/tmux_readiness_tests.rs"]
-        mod tmux_readiness_tests;
     }
 
     #[cfg(test)]

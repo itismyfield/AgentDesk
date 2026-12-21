@@ -9,7 +9,7 @@ use super::authority::{
     self, KillAuthorization, KillAuthorizationState, SessionKillGuard, TmuxBinding,
 };
 use super::target::CapturedProcess;
-use crate::services::{provider::CancelToken, session_host};
+use crate::services::provider::CancelToken;
 use std::sync::atomic::Ordering;
 
 /// Cleanup intent for a managed tmux turn.
@@ -53,9 +53,7 @@ fn host_refusal(name: Option<&str>, expected: Option<ExpectedBinding<'_>>) -> Op
     if expected.is_some_and(|expected| expected.name() != name) {
         return Some("binding moved".into());
     }
-    let judged = matches!(expected, Some(ExpectedBinding::Approved(_)));
-    name.filter(|_| !judged)
-        .and_then(session_host::marker_refusal)
+    name.map(|_| "named execution requires its own host authority".into())
 }
 
 /// Observable result of a cleanup request.
@@ -208,10 +206,7 @@ impl CancelToken {
         }
         let mut pid_killed = false;
         let mut retry_pid_cleanup = false;
-        let mut tmux_killed = false;
-        let mut termination_recorded = false;
         let mut pid_claimed = false;
-        let mut name_claimed = false;
 
         if matches!(
             request.intent,
@@ -226,16 +221,17 @@ impl CancelToken {
                 // A claim is consumed only when this request actually dispatches its
                 // PID primitive. In particular, an early watchdog with no target must
                 // not prevent a later CleanupSession from claiming a newly bound PID.
-                let identity_allows_dispatch = target
-                    .identity
-                    .is_none_or(|identity| identity.matches(target.pid));
+                let identity_allows_dispatch = target.identity.map_or_else(
+                    || child.as_ref().is_some(),
+                    |identity| identity.matches(target.pid),
+                );
                 if identity_allows_dispatch {
                     pid_claimed = self
                         .pid_kill_claim
                         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok();
                     if pid_claimed {
-                        pid_killed = self.kill_pid_tree_guarded(target, name.is_none());
+                        pid_killed = self.kill_pid_tree_guarded(target);
                         if !pid_killed {
                             self.pid_kill_claim.store(0, Ordering::Release);
                             pid_claimed = false;
@@ -252,72 +248,21 @@ impl CancelToken {
             }
         }
 
-        if matches!(request.intent, TmuxCleanupIntent::CleanupSession) {
-            if let Some(name) = name {
-                if !self.tmux_cleanup_is_suppressed(name) {
-                    // As with the PID claim, only consume this claim immediately before
-                    // the name primitive is dispatched. Preserve and suppressed/no-name
-                    // requests leave a later CleanupSession eligible to clean up.
-                    name_claimed = self
-                        .name_kill_claim
-                        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok();
-                    if name_claimed {
-                        tmux_killed = self.kill_tmux_session_guarded(
-                            name,
-                            request.termination_reason,
-                            &request.cancel_source,
-                            authorization,
-                        );
-                        if !tmux_killed {
-                            // The slot guard serializes same-session cleanup, so this
-                            // rollback cannot erase another request's successful claim.
-                            // A transient tmux failure or a suppression transition must
-                            // remain retryable rather than orphaning the live session.
-                            self.name_kill_claim.store(0, Ordering::Release);
-                            name_claimed = false;
-                        }
-                        termination_recorded = tmux_killed && request.termination_reason.is_some();
-                    }
-                }
-            }
-        }
-        // The legacy timeout drain reads child_pid after this call to distinguish a
-        // killed worker from a naturally completed one. Leave the PID published until
-        // its worker clears it, after this chokepoint has delivered the signal.
-        if tmux_killed {
-            self.clear_binding_if_matches(binding.as_ref());
-        }
         CleanupOutcome {
             authorization,
             pid_killed,
             retry_pid_cleanup,
-            tmux_killed,
+            tmux_killed: false,
             duplicate: matches!(request.intent, TmuxCleanupIntent::CleanupSession)
-                && !pid_claimed
-                && !name_claimed,
-            termination_recorded,
+                && !pid_claimed,
+            termination_recorded: pid_killed && request.termination_reason.is_some(),
             host_refused: false,
         }
     }
 
-    fn clear_binding_if_matches(&self, binding: Option<&TmuxBinding>) {
-        if let Some(binding) = binding {
-            let mut current = self
-                .tmux_binding
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if current.as_ref() == Some(binding) {
-                *current = None;
-            }
-        }
-    }
-
-    /// With no tmux binding the target is a process-backend wrapper, whose CLI groups go too.
-    fn kill_pid_tree_guarded(&self, target: &CapturedProcess, wrapper: bool) -> bool {
+    fn kill_pid_tree_guarded(&self, target: &CapturedProcess) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         if !REAL_PID_KILL.with(std::cell::Cell::get) {
-            let _ = wrapper;
             let barriers = PID_DISPATCH_BARRIERS.lock().unwrap().clone();
             if let Some((entered, release)) = barriers {
                 entered.wait();
@@ -327,11 +272,7 @@ impl CancelToken {
             return PID_KILL_SUCCEEDS.load(Ordering::Relaxed);
         }
         // Read while the wrapper still owns them: once it dies they belong to init.
-        let cli_groups = if wrapper {
-            crate::services::session_backend::owned_cli_groups(target.pid)
-        } else {
-            Vec::new()
-        };
+        let cli_groups = crate::services::session_backend::owned_cli_groups(target.pid);
         let killed = match target.identity {
             Some(identity) => {
                 crate::services::process::kill_pid_tree_if_identity_matches(target.pid, identity)
@@ -351,76 +292,6 @@ impl CancelToken {
         killed
     }
 
-    fn tmux_cleanup_is_suppressed(&self, name: &str) -> bool {
-        #[cfg(unix)]
-        {
-            crate::services::provider::parse_provider_and_channel_from_tmux_name(name)
-                .map(|(_, channel)| {
-                    crate::services::tmux_common::unified_thread::is_unified_thread_channel_name_active(
-                        &channel,
-                    )
-                })
-                .unwrap_or(false)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = name;
-            false
-        }
-    }
-
-    fn kill_tmux_session_guarded(
-        &self,
-        name: &str,
-        termination_reason: Option<&str>,
-        cancel_source: &str,
-        authorization: KillAuthorizationState,
-    ) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let _ = (name, termination_reason, cancel_source, authorization);
-            TMUX_KILL_DISPATCHES.fetch_add(1, Ordering::Relaxed);
-            return TMUX_KILL_SUCCEEDS.load(Ordering::Relaxed)
-                && !SUPPRESS_TMUX_AFTER_CLAIM.load(Ordering::Relaxed);
-        }
-        #[cfg(all(unix, not(any(test, feature = "test-support"))))]
-        {
-            if self.tmux_cleanup_is_suppressed(name) {
-                tracing::debug!(
-                    tmux_session = name,
-                    "skip cleanup for active unified thread"
-                );
-                return false;
-            }
-            tracing::debug!(
-                tmux_session = name,
-                ?authorization,
-                cancel_source,
-                "dispatch authorized cancellation tmux cleanup"
-            );
-            let reason = format!("explicit cleanup via {cancel_source}");
-            crate::services::tmux_diagnostics::record_tmux_exit_reason(name, &reason);
-            let killed = session_host::TmuxHost.kill(name, &reason);
-            if killed {
-                if let Some(reason_code) = termination_reason {
-                    crate::services::termination_audit::record_termination_for_tmux(
-                        name,
-                        None,
-                        "turn_bridge",
-                        reason_code,
-                        Some(&reason),
-                        None,
-                    );
-                }
-            }
-            killed
-        }
-        #[cfg(all(not(unix), not(any(test, feature = "test-support"))))]
-        {
-            let _ = (name, termination_reason, cancel_source, authorization);
-            false
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -430,13 +301,7 @@ use std::sync::atomic::AtomicUsize;
 #[cfg(any(test, feature = "test-support"))]
 static PID_KILL_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(test, feature = "test-support"))]
-static TMUX_KILL_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
-#[cfg(any(test, feature = "test-support"))]
 static PID_KILL_SUCCEEDS: AtomicBool = AtomicBool::new(true);
-#[cfg(any(test, feature = "test-support"))]
-static TMUX_KILL_SUCCEEDS: AtomicBool = AtomicBool::new(true);
-#[cfg(any(test, feature = "test-support"))]
-static SUPPRESS_TMUX_AFTER_CLAIM: AtomicBool = AtomicBool::new(false);
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -480,7 +345,7 @@ pub fn pid_kill_dispatches_for_test() -> usize {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn tmux_kill_dispatches_for_test() -> usize {
-    TMUX_KILL_DISPATCHES.load(Ordering::Relaxed)
+    0
 }
 
 #[cfg(test)]
@@ -506,10 +371,7 @@ pub fn with_executor_dispatch_seam(test: impl FnOnce()) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     PID_KILL_DISPATCHES.store(0, Ordering::Relaxed);
-    TMUX_KILL_DISPATCHES.store(0, Ordering::Relaxed);
     PID_KILL_SUCCEEDS.store(true, Ordering::Relaxed);
-    TMUX_KILL_SUCCEEDS.store(true, Ordering::Relaxed);
-    SUPPRESS_TMUX_AFTER_CLAIM.store(false, Ordering::Relaxed);
     test();
 }
 
@@ -640,37 +502,7 @@ mod tests {
         });
     }
 
-    #[test]
-    fn pid_only_claim_does_not_suppress_later_session_cleanup_name_kill() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            bind(&token, "AgentDesk-claude-executor-f1");
-            token.store_child_pid(std::process::id());
 
-            token.request_cleanup(request(TmuxCleanupIntent::PidOnly));
-            let outcome = token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-
-            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert!(outcome.tmux_killed);
-        });
-    }
-
-    #[test]
-    fn preserve_does_not_clear_or_consume_cleanup_targets() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            bind(&token, "AgentDesk-claude-executor-preserve");
-            token.store_child_pid(std::process::id());
-
-            token.request_cleanup(request(TmuxCleanupIntent::PreserveSession));
-            let outcome = token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-
-            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert!(outcome.tmux_killed);
-        });
-    }
 
     #[test]
     fn failed_pid_dispatch_rolls_back_claim_for_retry() {
@@ -690,54 +522,9 @@ mod tests {
         });
     }
 
-    #[test]
-    fn failed_tmux_dispatch_rolls_back_name_claim_for_retry() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            bind(&token, "AgentDesk-claude-executor-tmux-failure");
-            TMUX_KILL_SUCCEEDS.store(false, Ordering::Relaxed);
 
-            token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert_eq!(token.name_kill_claim.load(Ordering::Acquire), 0);
 
-            TMUX_KILL_SUCCEEDS.store(true, Ordering::Relaxed);
-            let outcome = token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 2);
-            assert_eq!(token.name_kill_claim.load(Ordering::Acquire), 1);
-            assert!(outcome.tmux_killed);
-        });
-    }
 
-    #[test]
-    fn suppression_after_name_claim_rolls_back_claim() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            bind(&token, "AgentDesk-claude-executor-suppression-transition");
-            SUPPRESS_TMUX_AFTER_CLAIM.store(true, Ordering::Relaxed);
-
-            token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert_eq!(token.name_kill_claim.load(Ordering::Acquire), 0);
-        });
-    }
-
-    #[test]
-    fn unregistered_binding_dispatches_pid_and_tmux_cleanup() {
-        with_seam(|| {
-            let token = CancelToken::new();
-            *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
-                name: "AgentDesk-codex-executor-unregistered".to_string(),
-            });
-            token.store_child_pid(std::process::id());
-
-            let outcome = token.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
-
-            assert_eq!(outcome.authorization, KillAuthorizationState::Unregistered);
-            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
-        });
-    }
 
     #[test]
     fn stale_binding_is_retained_and_dispatches_no_primitive() {
@@ -756,7 +543,7 @@ mod tests {
 
             assert_eq!(outcome.authorization, KillAuthorizationState::Stale);
             assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 0);
-            assert_eq!(TMUX_KILL_DISPATCHES.load(Ordering::Relaxed), 0);
+            assert_eq!(tmux_kill_dispatches_for_test(), 0);
             assert!(token.tmux_binding.lock().unwrap().is_some());
             assert!(token.child_pid.lock().unwrap().is_some());
         });

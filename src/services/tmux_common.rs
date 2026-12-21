@@ -23,12 +23,12 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+#[cfg(test)]
+use crate::services::session_host;
 use crate::services::session_host::{
-    self, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
     legacy_tmp_session_path, session_temp_path, with_tmux_source_authority,
 };
-use crate::services::tmux_diagnostics::clear_tmux_exit_reason;
-
 use crate::services::claude_tui::busy_inject::screen as claude_screen;
 pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
 
@@ -176,17 +176,6 @@ pub(crate) fn tmux_capture_indicates_claude_tui_background_agent_pending(capture
         &recent,
     )
     .is_empty()
-}
-
-/// Shared producer for the Claude TUI background-agent pending bit.
-///
-/// Capture failures and dead sessions return `false`: treating an unknown pane
-/// as not-pending keeps completion unblocked, and the footer TTL/watchdog bounds
-/// the damage from a wrong false.
-pub fn sniff_background_agent_pending(tmux_session_name: &str) -> bool {
-    crate::services::platform::tmux::capture_pane(tmux_session_name, 0)
-        .map(|pane| tmux_capture_indicates_claude_tui_background_agent_pending(&pane))
-        .unwrap_or(false)
 }
 
 fn is_claude_tui_spinner_glyph(glyph: char) -> bool {
@@ -495,11 +484,6 @@ pub fn cleanup_session_temp_files_under_fence(
     })
 }
 
-/// [`cleanup_session_temp_files`] for a session the host guard admitted.
-pub fn cleanup_cleared_session_temp_files(session: &session_host::ClearedHostSession) {
-    cleanup_session_temp_files(session.name());
-}
-
 pub fn cleanup_session_temp_files_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     session_name: &str,
@@ -604,7 +588,6 @@ pub fn read_tmux_channel_binding(tmux_session_name: &str) -> Option<u64> {
 
 /// Write the owner marker file so this runtime claims the tmux session.
 pub fn write_tmux_owner_marker(tmux_session_name: &str) -> Result<(), String> {
-    clear_tmux_exit_reason(tmux_session_name);
     let owner_path = tmux_owner_path(tmux_session_name);
     std::fs::write(&owner_path, current_tmux_owner_marker())
         .map_err(|e| format!("Failed to write tmux owner marker: {}", e))

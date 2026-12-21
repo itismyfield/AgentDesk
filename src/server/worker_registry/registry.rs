@@ -326,65 +326,6 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(Some(buffer))
             }
-            ServerWorkerId::SessionDiscovery => {
-                if !cfg!(unix) {
-                    self.log_skip(spec, "tmux session discovery requires Unix; native process sessions use their owned registry");
-                    return Ok(None);
-                }
-                let Some(discovery_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                let instance_id = Some(self.cluster_runtime.instance_id().to_string());
-                let shutdown = self.shutdown.clone();
-                // Worker-local (not register_leader_tokio): tmux is host-scoped,
-                // so every node must enumerate its own sessions. The registry's
-                // reconcile_for_node is instance_id-scoped to keep peers from
-                // stomping each other's entries.
-                self.register_tokio(spec, move || {
-                    let instance_id = instance_id.clone();
-                    let discovery_pg_pool = discovery_pg_pool.clone();
-                    let shutdown = shutdown.clone();
-                    async move {
-                        crate::services::cluster::session_discovery::run_discovery_loop(
-                            instance_id,
-                            discovery_pg_pool,
-                            crate::services::cluster::session_discovery::DiscoveryConfig::default(),
-                            shutdown,
-                        )
-                        .await;
-                    }
-                });
-                Ok(None)
-            }
-            ServerWorkerId::WatcherSupervisor => {
-                #[cfg(not(unix))]
-                {
-                    self.log_skip(spec, "session-bound relay supervisor requires Unix tmux");
-                    return Ok(None);
-                }
-
-                #[cfg(unix)]
-                {
-                    let shutdown = self.shutdown.clone();
-                    // Worker-local: tmux is host-scoped, so every node supervises
-                    // its own relays. No leader gating — peer hosts can't observe
-                    // each other's sessions anyway.
-                    let health_registry = self.health_registry.clone();
-                    self.register_tokio(spec, move || {
-                        let health_registry = health_registry.clone();
-                        let shutdown = shutdown.clone();
-                        async move {
-                            crate::services::discord::run_session_bound_discord_relay_supervisor(
-                                health_registry,
-                                shutdown,
-                            )
-                            .await;
-                        }
-                    });
-                    Ok(None)
-                }
-            }
             ServerWorkerId::RoutineRuntime | ServerWorkerId::RoutineExecution => {
                 if !self.config.routines.enabled {
                     self.log_skip(spec, "routines.enabled=false");

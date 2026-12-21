@@ -710,7 +710,6 @@ mod naming_whitelist_tests {
 #[cfg(test)]
 mod phantom_sweep_decision_tests {
     //! Owner-check cases, including a phantom worktree left behind by a rotation.
-    use super::live_owners::fold_pane_paths;
     use super::{has_live_host_owner, sweep_preservation};
     use std::collections::HashSet;
     use std::path::Path;
@@ -765,22 +764,6 @@ mod phantom_sweep_decision_tests {
 
         assert!(!has_live_host_owner(Path::new(ORIGINAL), &live));
         assert!(sweep_preservation(Path::new(ORIGINAL), &kept, Some(&live)).is_none());
-    }
-
-    #[test]
-    fn fold_pane_paths_fails_closed_on_agentdesk_query_failure() {
-        let sessions = vec![
-            "AgentDesk-claude-adk-cc".to_string(),
-            "AgentDesk-flaky".to_string(),
-        ];
-        let result = fold_pane_paths(&sessions, |s| match s {
-            "AgentDesk-claude-adk-cc" => Some(ORIGINAL.into()),
-            _ => None, // a live AgentDesk session whose pane path query failed
-        });
-        assert!(
-            result.is_none(),
-            "partial AgentDesk failure must fail-closed"
-        );
     }
 }
 
@@ -1323,7 +1306,7 @@ mod managed_root_recursion_tests {
 #[cfg(test)]
 mod git_pointer_fallback_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use super::live_owners::{paths_from, with_sessions};
+    use super::live_owners::{probe, with_sessions};
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::remove_dir_all_plain;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1337,8 +1320,6 @@ mod git_pointer_fallback_tests {
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::services::git::GitCommand;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::platform::tmux::session_inventory::{EmptyReason, Inventory};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::services::process::reaping::CommandReapExt;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1688,31 +1669,20 @@ mod git_pointer_fallback_tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn no_server() -> Inventory {
-        Inventory::Empty(EmptyReason::NoServer(PathBuf::from("/absent")))
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn sweep_without_tmux_server_still_deletes_unowned_stale_worktree() {
-        for inventory in [
-            no_server(),
-            Inventory::Empty(EmptyReason::MissingSocket("/absent".into())),
-        ] {
-            with_worktree(|path| {
-                let retired = hosted::record(&hosted::owner("42"), "old", HostedState::Retired);
-                let lookup = HostedLookup::Found(HostedObservation::for_test(
-                    42,
-                    Some(hosted::wire(&retired)),
-                ));
-                let owners = paths_from(&inventory, |_| None).and_then(|paths| {
-                    with_sessions(paths, vec![(Some(path.display().to_string()), lookup)])
-                });
-                let report = sweep(&path, owners);
-                assert_eq!(report.removed_dirs, 1);
-                assert!(!path.exists());
-            });
-        }
+    fn sweep_without_active_host_cwd_deletes_only_the_retired_unowned_worktree() {
+        with_worktree(|path| {
+            let retired = hosted::record(&hosted::owner("42"), "old", HostedState::Retired);
+            let lookup = HostedLookup::Found(HostedObservation::for_test(
+                42,
+                Some(hosted::wire(&retired)),
+            ));
+            let owners =
+                with_sessions(HashSet::new(), vec![(Some(path.display().to_string()), lookup)]);
+            let report = sweep(&path, owners);
+            assert_eq!(report.removed_dirs, 1);
+            assert!(!path.exists());
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1735,7 +1705,7 @@ mod git_pointer_fallback_tests {
             location.pane_id = PANE.into();
             let lookup =
                 HostedLookup::Found(HostedObservation::for_test(42, Some(hosted::wire(&record))));
-            let owners = paths_from(&Inventory::Sessions(vec![]), |_| None).and_then(|paths| {
+            let owners = probe().and_then(|paths| {
                 with_sessions(paths, vec![(Some(recorded.display().to_string()), lookup)])
             });
             let report = sweep(&path, owners);
@@ -1757,7 +1727,7 @@ mod git_pointer_fallback_tests {
             let rig = HerdrRig::start();
             let registry = rig.registry_on_this_thread();
             herdr_answer(&rig, Path::new("/other"), Some(&alias));
-            let report = sweep(&path, paths_from(&no_server(), |_| None));
+            let report = sweep(&path, probe());
             assert!(report.scanned_dirs > 0);
             assert_eq!(report.orphan_count, 0);
             assert!(nested.is_dir());
@@ -1768,16 +1738,20 @@ mod git_pointer_fallback_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn sweep_keeps_service_auth_worktree_after_tmux_retirement() {
-        for name in ["AgentDesk-dcserver-release-manual", "adk-login-claude-work"] {
+        for role in ["release_manual_service", "provider_auth_login"] {
             with_worktree(|path| {
-                let inventory = Inventory::Sessions(vec![name.into(), "unrelated".into()]);
-                let owners = paths_from(&inventory, |session| {
-                    (session == name).then(|| path.clone())
-                });
-                let report = sweep(&path, owners);
+                let child = Command::new("/bin/cat")
+                    .env("AGENTDESK_TEST_PROCESS_ROLE", role)
+                    .current_dir(&path)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn_reaping()
+                    .unwrap();
+                let report = sweep(&path, Some(HashSet::new()));
                 assert!(report.scanned_dirs > 0);
-                assert_eq!(report.orphan_count, 0);
+                assert_eq!(report.removed_dirs, 0);
                 assert!(path.is_dir());
+                drop(child);
             });
         }
     }
@@ -1791,9 +1765,6 @@ mod git_pointer_fallback_tests {
                 assert_eq!(report.scanned_dirs, 0);
                 assert!(path.is_dir());
             };
-            check(paths_from(&Inventory::ProbeFailed("denied".into()), |_| {
-                None
-            }));
             check(with_sessions(
                 HashSet::new(),
                 vec![(None, HostedLookup::Unknown("invalid".into()))],
@@ -1801,9 +1772,9 @@ mod git_pointer_fallback_tests {
             let rig = HerdrRig::start();
             let registry = rig.registry_on_this_thread();
             rig.show_panes(&[PANE]);
-            check(paths_from(&Inventory::Sessions(vec![]), |_| None));
+            check(probe());
             herdr_answer(&rig, Path::new("relative"), None);
-            check(paths_from(&no_server(), |_| None));
+            check(probe());
             drop(registry);
         });
     }

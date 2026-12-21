@@ -10,24 +10,17 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::{
-    self as dispatched_sessions_db, SessionRebindContext, load_session_rebind_context_pg,
-    rebind_session_provider_by_id_pg, termination::load_force_kill_session_pg,
+    SessionRebindContext, load_session_rebind_context_pg, termination::load_force_kill_session_pg,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_lifecycle::{
-    ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict_using, force_kill_verdict,
-    kill_tmux_preserving_claude_end,
-};
 use poise::serenity_prelude::ChannelId;
 
 mod background;
 pub mod catalog;
 
 mod errors;
-
-use catalog::discover_previous_claude_session_off_runtime;
 
 const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -299,53 +292,6 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     tmux_name: &str,
     opts: &ResumePreviousOptions,
 ) -> Result<ResumeRebindOutcome, ResumeRebindError> {
-    perform_resume_rebind_using(
-        pool,
-        ports,
-        session_key,
-        provider,
-        channel_id,
-        (tmux_name, opts),
-        kill_tmux_preserving_claude_end,
-    )
-    .await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod rebind_test_support {
-    use super::*;
-
-    pub async fn perform_resume_rebind_with_kill<R: ResumeRuntimePort + TurnStopPort>(
-        pool: &PgPool,
-        ports: ResumePorts<'_, R>,
-        session_key: &str,
-        provider: Option<ProviderKind>,
-        channel_id: Option<ChannelId>,
-        target: (&str, &ResumePreviousOptions),
-        kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
-    ) -> Result<ResumeRebindOutcome, ResumeRebindError> {
-        perform_resume_rebind_using(
-            pool,
-            ports,
-            session_key,
-            provider,
-            channel_id,
-            target,
-            kill_tmux,
-        )
-        .await
-    }
-}
-
-async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
-    pool: &PgPool,
-    ports: ResumePorts<'_, R>,
-    session_key: &str,
-    provider: Option<ProviderKind>,
-    channel_id: Option<ChannelId>,
-    (tmux_name, opts): (&str, &ResumePreviousOptions),
-    kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
-) -> Result<ResumeRebindOutcome, ResumeRebindError> {
     let registry = ports.registry;
     let resume_runtime = if let (Some(registry), Some(provider), Some(channel_id)) =
         (registry, provider.as_ref(), channel_id)
@@ -463,264 +409,8 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
                 auto_selected: result.auto_selected,
             });
         }
-        if let Some(reason) = decided.tmux_refusal() {
-            return Err(ResumeRebindError::HostUnsupported(reason));
-        }
     }
-    let host_refusal =
-        (ports.host_refusal)(pool, provider.as_ref(), channel_id, session_key, tmux_name);
-    if let Some(reason) = host_refusal.await {
-        return Err(ResumeRebindError::HostUnsupported(reason));
-    }
-    // The teardown below runs on this verdict, so a kill the host guard keeps refuses here.
-    let teardown = match (registry, provider.as_ref(), channel_id) {
-        (Some(registry), Some(provider), Some(channel_id)) => {
-            let target = TurnLifecycleTarget {
-                provider: Some(provider.clone()),
-                channel_id: Some(channel_id),
-                tmux_name: tmux_name.to_string(),
-            };
-            let stored_provider = Some(provider.as_str());
-            let row = ForceKillRow {
-                pool,
-                session_key,
-                stored_provider,
-            };
-            let verdict = force_kill_verdict(Some(registry), &target, Some(row)).await;
-            if verdict.kept() {
-                let reason = "the session's teardown is kept by the host guard".to_string();
-                return Err(ResumeRebindError::HostUnsupported(reason));
-            }
-            Some((registry, verdict))
-        }
-        _ => None,
-    };
-
-    // A Claude background session is never taken over; an unreadable list never refuses the resume.
-    let background = |id: &str| {
-        let (id, channel) = (id.to_string(), channel_id.map(|id| id.get()));
-        let claude = matches!(provider, Some(ProviderKind::Claude));
-        async move { claude && background::listed(&id, channel, tmux_name).await == Some(true) }
-    };
-
-    // Resolve the rebind target.
-    let (target_session_id, target_cwd, auto_selected) = match opts.session_id.as_deref() {
-        Some(session_id) if !session_id.trim().is_empty() => {
-            // Refusals the request alone decides come before the lookup, which may copy a transcript in.
-            if background(session_id.trim()).await {
-                return Err(ResumeRebindError::BackgroundSession(
-                    session_id.trim().to_string(),
-                ));
-            }
-            if let Some(cwd) = opts
-                .cwd
-                .as_deref()
-                .filter(|cwd| !std::path::Path::new(cwd).is_dir())
-            {
-                return Err(ResumeRebindError::TargetCwdMissing(cwd.to_string()));
-            }
-            let cwd = if matches!(provider, Some(ProviderKind::Claude)) {
-                if let Ok(target) = uuid::Uuid::parse_str(session_id.trim())
-                    && dispatched_sessions_db::claude_resume_bound_elsewhere_pg(
-                        pool, row_id, target,
-                    )
-                    .await
-                    .map_err(ResumeRebindError::Database)?
-                {
-                    return Err(ResumeRebindError::TargetBoundElsewhere);
-                }
-                catalog::resolve_cwd_off_runtime(
-                    current_cwd.clone(),
-                    opts.cwd.clone(),
-                    session_id.trim().to_string(),
-                    channel_id.map(|id| id.get()),
-                    tmux_name.to_string(),
-                )
-                .await?
-            } else {
-                opts.cwd
-                    .clone()
-                    .or_else(|| current_cwd.clone())
-                    .ok_or(ResumeRebindError::MissingCwd)?
-            };
-            if matches!(provider, Some(ProviderKind::Codex)) {
-                catalog::validate_codex_target_off_runtime(
-                    session_id.trim().to_string(),
-                    cwd.clone(),
-                    channel_id.map(|id| id.get()),
-                    tmux_name.to_string(),
-                )
-                .await
-                .map_err(|error| match error {
-                    catalog::CodexTargetError::TranscriptMissing(reason) => {
-                        ResumeRebindError::TargetTranscriptMissing(reason)
-                    }
-                    catalog::CodexTargetError::Filesystem(reason) => {
-                        ResumeRebindError::Filesystem(reason)
-                    }
-                })?;
-            }
-            (session_id.trim().to_string(), cwd, false)
-        }
-        _ => {
-            let provider = provider
-                .clone()
-                .ok_or_else(|| ResumeRebindError::AutoUnsupportedProvider("unknown".to_string()))?;
-            if !matches!(provider, ProviderKind::Claude) {
-                return Err(ResumeRebindError::AutoUnsupportedProvider(
-                    provider.as_str().to_string(),
-                ));
-            }
-            // B1: never adopt a session id that some channel is *currently*
-            // bound to (would repoint two channels at one session and thrash
-            // their bindings — the #2843 live-binding hazard). Candidates are
-            // additionally scoped to this channel's own worktree lineage inside
-            // `discover_previous_claude_session_in`, so a sibling agent's
-            // worktree (e.g. `claude-adk-dash-cc-*` next to `claude-adk-cc-*`)
-            // can never be selected.
-            let live_bound = dispatched_sessions_db::load_live_bound_session_ids_pg(pool)
-                .await
-                .map_err(ResumeRebindError::Database)?;
-            let candidate = discover_previous_claude_session_off_runtime(
-                current_cwd.clone(),
-                current_session_id.clone(),
-                live_bound,
-                catalog::claude_home(),
-            )
-            .await?
-            .ok_or(ResumeRebindError::NoPreviousSession)?;
-            (candidate.session_id, candidate.cwd, true)
-        }
-    };
-
-    // An explicit target was checked before its lookup.
-    if auto_selected && background(&target_session_id).await {
-        return Err(ResumeRebindError::BackgroundSession(target_session_id));
-    }
-
-    // Reject a target worktree that no longer exists — resuming into a missing
-    // cwd would silently start a fresh session in the wrong place.
-    if !std::path::Path::new(&target_cwd).is_dir() {
-        return Err(ResumeRebindError::TargetCwdMissing(target_cwd));
-    }
-    // An automatic pick at its cwd passes the transcript checks a named target does.
-    if auto_selected {
-        catalog::resolve_cwd_off_runtime(
-            current_cwd.clone(),
-            Some(target_cwd.clone()),
-            target_session_id.clone(),
-            channel_id.map(|id| id.get()),
-            tmux_name.to_string(),
-        )
-        .await?;
-    }
-
-    // P1-B — durable-first ordering: commit the DB rebind BEFORE tearing down
-    // the current tmux. If the durable UPDATE fails we return here without
-    // having destroyed the live session (teardown is skipped), so the channel
-    // keeps working on its old binding and the operator can retry. Only once
-    // the row is repointed do we kill the old tmux and mirror in memory.
-    let rows = rebind_session_provider_by_id_pg(
-        pool,
-        row_id,
-        &target_cwd,
-        &target_session_id,
-        matches!(provider, Some(ProviderKind::Claude)),
-    )
-    .await
-    .map_err(ResumeRebindError::Database)?
-    .ok_or(ResumeRebindError::TargetBoundElsewhere)?;
-    if rows == 0 {
-        // Row disappeared between the context load and the update.
-        return Err(ResumeRebindError::SessionNotFound);
-    }
-
-    // Preserve the current authoritative owner before teardown can remove the
-    // watcher slot. If the pane survives, this owner-only entry bridges output
-    // until the resumed turn replaces it; confirmed pane death clears it below.
-    let owner_retained_before_teardown =
-        if let (Some(shared), Some(channel_id)) = (resume_runtime.as_deref(), channel_id) {
-            R::retain_resume_runtime_owner_before_teardown(shared, channel_id, tmux_name)
-        } else {
-            false
-        };
-
-    // Teardown the channel's current tmux/turn via the shared lifecycle path.
-    let mut tmux_killed = false;
-    let mut lifecycle_path = "skipped-no-runtime";
-    if let Some((registry, verdict)) = teardown {
-        let reason = "resume rebind (/resume)";
-        let kill = force_kill_turn_with_verdict_using(
-            Some(registry),
-            verdict,
-            reason,
-            "force_kill",
-            kill_tmux,
-        );
-        let lifecycle = kill.await;
-        tmux_killed = lifecycle.tmux_killed;
-        lifecycle_path = lifecycle.lifecycle_path;
-    }
-
-    // If teardown actually retired the pane, forget its stale transcript/session
-    // mirror. Otherwise keep the live binding and its scan offset so output that
-    // arrives during the rebind remains eligible for delayed delivery.
-    let pane_liveness = if tmux_killed {
-        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent
-    } else {
-        // #4794 adopts #4489's existing three-state/two-second pane probe through
-        // its async adapter; this call site contributes only the conservative
-        // state decision, while JoinError is mapped to ProbeError by the adapter.
-        crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness(tmux_name).await
-    };
-    let runtime_binding_clear = match pane_liveness {
-        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent => {
-            if owner_retained_before_teardown && let Some(shared) = resume_runtime.as_deref() {
-                R::clear_resume_runtime_owner_after_death(shared, tmux_name);
-            }
-            clear_resume_runtime_binding(tmux_name)
-        }
-        crate::services::platform::tmux::PaneLiveness::Live
-        | crate::services::platform::tmux::PaneLiveness::ProbeError => {
-            ResumeRuntimeBindingClearOutcome::RetainedLive {
-                tmux_session: tmux_name.trim().to_string(),
-            }
-        }
-    };
-
-    // In-memory mirror so the next turn resumes without a restart.
-    let in_memory_rebound = if let (Some(shared), Some(provider), Some(channel_id)) =
-        (resume_runtime.as_deref(), provider.as_ref(), channel_id)
-    {
-        R::rebind_channel_provider_session(
-            shared,
-            provider,
-            channel_id,
-            &target_cwd,
-            &target_session_id,
-            tmux_name,
-            matches!(
-                runtime_binding_clear,
-                ResumeRuntimeBindingClearOutcome::RetainedLive { .. }
-            ),
-        )
-        .await;
-        true
-    } else {
-        false
-    };
-
-    Ok(ResumeRebindOutcome {
-        target_session_id,
-        target_cwd,
-        previous_session_id: current_session_id,
-        previous_cwd: current_cwd,
-        tmux_killed,
-        lifecycle_path,
-        runtime_binding_clear,
-        in_memory_rebound,
-        auto_selected,
-    })
+    Err(ResumeRebindError::HostUnsupported("no verified hosting adapter".into()))
 }
 
 #[cfg(unix)]
@@ -756,15 +446,6 @@ impl From<crate::services::discord::health::health_port::HostedResumeError> for 
             Hosted::Database(detail) => Self::Database(detail),
             Hosted::Filesystem(detail) => Self::Filesystem(detail),
         }
-    }
-}
-
-fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
-    let tmux_session = tmux_session.trim().to_string();
-    if crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_session) {
-        ResumeRuntimeBindingClearOutcome::Cleared { tmux_session }
-    } else {
-        ResumeRuntimeBindingClearOutcome::AlreadyAbsent { tmux_session }
     }
 }
 

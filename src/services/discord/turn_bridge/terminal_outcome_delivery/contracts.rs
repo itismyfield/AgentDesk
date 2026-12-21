@@ -4,8 +4,7 @@ use crate::services::{agent_protocol::RuntimeHandoffKind, discord::inflight::Cod
 pub struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) preloop_receipt_confirmed: bool,
     pub(in crate::services::discord::turn_bridge) entry_was_rowless: bool,
-    pub(in crate::services::discord::turn_bridge) watcher_delivery_pin:
-        Option<WatcherClaimIncarnation>,
+
     pub(in crate::services::discord::turn_bridge) channel_id: ChannelId,
     pub user_msg_id: Option<MessageId>,
     pub(in crate::services::discord::turn_bridge) current_msg_id: MessageId,
@@ -29,9 +28,6 @@ pub struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) turn_start: std::time::Instant,
     /// Bridge-active time of this attempt, frozen when its stream loop ended.
     pub(in crate::services::discord::turn_bridge) busy_attempt_cost: std::time::Duration,
-    #[cfg(unix)]
-    pub(in crate::services::discord::turn_bridge) bridge_tui_gate_outcome_early:
-        Option<super::super::super::tmux::TuiCompletionGateOutcome>,
     /// The transcript's final non-System event is an `Error`.
     pub(in crate::services::discord::turn_bridge) transcript_terminal_error: bool,
 }
@@ -279,14 +275,11 @@ pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) claude_tui_busy_requeue_pending: bool,
     pub(super) busy_attempt_cost: std::time::Duration,
     pub(super) tui_error_classification: TuiErrorClassification,
-    #[cfg(unix)]
-    pub(super) bridge_tui_gate_outcome_early:
-        Option<super::super::super::tmux::TuiCompletionGateOutcome>,
     pub(super) terminal_delivery_committed: bool,
     pub(super) already_receipted: bool,
     pub(super) terminal_body_visible: bool,
     pub(super) preserve_inflight_for_cleanup_retry: bool,
     pub(super) bridge_relay_delegated_to_watcher: bool,
-    pub(super) watcher_delivery_pin: Option<&'a WatcherClaimIncarnation>,
+
     pub(super) inflight_generation: u64,
 }

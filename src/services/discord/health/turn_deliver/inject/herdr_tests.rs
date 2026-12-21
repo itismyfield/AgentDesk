@@ -53,6 +53,8 @@ fn busy_screen() -> Value {
 async fn bind_row(rig: &HerdrRig, pool: &sqlx::PgPool, token: &str, channel: u64, logical: &str) {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     rig.run_provider(&rig.context(&nonce), false);
+    let nonce_path = session_host::session_temp_path(logical, "spawn_nonce");
+    std::fs::write(nonce_path, &nonce).unwrap();
     let record = bound(rig, token, channel, logical, nonce);
     let build = crate::services::discord::adk_session::build_namespaced_session_key;
     let key = build(token, &ProviderKind::Claude, logical);
@@ -187,8 +189,6 @@ fn request(channel: u64) -> HumanInputRequest {
     }
 }
 
-/// A busy Herdr turn takes the input as one gated paste and Enter on its pane and Claude logs that
-/// frame; no tmux command runs, and a channel without Herdr still pastes through its tmux session.
 #[test]
 fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -222,13 +222,10 @@ fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
         assert_eq!(pane.tmux_calls(), 0);
         assert!(queue_texts(&shared, herdr).await.is_empty());
 
-        let tmux = InjectPane::new(plain, "external");
+        let retired = InjectPane::new(plain, "external");
         let delivered = deliver_human_input(&registry, request(plain)).await;
-        assert!(
-            matches!(delivered, Ok(HumanInputDelivery::Injected { .. })),
-            "{delivered:?}"
-        );
-        assert_eq!(tmux.keys(), ["paste-buffer", "send-keys"]);
+        assert!(!matches!(delivered, Ok(HumanInputDelivery::Injected { .. })));
+        assert_eq!(retired.tmux_calls(), 0);
         assert_eq!(rig.sends().len(), 2);
     });
 }

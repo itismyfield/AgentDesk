@@ -52,6 +52,7 @@ async fn recovery_first_bounds_original_start_without_provider_execution() {
 }
 
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
+use crate::services::discord::formatting::restart_marker::handoff;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
@@ -234,7 +235,7 @@ async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_syntheti
         .unwrap();
     discord::inflight::save_inflight_state(&row).unwrap();
     let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
+    let handed_off = handoff::start_restart_handoff_from_state(
         channel,
         &recorder.http,
         &shared,
@@ -260,18 +261,6 @@ async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_syntheti
     );
     drop(original);
     discord::inflight::clear_inflight_state(&ProviderKind::Codex, channel.get());
-    assert!(
-        !discord::tmux::tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream(
-            &ProviderKind::Codex,
-            channel,
-            "fixture",
-            "fixture-output",
-            0,
-            None,
-            None,
-            None
-        )
-    );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
 }
 
@@ -293,7 +282,7 @@ async fn actual_dead_original_retains_existing_handoff_and_exact_successor_clean
     drop(original);
     let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
     assert!(
-        discord::tmux_restart_handoff::start_restart_handoff_from_state(
+        handoff::start_restart_handoff_from_state(
             channel,
             &recorder.http,
             &shared,
@@ -316,7 +305,7 @@ async fn actual_dead_original_retains_existing_handoff_and_exact_successor_clean
         successor.turn_nonce = successor_token.turn_nonce().map(str::to_owned);
         discord::inflight::save_inflight_state(&successor).unwrap();
         assert!(
-            !discord::tmux_restart_handoff::start_restart_handoff_from_state(
+            !handoff::start_restart_handoff_from_state(
                 channel,
                 &recorder.http,
                 &shared,
@@ -399,18 +388,6 @@ async fn row_loss_keeps_original_registration_and_blocks_self_heal_until_both_ow
         .await
         .unwrap();
     let bridge = retain_original(&ProviderKind::Codex, channel.get(), &token);
-    assert!(
-        !discord::tmux::tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream(
-            &ProviderKind::Codex,
-            channel,
-            "fixture",
-            "fixture-output",
-            0,
-            None,
-            None,
-            None
-        )
-    );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
     drop(bridge);
     assert!(
@@ -489,7 +466,7 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
         let shared = discord::make_shared_data_for_tests();
         let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
         assert!(
-            discord::tmux_restart_handoff::start_restart_handoff_from_state(
+            handoff::start_restart_handoff_from_state(
                 ChannelId::new(channel),
                 &recorder.http,
                 &shared,

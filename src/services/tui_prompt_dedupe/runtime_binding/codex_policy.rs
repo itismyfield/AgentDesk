@@ -5,7 +5,6 @@ use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
 
-pub mod clear_relaunch;
 mod disposition_cache;
 mod hold_detail;
 pub use hold_detail::codex_verified_hold_detail;
@@ -167,9 +166,6 @@ pub fn codex_verified_input_blocked(tmux: &str) -> bool {
 
 pub fn codex_verified_hold_reason(tmux: &str) -> &'static str {
     session_host::with_tmux_source_authority(tmux, |authority| {
-        if clear_relaunch::open_under(authority) {
-            return "cleared_awaiting_launch";
-        }
         let SpawnNonceMarker::Known(nonce) =
             binding_context::observe_spawn_nonce_marker(authority.session())
         else {

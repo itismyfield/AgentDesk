@@ -8,7 +8,7 @@ interface Threshold {
 }
 
 export interface SignalCard {
-  key: "deferred_hooks" | "pending_queue" | "active_watchers" | "recovery_seconds";
+  key: "deferred_hooks" | "pending_queue" | "connected_providers" | "recovery_seconds";
   label: string;
   value: string;
   rawValue: number;
@@ -34,7 +34,7 @@ export const WS_REFRESH_DEBOUNCE_MS = 800;
 export const SIGNAL_THRESHOLDS: Record<SignalCard["key"], Threshold> = {
   deferred_hooks: { warning: 1, danger: 3 },
   pending_queue: { warning: 1, danger: 3 },
-  active_watchers: { warning: 4, danger: 8 },
+  connected_providers: { warning: 1, danger: 2 },
   recovery_seconds: { warning: 180, danger: 600 },
 };
 
@@ -189,7 +189,6 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
   if (data.publicOnly) return [];
   const deferredHooks = data.deferred_hooks ?? 0;
   const pendingQueue = data.queue_depth ?? 0;
-  const activeWatchers = data.watcher_count ?? 0;
   const recoverySeconds = data.recovery_duration ?? 0;
   const providers = data.providers ?? [];
   const providerCount = providers.length;
@@ -217,11 +216,11 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
         : `active ${formatNumber(data.global_active ?? 0)} · finalizing ${formatNumber(data.global_finalizing ?? 0)}`,
     },
     {
-      key: "active_watchers",
-      label: isKo ? "감시 중" : "Active watchers",
-      value: formatNumber(activeWatchers),
-      rawValue: activeWatchers,
-      severity: resolveSeverity(activeWatchers, SIGNAL_THRESHOLDS.active_watchers),
+      key: "connected_providers",
+      label: isKo ? "연결된 프로바이더" : "Connected providers",
+      value: formatNumber(connectedProviderCount),
+      rawValue: connectedProviderCount,
+      severity: resolveSeverity(providerCount - connectedProviderCount, SIGNAL_THRESHOLDS.connected_providers),
       note:
         providerCount === 0
           ? isKo
@@ -275,7 +274,6 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
   addMetricBottleneck("deferred_hooks", data.deferred_hooks ?? 0, tr("후처리 대기", "Deferred hooks"), tr("턴이 끝난 뒤 처리할 작업이 쌓였어요.", "Post-turn work is backing up."));
   addMetricBottleneck("pending_queue", data.queue_depth ?? 0, tr("처리 대기", "Pending queue"), tr("아직 시작하지 못한 요청이에요.", "Requests not started yet."));
   addMetricBottleneck("recovery_seconds", data.recovery_duration ?? 0, tr("복구 시간", "Recovery"), tr("재시작 뒤 이전 작업을 되살리는 데 오래 걸렸어요.", "Restoring work after restart took long."));
-  addMetricBottleneck("active_watchers", data.watcher_count ?? 0, tr("감시 중", "Active watchers"), tr("동시에 지켜보는 세션이 많아요.", "Many sessions are being watched at once."));
 
   if (disconnectedProviders > 0) {
     rows.push({

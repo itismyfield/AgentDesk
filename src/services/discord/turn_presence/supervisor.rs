@@ -959,21 +959,13 @@ impl Effects for LiveEffects {
             return None;
         }
         let channel_id = ChannelId::new(channel);
-        let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let named = {
-            let core = self.shared.core.lock().await;
-            let session = core.sessions.get(&channel_id);
-            session.and_then(|session| session.channel_name.clone())
-        };
-        let candidates = [
-            watcher.map(|binding| binding.tmux_session_name),
-            named.map(|name| self.provider.build_tmux_session_name(&name)),
-        ];
-        let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
-        candidates.into_iter().flatten().find_map(|session| {
-            let found = binding(&session)?;
-            Some((session, found.relay_output_path().to_string()))
-        })
+        let session = super::activity::unbound::herdr_bound::admitted(
+            &self.shared,
+            &self.provider,
+            channel_id,
+        ).await?;
+        let found = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)?;
+        Some((session, found.relay_output_path().to_string()))
     }
 }
 

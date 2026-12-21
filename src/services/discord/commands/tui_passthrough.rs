@@ -5,8 +5,6 @@ mod compact;
 pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
-#[cfg(unix)]
-use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
 
 #[derive(Debug, Clone, Copy)]
@@ -124,11 +122,7 @@ pub(super) async fn effort_save_notice(
             Err(error) => format!("effort 적용 미확인: {error}"),
         };
     }
-    match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
-        Ok(true) => saved_effort_notice(shared, provider, channel_id, level).await,
-        Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
-        Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
-    }
+    format!("effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.", provider.display_name())
 }
 
 /// What the saved level does next where no immediate restart runs.
@@ -137,20 +131,6 @@ fn next_launch_notice(provider: &ProviderKind) -> &'static str {
         ProviderKind::Codex => "다음 Codex TUI 기동부터 적용합니다.",
         _ => "다음 새 턴 시작 때 같은 세션으로 TUI를 재기동해 적용합니다(맥락 유지).",
     }
-}
-
-/// Restarts the channel's TUI on its own session for the level just saved, and says what that
-/// did to the turn it was running.
-#[cfg(unix)]
-async fn saved_effort_notice(
-    shared: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: poise::serenity_prelude::ChannelId,
-    level: &str,
-) -> String {
-    let saved = format!("effort를 `{level}`로 저장했습니다.");
-    let restart = super::effort_restart::restart(shared, provider, channel_id).await;
-    restart_notice(&saved, provider, restart)
 }
 
 /// What a restart after the saved level did, said after `saved`.
@@ -180,7 +160,6 @@ pub(super) fn restart_notice(
         Restart::Admitting { .. } => format!(
             "{saved} 기존 TUI를 종료했습니다. 자동 이어하기 접수를 확인한 뒤 같은 세션으로 다시 시작합니다."
         ),
-        Restart::NotRunning => format!("{saved} 실행 중인 TUI가 없어 다음 기동부터 적용합니다."),
         Restart::Kept(reason) => format!(
             "{saved} 지금은 재기동하지 않았습니다: {reason}. {}",
             next_launch_notice(provider)
@@ -189,51 +168,6 @@ pub(super) fn restart_notice(
             "{saved} TUI는 종료했지만 중단한 작업의 자동 이어하기를 접수하지 못했습니다: {reason}. 대기 중인 입력은 보존되며, 다음 입력부터 같은 세션에서 이어집니다."
         ),
     }
-}
-
-#[cfg(not(unix))]
-async fn saved_effort_notice(
-    _: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    _: poise::serenity_prelude::ChannelId,
-    level: &str,
-) -> String {
-    format!(
-        "effort를 `{level}`로 저장했습니다. {}",
-        next_launch_notice(provider)
-    )
-}
-
-/// A refusal for the legacy adapter, before it probes tmux by name.
-#[cfg(unix)]
-async fn passthrough_block(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_name: &str,
-    command: ClaudeSlashPassthrough,
-) -> Option<String> {
-    if let Err(error) = shared
-        .check_settings_owner(
-            provider,
-            poise::serenity_prelude::ChannelId::new(channel_id),
-        )
-        .await
-    {
-        return Some(error.to_string());
-    }
-    let refusal = super::super::admin_host_guard::channel_refusal;
-    if let Some(reason) = refusal(shared, provider, channel_id, tmux_name).await {
-        return Some(reason);
-    }
-    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
-        return Some(format!(
-            "현재 실행은 {} TUI pane이 아닙니다",
-            provider.display_name()
-        ));
-    }
-    let live = crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
-    (!live).then(|| live_session_required_notice(provider, command))
 }
 
 #[cfg(any(unix, test))]
@@ -501,11 +435,7 @@ mod host_guard_tests {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
         };
-        use crate::services::claude_tui::{
-            input::compact::Outcome,
-            input::submission::tests::{ScriptedTmux, view},
-            readiness::tests::Rig,
-        };
+        use crate::services::claude_tui::input::compact::Outcome;
         use crate::services::discord::host_defer_gate::tests::map_channel;
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
         use crate::services::session_host::herdr_socket_rig_tests::{
@@ -578,10 +508,9 @@ mod host_guard_tests {
         let codex_ready = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_draft = "› my unsent draft\n  • Working (esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_staged = codex_draft.replace("\n\n", "/compact\n\n");
-        let ready = view("", false);
-        let tmux = ScriptedTmux::new(&ready);
-        tmux.set_dead(false);
-        tmux.enable_pinned_input();
+        let border = "─".repeat(160);
+        let ready = format!("\n{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n");
+        let retired_transport = ScriptedTmux::install();
         runtime.block_on(await_within(async {
             let (db, pool) = postgres().await;
             let shared = shared_on(&pool).await;
@@ -694,7 +623,7 @@ mod host_guard_tests {
                 let refusal = compact::notice(&shared, &provider, thread, &logical, command).await;
                 assert!(!refusal.contains("전달했습니다"), "{refusal}");
                 assert!(rig.sends().is_empty());
-                assert!(tmux.sends().is_empty());
+                assert!(retired_transport.take_calls().is_empty());
                 set_screen(codex_draft);
                 rig.answer_after_send("pane.read", screen_reply(&codex_staged));
                 rig.answer_after_key("enter", "pane.read", screen_reply(codex_ready));
@@ -709,7 +638,7 @@ mod host_guard_tests {
                 if codex { "\x1b[200~/compact\x1b[201~" } else { "/compact" }
             );
             assert_eq!(sends[1]["keys"], json!(["enter"]));
-            assert!(tmux.sends().is_empty());
+            assert!(retired_transport.take_calls().is_empty());
             if !codex {
                 assert_compact_relay(&shared, thread, &logical, &mock).await;
             }
@@ -756,26 +685,15 @@ mod host_guard_tests {
             assert!(matches!(approved.send(&shared, thread).await, Outcome::Refused(_)));
             assert_eq!(rig.sends(), sends, "replacement receives no key");
 
-            if codex {
-                let name = "compact-codex-tmux";
-                map_channel(&shared, tmux_channel, name).await;
-                let tmux_logical = provider.build_tmux_session_name(name);
-                let command = ClaudeSlashPassthrough::Compact;
-                let notice = compact::notice(&shared, &provider, tmux_channel, &tmux_logical, command).await;
-                assert!(notice.contains(&unsupported_notice(&provider, command)), "{notice}");
-                assert!(tmux.sends().is_empty());
-                assert_eq!(rig.sends(), sends);
-            } else {
-                let source = Rig::new();
-                source.assistant("previous turn finished");
-                source.terminal();
-                assert!(source.ready(), "the tmux fixture has a ready transcript");
-                let notice = compact::notice(&shared, &provider, tmux_channel, &source.session, ClaudeSlashPassthrough::Compact).await;
-                assert!(notice.contains("전달했습니다"), "{notice}");
-                assert_eq!(tmux.body(), "/compact");
-                assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-                assert_eq!(rig.sends(), sends);
-            }
+            let name = "compact-unconfigured";
+            map_channel(&shared, tmux_channel, name).await;
+            let unconfigured = provider.build_tmux_session_name(name);
+            let notice = compact::notice(
+                &shared, &provider, tmux_channel, &unconfigured, ClaudeSlashPassthrough::Compact,
+            ).await;
+            assert!(notice.starts_with("/compact를 전달하지 않았어요"), "{notice}");
+            assert!(retired_transport.take_calls().is_empty());
+            assert_eq!(rig.sends(), sends);
 
             server.abort();
             pool.close().await;
@@ -826,8 +744,6 @@ mod host_guard_tests {
         ));
     }
 
-    // A passthrough to a kept session is refused before any tmux probe by its name; a
-    // legacy row, or no row yet, probes the pane as in main.
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
         use poise::serenity_prelude::ChannelId;
@@ -860,22 +776,8 @@ mod host_guard_tests {
             let notice =
                 compact::notice(&shared, &provider, ChannelId::new(channel), &name, command).await;
             let probes = tmux.take_calls();
-            if case.admitted() {
-                assert!(
-                    notice.contains(&live_session_required_notice(
-                        &ProviderKind::Claude,
-                        command
-                    )),
-                    "{case:?}: {notice}"
-                );
-                assert!(!probes.is_empty(), "{case:?}: main probes the pane");
-            } else {
-                assert!(
-                    notice.starts_with("/compact를 전달하지 않았어요"),
-                    "{case:?}: {notice}"
-                );
-                assert_eq!(probes, Vec::<String>::new(), "{case:?}: no tmux probe");
-            }
+            assert!(notice.starts_with("/compact를 전달하지 않았어요"), "{case:?}: {notice}");
+            assert!(probes.is_empty(), "{case:?}: no tmux probe");
         }
         let remote_channel = 1_479_671_302_839_000_000;
         let _remote = crate::config::session_hosts::force_for_test(

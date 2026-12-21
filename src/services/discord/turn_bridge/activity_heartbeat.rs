@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(unix)]
+pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn active_turn_thread_channel_id(
     adk_session_name: Option<&str>,
     inflight_state: &InflightTurnState,
@@ -45,7 +48,7 @@ async fn maybe_refresh_active_turn_activity_heartbeat_at(
     now: std::time::Instant,
 ) {
     if last_heartbeat_at.is_some_and(|last| {
-        now.duration_since(last) < super::super::tmux::WATCHER_ACTIVITY_HEARTBEAT_INTERVAL
+        now.duration_since(last) < ACTIVITY_HEARTBEAT_INTERVAL
     }) {
         return;
     }
@@ -299,6 +302,9 @@ pub async fn touch_session_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+#[cfg(unix)]
+pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
     use crate::db::test_postgres_db::TestPostgresDb;
     use std::time::Duration;
 
@@ -316,13 +322,14 @@ mod tests {
         .clone();
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, cwd, last_heartbeat)
-             VALUES ($1, 'claude', 'idle', '/tmp', NOW())",
+             VALUES ($1, 'claude', 'idle', '/tmp', 'epoch')",
         )
         .bind(&key)
         .execute(&pool)
         .await
         .expect("seed session");
 
+        let lookup_key = key.clone();
         let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let lock_database_url = db.database_url.clone();
@@ -392,6 +399,14 @@ mod tests {
         release_tx.send(()).expect("release row lock");
         let holder_observed_runtime_progress = holder.join().expect("row lock holder");
         let heartbeat_succeeded = heartbeat.await.expect("heartbeat task");
+        let touched = sqlx::query_scalar::<_, bool>(
+            "SELECT last_heartbeat > TIMESTAMPTZ 'epoch' AND status = 'idle'
+             FROM sessions WHERE session_key = $1",
+        )
+        .bind(lookup_key)
+        .fetch_one(&pool)
+        .await
+        .expect("read refreshed session");
         pool.close().await;
         db.drop().await;
         assert!(
@@ -403,5 +418,6 @@ mod tests {
             "the heartbeat blocked the current-thread runtime while waiting for a row lock"
         );
         assert!(heartbeat_succeeded);
+        assert!(touched);
     }
 }

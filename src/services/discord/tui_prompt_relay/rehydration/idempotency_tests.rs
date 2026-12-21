@@ -1,22 +1,9 @@
 use super::*;
-use crate::services::discord::inflight::{
-    GuardedSaveOutcome, InflightTurnIdentity, load_inflight_state_read_only, save_inflight_state,
-    save_stream_tick_state_if_bridge_authority,
-};
+use crate::services::discord::inflight::{load_inflight_state_read_only, save_inflight_state};
 use crate::services::tui_prompt_dedupe as dedupe;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
 const CHANNEL: u64 = 5755;
-
-thread_local! { static BOOTSTRAP_PAUSE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
-
-pub(super) fn bootstrap_pause(_tmux: &str) {
-    BOOTSTRAP_PAUSE.with(|pause| {
-        if let Some(action) = pause.borrow_mut().take() {
-            action();
-        }
-    });
-}
 
 fn fixture(test: impl FnOnce(&Path)) {
     let temp = tempfile::tempdir().unwrap();
@@ -39,28 +26,19 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
     path
 }
 
-fn rehydrate(observe: impl FnOnce()) -> Option<dedupe::TuiRuntimeBinding> {
-    rehydrate_codex_tui_binding_transaction(
-        (SESSION, &TmuxMirrorEpoch::capture(SESSION).unwrap()),
-        CHANNEL,
-        &claimed_codex_tui_rollout_paths(),
-        &HashSet::new(),
-        &HashSet::new(),
-        false,
-        observe,
-    )
-}
-
 #[test]
-fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
+fn codex_bootstrap_rereading_the_same_source_preserves_the_existing_episode() {
     fixture(|root| {
-        let path = rollout(root, "first");
-        let first = rehydrate(|| {}).expect("initial restore");
-        let mut progressed = first.clone();
-        progressed.last_offset = std::fs::metadata(&path).unwrap().len();
-        progressed.relay_last_offset = Some(11);
-        dedupe::register_tmux_runtime_binding(SESSION, progressed.clone());
-        let mut state = InflightTurnState::new(
+        let path = rollout(root, "native-first");
+        let read = || {
+            codex_tui_rehydrated_binding_from_rollout_path(
+                SESSION,
+                &path,
+                Some("native-first".into()),
+            )
+        };
+        let first = read().unwrap();
+        let mut row = InflightTurnState::new(
             ProviderKind::Codex,
             CHANNEL,
             None,
@@ -68,193 +46,31 @@ fn second_rehydration_is_noop_and_preserves_stream_row_identity() {
             456,
             789,
             "working".into(),
-            Some("first".into()),
+            first.session_id.clone(),
             Some(SESSION.into()),
-            Some(path.display().to_string()),
+            Some(first.output_path.clone()),
             None,
-            progressed.last_offset,
+            first.last_offset,
         );
-        state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-        state.full_response = "partial answer".into();
-        save_inflight_state(&state).unwrap();
-        let before = load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).unwrap();
-        let second = rehydrate(|| panic!("valid binding must not be re-registered"));
-        let after = load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL)
-            .expect("active stream row must survive rehydration");
-        assert_eq!(
-            InflightTurnIdentity::from_state(&after),
-            InflightTurnIdentity::from_state(&before)
-        );
-        assert_eq!(
-            serde_json::to_value(&after).unwrap(),
-            serde_json::to_value(&before).unwrap()
-        );
-        assert_eq!(
-            dedupe::runtime_binding_for_tmux_session(SESSION),
-            Some(progressed)
-        );
-        assert!(
-            second.is_none(),
-            "second successful observation must be a no-op, not another rehydration"
-        );
-        let identity = InflightTurnIdentity::from_state(&before);
-        let (msg, len) = (before.current_msg_id, before.current_msg_len);
-        let mut baseline = before.clone();
-        let mut streaming = before;
-        streaming.full_response.push_str(" continues");
-        assert_eq!(
-            save_stream_tick_state_if_bridge_authority(
-                &mut baseline,
-                &mut streaming,
-                &identity,
-                msg,
-                len,
-                "rehydration::idempotency_tests::streaming_edit",
-            ),
-            GuardedSaveOutcome::Saved,
-            "the active bridge must retain its guarded streaming save authority"
-        );
-    });
-}
-
-#[derive(Clone, Default)]
-struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
-    type Writer = LogSink;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
-    let sink = LogSink::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(level)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(sink.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    tracing::subscriber::with_default(subscriber, pass);
-    let bytes = std::mem::take(&mut *sink.0.lock().unwrap());
-    String::from_utf8(bytes).unwrap()
-}
-
-#[test]
-fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
-    use super::super::source_tick::rehydrate_codex_source_bindings;
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    fixture(|root| {
-        let _tmux = ScriptedTmux::install();
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let db = await_within(TestPostgresDb::create(), WAIT_CAP).await;
-            let pool = await_within(db.connect_and_migrate_with_max_connections(1), WAIT_CAP).await;
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
-            let names = [
-                "AgentDesk-codex-mirror-timeout-a",
-                "AgentDesk-codex-mirror-timeout-b",
-            ];
-            let binding = dedupe::TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::CodexTui,
-                output_path: root.join("unavailable.jsonl").display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            };
-            let register = || {
-                for name in names {
-                    dedupe::register_tmux_runtime_binding(name, binding.clone());
-                }
-            };
-            let assert_mirrors = |expected| {
-                for name in names {
-                    assert_eq!(
-                        dedupe::runtime_binding_for_tmux_session(name).as_ref(),
-                        expected,
-                        "{name}"
-                    );
-                }
-            };
-            let tick = async || {
-                let shared = shared.clone();
-                let pass = tokio::task::spawn_blocking(move || {
-                    capture_pass_logs(tracing::Level::WARN, || {
-                        rehydrate_codex_source_bindings(&shared)
-                    })
-                });
-                await_within(pass, WAIT_CAP)
-                    .await
-                    .expect("rehydrate pass")
-                    .lines()
-                    .filter(|line| line.contains("host check timed out; mirror kept"))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            };
-            let assert_summary = |warnings: Vec<String>| {
-                assert_eq!(warnings.len(), 1, "one warning per pass: {warnings:?}");
-                assert!(warnings[0].contains("timed_out_sessions=2"), "{warnings:?}");
-            };
-
-            register();
-            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
-            let first = tick().await;
-            assert_mirrors(Some(&binding));
-            assert_summary(first);
-            assert!(tick().await.is_empty(), "unchanged timeouts must settle");
-            assert_mirrors(Some(&binding));
-
-            drop(held);
-            assert!(tick().await.is_empty());
-            assert_mirrors(None); // A recovered lookup admits eviction of the dead pane.
-            register();
-            let held = await_within(pool.acquire(), WAIT_CAP).await.unwrap();
-            assert_summary(tick().await);
-            assert_mirrors(Some(&binding));
-            drop(held);
-            await_within(pool.close(), WAIT_CAP).await;
-            await_within(db.drop(), WAIT_CAP).await;
-        });
+        row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+        row.turn_nonce = Some("existing-episode".into());
+        row.full_response = "partial answer".into();
+        save_inflight_state(&row).unwrap();
+        let existing = || {
+            serde_json::to_value(
+                load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).unwrap(),
+            )
+            .unwrap()
+        };
+        let before = existing();
+        let second = read().unwrap();
+        assert_eq!(second, first);
+        assert_eq!(existing(), before);
     });
 }
 
 #[test]
-fn codex_6903_truncate_and_conflicting_custody_source_stay_pending() {
-    fixture(|root| {
-        let path = rollout(root, "source-pending");
-        let replace = path.clone();
-        BOOTSTRAP_PAUSE.with(|pause| {
-            *pause.borrow_mut() = Some(Box::new(move || {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(replace)
-                    .unwrap()
-                    .set_len(0)
-                    .unwrap();
-            }))
-        });
-        assert!(rehydrate(|| {}).is_none());
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-    });
+fn codex_bootstrap_with_parked_custody_refuses_a_conflicting_file() {
     fixture(|root| {
         let path = rollout(root, "source-conflict");
         std::mem::forget(dedupe::reserve_discord_handoff("codex", SESSION, "origin"));
@@ -283,7 +99,9 @@ fn codex_6903_truncate_and_conflicting_custody_source_stay_pending() {
         );
         save_inflight_state(&row).unwrap();
         assert!(
-            rehydrate(|| {}).is_none(),
+            codex_tui_rehydrated_binding_from_rollout_path(
+                SESSION, &path, Some("source-conflict".into()),
+            ).is_none(),
             "another known custody source cannot bind this rollout"
         );
         assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());

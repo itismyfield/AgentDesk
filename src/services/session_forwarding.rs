@@ -292,18 +292,18 @@ async fn resolve_forward_target_with_capability(
     .await
 }
 
-pub async fn forward_tmux_output(
+pub async fn forward_session_output(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     session_id: i64,
     lines: i32,
 ) -> (StatusCode, Json<Value>) {
-    let endpoint = format!("/api/sessions/{session_id}/tmux-output");
+    let endpoint = format!("/api/sessions/{session_id}/output");
     let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
         Ok(request) => request.query(&[("lines", lines)]),
         Err(response) => return response,
     };
-    forward_json_response(request, "tmux-output", target).await
+    forward_json_response(request, "output", target).await
 }
 
 pub async fn forward_force_kill(
@@ -324,7 +324,7 @@ pub async fn forward_force_kill(
     forward_json_response(request, "force-kill", target).await
 }
 
-pub async fn forward_kill_tmux(
+pub async fn forward_idle_cleanup(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     session_key: &str,
@@ -332,7 +332,7 @@ pub async fn forward_kill_tmux(
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
-        "/api/sessions/{}/kill-tmux",
+        "/api/sessions/{}/idle-cleanup",
         encode_path_segment(session_key)
     );
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
@@ -341,7 +341,7 @@ pub async fn forward_kill_tmux(
         }
         Err(response) => return response,
     };
-    forward_json_response(request, "kill-tmux", target).await
+    forward_json_response(request, "idle-cleanup", target).await
 }
 
 pub(crate) async fn forward_resume_candidates(
@@ -1105,9 +1105,9 @@ mod tests {
 
     /// Every session forwarder, named by the operation it reports.
     const FORWARDERS: [&str; 6] = [
-        "tmux-output",
+        "output",
         "force-kill",
-        "kill-tmux",
+        "idle-cleanup",
         "resume-candidates",
         "resume-previous",
         "cancel-turn",
@@ -1123,9 +1123,9 @@ mod tests {
     ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
         let key = "host:AgentDesk-claude-a";
         match operation {
-            "tmux-output" => super::forward_tmux_output(state, target, 7, 20).await,
+            "output" => super::forward_session_output(state, target, 7, 20).await,
             "force-kill" => super::forward_force_kill(state, target, key, "test").await,
-            "kill-tmux" => super::forward_kill_tmux(state, target, key, "test", None).await,
+            "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
             "resume-candidates" => super::forward_resume_candidates(state, target, key).await,
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await

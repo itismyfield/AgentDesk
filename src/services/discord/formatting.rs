@@ -284,7 +284,7 @@ pub(in crate::services::discord) use self::replace_long_message::{
 };
 
 #[path = "formatting/restart_marker.rs"]
-mod restart_marker;
+pub mod restart_marker;
 
 pub(in crate::services::discord) use self::restart_marker::replace_with_restart_marker;
 

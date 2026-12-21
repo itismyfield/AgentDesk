@@ -310,6 +310,7 @@ mod greeting {
         (source, line)
     }
 
+
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
         launch_owing(row, greeting, None).unwrap()
     }

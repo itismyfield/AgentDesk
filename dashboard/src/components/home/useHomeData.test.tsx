@@ -112,23 +112,27 @@ describe("home data", () => {
     await act(async () => root.unmount());
   });
 
-  it("disconnects a tmuxless stale idle session in one kill-tmux call and follows up once after killing live tmux", async () => {
-    const key = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
-    vi.mocked(request).mockResolvedValueOnce({ ok: true, tmux_was_alive: false, session_row_disconnected: true });
+  it("requests one guarded idle cleanup and never retries a preserved execution", async () => {
+    const key = "claude/discord_test/host:AgentDesk-claude-cell";
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, hosted_terminated: true, session_row_disconnected: true });
     expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: true, reason: undefined });
+    expect(vi.mocked(request)).toHaveBeenCalledWith(
+      `/api/sessions/${encodeURIComponent(key)}/idle-cleanup`,
+      { method: "POST", body: "{}", maxRetries: 0, suppressErrorToast: true },
+      expect.anything(),
+    );
     expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(request).mock.calls[0][0]).toBe(`/api/sessions/${encodeURIComponent(key)}/kill-tmux`);
 
     vi.mocked(request).mockClear();
-    vi.mocked(request)
-      .mockResolvedValueOnce({ ok: true, tmux_was_alive: true, tmux_killed: true, session_row_disconnected: false })
-      .mockResolvedValueOnce({ ok: true, tmux_was_alive: false, session_row_disconnected: true });
-    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: true, reason: undefined });
-    expect(vi.mocked(request)).toHaveBeenCalledTimes(2);
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, preserved_reason: "session_occupied_or_recent" });
+    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: "session_occupied_or_recent" });
+    expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
 
     vi.mocked(request).mockClear();
-    vi.mocked(request).mockResolvedValueOnce({ ok: true, tmux_killed: false, session_row_disconnected: false, preserved_reason: "host_not_legacy_tmux" });
-    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: "host_not_legacy_tmux" });
+    vi.mocked(request).mockResolvedValueOnce({ ok: true, session_row_disconnected: true });
+    expect(await cleanupStaleIdleSession(key)).toEqual({ disconnected: false, reason: undefined });
+    await expect(cleanupStaleIdleSession(" ")).rejects.toThrow("Session key unavailable");
+    expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
   });
 
   it("probes live Memento connection status from the first bound non-test agent's anchors endpoint", async () => {

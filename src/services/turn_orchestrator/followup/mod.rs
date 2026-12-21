@@ -106,9 +106,6 @@ pub async fn requeue_if_needed(
             .managed_submission
             .as_ref()
             .is_some_and(|record| !record.is_waiting())
-        || inflight_state
-            .managed_submission_capability()
-            .is_some_and(|cap| cap.idle_stash_entered())
     {
         return;
     }

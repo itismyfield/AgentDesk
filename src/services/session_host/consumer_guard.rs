@@ -177,14 +177,13 @@ mod tests {
     fn conflict() -> TargetHost {
         TargetHost::Conflict {
             first: (HostKind::Herdr, TargetSource::SessionRecord),
-            second: (HostKind::Tmux, TargetSource::InflightLocator),
+            second: (HostKind::Process, TargetSource::InflightLocator),
         }
     }
 
     #[test]
     fn transcript_completion_is_never_blocked_by_host_evidence() {
         for host in [
-            known(HostKind::Tmux, "t"),
             known(HostKind::from_persisted("process").unwrap(), "p"),
             known(HostKind::Herdr, "w1-1"),
             unknown(),

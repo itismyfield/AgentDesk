@@ -9,9 +9,8 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::discord::health::turn_deliver::inject::has_inject_turn;
 use crate::services::discord::health::{
-    HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
+    InjectAttempt, SOURCE_OWNED,
 };
 use crate::services::discord::inject_disposition;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
@@ -83,40 +82,12 @@ fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     is_listed(channel) || parent.is_some_and(is_listed)
 }
 
-pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
-    if !listed_target(channel, parent) {
-        return false;
-    }
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    parent.is_none() && matches!(parent_policy(channel.get()), PolicyHost::Tmux)
-}
-
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
 pub(in crate::services::discord) fn queued_head_covers(
     channel: ChannelId,
     parent: Option<ChannelId>,
 ) -> bool {
     listed_target(channel, parent)
-}
-
-/// An owned Claude tmux input on an open gate displays its busy result once it is known.
-pub(in crate::services::discord::router) fn defer_owned_busy_view(
-    owned: bool,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    parent: Option<ChannelId>,
-) -> bool {
-    covers(channel, parent) && owned_busy_result(owned, provider, channel, parent)
-}
-
-/// The owner shows a queued Claude input's busy result on either host, so no marker goes first.
-fn owned_busy_result(
-    owned: bool,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    parent: Option<ChannelId>,
-) -> bool {
-    owned && *provider == ProviderKind::Claude && queued_head_covers(channel, parent)
 }
 
 /// Re-read the exact waiting front and its merged originals before publishing a handback.
@@ -153,7 +124,7 @@ pub(super) fn thread_may_take(
     parent: ChannelId,
     message: MessageId,
 ) -> bool {
-    if !covers(parent, None) {
+    if !queued_head_covers(parent, None) {
         return true;
     }
     let allowed = inject_disposition::promote_thread(provider, message, Instant::now());
@@ -170,7 +141,7 @@ pub(super) fn already_taken(
     parent: Option<ChannelId>,
     message: MessageId,
 ) -> bool {
-    if !covers(channel, parent) {
+    if !queued_head_covers(channel, parent) {
         return false;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -243,88 +214,13 @@ pub(super) async fn offered(
     ctx: &serenity::Context,
     data: &Data,
     live: &LiveText<'_>,
-    owner_custody: bool,
+    _owner_custody: bool,
 ) -> bool {
     #[cfg(unix)]
     if let Some(attempt) = acp_steer::offer(data, live).await {
         return settle(ctx, data, live, attempt).await;
     }
-    if owner_custody {
-        return false;
-    }
-    if !covers(live.channel_id, live.parent) {
-        return false;
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    test_support::note_offer(live.message.id.get());
-    let Some(attempt) = attempt(&data.shared, &data.provider, live).await else {
-        return false;
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    test_support::note_outcome(live.message.id.get(), &attempt);
-    settle(ctx, data, live, attempt).await
-}
-
-async fn attempt(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    live: &LiveText<'_>,
-) -> Option<InjectAttempt> {
-    if !offerable(live, shared) {
-        return None;
-    }
-    if let Some(veto) = readiness(live) {
-        declined(live, veto);
-        return None;
-    }
-    let message = live.message.id;
-    let guard = inject_disposition::claim_source(provider, message, Instant::now())?;
-    if !has_inject_turn(shared, provider, live.channel_id).await {
-        return None;
-    }
-    let prepare = super::super::input_payload::prepare_busy_uploads;
-    let uploads = match prepare(live.channel_id, live.uploads, shared.pg_pool.as_ref()).await {
-        Ok(records) => records,
-        Err(error) => {
-            tracing::warn!(%error, channel_id = live.channel_id.get(), "busy upload preparation failed");
-            declined(live, "upload_materialization_failed");
-            return None;
-        }
-    };
-    if !offerable(live, shared) {
-        return None;
-    }
-    let request = HumanInputRequest {
-        channel_id: live.channel_id,
-        provider: provider.clone(),
-        text: body(live, &uploads),
-        author_id: live.message.author.id.get(),
-        source: format!("discord:{}:{}", live.channel_id, live.message.id),
-        metadata: None,
-        channel_name_hint: None,
-    };
-    let handback = Box::new(handback(live));
-    let origin = InjectOrigin::Discord {
-        message,
-        handback,
-        guard,
-        name: shown_name(live.message).to_string(),
-    };
-    Some(inject_human_input(shared, &request, origin).await)
-}
-
-/// The sender's name as this message shows it in Discord.
-fn shown_name(message: &serenity::Message) -> &str {
-    let nick = message
-        .member
-        .as_ref()
-        .and_then(|member| member.nick.as_deref());
-    let author = &message.author;
-    crate::services::tui_input::human_frame::display_name(
-        nick,
-        author.global_name.as_deref(),
-        &author.name,
-    )
+    false
 }
 
 async fn settle(

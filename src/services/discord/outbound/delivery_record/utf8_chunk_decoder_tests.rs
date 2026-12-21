@@ -1,27 +1,18 @@
-//! #3479 Phase-1 rank-2: tests for the streaming UTF-8 chunk decoder. PURE MOVE
-//! from `tmux_watcher.rs`'s `#[cfg(test)] mod tests` (zero logic change). Kept in
-//! a sibling `*_tests.rs` so the production module stays within the
-//! `src/services/discord/tmux_watcher/**` namespace LoC cap (test files are
-//! excluded from the cap by the audit's `production_rust_files()` filter).
-
 use super::*;
 
 #[test]
 fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
-    use super::super::loop_poll_prologue::WatcherSourceAuthority;
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.jsonl");
     let original = "안".as_bytes();
     std::fs::write(&path, original).unwrap();
     let file = std::fs::File::open(&path).unwrap();
     let identity = SourceFileIdentity::from_open_file(&file);
-    let source = WatcherSourceAuthority {
+    let source = ReadIdentity {
         source_file: identity,
         generation_mtime_ns: 77,
         reset_incarnation: 4,
         source_stamp: None,
-        claude_read: None,
     };
     let mut decoder = Utf8ChunkDecoder::default();
     assert!(
@@ -42,19 +33,19 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
     );
 
     for changed in [
-        WatcherSourceAuthority {
+        ReadIdentity {
             generation_mtime_ns: 78,
             ..source
         },
-        WatcherSourceAuthority {
+        ReadIdentity {
             reset_incarnation: 5,
             ..source
         },
-        WatcherSourceAuthority {
+        ReadIdentity {
             source_file: SourceFileIdentity::Unavailable,
             ..source
         },
-        WatcherSourceAuthority {
+        ReadIdentity {
             generation_mtime_ns: 0,
             ..source
         },
@@ -72,11 +63,11 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
     }
 
     for unknown in [
-        WatcherSourceAuthority {
+        ReadIdentity {
             source_file: SourceFileIdentity::Unavailable,
             ..source
         },
-        WatcherSourceAuthority {
+        ReadIdentity {
             generation_mtime_ns: 0,
             ..source
         },
@@ -96,15 +87,10 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
         let replacement = dir.path().join("replacement.jsonl");
         std::fs::write(&replacement, original).unwrap();
         std::fs::rename(&replacement, &path).unwrap();
-        let (_, _, new_identity) = read_watcher_source_chunk(path.to_str().unwrap(), 0)
-            .unwrap()
-            .into_parts();
+        let new_file = std::fs::File::open(&path).unwrap();
+        let new_identity = SourceFileIdentity::from_open_file(&new_file);
         assert_ne!(identity, new_identity);
-        let next = source_authority_for_read(source, "decoder-local-proof", None, new_identity);
-        assert_eq!(
-            next.source_file, new_identity,
-            "FD identity survives observer-off"
-        );
+        let next = ReadIdentity { source_file: new_identity, ..source };
         let mut decoder = Utf8ChunkDecoder::default();
         decoder.decode_source(&original[..1], 20, source);
         let decoded = decoder.decode_source(&original[1..], 21, next);
@@ -132,14 +118,11 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
 /// empty read, and a read into a non-empty buffer keep the ordinary carry.
 #[test]
 fn utf8_decoder_drops_the_abandoned_tail_only_when_refilling_an_empty_buffer() {
-    use super::super::loop_poll_prologue::WatcherSourceAuthority;
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    let source = WatcherSourceAuthority {
+    let source = ReadIdentity {
         source_file: SourceFileIdentity::Unavailable,
         generation_mtime_ns: 0,
         reset_incarnation: 0,
         source_stamp: None,
-        claude_read: None,
     };
     let line = "{\"type\":\"assistant\"}\n안\n";
     let bytes = line.as_bytes();

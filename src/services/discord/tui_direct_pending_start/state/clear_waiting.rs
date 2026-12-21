@@ -23,23 +23,6 @@ pub(super) fn cleared(key: &AnchorKey) -> bool {
         .contains(key)
 }
 
-pub(in crate::services::discord::tui_direct_pending_start) fn take_retired(
-    record: &TuiDirectPendingStart,
-) -> bool {
-    if cleared(&record.key()) {
-        return true;
-    }
-    let key = record.key();
-    let was_retired = retired().remove(&key);
-    if was_retired {
-        tracing::info!(
-            ?key,
-            "tui_direct_pending_start: retired record's worker exits"
-        );
-    }
-    was_retired
-}
-
 pub fn discard_legacy_waiting(
     provider: &str,
     channel: u64,

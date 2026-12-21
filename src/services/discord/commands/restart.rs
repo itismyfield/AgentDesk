@@ -94,12 +94,6 @@ fn restart_resume_note(provider: &ProviderKind, action: &RestartAction) -> Strin
     }
 }
 
-fn restart_tmux_note(tmux_name: Option<&str>) -> String {
-    tmux_name
-        .map(|name| format!("tmux reset 요청됨 (`{name}`)"))
-        .unwrap_or_else(|| "관리 중인 tmux 세션 없음 — 새 세션 시작 시 자동 생성".to_string())
-}
-
 fn restart_seed_note(status: &RestartSeedStatus) -> String {
     match status {
         RestartSeedStatus::Started => "인사말 turn이 시작됐습니다.".to_string(),
@@ -118,13 +112,11 @@ fn restart_seed_note(status: &RestartSeedStatus) -> String {
 fn build_restart_response(
     provider: &ProviderKind,
     action: &RestartAction,
-    tmux_name: Option<&str>,
     seed_status: &RestartSeedStatus,
 ) -> String {
     let header = format!("♻ 세션 재시작 요청 결과 (provider={}).", provider.as_str());
     let parts = [
         header,
-        restart_tmux_note(tmux_name),
         if *seed_status == RestartSeedStatus::Started {
             restart_resume_note(provider, action)
         } else {
@@ -256,10 +248,8 @@ where
         shared,
         provider,
         channel_id,
-        command_name,
         !provider_supports_resume(provider),
         false,
-        true,
         Some((&transition, cancelled.as_ref())),
     )
     .await;
@@ -322,14 +312,14 @@ where
         }
         #[cfg(not(unix))]
         HostDecision::Herdr { .. } => {}
-        HostDecision::Tmux => {}
+        HostDecision::Unconfigured => {}
     }
     let action = resolve_restart_action(&data.shared, channel_id).await;
     let (shared, provider) = (&data.shared, &data.provider);
     let warn = || say("⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.".into());
     let restarted = restart_managed_session(http, shared, provider, channel_id, command_name, warn);
-    let tmux_name = match restarted.await? {
-        Ok(tmux_name) => tmux_name,
+    match restarted.await? {
+        Ok(_) => {},
         Err(reason) => {
             say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await?;
             return Ok(());
@@ -340,7 +330,6 @@ where
     say(build_restart_response(
         provider,
         &action,
-        tmux_name.as_deref(),
         &seed_status,
     ))
     .await?;
@@ -423,8 +412,6 @@ mod host_guard_tests {
         busy_turn, channel_key, turn_kept,
     };
 
-    // `/restart` on a session the host guard keeps, or on a Herdr-configured channel, leaves its
-    // turn, process and tmux as they are and says why; otherwise it cancels and kills as in main.
     #[tokio::test]
     async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -432,72 +419,6 @@ mod host_guard_tests {
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
-        for (n, case) in Case::ALL.into_iter().enumerate() {
-            let channel = serenity::ChannelId::new(1_479_671_303_089_000_000 + n as u64);
-            let channel_name = format!("p4c2-restart-{n}");
-            let name = provider.build_tmux_session_name(&channel_name);
-            map_channel(&shared, channel, &channel_name).await;
-            case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
-                .await;
-            let token = busy_turn(&shared, channel, &name).await;
-            let alive = process(&name, n as u32 + 68_000);
-            tmux.take_calls();
-            if case.admitted() {
-                let transition = shared
-                    .session_transition_locks
-                    .lock(channel)
-                    .try_lock_owned()
-                    .unwrap();
-                let kept = restart_managed_session(
-                    &http,
-                    &shared,
-                    &provider,
-                    channel,
-                    "/restart",
-                    || async { Err("a contended restart must not warn".into()) },
-                )
-                .await
-                .expect("refused before the warning");
-                assert!(kept.is_err());
-                assert!(turn_kept(&shared, channel, &token).await);
-                assert!(alive.load(Ordering::SeqCst));
-                assert!(tmux.take_calls().is_empty());
-                drop(transition);
-            }
-
-            let warned = AtomicBool::new(false);
-            let warn = || {
-                warned.store(true, Ordering::SeqCst);
-                async { Ok(()) }
-            };
-            let restart =
-                restart_managed_session(&http, &shared, &provider, channel, "/restart", warn);
-            let restarted = restart.await.expect("restart");
-            let warned = warned.load(Ordering::SeqCst);
-            if case.admitted() {
-                assert!(restarted.is_ok(), "{case:?}: {restarted:?}");
-                assert!(warned, "{case:?}: main warns of the in-flight turn");
-                let kept = turn_kept(&shared, channel, &token).await;
-                assert!(!kept, "{case:?}: main cancels the turn");
-                let calls = tmux.take_calls();
-                let recreated = calls.iter().any(|call| call.contains(&name));
-                assert!(recreated, "{case:?}: main recreates tmux: {calls:?}");
-                crate::services::session_backend::remove_process_session(&name);
-                continue;
-            }
-            let reason = restarted.expect_err("a kept session refuses the restart");
-            assert!(reason.contains(&name), "{case:?}: {reason}");
-            assert!(!warned, "{case:?}: no in-flight warning");
-            assert!(
-                turn_kept(&shared, channel, &token).await,
-                "{case:?}: turn kept"
-            );
-            assert!(alive.load(Ordering::SeqCst), "{case:?}: process kept");
-            assert_eq!(tmux.take_calls(), Vec::<String>::new(), "{case:?}: no tmux");
-            crate::services::session_backend::remove_process_session(&name);
-        }
-
-        // A legacy row the guard admits, on a configured channel with admission stopped.
         use crate::services::discord::host_teardown_gate::test_support::Stored;
         use crate::services::herdr_admission::{Admission, force_for_test};
         let channel = serenity::ChannelId::new(1_479_671_303_173_000_000);
@@ -534,7 +455,7 @@ mod host_guard_tests {
             "configured: no in-flight warning"
         );
         let reason = restarted.expect_err("a configured channel refuses the restart");
-        assert!(reason.contains("Herdr"), "{reason}");
+        assert!(reason.contains("no reset operation for a named session"), "{reason}");
         crate::services::session_backend::remove_process_session(&name);
         db.drop().await;
     }

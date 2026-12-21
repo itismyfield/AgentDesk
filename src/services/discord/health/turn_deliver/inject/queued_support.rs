@@ -3,11 +3,7 @@
 use std::sync::Arc;
 
 use super::queued_provider::QueuedProvider;
-use super::{
-    HumanInputRequest, Target, binding_key, busy_turn, channel_name, herdr, live_tui_session,
-    observe, row_key, turn_mode_tmux,
-};
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use super::{HumanInputRequest, Target, binding_key, busy_turn, live_tui_session, observe, row_key};
 use crate::services::discord::SharedData;
 pub(super) use crate::services::discord::queue_io::human_input::{HEAD_UNKNOWN, RECONCILED};
 
@@ -24,7 +20,6 @@ pub(super) async fn queued_target_matches(
         return false;
     };
     let runtime = provider.runtime();
-    let named = channel_name(shared, request.channel_id).await;
     let (snapshot, row) = observe(shared, request).await;
     let claim = match (&snapshot.cancel_token, &target.claim) {
         (None, None) => true,
@@ -38,26 +33,10 @@ pub(super) async fn queued_target_matches(
     claim
         && row.as_ref().map(row_key) == target.row
         && binding_key(&target.session) == target.binding
-        && live_tui_session(shared, request, runtime, row.as_ref(), named)
-            == Some((target.session.clone(), target.transcript.clone()))
-        && (!before_effect
-            || (runtime == RuntimeHandoffKind::ClaudeTui
-                && target.herdr.is_none()
-                && turn_mode_tmux(request.channel_id.get()))
-            || busy_turn(runtime, &target.transcript).is_ok())
-        && same_herdr_execution(shared, request, target).await
-}
-
-/// A Herdr target is still the channel's Bound execution: the same endpoint, pane and nonce.
-async fn same_herdr_execution(
-    shared: &SharedData,
-    request: &HumanInputRequest,
-    target: &Target,
-) -> bool {
-    let Some(pane) = &target.herdr else {
-        return true;
-    };
-    let channel = request.channel_id.get();
-    let now = herdr::bound_pane(shared, &request.provider, channel, &target.session).await;
-    now.as_ref() == Some(pane)
+        && live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
+            .await
+            .is_some_and(|(session, transcript, pane)| {
+                session == target.session && transcript == target.transcript && pane == target.herdr
+            })
+        && (!before_effect || busy_turn(runtime, &target.transcript).is_ok())
 }

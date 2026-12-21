@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 
-use super::{PolicyMaintenanceIo, host_repair, maintain_policy_sessions};
+use super::{PolicyMaintenanceIo, maintain_policy_sessions};
 
 struct PolicyPg<'a>(&'a PgPool);
 
@@ -71,8 +71,8 @@ fn session_fields(row: &PgRow) -> Value {
 
 #[async_trait::async_trait]
 impl PolicyMaintenanceIo for PolicyPg<'_> {
-    async fn observe(&mut self, key: &str) -> Result<Value, String> {
-        host_repair::observe_session_host(self.0, key).await
+    async fn observe(&mut self, _key: &str) -> Result<Value, String> {
+        Ok(json!({ "state": "unknown", "reason": "no_terminal_host_witness" }))
     }
 
     fn inflights(&mut self) -> Result<Vec<Value>, String> {
@@ -92,11 +92,8 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
         Ok(())
     }
 
-    async fn repair(&mut self, key: &str, request: Value) -> Result<Value, String> {
-        let key = host_repair::valid_session_key(key)?;
-        let request = serde_json::from_value(request)
-            .map_err(|error| format!("invalid repair request: {error}"))?;
-        host_repair::repair_stale_session_pg(self.0, &key, request).await
+    async fn repair(&mut self, _key: &str, _request: Value) -> Result<Value, String> {
+        Ok(json!({ "ok": true, "repaired": false, "deferred": "no_terminal_host_witness" }))
     }
 
     async fn clear_fresh(&mut self, minutes: i32) -> Result<(), String> {

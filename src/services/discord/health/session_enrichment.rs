@@ -1,10 +1,9 @@
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::SharedData;
-use crate::services::discord::host_liveness;
 use crate::services::discord::relay_health::CoordFrontierObservation;
 use crate::services::provider::ProviderKind;
-use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host::{HostLiveness, operation_policy::historical_execution_liveness};
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
 /// Evidence about an execution owner used by the reachability ledger.
@@ -54,12 +53,19 @@ impl SessionEnrichment {
         channel: ChannelId,
     ) -> Self {
         use std::sync::atomic::Ordering::Acquire;
-        let binding = shared.tmux_watchers.channel_binding(&channel);
-        let watcher_output_path = binding.as_ref().and_then(|item| item.output_path.clone());
-        let tmux_session = binding.as_ref().map(|item| item.tmux_session_name.clone());
-        let watcher_attached_stale = tmux_session
-            .as_deref()
-            .is_some_and(|name| shared.tmux_watchers.tmux_session_is_stale(name) == Some(true));
+        #[cfg(unix)]
+        let tmux_session = match provider {
+            Some(provider) => crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(shared, provider, channel).await,
+            None => None,
+        };
+        #[cfg(not(unix))]
+        let tmux_session: Option<String> = None;
+        let watcher_output_path = tmux_session.as_deref().and_then(|name| {
+            (crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(name) == Some(channel.get()))
+                .then(|| crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name))
+                .flatten()
+                .map(|binding| binding.output_path)
+        });
         let bridge_active = !crate::services::tui_o::cutover::owns_output(channel.get())
             && provider.is_some_and(|provider| {
                 super::super::live_bridge::is_live(provider, channel.get())
@@ -89,9 +95,9 @@ impl SessionEnrichment {
                 >= WATCHER_STATE_DESYNC_STALE_MS
             && unread_bytes.is_some_and(|n| n > 0);
         Self {
-            attached: binding.is_some(),
-            watcher_owner_channel_id: binding.map(|item| item.owner_channel_id.get()),
-            watcher_attached_stale,
+            attached: tmux_session.is_some(),
+            watcher_owner_channel_id: tmux_session.as_ref().map(|_| channel.get()),
+            watcher_attached_stale: false,
             watcher_output_path,
             tmux_session,
             bridge_active,
@@ -111,10 +117,10 @@ impl SessionEnrichment {
             Some(name) => {
                 let probe_target = name.to_string();
                 let liveness = tokio::task::spawn_blocking(move || {
-                    host_liveness::observe_liveness(&probe_target, None)
+                    historical_execution_liveness(&probe_target)
                 })
                 .await
-                .ok()?;
+                .ok()??;
                 liveness_as_alive(liveness)
             }
             None => None,
@@ -122,11 +128,11 @@ impl SessionEnrichment {
     }
 }
 
-fn liveness_as_alive(liveness: SessionLiveness) -> Option<bool> {
+fn liveness_as_alive(liveness: HostLiveness) -> Option<bool> {
     match liveness {
-        SessionLiveness::Alive => Some(true),
-        SessionLiveness::Missing => Some(false),
-        SessionLiveness::ProbeFailed | SessionLiveness::Unknown => None,
+        HostLiveness::Live => Some(true),
+        HostLiveness::DeadOrAbsent => Some(false),
+        HostLiveness::ProbeError => None,
     }
 }
 

@@ -141,7 +141,10 @@ async fn adopt_local(
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(owner) else {
         return Ok(Adoption::Unadopted);
     };
-    let binding = serde_json::json!({"host":"tmux","endpoint":local,"owner":owner,
+    let session_host::HostKindMarker::Known(host) = session_host::read_host_kind_marker(owner) else {
+        return Ok(Adoption::Unadopted);
+    };
+    let binding = serde_json::json!({"host":host.as_str(),"endpoint":local,"owner":owner,
         "root":session_host::current_tmux_owner_marker(),"execution_nonce":nonce});
     match adoption::adopt_on_tx(&mut tx, id, local, locator, &binding).await {
         Ok(true) => {

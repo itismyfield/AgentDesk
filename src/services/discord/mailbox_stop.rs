@@ -8,10 +8,6 @@ pub async fn mailbox_cancel_active_turn(
 ) -> CancelActiveTurnResult {
     // Session restart keeps its existing raw cancellation and reset contract.
     let reason = "mailbox_cancel_active_turn";
-    let session = shared
-        .tmux_watchers
-        .channel_binding(&channel_id)
-        .map(|binding| binding.tmux_session_name);
     // Issue #2374 — the reason-write and the `cancelled` flip are now
     // performed atomically by the mailbox actor (see
     // `ChannelMailboxMsg::CancelActiveTurnWithReason`). The previous
@@ -27,11 +23,11 @@ pub async fn mailbox_cancel_active_turn(
         .mailbox(channel_id)
         .cancel_active_turn_with_reason(reason.into())
         .await;
-    if result.token.is_some() {
+    if let Some(token) = &result.token {
         // #2549: in-memory publish remains immediate, while the matching PG
         // mirror is awaited before the cancel path returns so a quick
         // dcserver restart cannot drop the durable tombstone.
-        record_turn_stop_tombstone(channel_id, session.as_deref(), reason).await;
+        record_turn_stop_tombstone(channel_id, token.tmux_session_name().as_deref(), reason).await;
     }
     result
 }

@@ -133,7 +133,6 @@ pub mod services {
     #[allow(dead_code)]
     pub mod provider_hosting;
     pub mod provider_output_guard;
-    pub mod provider_teardown;
     pub mod provider_usage;
     pub mod release_source;
     pub mod remote_agent_mailbox;
@@ -152,7 +151,7 @@ pub mod services {
     #[allow(dead_code)]
     pub mod termination_audit;
     pub mod tmux_common;
-    pub mod tmux_diagnostics;
+
     #[allow(dead_code)]
     pub mod tui_input;
     #[allow(dead_code)]
@@ -182,7 +181,6 @@ pub mod services {
     pub mod turn_summary_line;
 
     pub mod discord {
-        pub mod codex_absence;
         pub mod org_schema;
         pub mod replay_policy;
         pub mod response_sanitizer;

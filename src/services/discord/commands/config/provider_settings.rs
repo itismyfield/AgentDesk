@@ -101,7 +101,7 @@ impl ProviderSettingsExt for SharedData {
             HostDecision::Herdr { execution_node, .. } => {
                 reject_foreign_owner(&local, &[execution_node])?;
             }
-            HostDecision::Tmux | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
+            HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
             HostDecision::Hold(reason) => {
                 return Err(io::Error::other(format!(
                     "실행 호스트를 확인하지 못해 설정 변경을 거절합니다({reason})"
@@ -236,42 +236,6 @@ pub(in crate::services::discord) fn herdr_codex(
             == ProviderSessionDriver::TuiHosting
 }
 
-/// Whether a Claude launch setting reaches this channel by restarting its local tmux TUI on the
-/// same session; a Herdr host, an undecided host and the non-TUI drivers keep their own paths.
-pub(in crate::services::discord) fn claude_local_tui_relaunch_applies(
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    host: &crate::services::session_host::host_decision::HostDecision,
-) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    matches!(provider, ProviderKind::Claude)
-        && *host == crate::services::session_host::host_decision::HostDecision::Tmux
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel_id.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
-/// Whether a pending launch change restarts this channel's local TUI, and whether its host is Herdr;
-/// the host is read only while a change is pending.
-pub(in crate::services::discord) async fn pending_relaunch(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    pending: bool,
-) -> (bool, bool) {
-    if !pending {
-        return (false, false);
-    }
-    let host = super::super::super::admin_host_guard::host_decision_of;
-    let host = host(shared, provider, channel_id.get()).await;
-    (
-        claude_local_tui_relaunch_applies(provider, channel_id, &host),
-        host.is_herdr(),
-    )
-}
-
 pub(in crate::services::discord) async fn update_channel_model_override(
     shared: &Arc<SharedData>,
     token: &str,
@@ -306,10 +270,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     );
     let next = (model.as_deref(), cwd.as_deref());
     super::effort::check_saved_model(&settings, channel_id, provider, next)?;
-    // A local Claude TUI takes the new model by restarting on its session, keeping its context.
-    let relaunch = claude_local_tui_relaunch_applies(provider, channel_id, &host);
     let reset = !host.is_herdr()
-        && !relaunch
         && session_reset_required_for_model_change(
             provider,
             current.as_deref(),
@@ -317,11 +278,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         );
     let mut candidate = settings.clone();
     let key = channel_id.get().to_string();
-    if relaunch {
-        candidate.channel_relaunch_pending.insert(key.clone());
-    } else if host.is_herdr() {
-        candidate.channel_relaunch_pending.remove(&key);
-    }
+    candidate.channel_relaunch_pending.remove(&key);
     match &next_override {
         Some(model) => {
             candidate.channel_model_overrides.insert(key, model.clone());
@@ -331,8 +288,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         }
     }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::cancel_relaunch_confirmation(channel_id);
-    super::super::control::forget_relaunch_failures(channel_id);
     *settings = candidate;
     match next_override {
         Some(model) => {
@@ -414,7 +369,6 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
             .insert(fast_mode_reset_pending_key(channel_id, provider));
     }
     candidate.try_save_bot_settings(token)?;
-    super::super::control::forget_relaunch_failures(channel_id);
     *settings = candidate;
     if enabled {
         shared.overrides.fast_mode_channels.insert(channel_id);

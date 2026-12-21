@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::tui_direct_pending_start as pending;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CHANNEL: u64 = 7_186_300_100;
@@ -181,120 +182,6 @@ fn clear_discards_only_exact_legacy_waiting_and_preserves_proved_or_active_input
     assert_eq!(load_all().len(), preserved.len());
 }
 
-fn finalized_view(
-    views: Arc<AtomicUsize>,
-    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
-) -> ViewFn {
-    Box::new(move |_shared, _record| {
-        let views = views.clone();
-        let pause = pause.clone();
-        Box::pin(async move {
-            views.fetch_add(1, Ordering::SeqCst);
-            if let Some((entered, resume)) = pause {
-                entered.notify_one();
-                resume.notified().await;
-            }
-            PendingStartView::PriorTurn(PriorTurnObservation {
-                view: PriorTurnView {
-                    inflight_present: false,
-                    inflight_is_own_anchor: false,
-                    mailbox_blocking_turn_present: false,
-                    mailbox_turn_is_own_anchor: false,
-                    runtime_binding_present: true,
-                },
-                foreign_inflight_identity: None,
-            })
-        })
-    })
-}
-
-fn recording_claim(calls: Arc<AtomicUsize>) -> ClaimFn {
-    Box::new(move |_shared, _record| {
-        let calls = calls.clone();
-        Box::pin(async move {
-            calls.fetch_add(1, Ordering::SeqCst);
-            ClaimOutcome::Claimed
-        })
-    })
-}
-
-fn recording_abort(calls: Arc<AtomicUsize>) -> AbortCleanupFn {
-    Box::new(move |_shared, _record, _foreign| {
-        let calls = calls.clone();
-        Box::pin(async move {
-            calls.fetch_add(1, Ordering::SeqCst);
-        })
-    })
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn clear_stops_an_entered_worker_and_repeated_old_worker_restore_before_any_claim() {
-    let rig = Rig::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let mut old = rig.record(301);
-    old.generation = shared.restart.current_generation;
-    persist(&old).unwrap();
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let resume = Arc::new(tokio::sync::Notify::new());
-    let views = Arc::new(AtomicUsize::new(0));
-    let claims = Arc::new(AtomicUsize::new(0));
-    let aborts = Arc::new(AtomicUsize::new(0));
-    let worker = pending::run_worker(
-        shared.clone(),
-        old.clone(),
-        finalized_view(views.clone(), Some((entered.clone(), resume.clone()))),
-        recording_claim(claims.clone()),
-        recording_abort(aborts.clone()),
-        Box::new(|_shared, _record| Box::pin(async { ReclaimStaleForeignOutcome::None })),
-    );
-    let controller = async {
-        entered.notified().await;
-        assert_eq!(
-            views.load(Ordering::SeqCst),
-            1,
-            "the actual worker entered its wait observation"
-        );
-        assert_eq!(
-            rig.discard(&BTreeSet::new()).unwrap(),
-            vec![MessageId::new(301)]
-        );
-        resume.notify_one();
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(worker, controller);
-    })
-    .await
-    .expect("the cleared worker must stand down without waiting for the backstop");
-    assert_eq!(
-        claims.load(Ordering::SeqCst),
-        0,
-        "the entered old worker must not claim after clear"
-    );
-    assert_eq!(aborts.load(Ordering::SeqCst), 0);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        pending::run_worker(
-            shared,
-            old,
-            finalized_view(views.clone(), None),
-            recording_claim(claims.clone()),
-            recording_abort(aborts.clone()),
-            Box::new(|_shared, _record| Box::pin(async { ReclaimStaleForeignOutcome::None })),
-        ),
-    )
-    .await
-    .expect("a second in-memory restore must also stand down");
-    assert_eq!(
-        views.load(Ordering::SeqCst),
-        2,
-        "both actual workers reached the production retired gate"
-    );
-    assert_eq!(claims.load(Ordering::SeqCst), 0);
-    assert_eq!(aborts.load(Ordering::SeqCst), 0);
-    assert!(load_all().is_empty());
-    assert!(!pending_synthetic_start_present("claude", CHANNEL));
-}
-
 #[test]
 fn clear_unlink_failure_reports_unknown_and_keeps_late_writers_revoked() {
     let rig = Rig::new();
@@ -304,7 +191,7 @@ fn clear_unlink_failure_reports_unknown_and_keeps_late_writers_revoked() {
         rig.discard(&BTreeSet::new()).unwrap(),
         vec![MessageId::new(501)]
     );
-    let mut old = rig.record(502);
+    let old = rig.record(502);
     persist(&old).unwrap();
     let hook_calls = Arc::new(AtomicUsize::new(0));
     let calls = hook_calls.clone();
@@ -327,11 +214,8 @@ fn clear_unlink_failure_reports_unknown_and_keeps_late_writers_revoked() {
     assert!(rig.path(&old).is_dir());
     assert!(cleared(&old.key()));
     assert!(persist(&old).is_err());
-    update_claim_attempt_count(&mut old, 9);
     assert!(
         rig.path(&old).is_dir(),
         "a late writer must not replace the failed-unlink entry"
     );
-    assert!(take_retired(&old));
-    assert!(take_retired(&old));
 }

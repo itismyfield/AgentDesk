@@ -464,123 +464,12 @@ fn native_terminal_outcome_uses_cancel_then_failure_without_treating_tool_failur
 }
 
 #[cfg(unix)]
-#[test]
-fn watcher_snapshot_uses_the_captured_episode_and_rejects_a_successor_row() {
-    let _isolation = Isolation::new();
-    let shared = super::super::make_shared_data_for_tests();
-    let mut first = row(586_006, 0, "captured");
-    first.tmux_session_name = Some("fixture-summary".into());
-    let key =
-        crate::services::discord::tmux::tmux_watcher::completion_producer::watcher_completion_key(
-            &shared,
-            ChannelId::new(586_006),
-            Some(&first),
-            "fixture-summary",
-            30,
-        )
-        .unwrap();
-    assert!(
-        LiveSummary::watcher(&shared, Some(key), Some(&first), false, Outcome::Completed).is_some()
-    );
-    let mut successor = first.clone();
-    successor.turn_nonce = Some("successor".into());
-    crate::services::discord::inflight::save_inflight_state(&successor).unwrap();
-    assert!(
-        LiveSummary::watcher(&shared, Some(key), Some(&first), false, Outcome::Completed).is_some()
-    );
-    assert!(
-        LiveSummary::watcher(
-            &shared,
-            Some(key),
-            Some(&successor),
-            false,
-            Outcome::Completed
-        )
-        .is_none()
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn real_watcher_producer_posts_body_then_one_summary_for_retired_flags_and_terminal_outcomes()
-{
-    let _isolation = Isolation::new();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let mut channel = 586_201;
-    for single in [false, true] {
-        for (native, expected) in [
-            (
-                "{\"type\":\"result\",\"is_error\":false}\n",
-                "-# ✅ · 📦 45%",
-            ),
-            (
-                "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n",
-                "-# ⏹ 중단 · 📦 45%",
-            ),
-            (
-                "{\"type\":\"result\",\"is_error\":true}\n",
-                "-# ⚠️ 오류 · 📦 45%",
-            ),
-        ] {
-            let shared = super::super::make_shared_data_for_tests();
-            let channel_id = ChannelId::new(channel);
-            let _mailbox = shared.mailbox(channel_id);
-            shared
-                .ui
-                .placeholder_live_events
-                .set_context_panel_usage(channel_id, None, 100, 200, 150, 1000, 80);
-            let mut state = row(channel, 0, "watcher");
-            state.tmux_session_name = Some("fixture-summary".into());
-            let key = crate::services::discord::tmux::tmux_watcher::completion_producer::watcher_completion_key(
-                    &shared,
-                    channel_id,
-                    Some(&state),
-                    "fixture-summary",
-                    30,
-                )
-                .unwrap();
-            let summary = LiveSummary::watcher(
-                &shared,
-                Some(key),
-                Some(&state),
-                false,
-                parsed_watcher_outcome(native).0.outcome(),
-            )
-            .unwrap();
-            let recorder = super::super::recovery_engine::o_cut_recorder::start(channel).await;
-            let gateway = DiscordGateway::new(
-                recorder.http.clone(),
-                shared.clone(),
-                ProviderKind::Claude,
-                None,
-            );
-            let body = super::super::formatting::build_streaming_placeholder_text(
-                "answer",
-                "⠸ 계속 처리 중",
-            );
-            gateway.send_message(channel_id, &body).await.unwrap();
-            let mode = super::super::single_message_panel::footer_mode_enabled(single);
-            assert!(!mode);
-            let mut spin = 0;
-            let mut last = String::new();
-            for _ in 0..2 {
-                crate::services::discord::tmux::tmux_watcher::completion_producer::complete_watcher_terminal_footer_or_status_panel_with_sniffer(
-                &recorder.http,&shared,channel_id,&ProviderKind::Claude,0,mode,&mut spin,None,None,"answer",None,&mut last,None,None,|_|async{false},None,false,false,false,Some(summary.clone()),None,
-            ).await;
-            }
-            assert_eq!(recorder.contents(), ["answer", expected], "single={single}");
-            channel += 1;
-        }
-    }
-}
-
-#[cfg(unix)]
 fn parsed_watcher_outcome(native: &str) -> (WatcherOutcome, String) {
     let mut buffer = native.to_string();
     let mut state = crate::services::session_backend::StreamLineState::new();
     let mut response = "answer".to_string();
-    let mut tools = super::super::tmux::WatcherToolState::new();
-    super::super::tmux::process_watcher_lines_for_turn(
+    let mut tools = super::super::turn_finalizer::WatcherToolState::new();
+    super::super::turn_finalizer::process_watcher_lines_for_turn(
         &mut buffer,
         &mut state,
         &mut response,
@@ -612,37 +501,17 @@ async fn watcher_native_outcome_stops_at_the_consumed_turn_before_followup_error
         let shared = super::super::make_shared_data_for_tests();
         let _mailbox = shared.mailbox(ChannelId::new(channel));
         let state = row(channel, 1, "parsed");
-        let key = summary(channel, 1, "parsed").key;
-        let snapshot = LiveSummary::watcher(&shared, Some(key), Some(&state), false, facts.outcome()).unwrap();
+        let channel_id = ChannelId::new(channel);
+        let snapshot = LiveSummary::bridge(
+            channel_id, &state, shared.restart.current_generation, facts.outcome(), None,
+        );
         let recorder = super::super::recovery_engine::o_cut_recorder::start(channel).await;
-        let gateway = DiscordGateway::new(recorder.http.clone(), shared.clone(), ProviderKind::Claude, None);
-        gateway.send_message(ChannelId::new(channel), "answer").await.unwrap();
-        let mut spin = 0;
-        let mut last = String::new();
-        crate::services::discord::tmux::tmux_watcher::completion_producer::complete_watcher_terminal_footer_or_status_panel_with_sniffer(
-            &recorder.http, &shared, ChannelId::new(channel), &ProviderKind::Claude, 0, false, &mut spin,
-            None, None, "answer", None, &mut last, None, None, |_| async { false }, None,
-            false, false, false, Some(snapshot), None,
-        ).await;
+        let gateway = DiscordGateway::new(
+            recorder.http.clone(), shared.clone(), ProviderKind::Claude, None,
+        );
+        gateway.send_message(channel_id, "answer").await.unwrap();
+        post_live(&gateway, &ProviderKind::Claude, snapshot.clone()).await;
+        post_live(&gateway, &ProviderKind::Claude, snapshot).await;
         assert_eq!(recorder.contents(), ["answer", expected]);
     }
-}
-
-#[test]
-fn future_watcher_start_is_omitted_before_submillisecond_duration_truncation() {
-    let at = chrono::DateTime::parse_from_rfc3339("2026-10-19T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    assert_eq!(
-        elapsed_since(at + chrono::Duration::nanoseconds(1), at),
-        None
-    );
-    assert_eq!(
-        elapsed_since(at, at + chrono::Duration::nanoseconds(1)),
-        Some(0)
-    );
-    assert_eq!(
-        elapsed_since(at, at + chrono::Duration::milliseconds(1234)),
-        Some(1234)
-    );
 }

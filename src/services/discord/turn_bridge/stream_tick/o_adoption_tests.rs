@@ -102,7 +102,7 @@ async fn tick_with(
             last_status_panel_text: &mut panel_text,
             watcher_owns_assistant_relay: &mut watcher_owns,
             watcher_relay_available_for_turn: &mut watcher_available,
-            watcher_delivery_pin: &mut pin,
+
             standby_relay_owns_output: &mut standby,
             watcher_owner_channel_id: &mut watcher_channel,
             full_response: &mut full_response,

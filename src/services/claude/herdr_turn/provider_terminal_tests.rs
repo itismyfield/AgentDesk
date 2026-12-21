@@ -239,3 +239,25 @@ fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_li
     let extended = file.metadata().unwrap().len();
     assert_eq!(closed_turn_read(&mut file, Some(submitted), extended), None);
 }
+
+#[test]
+fn herdr_claude_transcript_only_completion_preserves_text_and_terminal_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("transcript-only.jsonl");
+    let token = herdr_token();
+    let turn = [PROMPT, ASSISTANT, RESULT];
+    let later = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
+    let (frames, terminal) = read(
+        &path,
+        &[PROMPT, ASSISTANT, RESULT, later],
+        &token,
+        Duration::from_secs(5),
+    );
+    let terminal = terminal.expect("the complete transcript closes without a hook");
+    assert_eq!(terminal.kind, NativeTerminalKind::Completed);
+    assert_eq!(terminal.result, "answer");
+    assert_eq!(terminal.end, record_end(&turn));
+    let emitted = format!("{frames:?}");
+    assert!(emitted.contains("partial"));
+    assert!(!emitted.contains("outside turn"));
+}

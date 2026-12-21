@@ -106,7 +106,7 @@ async fn drive(
         watcher_owner_channel_id: &mut watcher_channel,
         watcher_owns_assistant_relay: &mut watcher_owns,
         watcher_relay_available_for_turn: &mut watcher_available,
-        watcher_delivery_pin: &mut watcher_pin,
+
         standby_relay_owns_output: &mut standby,
         status_panel_msg_id: &mut panel,
         status_panel_generation: &mut generation,

@@ -143,8 +143,12 @@ impl Request<'_> {
         ))
     }
 
-    pub(super) async fn refusal(&self, cold_parent_name: Option<&str>) -> Option<HerdrRefusal> {
-        crate::services::turn_host::intake_refusal_before_turn(
+    pub(super) async fn refusal(
+        &self,
+        cold_parent_name: Option<&str>,
+        mode: crate::services::turn_host::ExecutionMode,
+    ) -> Option<HerdrRefusal> {
+        crate::services::turn_host::intake_refusal_before_turn_in_mode(
             self.shared.pg_pool.as_ref(),
             self.provider,
             self.channel.get(),
@@ -168,6 +172,7 @@ impl Request<'_> {
                 }
                 headless_session_key(self.shared, self.channel, self.provider).await
             },
+            mode,
         )
         .await
     }

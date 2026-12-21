@@ -64,8 +64,6 @@ enum ServerWorkerId {
     WsBatchFlusher,
     RoutineRuntime,
     RoutineExecution,
-    SessionDiscovery,
-    WatcherSupervisor,
     LocalMaintenance,
 }
 
@@ -109,6 +107,7 @@ pub(crate) struct WorkerRestartBudget {
     pub(crate) max_backoff: Duration,
 }
 
+#[cfg(test)]
 pub(crate) const DEFAULT_WORKER_LOCAL_RESTART_BUDGET: WorkerRestartBudget = WorkerRestartBudget {
     max_restarts: 5,
     window: Duration::from_secs(600),
@@ -322,51 +321,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         execution_scope: WorkerExecutionScope::WorkerLocal,
         health_owner: "routine_runs row state and tracing logs",
         notes: "Skipped when routines.enabled=false or postgres pool unavailable",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::SessionDiscovery,
-        name: "session_discovery_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::cluster::session_discovery::run_discovery_loop",
-        responsibility: "Enumerate tmux sessions, match to channel bindings, maintain SessionRegistry",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 65,
-        restart_policy: WorkerRestartPolicy::RestartableWithBudget(
-            DEFAULT_WORKER_LOCAL_RESTART_BUDGET,
-        ),
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "SessionRegistry contents and /api/cluster/sessions diagnostic",
-        notes: "Worker-local because tmux is host-scoped — every node must enumerate its own \
-                sessions for the cluster registry. Reconcile is instance_id-scoped so peers \
-                cannot stomp each other's entries. Boot reconcile runs immediately; subsequent \
-                polls every 10s. External request_discovery_tick() nudges fire an immediate tick \
-                for E3 event hooks. Unexpected return/panic is restarted with a bounded local \
-                budget and capped exponential backoff.",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::WatcherSupervisor,
-        name: "watcher_supervisor_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::discord::run_session_bound_discord_relay_supervisor",
-        responsibility: "Spawn/teardown session-bound StreamRelay tasks in response to SessionRegistry events",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 67,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "watcher-supervisor tracing + per-relay metrics",
-        notes: "Epic #2285 / E3 (#2345), wired through E4 (#2411) and E5 (#2412). Always \
-                started on Unix hosts. Worker-local because tmux is host-scoped — relays live next to the sessions \
-                they observe. Production wires a Discord RelaySink that parses provider JSONL \
-                frames and owns Discord terminal delivery for eligible session-bound inflight \
-                shapes (rebind-origin/adopted sessions and watcher-owned relays). The legacy \
-                watcher remains a fallback for bridge-owned/no-inflight envelopes and for \
-                runtimes without a HealthRegistry. LoopOwned terminal semantics: unexpected \
-                return/panic is recorded as a worker-local terminal supervision signal; registry \
-                does not auto-restart.",
     },
     WorkerSpec {
         id: ServerWorkerId::LocalMaintenance,
@@ -659,50 +613,6 @@ mod leader_takeover_tests {
         crate::test_support::wait::await_within(store.accept(), cap)
             .await
             .unwrap();
-    }
-
-    /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the
-    /// session-bound relay supervisor still starts whatever its value.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn watcher_supervisor_starts_despite_retired_session_bound_relay_key() {
-        for value in ["false", "true"] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("agentdesk.yaml");
-            crate::config::save_to_path(&path, &crate::config::Config::default()).unwrap();
-            let mut yaml = std::fs::read_to_string(&path).unwrap();
-            assert!(!yaml.contains("\ncluster:"), "default config omits cluster");
-            yaml.push_str(&format!(
-                "\ncluster:\n  session_bound_relay_enabled: {value}\n"
-            ));
-            std::fs::write(&path, yaml).unwrap();
-            let mut config = crate::config::load_from_path(&path)
-                .expect("retired session-bound relay key must not fail config load");
-            assert_eq!(config.cluster, crate::config::ClusterConfig::default());
-            config.data.dir = dir.path().join("data");
-            let mut registry = SupervisedWorkerRegistry::new(
-                config,
-                None,
-                None,
-                ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
-            );
-            // The spawned task never runs: nothing here yields to the runtime.
-            registry.shutdown.store(true, Ordering::Release);
-            let spec = WORKER_SPECS
-                .into_iter()
-                .find(|s| s.id == super::ServerWorkerId::WatcherSupervisor)
-                .unwrap();
-            assert!(registry.start_worker(spec, None).unwrap().is_none());
-            assert_eq!(
-                registry
-                    .running
-                    .iter()
-                    .map(|worker| worker.spec.id)
-                    .collect::<Vec<_>>(),
-                [super::ServerWorkerId::WatcherSupervisor],
-                "{value}: the supervisor must be registered"
-            );
-        }
     }
 
     #[tokio::test]

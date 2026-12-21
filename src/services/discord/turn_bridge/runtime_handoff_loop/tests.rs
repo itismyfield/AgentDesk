@@ -97,7 +97,6 @@ async fn assert_reowned_watcher_handoff_has_no_side_effects(
             .is_some_and(GuardedSaveOutcome::is_identity_mismatch_legacy)
     );
     assert!(observed.retry_message.is_none());
-    assert_eq!(observed.watcher_slots, 0);
     assert!(!state_dirty);
 }
 
@@ -162,7 +161,6 @@ async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watch
         watcher_starts, 0,
         "RuntimeReady started a legacy output watcher"
     );
-    assert_eq!(observed.watcher_slots, 0);
     assert!(
         !shared
             .turn_finalizer

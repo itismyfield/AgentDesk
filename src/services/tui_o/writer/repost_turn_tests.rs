@@ -221,7 +221,7 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
 #[tokio::test(flavor = "current_thread")]
 async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_host::{self, TurnHost};
+    use crate::services::turn_host::{self, ExecutionMode, HerdrRefusal, TurnHost};
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -259,19 +259,13 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     let posted = writer
         .deliver(&piece("poison-home", "ignored-home-row"))
         .await;
-    let judge = turn_host::refusal_before_turn;
+    let provider = ProviderKind::Claude;
     let key = || async { None };
-    let refusal = judge(Some(&pool), &ProviderKind::Claude, CHANNEL, key, true).await;
-    let host = turn_host::for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, None).await;
-    assert_eq!(
-        (
-            posted == Step::Done,
-            refusal.is_none(),
-            matches!(host, TurnHost::Tmux)
-        ),
-        (true, true, true),
-        "writer and TurnHost ignore residual home authority",
-    );
+    assert_eq!(posted, Step::Done);
+    assert!(turn_host::refusal_before_turn(Some(&pool), &provider, CHANNEL, key, true, ExecutionMode::NonTerminal).await.is_none());
+    assert!(matches!(turn_host::for_key(Some(&pool), &provider, CHANNEL, None, true, ExecutionMode::NonTerminal).await, TurnHost::NonTerminal));
+    assert!(matches!(turn_host::refusal_before_turn(Some(&pool), &provider, CHANNEL, key, true, ExecutionMode::Interactive).await, Some(HerdrRefusal::HostUnconfigured)));
+    assert!(matches!(turn_host::for_turn(Some(&pool), &provider, CHANNEL, None).await, TurnHost::Refused(HerdrRefusal::HostUnconfigured)));
     assert_eq!(harness.port.posts(), ["ignored-home-row"]);
     assert_eq!(read().await, before, "residual home row is untouched");
     pool.close().await;

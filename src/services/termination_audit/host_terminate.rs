@@ -333,6 +333,7 @@ mod tests {
     #[test]
     fn persisted_warrant_rejects_unknown_and_cannot_terminate_legacy_host() {
         assert!(persisted_warrant("unregistered-host").is_none());
+        assert!(persisted_warrant("tmux").is_none());
         let kind = HostKind::from_persisted("process").expect("legacy marker");
         let spy = SpyHost {
             kind,
@@ -351,7 +352,7 @@ mod tests {
 
     #[test]
     fn host_terminate_refuses_every_current_host_without_touching_it() {
-        for marker in ["tmux", "process", "herdr"] {
+        for marker in ["process", "herdr"] {
             let kind = HostKind::from_persisted(marker).expect("recognized host marker");
             let unsupported = HostTerminateEffect::Refused(HostRefusal::Unsupported {
                 kind,
@@ -372,7 +373,7 @@ mod tests {
 
     #[test]
     fn host_terminate_refuses_a_warrant_for_another_host_kind() {
-        let refusal = terminate_hosted_session(host_for(HostKind::Tmux), warrant(HostKind::Herdr));
+        let refusal = terminate_hosted_session(host_for(HostKind::Process), warrant(HostKind::Herdr));
         assert!(
             matches!(&refusal, HostTerminateEffect::Refused(HostRefusal::Precondition(why)) if why.contains("herdr")),
             "{refusal:?}"

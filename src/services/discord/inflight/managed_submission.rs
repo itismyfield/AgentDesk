@@ -1,16 +1,6 @@
-//! Submission-boundary evidence of managed Claude TUI turns and its pre-payload fence.
-//! An absent record is LegacyUnknown; only the two turn creators install `Waiting`.
-
-use crate::services::claude_tui::{guarded_outcome::Owner, host_input::InputRun};
-use std::sync::{Arc, Mutex, PoisonError};
-
 use super::*;
-use crate::services::claude_tui::submission_fence::{PreSubmitPersistenceRefused, SubmissionFence};
-use crate::services::turn_host::TurnHost;
 
 const MANAGED_SUBMISSION_PROTOCOL: u32 = 1;
-const FENCE_CALLER: &str = "managed_submission_fence";
-mod evidence;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmissionPhase {
@@ -60,13 +50,6 @@ pub struct ManagedSubmissionRecord {
 }
 
 impl ManagedSubmissionRecord {
-    fn at(phase: SubmissionPhase) -> Self {
-        Self {
-            protocol: MANAGED_SUBMISSION_PROTOCOL,
-            phase,
-        }
-    }
-
     pub fn is_waiting(&self) -> bool {
         self.protocol == MANAGED_SUBMISSION_PROTOCOL && self.phase == SubmissionPhase::Waiting
     }
@@ -103,373 +86,93 @@ pub(super) fn carry_forward(
     };
 }
 
-enum Gate {
-    Open,
-    Fenced,
-    IdleStashFenced,
-    Refused(PreSubmitPersistenceRefused),
-}
-
-enum GuardedState {
-    Dormant,
-    Running,
-    Finished(InputRun),
-}
-
-struct Attempt {
-    provider: ProviderKind,
-    channel_id: u64,
-    birth: InflightEpisodePin,
-    target: String,
-    native_session_id: Option<String>,
-    gate: Mutex<Gate>,
-    guarded: Mutex<GuardedState>,
-    evidence: Mutex<evidence::Evidence>,
-}
-
-/// Live input capability of the attempt that installed the boundary; never persisted.
-#[derive(Clone)]
-pub struct ManagedSubmission(Arc<Attempt>);
-
-impl std::fmt::Debug for ManagedSubmission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ManagedSubmission")
-            .field("channel_id", &self.0.channel_id)
-            .finish_non_exhaustive()
+impl InflightTurnState {
+    pub(in crate::services::discord) fn has_native_herdr_input(&self) -> bool {
+        matches!(&self.host_locator, Some(super::host_locator::PersistedHostLocator::Known(locator))
+            if locator.host_kind == crate::services::session_host::HostKind::Herdr)
     }
-}
-
-/// How a provider `Err` of a managed attempt is reported.
-pub enum SubmissionFailure {
-    GuardedRunning,
-    GuardedStopped(InputRun),
-    /// The fence refused before any payload; the request stays in its Waiting row.
-    PreSubmitPersistenceRefused(PreSubmitPersistenceRefused),
-    /// The fence passed, so the prompt may have reached the pane.
-    SubmissionIndeterminate,
-    IdleStashObserved,
-    /// The attempt failed before it reached the fence.
-    ProviderExecutionFailed,
-}
-
-impl ManagedSubmission {
-    pub fn fence(&self) -> Arc<dyn SubmissionFence> {
-        self.0.clone()
-    }
-
-    pub(in crate::services::discord) fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-        self.0.refusal()
-    }
-
-    pub fn observer(&self) -> Arc<dyn Owner> {
-        self.0.clone()
-    }
-    pub fn guarded_hold(&self) -> bool {
-        !matches!(
-            &*self
-                .0
-                .guarded
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            GuardedState::Dormant | GuardedState::Finished(InputRun::Applied)
-        )
-    }
-    pub fn idle_stash_entered(&self) -> bool {
-        matches!(
-            *self.0.gate.lock().unwrap_or_else(PoisonError::into_inner),
-            Gate::IdleStashFenced
-        )
-    }
-    pub fn classify_failure(&self) -> SubmissionFailure {
-        let guarded = self
-            .0
-            .guarded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let observed = matches!(*guarded, GuardedState::Finished(InputRun::Applied));
-        match &*guarded {
-            GuardedState::Running => return SubmissionFailure::GuardedRunning,
-            GuardedState::Finished(run) if *run != InputRun::Applied => {
-                return SubmissionFailure::GuardedStopped(run.clone());
-            }
-            _ => {}
-        }
-        drop(guarded);
-        match &*self.0.gate.lock().unwrap_or_else(PoisonError::into_inner) {
-            Gate::Refused(refused) => {
-                SubmissionFailure::PreSubmitPersistenceRefused(refused.clone())
-            }
-            Gate::Fenced => SubmissionFailure::SubmissionIndeterminate,
-            Gate::IdleStashFenced if observed => SubmissionFailure::IdleStashObserved,
-            Gate::IdleStashFenced => SubmissionFailure::SubmissionIndeterminate,
-            Gate::Open => SubmissionFailure::ProviderExecutionFailed,
-        }
-    }
-}
-
-impl Owner for Attempt {
-    fn native_session_id(&self) -> Option<String> {
-        self.native_session_id.clone()
-    }
-    fn receipt_finished(&self, session: &str) {
-        evidence::finish_receipt(self, session);
-    }
-    fn preparation_held(&self, hold: &crate::services::claude_tui::input::PreparationHold) {
-        evidence::hold(self, hold);
-    }
-    fn receipt(&self, receipt: crate::services::claude_tui::input::UserReceipt) {
-        evidence::receipt(self, receipt);
-    }
-    fn started(&self) {
-        let idle = matches!(
-            *self.gate.lock().unwrap_or_else(PoisonError::into_inner),
-            Gate::IdleStashFenced
-        );
-        let mut state = self.guarded.lock().unwrap_or_else(PoisonError::into_inner);
-        if idle && matches!(*state, GuardedState::Finished(_)) {
-            return;
-        }
-        if matches!(
-            *state,
-            GuardedState::Dormant | GuardedState::Finished(InputRun::Applied)
-        ) {
-            *state = GuardedState::Running;
-        }
-    }
-    fn finished(&self, run: &InputRun) {
-        let idle = matches!(
-            *self.gate.lock().unwrap_or_else(PoisonError::into_inner),
-            Gate::IdleStashFenced
-        );
-        let mut state = self.guarded.lock().unwrap_or_else(PoisonError::into_inner);
-        // An idle claim authorizes one submission; a refused re-entry cannot replace its result.
-        if idle && matches!(*state, GuardedState::Finished(_)) {
-            return;
-        }
-        if !matches!(&*state, GuardedState::Finished(stopped) if *stopped != InputRun::Applied) {
-            *state = GuardedState::Finished(run.clone());
-        }
-    }
-}
-
-impl SubmissionFence for Attempt {
-    fn idle_stash_context(
-        &self,
-    ) -> Option<crate::services::claude_tui::submission_fence::IdleStashContext> {
-        Some(
-            crate::services::claude_tui::submission_fence::IdleStashContext {
-                channel: self.channel_id,
-                target: self.target.clone(),
-                available: matches!(
-                    *self.gate.lock().unwrap_or_else(PoisonError::into_inner),
-                    Gate::Open
-                ),
-            },
-        )
-    }
-    fn idle_stash_admits(&self, target: &str) -> bool {
-        let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let phase = match *gate {
-            Gate::Open => SubmissionPhase::Waiting,
-            Gate::IdleStashFenced => SubmissionPhase::MayHaveSubmitted,
-            _ => return false,
-        };
-        let Ok(row) = super::episode_guard::lock_inflight_birth_episode(
-            &self.provider,
-            self.channel_id,
-            &self.birth,
-        ) else {
-            return false;
-        };
-        target == self.target
-            && row.state().tmux_session_name.as_deref() == Some(target)
-            && row.state().runtime_kind == Some(RuntimeHandoffKind::ClaudeTui)
-            && row
-                .state()
-                .managed_submission
-                .as_ref()
-                .is_some_and(|record| {
-                    record.protocol == MANAGED_SUBMISSION_PROTOCOL && record.phase == phase
-                })
-    }
-    fn claim_idle_stash(&self, target: &str) -> Result<(), PreSubmitPersistenceRefused> {
-        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if !matches!(*gate, Gate::Open) || target != self.target {
-            return Err(PreSubmitPersistenceRefused {
-                reason: "idle-stash attempt already consumed or target changed".into(),
-            });
-        }
-        match mark_may_have_submitted(&self.provider, self.channel_id, &self.birth, Some(target)) {
-            Ok(()) => {
-                *gate = Gate::IdleStashFenced;
-                evidence::admit_payload(self);
-                Ok(())
-            }
-            Err(reason) => {
-                let refusal = PreSubmitPersistenceRefused { reason };
-                *gate = Gate::Refused(refusal.clone());
-                Err(refusal)
-            }
-        }
-    }
-    fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*gate {
-            Gate::Fenced | Gate::IdleStashFenced => {
-                evidence::admit_payload(self);
-                return Ok(());
-            }
-            Gate::Refused(refused) => return Err(refused.clone()),
-            Gate::Open => {}
-        }
-        match mark_may_have_submitted(&self.provider, self.channel_id, &self.birth, None) {
-            Ok(()) => {
-                *gate = Gate::Fenced;
-                evidence::admit_payload(self);
-                Ok(())
-            }
-            Err(reason) => {
-                let refused = PreSubmitPersistenceRefused { reason };
-                tracing::warn!(
-                    provider = self.provider.as_str(),
-                    channel_id = self.channel_id,
-                    reason = %refused.reason,
-                    "managed claude prompt held: submission fence not persisted"
-                );
-                *gate = Gate::Refused(refused.clone());
-                Err(refused)
-            }
-        }
-    }
-
-    fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-        match &*self.gate.lock().unwrap_or_else(PoisonError::into_inner) {
-            Gate::Refused(refused) => Some(refused.clone()),
-            _ => None,
-        }
-    }
-}
-
-/// Waiting -> MayHaveSubmitted on the same birth episode, confirmed by reading the row back.
-fn mark_may_have_submitted(
-    provider: &ProviderKind,
-    channel_id: u64,
-    birth: &InflightEpisodePin,
-    target: Option<&str>,
-) -> Result<(), String> {
-    let mut guard = super::episode_guard::lock_inflight_birth_episode(provider, channel_id, birth)
-        .map_err(|error| format!("inflight row unavailable: {error:?}"))?;
-    if target.is_some_and(|target| {
-        guard.state().tmux_session_name.as_deref() != Some(target)
-            || guard.state().runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
-    }) {
-        return Err("managed idle-stash target changed".into());
-    }
-    if !guard
-        .state()
-        .managed_submission
-        .as_ref()
-        .is_some_and(ManagedSubmissionRecord::is_waiting)
-    {
-        let found = guard.state().managed_submission.clone();
-        return Err(format!("submission record is not waiting: {found:?}"));
-    }
-    let mut updated = guard.state().clone();
-    updated.managed_submission = Some(ManagedSubmissionRecord::at(
-        SubmissionPhase::MayHaveSubmitted,
-    ));
-    match guard.persist_verified_under_guard(&updated, FENCE_CALLER) {
-        GuardedSaveOutcome::Saved
-            if guard.state().managed_submission == updated.managed_submission =>
-        {
-            Ok(())
-        }
-        outcome => Err(format!("fence write not confirmed: {outcome:?}")),
-    }
-}
-
-/// Installs `Waiting` before the row is created when the Claude TUI on tmux will type the
-/// prompt; any other route stays LegacyUnknown and gets no capability.
-pub fn install_managed_submission_boundary(
-    state: &mut InflightTurnState,
-    host: &TurnHost,
-) -> Option<ManagedSubmission> {
-    let provider = state.provider_kind()?;
-    let managed = provider == ProviderKind::Claude
-        && state.runtime_kind == Some(RuntimeHandoffKind::ClaudeTui)
-        && state.tmux_session_name.is_some()
-        && matches!(host, TurnHost::Tmux | TurnHost::Return(_));
-    if !managed
-        || state
-            .managed_submission
-            .as_ref()
-            .is_some_and(|record| !record.is_waiting())
-    {
-        return None;
-    }
-    state.managed_submission = Some(ManagedSubmissionRecord::at(SubmissionPhase::Waiting));
-    let submission = ManagedSubmission(Arc::new(Attempt {
-        provider,
-        channel_id: state.channel_id,
-        birth: InflightEpisodePin::from_state(state),
-        target: state.tmux_session_name.clone().unwrap(),
-        native_session_id: state.session_id.clone(),
-        gate: Mutex::new(Gate::Open),
-        guarded: Mutex::new(GuardedState::Dormant),
-        evidence: Mutex::new(evidence::Evidence::default()),
-    }));
-    state.bind_managed_submission(submission.clone());
-    Some(submission)
 }
 
 #[cfg(test)]
-#[path = "managed_submission_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
 
-/// Fault injection for the fence write, keyed by channel so parallel tests stay apart.
-#[cfg(any(test, feature = "test-support"))]
-pub mod fault {
-    use std::sync::Mutex;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum FenceWriteFault {
-        /// The temp file cannot be written; nothing reaches the directory.
-        Write,
-        /// The temp file is written but never renamed over the row.
-        Rename,
+    fn row(channel: u64) -> InflightTurnState {
+        let mut state = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            7,
+            channel + 10,
+            channel + 20,
+            "legacy".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_nonce = Some("original-nonce".into());
+        state
     }
 
-    static FAULTS: Mutex<Vec<(u64, FenceWriteFault)>> = Mutex::new(Vec::new());
-
-    pub fn arm(channel_id: u64, fault: FenceWriteFault) {
-        FAULTS.lock().unwrap().push((channel_id, fault));
-    }
-
-    /// Fails the fence write of an armed channel before `atomic_write` publishes it.
-    pub(in crate::services::discord::inflight) fn check(
-        path: &std::path::Path,
-        channel_id: u64,
-        caller: &str,
-        json: &str,
-    ) -> Result<(), String> {
-        if caller != super::FENCE_CALLER {
-            return Ok(());
+    fn record(phase: SubmissionPhase) -> ManagedSubmissionRecord {
+        ManagedSubmissionRecord {
+            protocol: MANAGED_SUBMISSION_PROTOCOL,
+            phase,
         }
-        let fault = {
-            let mut faults = FAULTS.lock().unwrap();
-            let index = faults
-                .iter()
-                .position(|(channel, _)| *channel == channel_id);
-            index.map(|index| faults.remove(index).1)
+    }
+
+    #[test]
+    fn row_writes_never_lower_promote_or_transfer_the_submission_record() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let root = super::super::inflight_runtime_root().unwrap();
+        let persist = |state: &InflightTurnState| {
+            let path = inflight_state_path(&root, &ProviderKind::Claude, state.channel_id);
+            let _lock = lock_inflight_state_path(&path).unwrap();
+            super::super::store::persist_under_lock(&root, &path, state, "stale_writer").unwrap();
+            super::super::load_inflight_state(&ProviderKind::Claude, state.channel_id)
+                .unwrap()
+                .managed_submission
         };
-        match fault {
-            None => Ok(()),
-            Some(FenceWriteFault::Write) => Err("write_all: injected fence write fault".into()),
-            Some(FenceWriteFault::Rename) => {
-                std::fs::write(path.with_extension("json.fence.tmp"), json)
-                    .map_err(|error| error.to_string())?;
-                Err("rename: injected fence rename fault".into())
-            }
+
+        let mut stale = row(6_803_001);
+        let stronger = record(SubmissionPhase::MayHaveSubmitted);
+        stale.managed_submission = Some(stronger.clone());
+        super::super::save_inflight_state_create_new(&stale).unwrap();
+        stale.managed_submission = Some(record(SubmissionPhase::Waiting));
+        assert_eq!(persist(&stale), Some(stronger));
+
+        let mut unmarked = row(6_803_002);
+        super::super::save_inflight_state_create_new(&unmarked).unwrap();
+        unmarked.managed_submission = Some(record(SubmissionPhase::Waiting));
+        assert_eq!(persist(&unmarked), None);
+
+        stale.turn_nonce = Some("successor-nonce".into());
+        stale.managed_submission = None;
+        assert_eq!(persist(&stale), None);
+    }
+
+    #[test]
+    fn legacy_and_unmanaged_routes_stay_unknown() {
+        let mut json = serde_json::to_value(row(6_804_001)).unwrap();
+        assert!(json.get("managed_submission").is_none());
+        let loaded: InflightTurnState = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(loaded.managed_submission, None);
+
+        for (protocol, phase) in [(1, "observed"), (2, "waiting")] {
+            json["managed_submission"] = serde_json::json!({"protocol": protocol, "phase": phase});
+            let future: InflightTurnState = serde_json::from_value(json.clone()).unwrap();
+            let durable = future.managed_submission.clone().unwrap();
+            assert!(!durable.is_waiting());
+            assert_eq!(
+                serde_json::to_value(&future).unwrap()["managed_submission"],
+                json["managed_submission"]
+            );
+            let mut stale = future.clone();
+            stale.managed_submission = Some(record(SubmissionPhase::Waiting));
+            carry_forward(Some(&future), &mut stale);
+            assert_eq!(stale.managed_submission, Some(durable));
         }
     }
 }

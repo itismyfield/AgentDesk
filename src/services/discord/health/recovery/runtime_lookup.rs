@@ -104,8 +104,7 @@ pub(super) async fn find_runtime_channel_match(
                     let data = shared.core.lock().await;
                     data.sessions.contains_key(&channel_id)
                 };
-                let has_watcher = shared.tmux_watchers.contains_key(&channel_id);
-                if has_session || has_watcher {
+                if has_session {
                     runtime_evidence = Some(RuntimeChannelMatch {
                         provider,
                         shared,
@@ -226,7 +225,7 @@ pub async fn finish_cancelled_provider_channel_mailbox(
         &finish,
         owned_role_override,
         stop_source,
-        (true, true),
+        true,
     )
     .await;
     let after = runtime.shared.restart.global_active.load(Ordering::Acquire);
@@ -294,7 +293,7 @@ async fn runtime_turn_cleanup_by_lookup(
             &finish,
             owned_role_override,
             stop_source,
-            (stop_watcher, true),
+            true,
         )
         .await;
         return HardStopRuntimeResult {

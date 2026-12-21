@@ -1,9 +1,6 @@
 //! Cancelled foreground ownership through real intake, dequeue, provider and relay.
 
-#[path = "cold_start_incident_e2e_tests.rs"]
-mod cold_start_incident;
-
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -285,9 +282,6 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
             .expect("production intake persisted inflight before handing off to the real bridge");
         assert_eq!(row.user_msg_id, active);
         assert!(row.tmux_session_name.is_none());
-        let tmux = CLAUDE.build_tmux_session_name("i6016-cancelled-anchor");
-        let pane = ProbePane::new(&h, &tmux);
-        pane.pane("dead");
         h.deliver_user_message(queued, Q).await.unwrap();
         h.deliver_user_message(stop, "!stop").await.unwrap();
         assert!(token.cancelled.load(Ordering::SeqCst));
@@ -320,7 +314,15 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
         held_fire(&h).await;
         assert_eq!(queued_ids(&h).await, vec![queued]);
         assert_eq!(h.provider_inputs().concat().matches(Q).count(), 0);
-        token.bind_unmanaged_session_name(&tmux);
+        use crate::services::process::reaping::CommandReapExt;
+        let mut child = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn_reaping()
+            .unwrap();
+        token.store_child_pid(child.id());
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
         assert_eq!(
             discord::zombie_foreground_release::tui_structurally_idle(&CLAUDE, &token),
             Some(true)
@@ -329,84 +331,6 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
         wake_existing(&h);
         answered_once(&h).await;
     });
-}
-
-/// A local pane probe over the existing streaming fixture's fake tmux protocol.
-struct ProbePane {
-    root: PathBuf,
-    _path: crate::config::TestEnvVarGuard,
-}
-
-impl ProbePane {
-    fn new(h: &RelayE2eHarness, tmux: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let root = h.root.path().to_path_buf();
-        let binary = root.join("tmux");
-        let script = format!(
-            r#"#!/bin/sh
-if [ "$1" = -V ]; then echo 'tmux 3.5'; exit 0; fi
-while [ "${{1#-}}" != "$1" ]; do shift; done
-echo "$*" >> '{root}/tmux-calls'
-case "$*" in *"{tmux}"*) read -r state < '{root}/pane' ;; *) state=dead ;; esac
-case "$1" in
- has-session) [ "$state" = dead ] && {{ echo "can't find session" >&2; exit 1; }}; exit 0 ;;
- list-panes) [ "$state" = dead ] && echo 1 || echo 0; exit 0 ;;
- display-message) for last do :; done; if [ "$last" = '#{{pane_dead}}' ]; then [ "$state" = dead ] && echo 1 || echo 0; fi; exit 0 ;;
- capture-pane) case "$state" in busy) printf '%s\n' '⏺ Running 1 shell command…' '· Actioning… (4m 7s · esc to interrupt)' ;; idle) cat '{root}/idle-pane' ;; esac; exit 0 ;;
- kill-session) echo "$*" >> '{root}/tmux-kills'; exit 0 ;;
- send-keys|load-buffer|paste-buffer) echo "$*" >> '{root}/tmux-writes'; exit 0 ;;
-esac
-exit 0
-"#,
-            root = root.display()
-        );
-        std::fs::write(&binary, script).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = format!(
-            "{}:{}",
-            root.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let _path = set_fixture_path(&h._env_lock, "PATH", Path::new(&path));
-        std::fs::write(root.join("pane"), "dead\n").unwrap();
-        std::fs::write(root.join("idle-pane"), idle_pane("❯\u{a0}")).unwrap();
-        Self { root, _path }
-    }
-
-    fn pane(&self, state: &str) {
-        std::fs::write(self.root.join("pane.next"), format!("{state}\n")).unwrap();
-        std::fs::rename(self.root.join("pane.next"), self.root.join("pane")).unwrap();
-    }
-}
-
-fn idle_pane(row: &str) -> String {
-    let border = "─".repeat(60);
-    format!(
-        "⏺ Done.\n\n{border}\n{row}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
-    )
-}
-
-fn user(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"type":"user","message":{"role":"user","content":text}})
-    )
-}
-
-fn said(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"type":"assistant","message":{"role":"assistant",
-        "content":[{"type":"text","text":text}]}})
-    )
-}
-
-fn result() -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"type":"result","subtype":"success","result":"",
-        "session_id":super::SESSION_UUID})
-    )
 }
 
 #[test]

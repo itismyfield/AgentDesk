@@ -16,10 +16,10 @@ use crate::server::dto::agents::{
 };
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json, mark_session_disconnected_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json,
 };
 use crate::services::agents::turn::{
-    AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
+    AgentTurnLookupError, collect_turn_tool_events, find_agent_turn_session_pg,
     inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
     parse_local_timestamp_to_unix,
 };
@@ -27,7 +27,6 @@ use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 use crate::utils::api::bad_request;
 
 mod message;
@@ -168,21 +167,9 @@ pub async fn agent_diag(
         .last_tool_at
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
-    let tmux_name = extract_tmux_name(&session.session_key);
-    let (provider, channel) = (
-        session.provider.as_deref(),
-        session.thread_channel_id.as_deref(),
+    let inflight = load_inflight_snapshot(
+        session.provider.as_deref(), session.thread_channel_id.as_deref(), &session.session_key,
     );
-    let diag = crate::services::discord::admin_host_guard::row_unsupported;
-    let unsupported = diag(
-        pool,
-        provider,
-        channel,
-        &session.session_key,
-        tmux_name.as_deref(),
-    )
-    .await;
-    let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
     let recent_output = inflight.as_ref().and_then(inflight_recent_output);
     let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
     let last_tool = events.iter().rev().find(|event| event.kind == "tool");
@@ -275,7 +262,6 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            "tmux_relay_adoption": unsupported,
             // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
             // output-schema contract): additive, process-global snapshot of the
             // in-memory hook registry. New top-level field — existing diag
@@ -292,7 +278,6 @@ pub async fn agent_diag(
             // disabled. Diagnostic only — nothing finalizes/syncs on it in P0.
             "hook_unclaimed_stop": hook_unclaimed_stop_json(
                 session.provider.as_deref(),
-                tmux_name.as_deref(),
                 session.provider_session_id.as_deref(),
             ),
             "last_tool": last_tool.map(|event| json!({
@@ -312,28 +297,14 @@ pub async fn agent_diag(
     ))
 }
 
-/// #tui-hook-ttl-buffer (REQ-004): per-session unclaimed-Stop diagnostic for the
-/// diag payload. The hook receiver keys the registry by the `session_id` it
-/// observed (the provider session id when the hook reported one, else the tmux
-/// session name passed via the query string), so we probe both candidate keys —
-/// provider session id first, then tmux name — and return the first retained
-/// unclaimed Stop. Platform-independent (no tmux capture). `None` when none is retained.
 fn hook_unclaimed_stop_json(
     provider: Option<&str>,
-    tmux_name: Option<&str>,
     provider_session_id: Option<&str>,
 ) -> Option<Value> {
     use crate::services::claude_tui::hook_registry;
-    let provider = provider.map(str::trim).filter(|value| !value.is_empty())?;
-    let registry = hook_registry::global();
-    // Probe provider session id first, then the tmux fallback — whichever key
-    // the hook actually used wins.
-    [provider_session_id, tmux_name]
-        .into_iter()
-        .flatten()
-        .filter_map(|candidate| hook_registry::RegistryKey::new(provider, Some(candidate), None))
-        .find_map(|key| registry.unclaimed_stop_diagnostic(&key))
-        .and_then(|diag| serde_json::to_value(diag).ok())
+    let key = hook_registry::RegistryKey::new(provider?, provider_session_id, None)?;
+    let diagnostic = hook_registry::global().unclaimed_stop_diagnostic(&key)?;
+    serde_json::to_value(diagnostic).ok()
 }
 
 /// GET /api/agents/:id/skills
@@ -394,8 +365,7 @@ pub async fn agent_turn(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
-    let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
-    match load_agent_turn_status_pg(pool, &id, refusal).await {
+    match load_agent_turn_status_pg(pool, &id).await {
         Ok((mut body, bindings)) => {
             body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
             Ok((StatusCode::OK, Json(body)))

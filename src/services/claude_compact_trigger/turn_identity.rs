@@ -7,4 +7,7 @@ pub trait CompactTurnIdentity: Send + Sync + 'static {
     /// A captured eligible turn can finish before compact; a successor or failed read cannot
     /// approve it.
     fn pending_turn_matches(&self) -> Result<bool, String>;
+    fn herdr_target(&self) -> Option<crate::services::session_host::HerdrTarget> {
+        None
+    }
 }

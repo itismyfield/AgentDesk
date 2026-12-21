@@ -13,24 +13,13 @@ use poise::serenity_prelude::ChannelId;
 
 #[tokio::test(flavor = "current_thread")]
 async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
-    use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
     const CHANNEL: u64 = 69_180_099;
-    let rig = Rig::new_on(make, CHANNEL, false, false).await;
+    let rig = Rig::new_on(make, CHANNEL, true, false).await;
     let shared = rig.shared.clone();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);
-    shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&channel)
-        .unwrap()
-        .channel_name = None;
     let _turn_mode = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
     let observer = Trace::new(CHANNEL);
-    let inventory = ChannelProbeTrace::new(CHANNEL);
-    assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
     assert_eq!(
         activity::activity_now(&shared, &provider, channel)
             .await
@@ -40,10 +29,6 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     for site in [Site::Collect, Site::Scope, Site::Verdict] {
         assert!(observer.calls(site) > 0, "actual adapter missed {site:?}");
     }
-    assert!(
-        inventory.calls() > 0,
-        "worker inventory had no positive witness"
-    );
     assert!(
         crate::services::discord::mailbox_take_next_automatic_intervention(
             &shared, &provider, channel
@@ -77,13 +62,13 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
         turn_deliver::external_turn_hold_for_start(Some(&registry), &provider, CHANNEL).await,
         None
     );
-    let before = inventory.calls();
+    let before = observer.calls(Site::Verdict);
     supervisor::register(&provider, &[CHANNEL]);
     supervisor::spawn(shared.clone(), provider.clone());
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(status) = supervisor::status(CHANNEL) {
-                if status["reason"] == "no_session" && inventory.calls() > before {
+                if status["reason"] == "no_session" && observer.calls(Site::Verdict) > before {
                     break status;
                 }
             }

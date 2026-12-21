@@ -865,16 +865,12 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
     use crate::services::discord::health::{
-        BindingRoot, ReadyPane, bind_turn_mode_transcript, inflight_rows_for_tests, queue_texts,
-        register_inject_runtime, seed_presence_for_tests, settled_reason, test_support,
+        inflight_rows_for_tests, queue_texts, seed_presence_for_tests, set_human_input_auth_for_tests,
+        settled_reason, test_support,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let bindings = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(bindings.path());
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
+    use adk_discord::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+
     let user = r#"{"type":"user","uuid":"a","message":{"content":"direct"}}"#;
-    // Every pane passes the final send check, so only the transcript holds the channel.
     let agents = [
         ("tm-busy", 6_845_301_u64, format!("{user}\n"), "open"),
         (
@@ -885,36 +881,32 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
         ),
         ("tm-missing", 6_845_303, String::new(), "binding_unreadable"),
     ];
-    for (agent, channel, _, _) in &agents {
+    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
+    let start = json!({"prompt": "next status?"}).to_string();
+    let mut observed = Vec::new();
+    let mut presence = Vec::new();
+    for (index, (agent, channel, transcript, reason)) in agents.iter().enumerate() {
+        let provider = ProviderKind::Claude;
+        let rig = Rig::hosted_for(*channel, &provider).await;
+        let shared = rig.shared.clone();
+        let pool = rig.pool().clone();
         let seed = crate::db::agents::insert_agent_channels_for_tests;
         seed(&pool, agent, Some(&channel.to_string()), None).await;
-    }
-    let registry = Arc::new(HealthRegistry::new());
-    let channels = agents.each_ref().map(|(_, channel, _, _)| *channel);
-    let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-    let _gateway = test_support::gateway_ready_for_tests(&shared, &channels).await;
-    let (mut confirmed, mut ready) = (Vec::new(), Vec::new());
-    for (_, channel, transcript, reason) in &agents {
-        let path = bindings.path().join(format!("{channel}.jsonl"));
+        let registry = Arc::new(HealthRegistry::new());
+        set_human_input_auth_for_tests(&shared, Some(100), vec![200], false).await;
+        shared.settings.write().await.allowed_channel_ids = vec![*channel];
+        registry.register("claude".into(), shared.clone()).await;
+        let _gateway = test_support::gateway_ready_for_tests(&shared, &[*channel]).await;
+        let path = rig.root.path().join("parent.jsonl");
         std::fs::write(&path, transcript).unwrap();
-        let session = format!("route-{channel}");
-        ready.push(ReadyPane::mark(&session));
-        let provider = ProviderKind::Claude;
-        confirmed.push(bind_turn_mode_transcript(
-            &shared, &provider, *channel, &session, &path,
-        ));
+        let confirmation = rig.bind_transcript(&provider, &path).await;
         if transcript.is_empty() {
             std::fs::rename(&path, path.with_extension("moved")).unwrap();
         }
         assert_eq!(settled_reason(&shared, &provider, *channel).await, *reason);
-    }
-    let rows = || inflight_rows_for_tests(&ProviderKind::Claude, &channels);
-    assert_eq!(rows(), 0);
-    let app = router(Some(pool), Some(registry));
-    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let start = json!({"prompt": "next status?"}).to_string();
-    let mut observed = Vec::new();
-    for (agent, channel, _, _) in &agents {
+        let rows = || inflight_rows_for_tests(&provider, &[*channel]);
+        assert_eq!(rows(), 0);
+        let app = router(Some(pool), Some(registry));
         let (status, body) = deliver(&app, agent, &input).await;
         let field = |body: &Value, name: &str| body[name].as_str().unwrap_or("-").to_string();
         let queued = queue_texts(&shared, *channel).await.len();
@@ -933,6 +925,17 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
             start_status.as_u16(),
             field(&started, "status"),
         ));
+        assert_eq!(rows(), 0, "a held deliver or start writes no row");
+        seed_presence_for_tests(*channel, index == 0);
+        let confirmation = if index == 2 {
+            drop(confirmation);
+            None
+        } else {
+            Some(confirmation)
+        };
+        let (status, body) = get(&app, &format!("/agents/{agent}/turn")).await;
+        presence.push((status.as_u16(), body["turn_presence"]["activity"].clone()));
+        drop(confirmation);
     }
     assert_eq!(
         observed,
@@ -942,17 +945,6 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
             "tm-missing: deliver 200 queued turn_activity_unknown queued=1 start 200 queued",
         ]
     );
-    assert_eq!(rows(), 0, "a held deliver or start writes no row");
-    // The turn endpoint shows a supervised presence only while the channel is in turn mode.
-    for (index, (_, channel, _, _)) in agents.iter().enumerate() {
-        seed_presence_for_tests(*channel, index == 0);
-    }
-    drop(confirmed.pop());
-    let mut presence = Vec::new();
-    for (agent, _, _, _) in &agents {
-        let (status, body) = get(&app, &format!("/agents/{agent}/turn")).await;
-        presence.push((status.as_u16(), body["turn_presence"]["activity"].clone()));
-    }
     let expected = [
         (200, json!("busy")),
         (200, json!("unknown")),

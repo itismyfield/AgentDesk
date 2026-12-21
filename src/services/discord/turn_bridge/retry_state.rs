@@ -118,13 +118,11 @@ pub mod delivery_rewind;
 pub use delivery_rewind::sync_terminal_error_delivery_state;
 #[cfg(any(test, feature = "test-support"))]
 pub use delivery_rewind::{
-    DeliveryRewindPersistOutcome, persist_reclaim_delivery_rewind,
-    persist_terminal_error_delivery_rewind, refresh_delivery_rewind_state,
-    rewind_delivery_on_reclaim,
+    DeliveryRewindPersistOutcome, persist_terminal_error_delivery_rewind,
+    refresh_delivery_rewind_state,
 };
 pub(super) use delivery_rewind::{
-    ReclaimDeliveryOutcome, bridge_confirmed_response_sent_offset_seed,
-    bridge_should_reclaim_relay_from_missing_watcher, rewind_and_persist_delivery_on_reclaim,
+    bridge_confirmed_response_sent_offset_seed,
     sync_response_delivery_state, sync_terminal_error_delivery_state_for_bridge_owner,
 };
 
@@ -189,24 +187,9 @@ pub(super) async fn reset_session_for_auto_retry(
     reason: &str,
 ) -> RetryReset {
     let provider = shared.settings.read().await.provider.clone();
-    #[cfg(unix)]
-    let cleared = match cancel_token.tmux_session_name() {
-        Some(name) => {
-            let session = crate::services::discord::inflight::clear_channel_session(
-                shared.pg_pool.as_ref(),
-                &provider,
-                channel_id.get(),
-                adk_session_key,
-                &name,
-                "auto_retry_fresh_session",
-            );
-            let Some(session) = session.await else {
-                return RetryReset::KeptByHostGuard;
-            };
-            Some(session)
-        }
-        None => None,
-    };
+    if cancel_token.herdr_interrupt_state().is_some() || cancel_token.tmux_session_name().is_some() {
+        return RetryReset::KeptByHostGuard;
+    }
 
     let fallback = inflight_state
         .session_id
@@ -229,40 +212,8 @@ pub(super) async fn reset_session_for_auto_retry(
         let _ = super::super::internal_api::clear_stale_session_id(sid).await;
     }
 
-    #[cfg(unix)]
-    if let Some(session) = cleared {
-        kill_session_before_retry(&session, reason);
-    }
+    let _ = reason;
     RetryReset::Cleared
-}
-
-/// Kills the turn's tmux session the host guard admitted, for a fresh retry.
-#[cfg(unix)]
-fn kill_session_before_retry(
-    session: &crate::services::session_host::ClearedHostSession,
-    reason: &str,
-) {
-    let name = session.name();
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::warn!("  [{ts}] ♻ auto-retry: killing tmux session {name} before retry ({reason})");
-    crate::services::termination_audit::record_termination_for_cleared(
-        session,
-        None,
-        "turn_bridge",
-        "auto_retry_fresh_session",
-        Some(&format!(
-            "forcing fresh session before auto-retry: {reason}"
-        )),
-        None,
-    );
-    record_tmux_exit_reason(
-        name,
-        &format!("forcing fresh session before auto-retry: {reason}"),
-    );
-    crate::services::session_host::TmuxHost.kill(
-        name,
-        &format!("forcing fresh session before auto-retry: {reason}"),
-    );
 }
 
 #[cfg(test)]
@@ -412,121 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn reclaim_rewinds_watcher_suppression_offset_to_bridge_confirmed_point() {
-        let full_response = "visible prefix\nhidden tail";
-        let bridge_confirmed = "visible prefix\n".len();
-        let mut response_sent_offset = full_response.len();
-        let mut state = inflight(full_response, response_sent_offset);
-
-        rewind_delivery_on_reclaim(
-            full_response,
-            bridge_confirmed,
-            &mut response_sent_offset,
-            &mut state,
-            ChannelId::new(1),
-        );
-
-        assert_eq!(response_sent_offset, bridge_confirmed);
-        assert_eq!(&full_response[response_sent_offset..], "hidden tail");
-        assert_eq!(state.response_sent_offset, bridge_confirmed);
-    }
-
-    #[test]
-    fn retry_state_authority_on_reclaim_rewind_persists() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("temp root");
-        let _root = set_runtime_root(temp.path());
-
-        let full_response = "visible prefix\nhidden tail";
-        let channel = ChannelId::new(41_100_001);
-        let mut state = inflight(full_response, full_response.len());
-        state.channel_id = channel.get();
-        state.status_message_id = Some(41_100_091);
-        super::super::super::inflight::save_inflight_state(&state).expect("seed inflight");
-        state.status_message_id = None;
-
-        let mut response_sent_offset = full_response.len();
-        let bridge_confirmed = bridge_confirmed_response_sent_offset_seed(
-            super::super::super::inflight::RelayOwnerKind::Watcher,
-            response_sent_offset,
-        );
-        assert_eq!(
-            rewind_and_persist_delivery_on_reclaim(
-                full_response,
-                bridge_confirmed,
-                &mut response_sent_offset,
-                &mut state,
-                channel,
-            ),
-            ReclaimDeliveryOutcome::Saved
-        );
-        assert_eq!(
-            state.status_message_id,
-            Some(41_100_091),
-            "RMW result must refresh in-memory state before any later full save"
-        );
-        super::super::super::inflight::save_inflight_state(&state)
-            .expect("later full save must be harmless");
-
-        let persisted = super::super::super::inflight::load_inflight_state(
-            &ProviderKind::Claude,
-            channel.get(),
-        )
-        .expect("persisted rewind");
-        assert_eq!(persisted.response_sent_offset, 0);
-        assert_eq!(persisted.full_response, full_response);
-        assert_eq!(
-            persisted.status_message_id,
-            Some(41_100_091),
-            "delivery rewind must not overwrite unrelated same-turn durable fields"
-        );
-    }
-
-    #[test]
-    fn retry_state_reclaim_rewind_refuses_watcher_committed_row() {
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("temp root");
-        let _root = set_runtime_root(temp.path());
-
-        let full_response = "watcher already delivered this body";
-        let channel = ChannelId::new(41_100_004);
-        let mut committed = inflight(full_response, full_response.len());
-        committed.channel_id = channel.get();
-        committed.terminal_delivery_committed = true;
-        committed.set_relay_owner_kind(super::super::super::inflight::RelayOwnerKind::Watcher);
-        super::super::super::inflight::save_inflight_state(&committed)
-            .expect("seed watcher committed row");
-
-        let mut stale_reclaim = committed.clone();
-        stale_reclaim.response_sent_offset = 0;
-        stale_reclaim.terminal_delivery_committed = false;
-        stale_reclaim.set_relay_owner_kind(super::super::super::inflight::RelayOwnerKind::None);
-
-        assert_eq!(
-            persist_reclaim_delivery_rewind(
-                &mut stale_reclaim,
-                super::super::inflight::StreamRelayAuthority::from_state(&committed),
-                channel,
-            ),
-            DeliveryRewindPersistOutcome::Rejected,
-            "reclaim RMW must not reopen an already committed watcher row"
-        );
-
-        let persisted = super::super::super::inflight::load_inflight_state(
-            &ProviderKind::Claude,
-            channel.get(),
-        )
-        .expect("persisted committed row");
-        assert!(persisted.terminal_delivery_committed);
-        assert_eq!(persisted.response_sent_offset, full_response.len());
-        assert_eq!(persisted.full_response, full_response);
-    }
-
-    #[test]
     fn refresh_delivery_rewind_state_refuses_replacement_turn_row() {
         let _env_lock = crate::config::shared_test_env_lock()
             .lock()
@@ -594,7 +430,9 @@ mod tests {
         let channel = ChannelId::new(41_100_002);
         let mut state = inflight("streamed answer body", "streamed answer body".len());
         state.channel_id = channel.get();
-        super::super::super::inflight::save_inflight_state(&state).expect("seed inflight");
+        let mut current = state.clone();
+        current.status_message_id = Some(41_100_092);
+        super::super::super::inflight::save_inflight_state(&current).expect("seed inflight");
 
         let error_response = "Error: provider transport failed";
         let mut response_sent_offset = state.response_sent_offset;
@@ -616,7 +454,10 @@ mod tests {
         .expect("persisted error reset");
         assert_eq!(persisted.response_sent_offset, 0);
         assert_eq!(persisted.full_response, error_response);
+        assert_eq!(state.status_message_id, Some(41_100_092));
+        assert_eq!(persisted.status_message_id, Some(41_100_092));
     }
+
 
     #[test]
     fn retry_state_rmw_error_preserves_local_terminal_error_offset() {
@@ -654,7 +495,6 @@ mod tests {
                 &mut bridge_confirmed,
                 &mut state,
                 channel,
-                false,
             ),
             "RMW IO/flock errors are not persisted successes"
         );
@@ -677,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn watcher_relay_error_frame_reclaims_bridge_delivery_frontier() {
+    fn retired_watcher_error_cannot_reclaim_bridge_delivery_frontier() {
         let _env_lock = crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -695,39 +535,27 @@ mod tests {
             .expect("seed watcher-owned inflight");
         let error_response = "Error: provider failed";
 
-        assert!(sync_terminal_error_delivery_state_for_bridge_owner(
+        assert!(!sync_terminal_error_delivery_state_for_bridge_owner(
             error_response,
             &mut response_sent_offset,
             &mut bridge_confirmed,
             &mut state,
             channel,
-            true,
         ));
-        assert_eq!(response_sent_offset, 0);
+        assert_eq!(response_sent_offset, full_response.len());
         assert_eq!(bridge_confirmed, 0);
-        assert_eq!(state.response_sent_offset, 0);
-        assert_eq!(state.full_response, error_response);
-        assert_eq!(
-            state.effective_relay_owner_kind(),
-            super::super::super::inflight::RelayOwnerKind::None
-        );
-        let delivered = super::super::response_delivery::terminal_delivery_response_after_offset(
-            error_response,
-            response_sent_offset,
-            None,
-        );
-        assert_eq!(delivered, error_response);
-
+        assert_eq!(state.response_sent_offset, full_response.len());
+        assert_eq!(state.full_response, full_response);
         let persisted = super::super::super::inflight::load_inflight_state(
             &ProviderKind::Claude,
             channel.get(),
         )
         .expect("persisted terminal error reset");
-        assert_eq!(persisted.response_sent_offset, 0);
-        assert_eq!(persisted.full_response, error_response);
+        assert_eq!(persisted.response_sent_offset, full_response.len());
+        assert_eq!(persisted.full_response, full_response);
         assert_eq!(
             persisted.effective_relay_owner_kind(),
-            super::super::super::inflight::RelayOwnerKind::None
+            super::super::super::inflight::RelayOwnerKind::Unknown
         );
     }
 }

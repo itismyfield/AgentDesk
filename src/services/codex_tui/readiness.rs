@@ -12,9 +12,9 @@ use serde_json::Value;
 use super::busy_inject::{NativeEnd, read_latest_turn};
 use crate::services::claude_tui::activity::processes::Descendants;
 use crate::services::claude_tui::hook_server::HookEventKind;
-use crate::services::platform::tmux::PaneLiveness;
+use crate::services::session_host::HostLiveness;
 use crate::services::tui_prompt_dedupe::binding_context::{
-    self as context, BindingContext, SpawnNonceMarker,
+    BindingContext,
 };
 
 /// UserPromptSubmit evidence with no readable turn start expires once the rollout has been this
@@ -206,75 +206,13 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
 
 /// What one judgment reads of a pane besides its rollout.
 pub struct Pane<'a> {
-    pub liveness: PaneLiveness,
+    pub liveness: HostLiveness,
     /// The pane's execution nonce and the time its launch context was created.
     pub nonce: Option<String>,
     pub floor: Option<DateTime<Utc>>,
     /// The bound rollout.
     pub source: PathBuf,
     pub children: &'a dyn Fn() -> Descendants,
-}
-
-/// Judges the legacy tmux Codex pane `tmux`. A pane with no bound rollout proves nothing, not even
-/// through its process: its caller's own pane read stays the only answer.
-pub(crate) fn judge(tmux: &str) -> Verdict {
-    judge_in(tmux, None)
-}
-
-/// [`judge`] with the cwd the pane's rollout must belong to; `None` reads the pane's own. A bound
-/// rollout that another cwd owns is no source.
-pub fn judge_in(tmux: &str, cwd: Option<&str>) -> Verdict {
-    if crate::services::tui_prompt_dedupe::codex_verified_input_blocked(tmux) {
-        return Verdict::Unknown(Why::SourceChanging);
-    }
-    let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux)
-        .filter(|binding| {
-            binding.runtime_kind == crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
-        })
-        .map(|binding| PathBuf::from(binding.output_path));
-    let Some(path) = bound else {
-        return Verdict::Unknown(Why::NoSource);
-    };
-    if path.is_file() {
-        let pane = match cwd {
-            Some(_) => None,
-            None => crate::services::tmux_diagnostics::tmux_session_pane_cwd(tmux),
-        };
-        let owned = cwd
-            .or(pane.as_deref())
-            .is_none_or(|cwd| super::rollout_tail::rollout_file_matches_cwd(&path, Path::new(cwd)));
-        if !owned {
-            return Verdict::Unknown(Why::NoSource);
-        }
-    }
-    // The pane read the input path itself uses; only a clean negative from tmux is Gone.
-    let liveness = if super::host_input::legacy_pane_alive(tmux) {
-        PaneLiveness::Live
-    } else {
-        match crate::services::session_host::TmuxHost.pane_liveness(tmux) {
-            PaneLiveness::DeadOrAbsent => PaneLiveness::DeadOrAbsent,
-            _ => PaneLiveness::ProbeError,
-        }
-    };
-    // A pane that names an execution is read from that execution's floor or not at all.
-    let (nonce, floor) = match context::observe_spawn_nonce_marker(tmux) {
-        SpawnNonceMarker::Known(nonce) => match context::execution_context("codex", &nonce) {
-            Ok(ctx) => (Some(nonce), Some(ctx.created_at)),
-            Err(_) => return Verdict::Unknown(Why::ProbeError),
-        },
-        SpawnNonceMarker::Absent => (None, None),
-        SpawnNonceMarker::Unreadable => return Verdict::Unknown(Why::ProbeError),
-    };
-    decide(
-        Pane {
-            liveness,
-            nonce,
-            floor,
-            source: path,
-            children: &|| crate::services::claude_tui::activity::processes::observe(tmux),
-        },
-        Utc::now(),
-    )
 }
 
 fn parse(at: Option<&str>) -> Option<DateTime<Utc>> {
@@ -319,9 +257,9 @@ fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 /// The judgment itself; every read of the world arrives through `pane`.
 pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     match pane.liveness {
-        PaneLiveness::Live => {}
-        PaneLiveness::DeadOrAbsent => return Verdict::Gone,
-        PaneLiveness::ProbeError => return Verdict::Unknown(Why::ProbeError),
+        HostLiveness::Live => {}
+        HostLiveness::DeadOrAbsent => return Verdict::Gone,
+        HostLiveness::ProbeError => return Verdict::Unknown(Why::ProbeError),
     }
     let key = Key {
         nonce: pane.nonce,

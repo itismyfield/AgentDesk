@@ -3,8 +3,6 @@ use crate::services::discord::shared_state::RuntimePorts;
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
-    idle_tmux_repair_ready_for_input:
-        crate::services::discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,
     #[cfg(unix)]
     consent_endpoint: crate::services::discord::router::herdr_consent::endpoint,
 };
@@ -98,23 +96,16 @@ pub(super) fn run_bot_build_shared_data(
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
             let api_timestamps = dashmap::DashMap::new();
-            let registry =
-                Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
             prepared_bot_state = Some((settings, api_timestamps));
-            (core, mailboxes, registry)
+            (core, mailboxes)
         });
     let (settings, api_timestamps) =
         prepared_bot_state.expect("bootstrap storage initialized once");
-    let tmux_watchers = crate::services::discord::TmuxWatcherRegistry::from_storage(
-        Arc::clone(&engine_runtime.watcher_registry),
-        Arc::clone(&tmux_relay_coords),
-    );
     Arc::new(SharedData {
         engine: engine_runtime,
         prior_selector_cwds: Default::default(),
         settings,
         api_timestamps,
-        tmux_watchers,
         tmux_relay_coords,
         // #3038 S4: wrapped verbatim at the first-member position
         // (evaluation-order preserved).
@@ -161,7 +152,6 @@ pub(super) fn run_bot_build_shared_data(
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
         restart: RestartLifecycle {
-            pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
@@ -264,8 +254,6 @@ pub(super) fn run_bot_build_shared_data(
         .0,
         turn_view_reconciler:
             crate::services::discord::turn_view_reconciler::TurnViewReconciler::default(),
-        readopted_mailbox_ledger:
-            crate::services::discord::readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
         router_ports: crate::services::discord::router::ROUTER_PORTS,
         runtime_ports: RUNTIME_PORTS,
     })
@@ -439,9 +427,6 @@ mod tests {
         assert!(std::ptr::eq(&shared.pg_pool, &retained.pg_pool));
         assert!(std::ptr::eq(&shared.core, &retained.core));
         assert!(std::ptr::eq(&shared.mailboxes, &retained.mailboxes));
-        let registry: &crate::services::discord::health::relay_state::RegistryState =
-            &shared.tmux_watchers;
-        assert!(std::ptr::eq(registry, retained.watcher_registry.as_ref()));
         assert_eq!(Arc::strong_count(&retained), 2);
     }
 

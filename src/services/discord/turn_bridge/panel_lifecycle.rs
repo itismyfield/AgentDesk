@@ -202,3 +202,26 @@ pub(in crate::services::discord) fn session_panel_instance_key(
     let nonce = crate::services::discord::execution_identity::read_spawn_nonce(name)?;
     Some(format!("{name}#{nonce}"))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::session_panel_instance_key;
+    use crate::services::tmux_common::spawn_markers::write_spawn_nonce;
+
+    #[test]
+    fn panel_instance_changes_when_the_same_logical_key_respawns() {
+        let root = tempfile::tempdir().unwrap();
+        let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let name = format!("adk-panel-{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(session_panel_instance_key(&name), None);
+        let first_nonce = write_spawn_nonce(&name).unwrap();
+        let first = session_panel_instance_key(&name);
+        assert_eq!(first, Some(format!("{name}#{first_nonce}")));
+        assert_eq!(first, session_panel_instance_key(&name));
+        let next_nonce = write_spawn_nonce(&name).unwrap();
+        let next = session_panel_instance_key(&name);
+        assert_eq!(next, Some(format!("{name}#{next_nonce}")));
+        assert_ne!(first, next);
+        drop(env);
+    }
+}

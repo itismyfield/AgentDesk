@@ -128,7 +128,6 @@ async fn boot_wait(ending: Ending) {
             local_retry: None,
         })
         .unwrap();
-    assert!(dedupe::clear_relaunch::fresh_scope_eligible(CANARY_CHANNEL));
     fresh_process_tests::remove_binding(fresh_process_tests::BindingBoot::Missing);
     assert_eq!(
         dedupe::codex_verified_hold_reason(CANARY_TMUX),

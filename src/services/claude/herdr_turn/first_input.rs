@@ -4,31 +4,20 @@ use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::provider::SessionProbe;
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
-/// Transcript-poll callbacks: the legacy tmux probe for a local tmux session; for another
-/// or unknown host the poll never reads dead and takes readiness from the transcript alone.
-pub fn host_poll_probe(
-    tmux_session_name: Option<&str>,
-    provider: ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-    transcript: &str,
-) -> SessionProbe {
-    let Some(name) = tmux_session_name else {
-        let transcript = std::path::PathBuf::from(transcript);
-        return SessionProbe::new(
-            || true,
-            move || {
-                crate::services::tui_turn_state::jsonl_ready_for_input(
-                    &provider,
-                    runtime_kind,
-                    &transcript,
-                    None,
-                )
-                .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
-            },
-        );
-    };
-    let (name, transcript) = (name.to_string(), transcript.to_string());
-    SessionProbe::tmux_with_structured_output(name, provider, runtime_kind, transcript)
+fn host_poll_probe(runtime_kind: Option<RuntimeHandoffKind>, transcript: &str) -> SessionProbe {
+    let transcript = PathBuf::from(transcript);
+    SessionProbe::new(
+        || true,
+        move || {
+            crate::services::tui_turn_state::jsonl_ready_for_input(
+                &ProviderKind::Claude,
+                runtime_kind,
+                &transcript,
+                None,
+            )
+            .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
+        },
+    )
 }
 
 mod submitted {
@@ -561,11 +550,47 @@ fn publishes(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn first_model_answer_for_test(
+    path: &Path,
+    session: &str,
+    (start, end, file): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    first_model_answer(path, session, (start, end, file))
+}
+
+fn first_model_answer(
+    path: &Path,
+    session: &str,
+    (start, end, expected): (u64, u64, SourceFileIdentity),
+) -> Option<serde_json::Value> {
+    use std::io::{BufRead, Read, Seek};
+
+    let count = end.checked_sub(start)?;
+    if !matches!(expected, SourceFileIdentity::Unix { .. }) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    if SourceFileIdentity::from_open_file(&file) != expected || file.metadata().ok()?.len() < end {
+        return None;
+    }
+    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let bytes = file.take(count.min(2 * 1024 * 1024));
+    std::io::BufReader::new(bytes).split(b'\n').find_map(|line| {
+        let record: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
+        (record["type"] == "assistant"
+            && record["sessionId"].as_str() == Some(session)
+            && record["isSidechain"] != true)
+            .then_some(record)
+    })
+}
+
 pub(super) fn observe(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     submitted: Submitted,
     sender: Sender<StreamMessage>,
+    model_seen: Option<impl FnOnce(&str, &serde_json::Value)>,
 ) -> Result<(), String> {
     use crate::services::claude_tui::{readiness, source_verify};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
@@ -661,7 +686,7 @@ pub(super) fn observe(
     let (mut terminal, mut unconfirmed) = (None, false);
     if early.is_none() {
         let kind = Some(RuntimeHandoffKind::ClaudeTui);
-        let probe = host_poll_probe(None, ProviderKind::Claude, kind, &transcript);
+        let probe = host_poll_probe(kind, &transcript);
         let cancel = turn.cancel.clone();
         if let Some(token) = cancel.as_ref()
             && herdr_provider_terminal_only(Some(token)).is_some()
@@ -706,6 +731,24 @@ pub(super) fn observe(
         ));
     }
     if let Some((read, token)) = terminal.take() {
+        if live
+            && read.kind.is_completed()
+            && read.session_id.as_deref() == Some(attached.session_id.as_str())
+            && let Some(model_seen) = model_seen
+            && let Some(selector) = turn.model
+            && let Some(answer) = first_model_answer(
+                path,
+                &attached.session_id,
+                (read.start, read.end, SourceFileIdentity::Unix { dev: read.file.0, ino: read.file.1 }),
+            )
+        {
+            publishes(logical, &attached.nonce, |_| {
+                if dedupe::herdr_execution_is(logical, &attached.nonce) {
+                    model_seen(selector, &answer);
+                }
+            });
+        }
+
         let _ = sender.send(read.frame(&transcript, logical, &token));
     }
     // A read that ended without this turn's terminal hands no runtime to a watcher to finish.
@@ -735,7 +778,7 @@ pub(super) fn observe_cold_for_tests(
         before: 0,
         started_at: chrono::Utc::now(),
     };
-    observe(turn, &Handle::current(), submitted, sender)
+    observe(turn, &Handle::current(), submitted, sender, None::<fn(&str, &serde_json::Value)>)
 }
 
 pub(crate) fn held_input_screen(

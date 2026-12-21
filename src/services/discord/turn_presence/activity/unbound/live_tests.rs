@@ -388,21 +388,11 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
         assert_eq!(answer, observed(Activity::Idle, "no_session"));
         assert_eq!(stamp.notice.hold_leaf, None);
-        let mut snapshot = stamp.snapshot.as_ref().unwrap().clone();
+        let snapshot = stamp.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.scope(&rig.shared).result, Scope::HerdrFirstCreate);
         assert_eq!(
-            snapshot.scope(&rig.shared).result,
-            Scope::LocalNamelessChild
-        );
-        let other = provider.build_tmux_session_name("known-foreign");
-        let namespace = Inventory::Sessions(vec![other.clone()]);
-        assert_eq!(
-            snapshot.verdict(&rig.shared, &namespace),
-            Verdict::Hold("owner_unresolved")
-        );
-        snapshot.owners.insert(other, Some(parent));
-        assert_eq!(
-            snapshot.verdict(&rig.shared, &namespace),
-            Verdict::Absent(Absence::LocalInventory)
+            snapshot.verdict(&rig.shared),
+            Verdict::Absent(Absence::HerdrFirstCreate)
         );
         assert!(stamp.publish(&watch, || ()).await.is_some());
         let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), child);
@@ -511,12 +501,8 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_and_hold_active_pg()
-{
+async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
-    use std::os::unix::fs::PermissionsExt;
-
     let (parent, child) = (69_185_427, 69_185_428);
     let provider = ProviderKind::Codex;
     let (rig, mut config, init, _) = pristine_thread_for(parent, child, &provider, false).await;
@@ -533,19 +519,6 @@ async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_a
     remember_thread_parent_for_tests(channel, ChannelId::new(parent));
     assert_eq!(surface_policy::relation(child), Relation::Child { parent });
 
-    let inventory = rig.root.path().join("inventory.txt");
-    std::fs::write(&inventory, "").unwrap();
-    let executable = rig.root.path().join("inventory-reader");
-    std::fs::write(
-        &executable,
-        format!(
-            "#!/bin/sh\nexec /bin/cat {}\n",
-            crate::services::process::shell_escape(inventory.to_str().unwrap())
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _command = ChannelCommand::new(child, executable);
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     let child_text = child.to_string();
 
@@ -607,12 +580,10 @@ async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_a
         .execute(pool)
         .await
         .unwrap();
-    std::fs::write(&inventory, format!("{name}\n")).unwrap();
-    let live_tmux = read(&rig.shared, &provider, channel, rig.watch()).await.0;
-
     let idle = observed(Activity::Idle, "no_session");
-    assert_eq!((pristine, ended), (idle, idle));
-    assert_eq!(ended_publication, Some(()));
+    assert_eq!(pristine, idle);
+    assert_eq!(ended.activity, Activity::Unknown);
+    assert_eq!(ended_publication, None);
     assert_eq!(saved_publication, None);
     assert_eq!(active_publication, None);
     let unresolved = observed(Activity::Unknown, "session_identity_unresolved");
@@ -620,7 +591,6 @@ async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_a
         (with_saved, with_pending, active),
         (unresolved, unresolved, unresolved),
     );
-    assert_eq!(live_tmux, observed(Activity::Unknown, "watcher_unbound"));
 }
 
 #[test]
@@ -633,4 +603,71 @@ fn agy_child_requires_matching_parent_for_unbound_observation() {
     };
     assert_eq!(resolve(Some(parent)), Some(parent));
     assert_eq!(resolve(Some(parent + 1)), None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unreadable_retained_custody_keeps_restored_head_pg() {
+    let (parent, child) = (69_185_435, 69_185_436);
+    let (rig, config, init, migration) = pristine_thread(parent, child).await;
+    let channel = ChannelId::new(child);
+    let provider = ProviderKind::Claude;
+    let store = OStore::existing(rig.root.path()).unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    store
+        .open_channel(&era, child)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
+    let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
+    std::fs::write(dir.join(LEDGER_FILE), format!("{migration}\n")).unwrap();
+    let boot = thread_boot(&config);
+    boot.record_child_fixture(&init);
+    let _boot = force_boot(boot);
+    let _confirmation = TestConfirmation::new(child);
+    assert_eq!(
+        read(&rig.shared, &provider, channel, rig.watch()).await.0,
+        observed(Activity::Idle, "no_session")
+    );
+
+    let runtime = runtime_store::runtime_root().unwrap();
+    let custody = runtime.join("discord_terminal_delivery_custody/unreadable.json");
+    let bytes = b"unreadable retained terminal record";
+    std::fs::create_dir_all(custody.parent().unwrap()).unwrap();
+    std::fs::write(&custody, bytes).unwrap();
+    let item = crate::services::discord::health::test_support::queued(child + 1);
+    let message = item.message_id;
+    let context =
+        crate::services::discord::queue_persistence_context(&rig.shared, &provider, channel);
+    rig.shared
+        .mailbox(channel)
+        .replace_queue(vec![item], context)
+        .await;
+
+    assert_eq!(
+        read(&rig.shared, &provider, channel, rig.watch()).await.0,
+        observed(Activity::Unknown, "session_identity_unresolved")
+    );
+    let held = crate::services::discord::mailbox_take_next_automatic_intervention(
+        &rig.shared,
+        &provider,
+        channel,
+    )
+    .await;
+    assert!(held.intervention.is_none());
+    assert!(held.dispatch_lease.is_none());
+    assert!(held.persistence_error.is_none());
+    let (pending, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+        &provider,
+        &rig.shared.token_hash,
+        channel,
+    );
+    assert_eq!(
+        pending
+            .iter()
+            .map(|item| item.message_id)
+            .collect::<Vec<_>>(),
+        [message],
+    );
+    assert_eq!(std::fs::read(custody).unwrap(), bytes);
 }

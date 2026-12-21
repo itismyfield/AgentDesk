@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
-use dedupe::binding_context::BindingContext;
 use std::io::Write;
 
 fn rows(turn: &str, text: &str) -> [serde_json::Value; 4] {
@@ -59,68 +58,4 @@ pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn terminal(
         crate::services::codex_tui::rollout_tail::observe_rollout_turn_state(path),
         crate::services::tui_turn_state::TuiTurnState::Idle,
     );
-}
-
-struct WarmProbe {
-    spy: crate::services::codex_tui::host_input::spy::SpyGuard,
-    calls: Arc<Mutex<Vec<String>>>,
-}
-
-impl Drop for WarmProbe {
-    fn drop(&mut self) {
-        *self.calls.lock().unwrap() = self.spy.calls();
-        crate::services::codex_tui::warm_followup::ACTUAL_BOUNDARY
-            .with_borrow_mut(|slot| *slot = None);
-    }
-}
-
-pub(super) fn warm_probe(
-    context: &BindingContext,
-    accepted: Arc<Mutex<Vec<String>>>,
-    calls: Arc<Mutex<Vec<String>>>,
-) -> (
-    crate::services::discord::codex_absence::test_setup::ResetGuard,
-    mpsc::Receiver<String>,
-    mpsc::Sender<()>,
-    mpsc::Receiver<String>,
-) {
-    let path = context
-        .provider_root
-        .as_ref()
-        .unwrap()
-        .join(format!("rollout-{NEW_NATIVE_ID}.jsonl"));
-    let (entered, wait_entered) = mpsc::channel();
-    let (release, wait_release) = mpsc::channel();
-    let (boundary, boundary_events) = mpsc::channel();
-    let setup = crate::services::discord::codex_absence::test_setup::install(
-        CANARY_CHANNEL,
-        Box::new(move |prompt| {
-            use crate::services::codex_tui::host_input::spy::{SpyGuard, SpyState};
-            assert!(prompt.contains(b1::Q2) && !prompt.contains(b1::Q1));
-            let prompt = prompt.to_owned();
-            entered.send(prompt.clone()).unwrap();
-            let ready = "╭──────────────────────────────────────────────╮\n│ ▌                                            │\n╰──────────────────────────────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
-            let draft = b1::warm_draft(&prompt);
-            crate::services::codex_tui::warm_followup::ACTUAL_BOUNDARY.with_borrow_mut(|slot| {
-                *slot = Some(Box::new(move |stage| {
-                    let _ = boundary.send(stage.to_owned());
-                }));
-            });
-            let spy = SpyGuard::install(SpyState {
-                pane_size: Some((200, 80)),
-                captures: [ready.to_owned(), draft, ready.to_owned(), ready.to_owned()]
-                    .into_iter()
-                    .map(Some)
-                    .collect(),
-                on_enter: Some(Box::new(move || {
-                    accepted.lock().unwrap().push(prompt.clone());
-                    terminal(&path, "b1-q2", SECOND_REPLY);
-                })),
-                ..SpyState::default()
-            });
-            let _ = wait_release.recv_timeout(Duration::from_secs(30));
-            Box::new(WarmProbe { spy, calls })
-        }),
-    );
-    (setup, wait_entered, release, boundary_events)
 }

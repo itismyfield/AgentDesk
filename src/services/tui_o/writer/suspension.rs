@@ -52,31 +52,6 @@ impl Suspension {
             .nonce
             .clone()
     }
-    pub(crate) fn restore_current(
-        &self,
-        store: &crate::services::tui_o::store::ChannelStore,
-    ) -> Result<bool, crate::services::tui_o::store::StoreError> {
-        crate::services::tui_prompt_dedupe::clear_relaunch::with_current_scope_nonce(
-            store.init().channel,
-            |current| {
-                let Some(nonce) = current else {
-                    return Ok(false);
-                };
-                let Some(record) = store.fresh_selection()? else {
-                    return Ok(false);
-                };
-                let matches = record.nonce == nonce;
-                if !matches {
-                    return Ok(false);
-                }
-                let mut scope = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-                scope.keys.extend(record.keys);
-                scope.nonce = Some(nonce.to_owned());
-                Ok(true)
-            },
-        )
-    }
-
     pub(super) fn install(
         &self,
         store: &mut crate::services::tui_o::store::ChannelStore,

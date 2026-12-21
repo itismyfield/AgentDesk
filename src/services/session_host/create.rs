@@ -1,11 +1,6 @@
 //! Typed create effect. The launch owner keeps its Pending row, permits and pane projection, and
 //! reads the host's original reply from the outcome. tmux launches exist on unix only.
-#[cfg(unix)]
-use std::process::Output;
-
 use super::HostKind;
-#[cfg(unix)]
-use crate::domain::session_identity::managed::ManagedIdentity;
 #[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
 #[cfg(unix)]
@@ -16,24 +11,7 @@ use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, Herd
 
 const KIND_MISMATCH: &str = "host create target kind mismatch";
 
-#[cfg(unix)]
-pub(super) enum TmuxPlace<'a> {
-    NewSession(&'a ManagedIdentity),
-    /// The session's dead pane, started again in place; a live pane is refused.
-    DeadPane,
-}
-
-#[cfg(unix)]
-pub(super) struct TmuxCreate<'a> {
-    pub(super) session: &'a str,
-    pub(super) working_dir: Option<&'a str>,
-    pub(super) command: &'a str,
-    pub(super) place: TmuxPlace<'a>,
-}
-
 pub(super) enum Request<'a> {
-    #[cfg(unix)]
-    Tmux(TmuxCreate<'a>),
     Herdr(&'a dyn HerdrLaunchHost, &'a HerdrCreateRequest),
     HerdrUserDefault(&'a dyn HerdrLaunchHost, &'a UserDefaultCreateRequest),
     /// A recorded relay's create, admitted against its plan before the inner create is sent.
@@ -91,8 +69,6 @@ pub(crate) enum HostCreation {
 }
 
 enum Evidence {
-    #[cfg(unix)]
-    Output(Result<Output, String>),
     Herdr(HerdrCreateOutcome),
 }
 
@@ -102,21 +78,6 @@ pub struct CreateOutcome {
 }
 
 impl CreateOutcome {
-    #[cfg(unix)]
-    fn output(session: &str, result: Result<Output, String>) -> Self {
-        let creation = match &result {
-            Ok(output) if output.status.success() => HostCreation::Created(session.to_owned()),
-            Ok(output) => HostCreation::Indeterminate(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            ),
-            Err(error) => HostCreation::Indeterminate(error.clone()),
-        };
-        Self {
-            creation,
-            evidence: Evidence::Output(result),
-        }
-    }
-
     fn herdr(reply: HerdrCreateOutcome) -> Self {
         let creation = match &reply {
             HerdrCreateOutcome::Created { pane_id } if !pane_id.trim().is_empty() => {
@@ -147,17 +108,6 @@ impl CreateOutcome {
         }
     }
 
-    /// tmux's raw result, so the launch keeps its exit status and stderr handling.
-    #[cfg(unix)]
-    pub(crate) fn into_output(self) -> Result<Output, String> {
-        match self.evidence {
-            Evidence::Output(output) => output,
-            Evidence::Herdr(_) => {
-                Err("host create evidence does not contain command output".into())
-            }
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn into_herdr_for_test(self) -> HerdrCreateOutcome {
         self.into_herdr()
@@ -167,11 +117,7 @@ impl CreateOutcome {
     pub(crate) fn into_herdr(self) -> HerdrCreateOutcome {
         match self.evidence {
             Evidence::Herdr(reply) => reply,
-            // A reply of another host proves nothing was left unsent, so no Pending is retired on it.
-            #[cfg(unix)]
-            Evidence::Output(_) => {
-                HerdrCreateOutcome::Indeterminate("host create evidence is not Herdr".into())
-            }
+
         }
     }
 }
@@ -189,10 +135,6 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);
     let outcome = match (kind, request.0) {
-        #[cfg(unix)]
-        (HostKind::Tmux, Request::Tmux(request)) => {
-            CreateOutcome::output(request.session, super::tmux_host::create(&request))
-        }
         (HostKind::Herdr, Request::Herdr(host, request)) => {
             CreateOutcome::herdr(host.create(request))
         }
@@ -207,8 +149,6 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
         (_, Request::Herdr(..) | Request::HerdrUserDefault(..)) => CreateOutcome::mismatch(
             Evidence::Herdr(HerdrCreateOutcome::NotSent(KIND_MISMATCH.into())),
         ),
-        #[cfg(unix)]
-        _ => CreateOutcome::mismatch(Evidence::Output(Err(KIND_MISMATCH.into()))),
     };
     #[cfg(any(test, feature = "test-support"))]
     IN_PORT.set(entered);
@@ -258,7 +198,7 @@ mod tests {
     };
     use crate::services::herdr_launch::{EvidenceProbe, HerdrLaunchEndpoint, clear_epoch};
     use crate::services::session_host::{
-        EvidenceGap, InteractiveSessionHost, RestoreResume, ServerWitness, TmuxHost, host_for,
+        EvidenceGap, InteractiveSessionHost, RestoreResume, ServerWitness, host_for,
     };
 
     struct Replying(HerdrCreateOutcome, Mutex<Vec<(HerdrCreateRequest, bool)>>);
@@ -340,7 +280,7 @@ mod tests {
                 "{reply:?}"
             );
 
-            let other = TmuxHost.create(HostCreate::herdr(&host, &request, &permit));
+            let other = host_for(HostKind::Process).create(HostCreate::herdr(&host, &request, &permit));
             assert_eq!(other.creation, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert_eq!(
                 other.into_herdr(),
@@ -349,7 +289,7 @@ mod tests {
             assert_eq!(
                 host.1.lock().unwrap().len(),
                 1,
-                "{reply:?}: a tmux host sent it"
+                "{reply:?}: a process host sent it"
             );
         }
         assert!(!create_in_effect());
@@ -618,8 +558,8 @@ mod tests {
                 create(herdr, &host, &other_execution, &relay),
                 HostCreation::NotSent("relay create nonce differs from the plan".into())
             );
-            let tmux = create(&TmuxHost, &host, &planned, &relay);
-            assert_eq!(tmux, HostCreation::NotSent(KIND_MISMATCH.into()));
+            let process = create(host_for(HostKind::Process), &host, &planned, &relay);
+            assert_eq!(process, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert!(host.1.lock().unwrap().is_empty());
             let created = create(herdr, &host, &planned, &relay);
             assert_eq!(created, HostCreation::Created("w1:p1".into()));

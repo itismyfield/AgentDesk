@@ -10,7 +10,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
-use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use crate::services::discord::queue_io::input_owner::{held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -29,6 +29,7 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
         HerdrRefusal::ProviderUnsupported { .. } => Some(Kind::ProviderUnsupported),
         HerdrRefusal::EndpointNotLocal { .. } => Some(Kind::EndpointNotLocal),
         HerdrRefusal::ExecutorNotWired => Some(Kind::ExecutorNotWired),
+        HerdrRefusal::HostUnconfigured => Some(Kind::HostedHerdrUnconfigured),
         HerdrRefusal::HostedHerdrUnconfigured {
             state: Some(HostedState::Pending | HostedState::Bound),
         } => Some(Kind::HostedHerdrUnconfigured),
@@ -273,7 +274,6 @@ impl Failure {
         if self.recovery.repaired() {
             return self.discard(shared, channel, detail).await;
         }
-        let opaque = matches!(kind, Kind::Opaque);
         let (watch, unreadable) = match watch {
             Ok(watch) => (watch, None),
             Err(error) => (None, Some(error)),
@@ -319,13 +319,6 @@ impl Failure {
                     {
                         return Err("failure row does not name the producer episode".into());
                     }
-                }
-                if opaque
-                    && owner.handoff_start_failed(&self.front, self.number, pin.clone(), || {
-                        claude_handoff::retry_now_ms(channel)
-                    })?
-                {
-                    return Ok(Some(false));
                 }
                 owner.start_failed(&self.front, self.number, &self.members, pin, kind, &detail)
             })
@@ -390,13 +383,7 @@ impl Failure {
                         return;
                     }
                 }
-                match claude_handoff::retry_start(&shared, channel).await {
-                    Ok(true) => (),
-                    Ok(false) => super::owner_input::wake(&shared, channel),
-                    Err(error) => {
-                        tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
-                    }
-                }
+                super::owner_input::wake(&shared, channel);
             });
         }
         #[cfg(any(test, feature = "test-support"))]

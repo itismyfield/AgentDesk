@@ -9,7 +9,6 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::herdr::PendingPublication;
-use super::producer::Candidate;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Scope {
@@ -59,11 +58,6 @@ pub enum Phase {
 
 struct PendingEndTicket(String);
 
-struct CandidateSlot {
-    id: AttemptId,
-    value: Candidate,
-}
-
 type HerdrPending = Arc<Mutex<Option<PendingPublication>>>;
 
 #[derive(Default)]
@@ -72,7 +66,6 @@ struct Entry {
     active: HashMap<u64, Phase>,
     claims: HashMap<u64, PendingEndTicket>,
     ticket: Option<PendingEndTicket>,
-    candidate: Option<CandidateSlot>,
     bound: Option<(u64, String)>,
     done: Option<u64>,
     herdr_pending: Option<HerdrPending>,
@@ -210,12 +203,6 @@ pub fn begin(channel: Option<u64>, pane: Option<&str>) -> AttemptGuard {
         let token = registry.serial();
         let tracked = if let Some(entry) = registry.entry(&scope) {
             let overlapping = entry.active.values().any(|phase| *phase == Phase::MaySpawn);
-            if let Some(candidate) = &entry.candidate {
-                candidate
-                    .value
-                    .discarded(pane, "Bound:Discarded", "superseded by next attempt");
-            }
-            entry.candidate = None;
             entry.claims.clear();
             entry.epoch = token;
             entry.bound = None;
@@ -254,24 +241,6 @@ pub fn current(channel: u64, pane: &str) -> Option<AttemptId> {
             .filter(|id| id.scope == scope)
             .cloned()
     })
-}
-
-/// A retry may be due without a new binding or a transcript write.
-pub(crate) fn bound_candidate_pending(channel: u64, pane: &str) -> bool {
-    let Some(scope) = Scope::new(channel, pane) else {
-        return false;
-    };
-    let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    registry.untracked == 0
-        && registry.scopes.get(&scope).is_some_and(|entry| {
-            entry.candidate.as_ref().is_some_and(|slot| {
-                entry.valid(&slot.id)
-                    && entry
-                        .bound
-                        .as_ref()
-                        .is_some_and(|(token, _)| *token == slot.id.token)
-            })
-        })
 }
 
 pub fn take_ticket(id: &AttemptId) -> Option<String> {
@@ -345,79 +314,6 @@ pub fn phase_under(id: &AttemptId, authority: &TmuxSourceAuthority<'_>) -> Optio
         .or_else(|| (entry.done == Some(id.token)).then_some(Phase::Done))
 }
 
-pub(super) fn put_candidate_under(
-    id: &AttemptId,
-    authority: &TmuxSourceAuthority<'_>,
-    value: Candidate,
-) -> bool {
-    if !id.matches(authority) {
-        return false;
-    }
-    let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    if registry.untracked != 0 {
-        return false;
-    }
-    let Some(entry) = registry.scopes.get_mut(&id.scope) else {
-        return false;
-    };
-    if !entry.valid(id) || entry.candidate.is_some() {
-        return false;
-    }
-    entry.candidate = Some(CandidateSlot {
-        id: id.clone(),
-        value,
-    });
-    true
-}
-
-/// The callback may write the End store; it never runs while the registry mutex is held.
-pub(super) fn with_candidate_under(
-    channel: u64,
-    authority: &TmuxSourceAuthority<'_>,
-    nonce: &str,
-    operation: impl FnOnce(Candidate) -> Option<Candidate>,
-) -> bool {
-    let Some(scope) = Scope::new(channel, authority.session()) else {
-        return false;
-    };
-    let slot = {
-        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.untracked != 0 {
-            return false;
-        }
-        let Some(entry) = registry.scopes.get_mut(&scope) else {
-            return false;
-        };
-        let Some(slot) = entry.candidate.as_ref() else {
-            return false;
-        };
-        if !entry.valid(&slot.id)
-            || entry.bound.as_ref() != Some(&(slot.id.token, nonce.to_owned()))
-        {
-            return false;
-        }
-        entry.candidate.take().expect("candidate checked")
-    };
-    if let Some(value) = operation(slot.value) {
-        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.untracked == 0
-            && let Some(entry) = registry.scopes.get_mut(&scope)
-            && entry.valid(&slot.id)
-            && entry.candidate.is_none()
-            && entry.bound.as_ref() == Some(&(slot.id.token, nonce.to_owned()))
-        {
-            entry.candidate = Some(CandidateSlot { id: slot.id, value });
-        } else {
-            value.discarded(
-                authority.session(),
-                "Bound:Discarded",
-                "candidate reinsertion failed",
-            );
-        }
-    }
-    true
-}
-
 impl Drop for AttemptGuard {
     fn drop(&mut self) {
         CURRENT.with_borrow_mut(|state| state.stack.retain(|(key, _)| *key != self.context));
@@ -431,13 +327,8 @@ impl Drop for AttemptGuard {
                 return;
             }
             if let Some(entry) = registry.scopes.get_mut(&id.scope) {
-                let phase = entry.active.remove(&id.token);
+                entry.active.remove(&id.token);
                 entry.claims.remove(&id.token);
-                if matches!(phase, Some(Phase::MaySpawn))
-                    && entry.candidate.as_ref().is_some_and(|slot| slot.id == id)
-                {
-                    entry.candidate = None;
-                }
                 if entry.epoch == id.token {
                     entry.done = Some(id.token);
                 }
@@ -478,14 +369,6 @@ pub fn install_ticket(
     if entry.epoch != epoch || entry.active.values().any(|phase| *phase == Phase::MaySpawn) {
         return false;
     }
-    if let Some(candidate) = &entry.candidate {
-        candidate.value.discarded(
-            authority.session(),
-            "Bound:Discarded",
-            "superseded by confirmed clear",
-        );
-    }
-    entry.candidate = None;
     entry.claims.clear();
     entry.ticket = Some(PendingEndTicket(end_id.to_owned()));
     true

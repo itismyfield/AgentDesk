@@ -302,9 +302,6 @@ impl TuiPromptDedupeState {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "claude_row_claim_tests.rs"]
-mod claude_row_claim_tests;
 #[cfg(test)]
 #[path = "handed_identity_tests.rs"]
 mod handed_identity_tests;

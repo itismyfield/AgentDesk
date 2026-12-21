@@ -383,7 +383,10 @@ pub(super) async fn relay_thread_proof_for_channel(
             match thread_mailbox {
                 Ok(thread_mailbox) => {
                     thread_mailbox.cancel_token.is_some()
-                        || shared.tmux_watchers.contains_key(&thread_channel)
+                        || matches!(
+                            crate::services::session_host::thread_host::current_execution_cached(thread_channel.get()),
+                            crate::services::session_host::thread_host::Execution::Herdr(_)
+                        )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.
                 Err(failure) => {

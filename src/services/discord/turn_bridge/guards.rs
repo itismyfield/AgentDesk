@@ -276,14 +276,9 @@ mod tests {
 }
 
 pub(super) fn resolve_guard_owner_channel(
-    shared_owned: &SharedData,
     bridge: &TurnBridgeContext,
 ) -> ChannelId {
-    resolve_bridge_owner_channel(
-        &shared_owned.tmux_watchers,
-        bridge.inflight_state.tmux_session_name.as_deref(),
-        bridge.channel_id,
-    )
+    ChannelId::new(bridge.inflight_state.delivery_record_owner_channel_id())
 }
 
 impl Drop for InflightCleanupGuard {

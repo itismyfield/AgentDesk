@@ -482,27 +482,16 @@ pub async fn stale_mailbox_repair_handler(
         request.channel_id,
     )
     .await;
-    if let Some(refusal) = session_repair::host_refusal(
-        registry,
-        request.channel_id,
-        &before,
-        &before_watcher_inflight,
-    )
-    .await
-    {
-        return refusal;
-    }
     session_repair::with_session(
         health_diagnostics::load_channel_session_state(state.pg_pool_ref(), request.channel_id),
         &before,
         &before_watcher_inflight,
         || {
-            let tmux_present = session_repair::tmux_present(&before, &before_watcher_inflight)?;
-            if tmux_present {
-                return Err(session_repair::tmux_refusal(
-                    &before,
-                    &before_watcher_inflight,
-                ));
+            if before_watcher_inflight.as_ref().is_some_and(|snapshot| {
+                snapshot.attached || snapshot.tmux_session.is_some()
+                    || snapshot.mailbox_active_user_msg_id.is_some()
+            }) {
+                return Err(session_repair::unverified_execution(&before, &before_watcher_inflight));
             }
             Ok(())
         },

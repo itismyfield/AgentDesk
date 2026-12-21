@@ -4,7 +4,6 @@
 use super::herdr_host::UnconfiguredHerdrHost;
 use super::model::{HostKind, HostKindResolution, HostKindSource, HostSessionRef};
 use super::process_host::ProcessHost;
-use super::tmux_host::TmuxHost;
 use super::traits::InteractiveSessionHost;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -32,36 +31,24 @@ pub fn resolve_host_kind(evidence: HostEvidence<'_>) -> HostKindResolution {
     {
         return HostKindResolution::Unknown;
     }
-    let mut votes: Vec<(HostKind, HostKindSource)> = Vec::with_capacity(3);
-    if let Some(kind) = evidence.durable_runtime_kind {
-        votes.push((kind_hint(kind), HostKindSource::DurableRuntimeKind));
-    }
-    if let Some(kind) = evidence.runtime_kind_marker {
-        votes.push((kind_hint(kind), HostKindSource::RuntimeKindMarker));
-    }
-    if evidence.process_registry_hit {
-        votes.push((HostKind::Process, HostKindSource::ProcessRegistry));
-    }
-    let Some(&first) = votes.first() else {
+    let source = if evidence.durable_runtime_kind == Some(RuntimeHandoffKind::ProcessBackend) {
+        HostKindSource::DurableRuntimeKind
+    } else if evidence.runtime_kind_marker == Some(RuntimeHandoffKind::ProcessBackend) {
+        HostKindSource::RuntimeKindMarker
+    } else if evidence.process_registry_hit
+        && evidence.durable_runtime_kind.is_none()
+        && evidence.runtime_kind_marker.is_none()
+    {
+        HostKindSource::ProcessRegistry
+    } else {
         return HostKindResolution::Unknown;
     };
-    match votes.iter().copied().find(|(kind, _)| *kind != first.0) {
-        None => HostKindResolution::Known {
-            kind: first.0,
-            source: first.1,
-        },
-        Some(second) => HostKindResolution::Conflict { first, second },
+    if [evidence.durable_runtime_kind, evidence.runtime_kind_marker]
+        .into_iter().flatten().any(|kind| kind != RuntimeHandoffKind::ProcessBackend)
+    {
+        return HostKindResolution::Unknown;
     }
-}
-
-// No wildcard arm: a new runtime kind must choose its host here.
-fn kind_hint(kind: RuntimeHandoffKind) -> HostKind {
-    match kind {
-        RuntimeHandoffKind::ProcessBackend => HostKind::Process,
-        RuntimeHandoffKind::LegacyTmuxWrapper
-        | RuntimeHandoffKind::ClaudeTui
-        | RuntimeHandoffKind::CodexTui => HostKind::Tmux,
-    }
+    HostKindResolution::Known { kind: HostKind::Process, source }
 }
 
 /// How a consumer names a session. The full key is kept as given: no host or
@@ -165,7 +152,7 @@ impl SessionTargetEvidence {
                 HostKindMarker::Absent => HostWitness::Absent,
                 HostKindMarker::Known(kind) => HostWitness::Known {
                     kind,
-                    target: matches!(kind, HostKind::Tmux | HostKind::Process).then_some(name),
+                    target: matches!(kind, HostKind::Process).then_some(name),
                 },
                 HostKindMarker::Unrecognized(raw) => HostWitness::Unrecognized(raw),
                 HostKindMarker::ReadFailed(error) => HostWitness::ReadFailed(error),
@@ -222,11 +209,6 @@ impl ResolvedSessionTarget {
     pub fn legacy_ref(&self) -> Option<HostSessionRef<'_>> {
         match &self.host {
             TargetHost::Known {
-                kind: HostKind::Tmux,
-                name,
-                ..
-            } => Some(HostSessionRef::tmux(name)),
-            TargetHost::Known {
                 kind: HostKind::Process,
                 name,
                 ..
@@ -246,7 +228,7 @@ pub fn resolve_session_target(
     // returned one), whatever the input and whichever witness named the host.
     let host = match resolve_target_host(&evidence) {
         TargetHost::Known {
-            kind: HostKind::Tmux | HostKind::Process,
+            kind: HostKind::Process,
             ..
         } if evidence.session_record != HostWitness::LegacyRow => {
             TargetHost::Unknown(UnknownHost::NoHostEvidence)
@@ -263,17 +245,7 @@ pub fn resolve_session_target(
 /// A retired Herdr record whose session returned to tmux reads as a legacy row once the marker
 /// names tmux; any other retired record keeps the row off tmux as before.
 fn settled_record(evidence: &SessionTargetEvidence) -> HostWitness {
-    let tmux = |w: &HostWitness| {
-        matches!(
-            w,
-            HostWitness::Known {
-                kind: HostKind::Tmux,
-                ..
-            }
-        )
-    };
     match &evidence.session_record {
-        HostWitness::Retired(_) if tmux(&evidence.host_marker) => HostWitness::LegacyRow,
         HostWitness::Retired(herdr) => (**herdr).clone(),
         other => other.clone(),
     }
@@ -352,7 +324,7 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
     }
     let name = match (kind, named) {
         // A Herdr pane id and a tmux name are different identifiers, so only tmux/process compare.
-        (HostKind::Tmux | HostKind::Process, Some(name))
+        (HostKind::Process, Some(name))
             if session_name.is_some_and(|recorded| recorded != name) =>
         {
             return TargetHost::Conflict {
@@ -361,7 +333,7 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
             };
         }
         (_, Some(name)) => name,
-        (HostKind::Tmux | HostKind::Process, None) => match session_name {
+        (HostKind::Process, None) => match session_name {
             Some(name) => name,
             None => return TargetHost::Unknown(UnknownHost::MissingTarget(kind)),
         },
@@ -379,24 +351,14 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
 fn host_votes(
     evidence: &SessionTargetEvidence,
 ) -> impl Iterator<Item = (HostKind, HostKindSource)> + '_ {
-    let host_bound = |kind: &RuntimeHandoffKind| {
-        !matches!(
-            kind,
-            RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui
-        )
-    };
-    let durable = [
-        evidence.durable_runtime_kind,
-        evidence.inflight_runtime_kind,
-    ]
-    .into_iter()
-    .flatten()
-    .filter(host_bound)
-    .map(|kind| (kind_hint(kind), HostKindSource::DurableRuntimeKind));
-    let marker = evidence
-        .runtime_kind_marker
-        .filter(host_bound)
-        .map(|kind| (kind_hint(kind), HostKindSource::RuntimeKindMarker));
+    let durable = [evidence.durable_runtime_kind, evidence.inflight_runtime_kind]
+        .into_iter()
+        .flatten()
+        .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
+        .map(|_| (HostKind::Process, HostKindSource::DurableRuntimeKind));
+    let marker = evidence.runtime_kind_marker
+        .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
+        .map(|_| (HostKind::Process, HostKindSource::RuntimeKindMarker));
     let registry = evidence
         .process_registry_hit
         .then_some((HostKind::Process, HostKindSource::ProcessRegistry));
@@ -408,12 +370,11 @@ fn legacy_target_host(evidence: &SessionTargetEvidence, session_name: Option<&st
         evidence.durable_runtime_kind,
         evidence.inflight_runtime_kind,
     ) {
-        (Some(caller), Some(row)) if kind_hint(caller) != kind_hint(row) => {
-            let source = TargetSource::Legacy(HostKindSource::DurableRuntimeKind);
-            return TargetHost::Conflict {
-                first: (kind_hint(caller), source),
-                second: (kind_hint(row), source),
-            };
+        (Some(caller), Some(row)) if caller != row => {
+            return TargetHost::Unknown(UnknownHost::Unreadable {
+                source: TargetSource::Legacy(HostKindSource::DurableRuntimeKind),
+                detail: "conflicting runtime kinds".into(),
+            });
         }
         (caller, row) => caller.or(row),
     };
@@ -429,12 +390,6 @@ fn legacy_target_host(evidence: &SessionTargetEvidence, session_name: Option<&st
             source: TargetSource::Legacy(source),
             name: name.to_string(),
         },
-        // No host vote keeps the pre-Herdr tmux reading, still subject to the legacy-row check.
-        (HostKindResolution::Unknown, Some(name)) => TargetHost::Known {
-            kind: HostKind::Tmux,
-            source: TargetSource::SessionRecord,
-            name: name.to_string(),
-        },
         (HostKindResolution::Conflict { first, second }, _) => TargetHost::Conflict {
             first: (first.0, TargetSource::Legacy(first.1)),
             second: (second.0, TargetSource::Legacy(second.1)),
@@ -443,7 +398,6 @@ fn legacy_target_host(evidence: &SessionTargetEvidence, session_name: Option<&st
     }
 }
 
-static TMUX_HOST: TmuxHost = TmuxHost;
 static PROCESS_HOST: ProcessHost = ProcessHost;
 static UNCONFIGURED_HERDR_HOST: UnconfiguredHerdrHost = UnconfiguredHerdrHost;
 
@@ -451,7 +405,6 @@ static UNCONFIGURED_HERDR_HOST: UnconfiguredHerdrHost = UnconfiguredHerdrHost;
 /// gate; without exactly one it gets the fail-closed host, never a default socket.
 pub fn host_for(kind: HostKind) -> &'static dyn InteractiveSessionHost {
     match kind {
-        HostKind::Tmux => &TMUX_HOST,
         HostKind::Process => &PROCESS_HOST,
         HostKind::Herdr => super::herdr_registry::registry()
             .sole_host()
@@ -462,7 +415,6 @@ pub fn host_for(kind: HostKind) -> &'static dyn InteractiveSessionHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use HostKindSource::{DurableRuntimeKind, ProcessRegistry, RuntimeKindMarker};
     use RuntimeHandoffKind as R;
 
     fn named() -> HostEvidence<'static> {
@@ -472,12 +424,8 @@ mod tests {
         }
     }
 
-    fn known(kind: HostKind, source: HostKindSource) -> HostKindResolution {
-        HostKindResolution::Known { kind, source }
-    }
-
     #[test]
-    fn durable_tmux_with_registry_hit_is_a_conflict() {
+    fn tui_kind_is_not_reclassified_as_process_on_a_registry_hit() {
         let evidence = HostEvidence {
             durable_runtime_kind: Some(R::ClaudeTui),
             process_registry_hit: true,
@@ -485,10 +433,7 @@ mod tests {
         };
         assert_eq!(
             resolve_host_kind(evidence),
-            HostKindResolution::Conflict {
-                first: (HostKind::Tmux, DurableRuntimeKind),
-                second: (HostKind::Process, ProcessRegistry),
-            }
+            HostKindResolution::Unknown
         );
     }
 
@@ -551,10 +496,8 @@ mod tests {
 
     const TUI_NAME: &str = "AgentDesk-claude-adk:cc";
 
-    // A retired Herdr record reads as a legacy row only once the marker names tmux, which a
-    // return writes after the execution ended; otherwise it stays the Herdr witness it holds.
     #[test]
-    fn a_retired_herdr_record_is_a_legacy_row_only_once_its_marker_names_tmux() {
+    fn retired_herdr_cannot_be_adopted_by_a_process_using_the_same_name() {
         let retired = |host_marker| SessionTargetEvidence {
             session_name: Some(TUI_NAME.to_string()),
             session_record: HostWitness::Retired(Box::new(witness(HostKind::Herdr, Some("w1-1")))),
@@ -562,31 +505,15 @@ mod tests {
             host_marker,
             ..absent()
         };
-        let returned = resolve(
-            key("claude/h/mac-mini:x"),
-            retired(witness(HostKind::Tmux, None)),
-        );
-        assert_eq!(
-            returned.host,
-            target(HostKind::Tmux, TargetSource::HostMarker, TUI_NAME)
-        );
         for marker in [
+            witness(HostKind::Process, Some(TUI_NAME)),
+            HostWitness::Unrecognized("tmux".into()),
             witness(HostKind::Herdr, Some("w1-1")),
             HostWitness::Absent,
             HostWitness::ReadFailed("unread".into()),
         ] {
             let kept = resolve(key("claude/h/mac-mini:x"), retired(marker.clone()));
-            assert!(
-                !matches!(
-                    kept.host,
-                    TargetHost::Known {
-                        kind: HostKind::Tmux,
-                        ..
-                    }
-                ),
-                "{marker:?}: {:?}",
-                kept.host
-            );
+            assert_eq!(kept.legacy_ref(), None, "{marker:?}: {:?}", kept.host);
         }
     }
 
@@ -613,12 +540,8 @@ mod tests {
         };
         assert_eq!(
             resolve(key("claude/h/mac-mini:x"), legacy_row).host,
-            target(
-                HostKind::Tmux,
-                TargetSource::Legacy(DurableRuntimeKind),
-                TUI_NAME
-            ),
-            "a row with no host witness keeps its legacy tmux reading"
+            TargetHost::Unknown(UnknownHost::NoHostEvidence),
+            "a row with no host witness must not become a process target"
         );
     }
 }

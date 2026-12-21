@@ -15,7 +15,7 @@ impl ConfirmedDeadPane {
 
     pub(crate) fn observe(
         &mut self,
-        liveness: crate::services::platform::tmux::PaneLiveness,
+        liveness: crate::services::session_host::HostLiveness,
         rollout: Option<(&std::fs::File, u64)>,
     ) -> bool {
         // Recheck the opened file after the probe, which may have blocked while the writer appended.
@@ -23,7 +23,7 @@ impl ConfirmedDeadPane {
             file.metadata()
                 .is_ok_and(|metadata| metadata.len() <= offset)
         });
-        if liveness == crate::services::platform::tmux::PaneLiveness::DeadOrAbsent && quiet {
+        if liveness == crate::services::session_host::HostLiveness::DeadOrAbsent && quiet {
             self.0 = self.0.saturating_add(1);
         } else {
             self.reset();

@@ -61,3 +61,19 @@ pub fn latest_runtime_activity_unix_nanos(tmux_session_name: &str) -> i64 {
 
     latest
 }
+
+#[cfg(test)]
+mod tests {
+    use super::latest_runtime_activity_unix_nanos;
+
+    fn mtime_nanos(path: &std::path::Path) -> i64 {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| i64::try_from(duration.as_nanos()).ok())
+            .unwrap_or(0)
+    }
+
+
+}

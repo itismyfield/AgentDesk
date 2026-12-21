@@ -64,30 +64,7 @@ pub(super) fn input_confirmed(
     if answer.trim().is_empty() {
         return false;
     }
-    if external_native_input_confirmed(state) {
-        return true;
-    }
-    state
-        .managed_submission_capability()
-        .is_some_and(|attempt| attempt.matches_attempt(state) && attempt.exact_user_receipt())
-}
-
-pub(super) fn waiting(
-    state: &InflightTurnState,
-) -> Option<crate::services::claude_tui::input::PreparationHold> {
-    if state.provider_kind() != Some(ProviderKind::Claude)
-        || state.runtime_kind
-            != Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-    {
-        return None;
-    }
-    let attempt = state.managed_submission_capability()?;
-    if !attempt.matches_attempt(state) {
-        return None;
-    }
-    attempt
-        .preparation_hold()
-        .filter(|hold| state.tmux_session_name.as_deref() == Some(hold.target.as_str()))
+    external_native_input_confirmed(state)
 }
 
 fn external_native_input_confirmed(state: &InflightTurnState) -> bool {
@@ -134,7 +111,6 @@ fn external_native_input_confirmed(state: &InflightTurnState) -> bool {
 #[cfg(unix)]
 pub(super) fn ran_to_end(
     ctx: &TerminalOutcomeDeliveryContext,
-    state: &InflightTurnState,
     held: bool,
 ) -> bool {
     !(ctx.cancelled || ctx.transport_error || ctx.is_prompt_too_long || ctx.recovery_retry)
@@ -142,5 +118,4 @@ pub(super) fn ran_to_end(
         && !ctx.claude_tui_followup_pre_submit_requeue_candidate
         && !ctx.tui_error_classification.input_not_submitted()
         && !held
-        && waiting(state).is_none()
 }

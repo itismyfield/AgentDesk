@@ -164,58 +164,9 @@ impl LiveSummary {
         }
     }
 
-    pub(in crate::services::discord) fn watcher(
-        shared: &SharedData,
-        key: Option<TurnKey>,
-        state: Option<&InflightTurnState>,
-        cancelled: bool,
-        outcome: Outcome,
-    ) -> Option<Self> {
-        let (key, state) = (key?, state?);
-        if key.user_msg_id == 0
-            || key.channel_id.get() != state.channel_id
-            || key.user_msg_id != state.effective_finalizer_turn_id()
-            || !key.matches_episode_nonce(state.turn_nonce.as_deref())
-        {
-            return None;
-        }
-        let started = quota::legacy_started(&state.started_at);
-        let ended = started.map(|_| Utc::now());
-        let elapsed_ms = started
-            .zip(ended)
-            .and_then(|(start, end)| elapsed_since(start, end));
-        Some(
-            Self {
-                key,
-                output_claim: BodyClaim::new(key.channel_id.get(), state.runtime_kind),
-                outcome: if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    outcome
-                },
-                elapsed_ms,
-                context_pct: None,
-                started,
-                ended,
-                session_id: state.session_id.clone(),
-                codex_rollout: CodexRollout::capture(state),
-                logical_session: state.tmux_session_name.clone(),
-                show_quota: true,
-            }
-            .with_context(shared),
-        )
-    }
+
 }
 
-fn elapsed_since(started: DateTime<Utc>, ended: DateTime<Utc>) -> Option<u64> {
-    let elapsed = ended - started;
-    if elapsed < chrono::Duration::zero() {
-        return None;
-    }
-    u64::try_from(elapsed.num_milliseconds()).ok()
-}
-
-/// Facts observed only as the watcher consumes this turn, before a boundary is reinserted.
 #[derive(Clone, Copy, Default)]
 pub struct WatcherOutcome {
     failed: bool,
@@ -411,7 +362,3 @@ pub mod test_support {
 #[cfg(test)]
 #[path = "turn_end_summary_tests.rs"]
 pub(in crate::services::discord) mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "watcher_summary_authority_tests.rs"]
-mod watcher_authority_tests;

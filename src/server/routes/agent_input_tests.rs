@@ -1064,7 +1064,7 @@ mod dashboard_response_types {
     #[test]
     fn dashboard_response_types_match_rust() {
         use agents_crud::dashboard_response::{
-            AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate,
+            AgentListResponse, SessionListResponse,
         };
         let mut bindings = Bindings {
             responses: Vec::new(),
@@ -1120,7 +1120,6 @@ mod dashboard_response_types {
         bindings.response::<crate::services::onboarding::OnboardingChannelsResponse>();
         bindings.response::<crate::services::onboarding::OnboardingPromptResponse>();
         bindings.response::<crate::services::onboarding::OnboardingCompleteResponse>();
-        bindings.optional_flatten::<SessionListItem, SessionRestartGate>();
         bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
         let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();
         let mut generated: String = bindings
@@ -1134,7 +1133,7 @@ mod dashboard_response_types {
         generated.push_str(&format!("export type SummaryOmissions = {omitted};\n"));
         generated.push_str("export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;\n");
         generated.push_str("export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };\n");
-        generated.push_str("export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'watcher_count' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;\n");
+        generated.push_str("export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;\n");
         bindings
             .responses
             .extend(["CampaignSummaryList".into(), "DashboardHealthDetail".into()]);

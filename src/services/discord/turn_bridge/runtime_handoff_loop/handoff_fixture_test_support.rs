@@ -8,7 +8,6 @@ pub struct HandoffObservation {
     pub tmux_last_offset: Option<u64>,
     pub watcher_owner_channel_id: ChannelId,
     pub terminal_control_drain_until: Option<std::time::Instant>,
-    pub watcher_slots: usize,
 }
 
 pub async fn dispatch_process_handoff(
@@ -59,7 +58,6 @@ pub async fn dispatch_process_handoff(
         tmux_last_offset,
         watcher_owner_channel_id,
         terminal_control_drain_until,
-        watcher_slots: shared.tmux_watchers.len(),
     }
 }
 

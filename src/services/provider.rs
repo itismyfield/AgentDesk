@@ -241,10 +241,6 @@ pub struct CancelToken {
     #[cfg(not(any(test, feature = "test-support")))]
     /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub(crate) pid_kill_claim: AtomicU8,
-    #[cfg(any(test, feature = "test-support"))]
-    pub name_kill_claim: AtomicU8,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) name_kill_claim: AtomicU8,
     /// Set when a destructive cleanup is admitted: the turn's process must end, not only stop.
     termination_requested: AtomicBool,
     /// The exact Codex episode record owed delivery checks; unset on every current path.
@@ -285,7 +281,6 @@ impl CancelToken {
             native_stop: Default::default(),
             restart_mode: AtomicU8::new(0),
             pid_kill_claim: AtomicU8::new(0),
-            name_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
             codex_owed: std::sync::OnceLock::new(),
         }
@@ -791,29 +786,6 @@ pub fn fallback_capture_ready_for_input(
                         capture,
                     ))
         },
-    )
-}
-
-#[cfg(unix)]
-pub fn tmux_session_fallback_ready_for_input(
-    tmux_session_name: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::platform::tmux::capture_pane(tmux_session_name, -80)
-        .and_then(|capture| fallback_capture_ready_for_input(&capture, provider, runtime_kind))
-}
-
-#[cfg(not(unix))]
-pub fn tmux_session_fallback_ready_for_input(
-    _tmux_session_name: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::pane_readiness::FallbackPaneReadiness::from_pane_scrape(
-        provider,
-        runtime_kind,
-        || false,
     )
 }
 

@@ -46,7 +46,6 @@ pub(super) struct ProviderProbe {
     pub(super) fully_recovered: bool,
     pub(super) deferred_hooks: usize,
     pub(super) queue_depth: usize,
-    pub(super) watcher_count: usize,
     pub(super) recovery_duration: f64,
     pub(super) degraded_reasons: Vec<String>,
 }
@@ -129,7 +128,6 @@ pub(super) fn probe_provider(
         .restart
         .deferred_hook_backlog
         .load(std::sync::atomic::Ordering::Relaxed);
-    let watcher_count = entry.shared.tmux_watchers.len();
     let reconcile_age = entry.shared.restart.recovery_started_at.elapsed();
     if reconcile_stalled(reconcile_done, reconcile_age) {
         warn_reconcile_stall_once(&entry.name, entry.role, reconcile_age);
@@ -193,7 +191,6 @@ pub(super) fn probe_provider(
         fully_recovered: classification.fully_recovered && runtime_state_complete,
         deferred_hooks,
         queue_depth,
-        watcher_count,
         recovery_duration,
         degraded_reasons: classification.degraded_reasons,
     }

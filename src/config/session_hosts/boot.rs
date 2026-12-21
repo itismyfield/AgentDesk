@@ -129,14 +129,6 @@ pub(crate) fn recorded_channel_endpoint(
 ) -> Option<ChannelEndpoint> {
     with_boot(|boot| {
         let boot = boot?;
-        if boot
-            .config()
-            .tmux_channels
-            .iter()
-            .any(|id| id.parse() == Ok(channel))
-        {
-            return None;
-        }
         let endpoint = boot.herdr_endpoint(channel).or_else(|| {
             (logical_channel != channel)
                 .then(|| boot.herdr_endpoint(logical_channel))

@@ -26,7 +26,7 @@ pub(super) fn submit(
     write(
         at,
         cancel,
-        turn.prompt,
+        (turn.prompt, turn.working_dir),
         || gate(&current_record(turn, runtime, nonce)?),
         || restore_pending(turn.pool, &turn.owner, runtime, nonce),
     )
@@ -62,13 +62,14 @@ pub(super) fn submit_owned(
     );
     let (pool, owner, runtime) = (turn.pool.clone(), turn.owner.clone(), Handle::current());
     let epoch_scope = clear_epoch::current();
+    let working_dir = turn.working_dir.to_owned();
     let submit = Box::new(move |frame: String| {
         let _epoch = clear_epoch::install(epoch_scope);
         let at = (logical.as_str(), channel, nonce.as_str());
         let written = write(
             at,
             cancel.as_deref(),
-            &frame,
+            (&frame, &working_dir),
             || Ok(target),
             || restore_pending(&pool, &owner, &runtime, &nonce),
         )?;
@@ -134,7 +135,7 @@ fn read_pending(pool: &PgPool, owner: &HostedOwner, runtime: &Handle) -> HostedL
 fn write(
     (logical, channel, nonce): (&str, u64, &str),
     cancel: Option<&CancelToken>,
-    prompt: &str,
+    (prompt, working_dir): (&str, &str),
     target: impl FnOnce() -> Result<HerdrTarget, String>,
     restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Submitted>, SubmissionError> {
@@ -167,9 +168,9 @@ fn write(
     );
     let target = target()?;
     if owned {
-        owned_composer(&target, cancel)?
+        owned_composer(&target, cancel, working_dir)?
     } else {
-        composer_ready(&target, cancel, COMPOSER_READY_WAIT)?;
+        composer_ready(&target, cancel, COMPOSER_READY_WAIT, working_dir)?;
     };
     restore().inspect_err(|_| {
         if owned {
@@ -208,7 +209,7 @@ fn write(
                     };
                 }
             };
-            run_herdr(&target, &plan, cancel)
+            run_guarded_herdr(&target, &plan, cancel)
         },
     );
     if let Some(scope) = epoch_scope {

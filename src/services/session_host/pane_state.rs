@@ -1,9 +1,8 @@
-use std::sync::LazyLock;
-
-use super::{session_temp_path, session_temp_path_read_only};
+use super::session_temp_path_read_only;
+#[cfg(test)]
+use super::session_temp_path;
 use crate::domain::host_observation::HostKind;
 pub use crate::domain::host_observation::HostKindMarker;
-use crate::logging::observation::{Change, Observations};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPresence {
@@ -26,40 +25,6 @@ pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
     }
 }
 
-pub fn record_tmux_host_marker(session_name: &str) {
-    let path = session_temp_path(session_name, HOST_KIND_TEMP_EXT);
-    if let Err(error) = std::fs::write(&path, HostKind::Tmux.as_str()) {
-        tracing::warn!(session_name, %path, %error, "host kind marker write failed");
-    }
-}
-
-pub fn marker_is_tmux(marker: &HostKindMarker) -> bool {
-    matches!(
-        marker,
-        HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-    )
-}
-
-pub fn marker_refusal(tmux_name: &str) -> Option<String> {
-    let marker = read_host_kind_marker(tmux_name);
-    let tmux = marker_is_tmux(&marker);
-    static OBSERVATIONS: LazyLock<Observations<String, Option<HostKindMarker>>> =
-        LazyLock::new(Observations::default);
-    let change = OBSERVATIONS.record(tmux_name.to_owned(), (!tmux).then(|| marker.clone()));
-    if !tmux {
-        crate::logging::observation::log_observation!(
-            change, INFO, target: "agentdesk::services::session_host::operation_policy",
-            name = tmux_name, ?marker, row_present = false, "tmux probe deferred: host is not tmux"
-        );
-    } else if change == Change::Changed {
-        tracing::info!(
-            target: "agentdesk::services::session_host::operation_policy",
-            name = tmux_name, ?marker, row_present = false, "tmux probe resumed"
-        );
-    }
-    (!tmux).then(|| format!("the host marker of {tmux_name} is not tmux"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,7 +40,7 @@ mod tests {
         assert_eq!(read_host_kind_marker(session), HostKindMarker::Absent);
 
         for (written, expected) in [
-            ("tmux", HostKindMarker::Known(HostKind::Tmux)),
+            ("tmux", HostKindMarker::Unrecognized("tmux".into())),
             ("herdr\n", HostKindMarker::Known(HostKind::Herdr)),
             ("process", HostKindMarker::Known(HostKind::Process)),
             ("zellij", HostKindMarker::Unrecognized("zellij".to_string())),

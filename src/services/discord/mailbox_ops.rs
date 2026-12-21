@@ -5,8 +5,6 @@ use std::time::{Duration, Instant, SystemTime};
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
 };
-#[cfg(unix)]
-use super::tmux;
 use super::{
     ActiveTurnKind, Arc, AutomaticQueueProgression, CancelToken, ChannelId, ChannelMailboxSnapshot,
     HasPendingSoftQueueResult, HashMap, HydratePendingQueueResult, Intervention,
@@ -50,7 +48,7 @@ pub async fn record_turn_stop_tombstone(
     tmux_session_name: Option<&str>,
     reason: &str,
 ) {
-    tmux::record_recent_turn_stop(channel_id, tmux_session_name, reason).await;
+    super::turn_stop::recent_turn_stop::record_recent_turn_stop(channel_id, tmux_session_name, reason).await;
 }
 
 #[cfg(not(unix))]

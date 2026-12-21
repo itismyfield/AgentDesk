@@ -754,17 +754,6 @@ async fn host_channel<I: HostIo>(
     };
     claim.stop_prioritizing();
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
-    let phase = boot.phase("wait_metadata");
-    let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;
-    phase.finish(if metadata == Ok(true) { "ok" } else { "held" });
-    match metadata {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(reason) => {
-            claim.record_startup_failure(reason);
-            return hold(&alarms, channel, reason);
-        }
-    }
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
     let port = match unless_stopped(&stopping, io.port_for(channel)).await {

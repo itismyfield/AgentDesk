@@ -165,7 +165,7 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) asy
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
 ) -> Result<Option<Registration>, Failure> {
-    if *provider != ProviderKind::Claude || matches!(host, TurnHost::Tmux) {
+    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Herdr(_)) {
         return Ok(None);
     }
     let observation = claude_handoff::observe_busy(
@@ -274,7 +274,6 @@ impl OwnerTurn {
         };
         let state = observation.state();
         match state {
-            BusyState::Legacy => return Ok((Some(owner), true)),
             BusyState::Idle if matches!(&host, TurnHost::Herdr(_)) => {
                 return Ok((Some(owner.finish_reobservation().await?), false));
             }
@@ -419,56 +418,7 @@ impl OwnerTurn {
         Ok(self)
     }
 
-    pub(in crate::services::discord) async fn legacy_diagnostic(
-        self,
-        shared: &Shared,
-        provider: &ProviderKind,
-        channel: ChannelId,
-        (session, key): (Option<String>, Option<String>),
-        (dir, native): (&str, Option<String>),
-    ) {
-        use super::super::super::{
-            live_tui_binding::verified_session, tui_followup::claude_followup_transcript,
-        };
-        use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-        let Some(session) = session else {
-            return self.defer_before_submit("hosted_tui_busy_pre_submit");
-        };
-        let id = channel.get();
-        let host = crate::services::turn_host::for_turn(
-            shared.pg_pool.as_ref(),
-            provider,
-            id,
-            key.as_deref(),
-        )
-        .await;
-        let live = match intake_route::provider_kind(provider.as_str()) {
-            Some(ClaudeTui)
-                if claude_handoff::observe_busy(id, &session, &host, &shared.token_hash)
-                    .state()
-                    == BusyState::Legacy =>
-            {
-                claude_followup_transcript(Some(dir), native.as_deref(), Some(&session))
-                    .map(|path| (path, native))
-            }
-            Some(CodexTui) if matches!(host, TurnHost::Tmux) => {
-                verified_session(provider, id, Some(&session), None)
-                    .await
-                    .filter(|(_, sid)| native.as_ref().is_none_or(|expected| expected == sid))
-                    .map(|(path, sid)| (path, Some(sid)))
-            }
-            _ => None,
-        };
-        let Some((path, native)) = live else {
-            return self.defer_before_submit("hosted_tui_busy_pre_submit");
-        };
-        self.into_busy_pane(
-            (shared.pg_pool.clone(), provider.clone()),
-            (id, session, key),
-            (path.display().to_string(), native),
-        )
-        .await;
-    }
+
 }
 
 pub(super) fn late(
@@ -495,7 +445,7 @@ pub(super) fn late(
             .unwrap_or_default(),
     );
     match observation.state() {
-        BusyState::Legacy | BusyState::Idle => legacy(),
+        BusyState::Idle => legacy(),
         BusyState::Held => {
             let reason = held_source(&observation);
             hold_late(turn, mailbox, front, &observation, &reason);

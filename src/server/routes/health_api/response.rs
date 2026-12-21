@@ -343,7 +343,6 @@ async fn assemble(
             "fully_recovered": fully_recovered,
             "deferred_hooks": 0,
             "queue_depth": 0,
-            "watcher_count": 0,
             "recovery_duration": 0.0,
             "degraded_reasons": serde_json::Value::Array(degraded_reasons),
             "boot_incarnation": boot_incarnation(),

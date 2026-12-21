@@ -8,6 +8,8 @@ pub(crate) mod hold_resolve;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use first_input::owned_pending_prompt_for_tests;
 #[cfg(any(test, feature = "test-support"))]
+pub use first_input::first_model_answer_for_test;
+#[cfg(any(test, feature = "test-support"))]
 pub use first_input::regression_tests::regression_attached;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::{
@@ -39,7 +41,7 @@ use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
-use crate::services::claude::session_handoff::{self, EarlierExecution, LegacyTmux};
+use crate::services::claude::session_handoff;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::host_input::InputRun;
 use crate::services::claude_tui::input::{PromptReadinessSnapshot, TuiInputAction};
@@ -209,10 +211,6 @@ pub trait HerdrTurnPorts {
         record: &HostedExecution,
         target: &HerdrTarget,
     ) -> Result<(), String>;
-    /// The legacy tmux execution a resume ends before its launch.
-    fn earlier_tmux<'a>(&self, logical: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        Box::new(LegacyTmux(logical))
-    }
     /// The account and home a launch on `logical` runs under.
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
         crate::services::discord::org_schema::overlay_from_tmux_session(
@@ -235,6 +233,7 @@ pub trait HerdrTurnPorts {
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
     }
+    fn observe_model(&self, _: &str, _: &serde_json::Value) {}
     fn provider_exited(&self, record: &HostedExecution) -> bool {
         gate(record)
             .is_ok_and(|target| target.provider_absent() == Ok(true) && !target.execution_alive())
@@ -750,7 +749,13 @@ fn prompt_and_read(
         Option<Arc<HoldNotice>>,
     ),
     sender: Sender<StreamMessage>,
+    ports: &dyn HerdrTurnPorts,
 ) -> Result<(), String> {
+    let records_model = matches!(
+        lineage,
+        crate::services::claude_tui::owner_input::Lineage::Created
+            | crate::services::claude_tui::owner_input::Lineage::Replaced { .. }
+    );
     let submitted = with_input_admission(|| {
         match crate::services::claude_tui::owner_input::launch_hook() {
             // The owner waiting on this thread writes the prompt as its own effect.
@@ -764,7 +769,10 @@ fn prompt_and_read(
     let Some(submitted) = submitted else {
         return Ok(());
     };
-    first_input::observe(turn, runtime, submitted, sender)
+    let observe = records_model.then_some(|selector: &str, answer: &serde_json::Value| {
+        ports.observe_model(selector, answer);
+    });
+    first_input::observe(turn, runtime, submitted, sender, observe)
 }
 
 /// A Herdr Claude turn's provider terminal and the record end the read stopped at.

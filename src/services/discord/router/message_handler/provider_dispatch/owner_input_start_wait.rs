@@ -189,8 +189,6 @@ pub(super) mod tests {
         HostReconcile, reconcile_hosted,
     };
     use crate::services::session_host::herdr_socket_rig_tests as herdr;
-    use crate::services::session_host::model::{HostPresence, HostSessionRef};
-    use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{self, HerdrExecutionMatch};
 
     pub(crate) struct Orphan {
@@ -207,7 +205,7 @@ pub(super) mod tests {
             shared: &Shared,
             channel: ChannelId,
             rig: herdr::HerdrRig,
-        ) -> (Self, InjectedPresenceGuard) {
+        ) -> Self {
             let channel = channel.get();
             let orphan = Self {
                 channel,
@@ -220,11 +218,7 @@ pub(super) mod tests {
             };
             orphan.seed().await;
             orphan.mark("spawn_nonce", &orphan.nonce);
-            let guard = InjectedPresenceGuard::set(
-                HostSessionRef::tmux(&orphan.owner),
-                HostPresence::Missing,
-            );
-            (orphan, guard)
+            orphan
         }
 
         pub(crate) fn lose_pane(&self) {
@@ -330,4 +324,26 @@ pub(super) mod tests {
             rows::load_hosted_execution_pg(&self.pool, key).await
         }
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg() {
+        if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(module_path!(), "::root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg")) { return; }
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let rig = herdr::HerdrRig::start();
+        let registry = rig.registry_on_this_thread();
+        let orphan = Orphan::install_bound(&shared, ChannelId::new(69383471), rig).await;
+        let target = orphan.bound_source_target().await;
+        assert!(!orphan.execution_ended().await);
+        orphan.exit_provider();
+        orphan.lose_pane();
+        assert!(orphan.execution_ended().await);
+        orphan.assert_bound().await;
+        assert_eq!(orphan.bound_source_target().await, target);
+        drop((orphan, registry, shared, root));
+        pool.close().await;
+        db.drop().await;
+    }
+
 }

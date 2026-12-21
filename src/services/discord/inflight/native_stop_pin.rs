@@ -318,7 +318,7 @@ pub struct BusyNativeInput {
     session_id: String,
     source_file: (u64, u64),
     source_offset: u64,
-    pane: crate::services::claude_tui::input::PaneIdentity,
+    pane: crate::services::claude_tui::input::ReceiptSourceIdentity,
     submitted: Arc<std::sync::atomic::AtomicBool>,
     token: Arc<CancelToken>,
 }
@@ -353,7 +353,7 @@ impl BusyNativeInput {
             session_id,
             source_file: (source["file"][0].as_u64()?, source["file"][1].as_u64()?),
             source_offset: source["offset"].as_u64()?,
-            pane: crate::services::claude_tui::input::PaneIdentity::capture(session)?,
+            pane: crate::services::claude_tui::input::ReceiptSourceIdentity::capture(session)?,
             submitted,
             token,
         })
@@ -368,12 +368,12 @@ impl BusyNativeInput {
     }
 
     fn verify(&self, offset: u64) -> Option<NativeUserPin> {
-        use crate::services::claude_tui::input::{PaneIdentity, UserReceipt};
+        use crate::services::claude_tui::input::{ReceiptSourceIdentity, UserReceipt};
         use crate::services::tui_input::human_frame::history::{self, RowOwner};
         use history::native_row::{native_prompt, read_native_row};
 
         const MAX_ROW: u64 = 128 * 1024;
-        if offset < self.source_offset || PaneIdentity::capture(&self.session)? != self.pane {
+        if offset < self.source_offset || ReceiptSourceIdentity::capture(&self.session)? != self.pane {
             return None;
         }
         let native = read_native_row(
@@ -402,7 +402,7 @@ impl BusyNativeInput {
             || pin.session_id != self.session_id
             || std::path::Path::new(&pin.output_path) != self.transcript
             || pin.tmux_session != self.session
-            || PaneIdentity::capture(&self.session)? != self.pane
+            || ReceiptSourceIdentity::capture(&self.session)? != self.pane
             || !matches!(
                 history::row_owner("claude", &self.session, std::slice::from_ref(&self.frame), &pin.uuid),
                 RowOwner::User(nonce) if nonce == self.nonce

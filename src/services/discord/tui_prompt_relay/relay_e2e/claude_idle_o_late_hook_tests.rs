@@ -45,13 +45,13 @@ fn link(f: &Fixture) -> SourceLink {
         .unwrap()
         .clone()
 }
-async fn provisional(f: &Fixture, e: &mut Engine, copied: bool) {
+fn provisional(f: &Fixture, e: &mut Engine, copied: bool) {
     let bytes = format!(
         "{}{}",
         if copied { prefix(f) } else { String::new() },
         novel(f, "N_BODY")
     );
-    f.discover(&bytes).await;
+    f.publish_provisional(&bytes);
     e.capture().unwrap();
     pending(f);
     assert_eq!(link(f).hot_candidate.unwrap().parent, f.a());
@@ -85,7 +85,7 @@ fn refinement_survives_restart_before_checkpoint_and_duplicate_hook() {
             f.initialize(0);
             let mut e = f.engine();
             e.capture().unwrap();
-            provisional(&f, &mut e, cause != "clear").await;
+            provisional(&f, &mut e, cause != "clear");
             let checkpoint = f
                 .root
                 .join("o_store")

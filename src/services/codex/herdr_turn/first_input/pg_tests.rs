@@ -395,3 +395,81 @@ fn run_case(case: Case) {
         "Codex Herdr preserves prepared bytes"
     );
 }
+
+#[test]
+fn test_instance_codex_herdr_exec_preserves_declared_environment() {
+    use crate::config::TestEnvVarGuard as Guard;
+    use crate::services::codex::{
+        CodexHerdrLaunchable, CodexLaunchOptions, prepare_codex_herdr_launch_for_test,
+        resolve_codex_binary_for_test,
+    };
+    use crate::services::process::shell_escape;
+    use crate::services::provider::ProviderKind;
+    use crate::services::provider_auth_profile::{self as profiles, instance_env_tests as scope};
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    scope::with_instance(
+        concat!(
+            module_path!(),
+            "::test_instance_codex_herdr_exec_preserves_declared_environment"
+        ),
+        || {
+            let _state = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let instance = crate::config::test_instance::current().unwrap().unwrap();
+            let binary = scope::fake_provider(&instance.root, "codex");
+            let env_capture = instance.root.join("codex.env");
+            let script = std::fs::read_to_string(&binary).unwrap();
+            std::fs::write(
+                &binary,
+                format!("{script}env > {}\n", shell_escape(env_capture.to_str().unwrap())),
+            ).unwrap();
+            let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
+            let _hooks = Guard::set_value_after_shared_test_env_lock("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", "1".as_ref());
+            let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+                "http://127.0.0.1:9".into(),
+            );
+            let overlay = profiles::resolve(
+                ProviderKind::Codex, Some("test-codex"), None,
+                &profiles::queries::provider_auth_catalog(),
+            ).unwrap();
+            let home = overlay.home.as_deref().unwrap();
+            let name = format!("{}-codex-herdr-env", instance.tmux.prefix);
+            let prepared = PreparedIncarnation::prepare_at(
+                "codex", &name, None, None, false, Some(home.join("sessions")),
+            ).unwrap();
+            let prompt = "isolated Herdr input 한글";
+            let options = CodexLaunchOptions::new(prompt).with_cwd(instance.root.to_str());
+            let launchable = CodexHerdrLaunchable::from_parts_for_test(
+                binary.display().to_string(), resolve_codex_binary_for_test(), "legacy",
+            );
+            let herdr = prepare_codex_herdr_launch_for_test(
+                &prepared, &launchable, &options, &overlay, home,
+            ).unwrap();
+            let output = std::process::Command::new("/bin/bash")
+                .args(["-c", &herdr.command])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("MEMENTO_ACCESS_KEY", "synthetic-parent")
+                .envs([
+                    ("HERDR_ENV", "1"),
+                    ("HERDR_PANE_ID", "w1:p1"),
+                    ("HERDR_SOCKET_PATH", "/pane/herdr.sock"),
+                    ("HERDR_SESSION", "pane-session"),
+                    ("HERDR_BIN_PATH", "/pane/herdr"),
+                    ("HERDR_CONFIG_PATH", "/pane/config"),
+                    ("HERDR_TAB_ID", "t1"),
+                    ("HERDR_WORKSPACE_ID", "w1"),
+                ])
+                .output()
+                .unwrap();
+            scope::assert_child_environment(output, &instance.root, "native-capture");
+            let env = std::fs::read_to_string(env_capture).unwrap();
+            let mut herdr_env = env.lines().filter(|line| line.starts_with("HERDR_")).collect::<Vec<_>>();
+            herdr_env.sort_unstable();
+            assert_eq!(herdr_env, ["HERDR_ENV=1", "HERDR_PANE_ID=w1:p1"]);
+            let args = std::fs::read_to_string(instance.root.join("codex.argv")).unwrap();
+            assert!(args.lines().any(|arg| arg == "--no-daemon"));
+            assert!(!args.lines().any(|arg| arg == prompt));
+        },
+    );
+}

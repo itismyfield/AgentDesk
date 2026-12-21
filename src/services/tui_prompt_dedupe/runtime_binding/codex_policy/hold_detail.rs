@@ -4,12 +4,6 @@ use crate::services::{codex_tui::canary, session_host};
 // Observe the held gate without its TTL purge or publication side effects.
 pub fn codex_verified_hold_detail(tmux: &str) -> &'static str {
     session_host::with_tmux_source_authority(tmux, |authority| {
-        if clear_relaunch::open_under(authority) {
-            return "cleared_awaiting_launch";
-        }
-        if clear_relaunch::absence_custody_pending_under(authority) {
-            return "absence_custody_pending";
-        }
         let nonce = match binding_context::observe_spawn_nonce_marker(tmux) {
             SpawnNonceMarker::Known(nonce) => nonce,
             SpawnNonceMarker::Absent => return "nonce_marker_missing",
@@ -27,9 +21,6 @@ pub fn codex_verified_hold_detail(tmux: &str) -> &'static str {
         }
         if context.source_policy.as_deref() != Some("verified") {
             return "source_policy_changed";
-        }
-        if clear_relaunch::successor_unproved_under(authority, &nonce, &context) {
-            return "successor_unproved";
         }
         let fold = match binding_events::codex::read_ownership(&context) {
             Ok(fold) => fold,

@@ -120,7 +120,7 @@ pub(in crate::services::discord) async fn owner_start_pane(
     let provider = &shared.provider;
     let mut pane = headless_tmux_session_name(provider, named);
     if pane.is_none() {
-        let takes_pane = provider.uses_managed_tmux_backend();
+        let takes_pane = provider.supports_tui_hosting();
         return match channel_name {
             Err(unnamed) if takes_pane => Err(unnamed),
             _ => Ok(None),

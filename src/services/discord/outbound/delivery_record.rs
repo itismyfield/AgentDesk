@@ -76,10 +76,10 @@ pub use content::{
 use content::{recent_delivered_content_matches_at, record_delivered_content_fingerprint_at};
 pub use frontier::{
     EditFailureTranscriptIdentity, authority_blocks_backward_inflight_write,
-    capture_edit_failure_transcript_identity, committed_floor_for_resend_dedup,
+    committed_floor_for_resend_dedup,
     current_generation_mtime_ns, delivered_frontier_end_current_generation,
     delivered_frontier_exceeding_current_eof, durable_frontier_generation_current,
-    effective_committed_offset, range_already_committed, range_committed_after_edit_failure,
+    effective_committed_offset, range_already_committed,
     reanchor_current_generation_frontier, resolved_delivered_frontier_end_current_generation,
 };
 pub(in crate::services::discord::outbound) use frontier::{
@@ -646,14 +646,6 @@ pub(in crate::services::discord) fn record_watcher_terminal_delivery(
         None,
         Some(authority),
     )
-}
-
-#[cfg(test)]
-mod relay_state_contract_refs {
-    #[test]
-    fn contract_symbols_exist() {
-        let _ = super::range_committed_after_edit_failure;
-    }
 }
 
 #[cfg(test)]
@@ -2297,10 +2289,12 @@ mod tests {
 #[cfg(unix)]
 pub mod terminal_long_chunks;
 
+pub mod utf8_chunk_decoder;
+
 #[cfg(unix)]
 #[path = "delivery_record/confirmed_end.rs"]
 mod confirmed_end;
 #[cfg(unix)]
 pub use confirmed_end::{WatcherDeliveryTarget, advance_watcher_confirmed_end};
 #[cfg(unix)]
-pub(in crate::services::discord) use confirmed_end::advance_watcher_confirmed_end_for_generation;
+pub(in crate::services::discord) use confirmed_end::{advance_watcher_confirmed_end_for_generation, record_watcher_invariant};

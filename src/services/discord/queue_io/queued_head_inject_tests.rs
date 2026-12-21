@@ -90,7 +90,7 @@ impl Fixture {
         );
         assert_eq!(queue[0].source_text_segments[0].text, "status?");
         assert_eq!(
-            fixture.pane.tmux_calls(),
+            fixture.pane.host_calls(),
             0,
             "setup must not call the executor"
         );
@@ -141,7 +141,8 @@ impl Fixture {
             .cached_bot_token
             .set("s2b-test-token".into())
             .unwrap();
-        let pane = InjectPane::new(channel, mode);
+        let mut pane = InjectPane::new(channel, mode);
+        pane.bind_hosted(&pool, &shared.token_hash).await;
         inject_hook::set_queued_head(channel, true);
         let holder_message = MessageId::new(channel + 500);
         pane.reseat_row(TurnSource::Managed, holder_message.get());
@@ -456,10 +457,10 @@ impl Fixture {
                 .is_empty()
         );
         let original = self.bytes();
-        let calls = self.pane.tmux_calls();
+        let calls = self.pane.host_calls();
         self.kick().await;
         assert_eq!(
-            self.pane.tmux_calls(),
+            self.pane.host_calls(),
             calls,
             "UNKNOWN cannot retry the executor"
         );
@@ -671,7 +672,7 @@ async fn s2b_a_head_whose_author_is_not_named_stays_queued_pg() {
         let row = rows.iter().rev().find(|row| row.channel_id == channel);
         let row = row.map(|row| (row.outcome, row.reason));
         assert_eq!(row, Some(("not_sent", reason)), "{lookup}");
-        assert_eq!(fixture.pane.tmux_calls(), 0, "{lookup}");
+        assert_eq!(fixture.pane.host_calls(), 0, "{lookup}");
         assert_eq!(format!("{:?}", fixture.queue().await), queue, "{lookup}");
         assert_eq!(fixture.bytes(), bytes, "{lookup}");
         fixture.assert_holder_kept().await;
@@ -787,15 +788,15 @@ async fn s2b_actual_router_kickoff_unconfirmed_preserves_head_and_tail_across_re
     fixture.pane.set("fail_paste", "");
     let before = payloads(items(fixture.disk()));
     fixture.kick().await;
-    assert!(fixture.pane.tmux_calls() > 0);
+    assert!(fixture.pane.host_calls() > 0);
     assert!(fixture.pane.keys().is_empty());
     assert_eq!(payloads(items(fixture.disk())), before);
     assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
     let original = fixture.bytes();
-    let calls = fixture.pane.tmux_calls();
+    let calls = fixture.pane.host_calls();
     fixture.kick().await;
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         calls,
         "UNKNOWN cannot retry the executor"
     );
@@ -945,7 +946,7 @@ async fn s2b_cancelled_kickoff_caller_leaves_the_reserved_owner_to_finish_pg() {
     let caller = fixture.spawn_kick();
     reached(&at_reserved).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     caller.abort();
     assert!(caller.await.unwrap_err().is_cancelled());
     resume.notify_one();
@@ -983,7 +984,7 @@ async fn s2b_reserved_owner_panic_keeps_unknown_and_never_retries_the_executor_p
     let before = payloads(items(fixture.disk()));
     inject_hook::crash_owner(fixture.channel.get());
     fixture.kick().await;
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     fixture.assert_unknown_barrier(before).await;
     fixture.assert_holder_kept().await;
 }
@@ -1014,7 +1015,7 @@ async fn s2b_reserved_and_may_owners_detect_same_path_binding_replacement_before
         replace_same_path_binding(&fixture, field);
         resume.notify_one();
         finish_without_an_unnecessary_may_write(caller, forbidden_may).await;
-        assert_eq!(fixture.pane.tmux_calls(), 0, "{phase}/{field}");
+        assert_eq!(fixture.pane.host_calls(), 0, "{phase}/{field}");
         assert_eq!(format!("{:?}", fixture.queue().await), before_queue);
         assert_eq!(payloads(items(fixture.disk())), before);
         let disk = fixture.disk();
@@ -1103,7 +1104,7 @@ async fn s2b_actor_rechecks_both_gates_and_the_admitted_channel_before_reserving
         );
         assert_eq!(fixture.bytes(), before);
         assert_eq!(format!("{:?}", fixture.queue().await), queue);
-        assert_eq!(fixture.pane.tmux_calls(), 0);
+        assert_eq!(fixture.pane.host_calls(), 0);
         if let Some(other) = other {
             assert_eq!(other.tmux_calls(), 0);
         }
@@ -1123,7 +1124,7 @@ async fn s2b_a_definite_not_sent_releases_the_head_even_if_the_row_changes_after
     let caller = fixture.spawn_kick();
     reached(&after_effect).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
-    assert!(fixture.pane.tmux_calls() > 0);
+    assert!(fixture.pane.host_calls() > 0);
     assert!(fixture.pane.keys().is_empty());
     fixture
         .pane
@@ -1229,7 +1230,7 @@ async fn a_parked_head_is_never_typed_and_a_reserved_head_still_holds_the_order_
     let before = fixture.bytes();
     fixture.kick().await;
     assert!(!fixture.probe.offers().contains(&head.message_id));
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     assert_eq!(fixture.bytes(), before);
     let persistence = crate::services::discord::queue_persistence_context(
         &fixture.shared,
@@ -1260,7 +1261,7 @@ async fn a_parked_head_is_never_typed_and_a_reserved_head_still_holds_the_order_
     fixture.park(&ids);
     let body = fixture.deliver("C behind a reserved head").await;
     assert_eq!(body["delivery"], "queued", "{body}");
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
 }
 
 /// A menu over a busy pane keeps the queued head and types nothing, however often it is kicked;
@@ -1302,10 +1303,8 @@ async fn menu_keeps_the_queued_head_without_any_key_pg() {
     assert_eq!(fixture.preparation_notices().await, 1);
 }
 
-/// On a transcript-turn channel an idle pane whose composer cannot be read still takes the
-/// queued head: paste and Enter, the head leaves the queue, and nobody is told to wait.
 #[tokio::test(flavor = "current_thread")]
-async fn unread_idle_composer_consumes_the_queued_head_without_notice_pg() {
+async fn unread_idle_composer_leaves_the_queued_head_unsent_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(7_314_202, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
@@ -1324,7 +1323,7 @@ async fn unread_idle_composer_consumes_the_queued_head_without_notice_pg() {
         token: "s2b-test-token",
     };
     assert!(
-        crate::services::discord::queue_io::queued_head_inject::try_busy(
+        !crate::services::discord::queue_io::queued_head_inject::try_busy(
             &deps,
             &ProviderKind::Claude,
             fixture.channel,
@@ -1334,9 +1333,9 @@ async fn unread_idle_composer_consumes_the_queued_head_without_notice_pg() {
         )
         .await
     );
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
+    assert!(fixture.pane.keys().is_empty());
     let after = fixture.queue().await;
-    assert_eq!(format!("{after:?}"), format!("{:?}", &before[1..]));
+    assert_eq!(format!("{after:?}"), format!("{before:?}"));
     assert_eq!(fixture.preparation_notices().await, 0);
 }
 
@@ -1393,7 +1392,7 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
     .await;
     assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
     use crate::services::discord::turn_presence::activity::tests::{
-        BindingRoot, ReadyPane, bind_turn_mode_transcript,
+        BindingRoot, ReadyPane, log_turn_source,
     };
     let events = tempfile::tempdir().unwrap();
     let _events = BindingRoot::enter(events.path());
@@ -1409,13 +1408,14 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
         );
     }
     let _turn = observed.then(|| {
-        bind_turn_mode_transcript(
-            &fixture.shared,
+        log_turn_source(
             &ProviderKind::Claude,
             channel.get(),
             &session,
+            fixture.pane.hosted_execution_nonce(),
             &fixture.pane.path(InjectPane::TRANSCRIPT),
-        )
+        );
+        crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get())
     });
     let presence = observed
         .then(|| LiveSupervisor::new(fixture.shared.clone(), ProviderKind::Claude, channel.get()));

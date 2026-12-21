@@ -18,13 +18,8 @@ pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_
 mod host_locator;
 pub use host_locator::PersistedHostLocator;
 mod host_recovery_guard;
-pub use host_recovery_guard::{
-    KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,
-};
 #[cfg(unix)]
-pub(in crate::services::discord) use host_recovery_guard::{
-    marker_witness, mirror_host_for_lookup,
-};
+pub(in crate::services::discord) use host_recovery_guard::marker_witness;
 #[cfg(any(test, feature = "test-support"))]
 pub use stale_read_test_support::{
     seed_session_row, seed_session_row_hashed, seed_session_row_keyed,
@@ -49,7 +44,6 @@ mod native_stop_pin_serde_tests;
 pub use native_stop_pin::native_pin_observation_count;
 pub mod read_only_owner_snapshot;
 mod runtime_view;
-pub use runtime_view::install_codex_absence_reader;
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
 pub use terminal_receipt_stamp::stamp_terminal_receipt_if_matches_identity;
@@ -99,11 +93,8 @@ pub use episode_guard::{
     InflightEpisodePin, LockedInflightEpisode, adopt_and_lock_inflight_episode,
     lock_inflight_episode,
 };
-pub use managed_submission::{
-    ManagedSubmission, SubmissionFailure, install_managed_submission_boundary,
-};
 #[cfg(any(test, feature = "test-support"))]
-pub use managed_submission::{SubmissionPhase, fault};
+pub use managed_submission::SubmissionPhase;
 pub(in crate::services::discord) use store::InflightDeliveryRewindReason;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::boot_observation::Probe as SidecarAttemptProbe;
@@ -118,20 +109,18 @@ pub mod rebind_reap;
 // discord-module / inflight-core lib code at its original `pub(super)` visibility
 // so `inflight::*` paths stay byte-identical after the #3835 move.
 pub use self::rebind_reap::{
-    DEAD_WATCHER_PROVEN_DEAD_SECS, INFLIGHT_STALENESS_THRESHOLD_SECS, RebindReapOutcome,
+    INFLIGHT_STALENESS_THRESHOLD_SECS, RebindReapOutcome,
     emit_reap_abandoned_rebind_origin, inflight_state_is_stale,
     ownerless_external_input_inflight_is_stale, parse_started_at_unix, parse_updated_at_unix,
     reap_rebind_origin_resuming, rebind_origin_deadline_secs_env,
-    should_reap_abandoned_rebind_origin, sweep_reap_dead_watcher_rebind_origin_resuming,
+    should_reap_abandoned_rebind_origin,
 };
 // Symbols only referenced by the in-file `#[cfg(test)]` modules (their lib callers
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
 #[cfg(any(test, feature = "test-support"))]
 pub use self::rebind_reap::{
-    REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, WatcherLiveness,
-    ownerless_external_input_inflight_is_stale_at, proven_dead_from_signals,
-    reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
+    REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, ownerless_external_input_inflight_is_stale_at,
 };
 pub mod removal;
 #[cfg(any(test, feature = "test-support"))]
@@ -2133,13 +2122,11 @@ mod rebind_origin_reap_tests {
     //! no-regression pins).
     use super::{
         InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
-        TurnSource, WatcherLiveness, proven_dead_from_signals,
-        reap_dead_watcher_rebind_origin_locked_in_root,
+        TurnSource,
         rebind_reap::reap_abandoned_rebind_origin_locked_in_root, save_inflight_state_in_root,
-        should_reap_abandoned_rebind_origin, should_reap_dead_watcher_rebind_origin,
+        should_reap_abandoned_rebind_origin,
         test_rows::saved_rows,
     };
-    use crate::services::platform::tmux::PaneLiveness;
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
 
@@ -2260,176 +2247,6 @@ mod rebind_origin_reap_tests {
         assert_eq!(after.len(), 1, "the live replacement turn must survive");
         assert_eq!(after[0].user_msg_id, 9999, "survivor is the live turn");
         assert!(!after[0].rebind_origin);
-    }
-
-    // ----------------------------------------------------------------------
-    // #3635: dead-watcher rebind-origin reap. A Watcher-owned rebind orphan
-    // (the #897 birth shape) is invisible to `should_reap_abandoned_rebind_origin`
-    // (its `== None` owner conjunct can never hold), so it leaked forever even
-    // after the watcher died. `should_reap_dead_watcher_rebind_origin` reaps it
-    // ONLY when a runtime-liveness probe proves the watcher dead. A LIVE watcher
-    // (tmux pane up or recent runtime activity) is never reaped — the injected
-    // `WatcherLiveness` oracle lets us pin both directions without real tmux.
-    // ----------------------------------------------------------------------
-
-    /// Test [`WatcherLiveness`] oracle: returns a fixed proven-dead verdict so a
-    /// unit test can pin the alive vs proven-dead branch without spawning tmux or
-    /// touching jsonl/.generation files.
-    struct StubLiveness {
-        proven_dead: bool,
-    }
-    impl WatcherLiveness for StubLiveness {
-        fn is_proven_dead(&self, _state: &InflightTurnState) -> bool {
-            self.proven_dead
-        }
-    }
-    const DEAD: StubLiveness = StubLiveness { proven_dead: true };
-    /// A Watcher-owned reapable rebind orphan: identical to `reapable_rebind`
-    /// but with `relay_owner_kind = Watcher` (the #897 birth shape). This is the
-    /// row the None-owner predicate can never touch.
-    fn watcher_owned_rebind(
-        channel_id: u64,
-        last_offset: u64,
-        birth_generation: u64,
-    ) -> InflightTurnState {
-        let mut state = reapable_rebind(channel_id, last_offset, birth_generation);
-        state.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        // Sanity: the legacy None-owner predicate refuses this row outright.
-        assert!(!should_reap_abandoned_rebind_origin(
-            &state,
-            PAST_DEADLINE,
-            CURRENT_GEN
-        ));
-        state
-    }
-
-    #[test]
-    fn idle_live_pane_rebind_reaped_at_deadline_3879() {
-        // (a) #3879 REGRESSION GUARD — proven-dead/idle-stuck reaped at deadline.
-        //
-        // The live evidence: a watcher with a LIVE tmux pane (an idle TUI sitting
-        // at `❯`) but NO recent runtime activity never adopted its empty
-        // rebind-origin and was never reaped, leaving the placeholder LIVE for 64
-        // min (32× the 120s deadline) and ABORTing every new TUI-direct turn.
-        // The fixed `is_proven_dead` core now classifies `(Live, !activity)` as
-        // proven dead, so the (correct) structural+deadline predicate finally
-        // fires — but ONLY past the deadline (the re-adopt window stays open until
-        // then).
-        let proven_dead =
-            proven_dead_from_signals(PaneLiveness::Live, /* activity_recent */ false);
-        assert!(
-            proven_dead,
-            "#3879: an idle live-pane watcher (no recent activity) must be proven dead"
-        );
-        let oracle = StubLiveness { proven_dead };
-        let state = watcher_owned_rebind(7201, 4096, CURRENT_GEN);
-        assert!(
-            should_reap_dead_watcher_rebind_origin(&state, PAST_DEADLINE, CURRENT_GEN, &oracle),
-            "#3879: idle live-pane rebind-origin is reaped once past the deadline"
-        );
-        assert!(
-            !should_reap_dead_watcher_rebind_origin(&state, WITHIN_DEADLINE, CURRENT_GEN, &oracle),
-            "within the deadline the re-adopt window is still open — never reaped early"
-        );
-    }
-
-    #[test]
-    fn active_or_unknown_watcher_rebind_not_reaped_readopt_preserved_3879() {
-        // (b) #3879 REGRESSION GUARD — re-adopt path preserved (#897/#3635).
-        //
-        // A watcher producing RECENT runtime activity (jsonl/.generation/rollout
-        // writes) is genuinely working / re-adoptable and is NEVER proven dead,
-        // so its rebind-origin survives even past the deadline — distinguishing
-        // "temporarily quiet but re-adoptable" from "idle-stuck/dead".
-        assert!(
-            !proven_dead_from_signals(PaneLiveness::Live, /* activity_recent */ true),
-            "live pane WITH recent activity = working/re-adoptable ⇒ preserved"
-        );
-        // A just-restarting watcher touches `.generation` before its pane
-        // re-appears: DeadOrAbsent + recent activity must still preserve.
-        assert!(
-            !proven_dead_from_signals(PaneLiveness::DeadOrAbsent, /* activity_recent */ true),
-            "restarting watcher (recent activity, pane not yet up) ⇒ preserved"
-        );
-        // An UNKNOWN probe (transient tmux hiccup) preserves regardless of activity.
-        assert!(!proven_dead_from_signals(PaneLiveness::ProbeError, false));
-        assert!(!proven_dead_from_signals(PaneLiveness::ProbeError, true));
-
-        // End-to-end: the active-watcher verdict preserves the row past deadline.
-        let oracle = StubLiveness {
-            proven_dead: proven_dead_from_signals(
-                PaneLiveness::Live,
-                /* activity_recent */ true,
-            ),
-        };
-        let state = watcher_owned_rebind(7202, 4096, CURRENT_GEN);
-        assert!(
-            !should_reap_dead_watcher_rebind_origin(&state, PAST_DEADLINE, CURRENT_GEN, &oracle),
-            "active/re-adoptable watcher is NOT reaped — #897/#3635 re-adopt preserved"
-        );
-    }
-
-    #[test]
-    fn locked_dead_watcher_reap_unlinks_when_unlocked_probe_already_proved_dead() {
-        // End-to-end through the locked re-validate helper after the unlocked
-        // liveness probe already proved death: an unchanged Watcher orphan is
-        // unlinked by the cheap fs-only locked checks.
-        let temp = TempDir::new().unwrap();
-        let orphan = watcher_owned_rebind(7101, 4096, 1); // prior gen → reap disjunct
-        save_inflight_state_in_root(temp.path(), &orphan).expect("save");
-        assert!(should_reap_dead_watcher_rebind_origin(
-            &orphan,
-            0,
-            CURRENT_GEN,
-            &DEAD
-        ));
-
-        let outcome = reap_dead_watcher_rebind_origin_locked_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            &orphan,
-            CURRENT_GEN,
-        );
-        assert_eq!(outcome, RebindReapOutcome::Reaped);
-        let after = saved_rows(temp.path(), &ProviderKind::Codex);
-        assert!(after.is_empty(), "dead-watcher orphan must be gone");
-    }
-
-    #[test]
-    fn locked_dead_watcher_reap_skips_when_runtime_activity_resumes() {
-        // TOCTOU: the snapshot was proven-dead by the unlocked tmux probe, but
-        // between that probe and the lock the watcher resumed writing runtime
-        // files. The locked helper must observe that cheap fs-only activity
-        // signal and skip the unlink without spawning tmux under the lock.
-        let temp = crate::config::TestRuntimeRootGuard::new();
-
-        let snapshot = watcher_owned_rebind(7102, 4096, 1); // prior gen, snapshot looked dead
-        save_inflight_state_in_root(temp.path(), &snapshot).expect("save");
-        let session = snapshot
-            .tmux_session_name
-            .as_deref()
-            .expect("watcher-owned test row has a tmux session");
-        let generation_path =
-            crate::services::session_host::session_temp_path(session, "generation");
-        if let Some(parent) = std::path::Path::new(&generation_path).parent() {
-            std::fs::create_dir_all(parent).expect("create runtime sessions dir");
-        }
-        std::fs::write(&generation_path, "resumed").expect("touch generation marker");
-
-        let outcome = reap_dead_watcher_rebind_origin_locked_in_root(
-            temp.path(),
-            &ProviderKind::Codex,
-            &snapshot,
-            CURRENT_GEN,
-        );
-        assert_eq!(
-            outcome,
-            RebindReapOutcome::Skipped,
-            "a watcher that resumed runtime writes mid-sweep must NOT be reaped"
-        );
-        let after = saved_rows(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1, "the resumed watcher's row must survive");
-        assert!(after[0].rebind_origin);
     }
 }
 

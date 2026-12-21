@@ -4,55 +4,6 @@ use super::super::*;
 use super::output_lifecycle::BridgeOutputOwner;
 use crate::services::provider::ProviderKind;
 
-/// Should the bridge delegate this turn's assistant relay to the watcher (the
-/// watcher already owns the relay, it is available for the turn, the bridge has
-/// no pending response of its own, and this is not a terminal-error path)?
-pub fn should_delegate_bridge_relay_to_watcher(
-    watcher_owns_assistant_relay: bool,
-    watcher_relay_available_for_turn: bool,
-    bridge_response_pending: bool,
-    cancelled: bool,
-    is_prompt_too_long: bool,
-    transport_error: bool,
-    recovery_retry: bool,
-) -> bool {
-    watcher_owns_assistant_relay
-        && watcher_relay_available_for_turn
-        && !bridge_response_pending
-        && !cancelled
-        && !is_prompt_too_long
-        && !transport_error
-        && !recovery_retry
-}
-
-/// A watcher owner adopted by the durable bridge-entry merge owns the whole
-/// turn, including detached bytes, only while that exact owner epoch remains
-/// current. Later handoff claims invalidate the epoch before owner-kind ABA.
-pub(super) fn recovered_watcher_owns_output_at_bridge_entry(
-    bridge_entry_watcher_owner_epoch_current: bool,
-    watcher_owns_assistant_relay: bool,
-    watcher_relay_available_for_turn: bool,
-    terminal_error_path: bool,
-) -> bool {
-    bridge_entry_watcher_owner_epoch_current
-        && watcher_owns_assistant_relay
-        && watcher_relay_available_for_turn
-        && !terminal_error_path
-}
-
-/// A watcher handle is registered for `owner_channel_id` and is not cancelled.
-/// This availability check is used by non-handoff observability sites that only
-/// need handle presence.
-pub(super) fn live_watcher_registered_for_relay(
-    shared: &SharedData,
-    owner_channel_id: ChannelId,
-) -> bool {
-    shared
-        .tmux_watchers
-        .get(&owner_channel_id)
-        .is_some_and(|watcher| !watcher.cancel.load(std::sync::atomic::Ordering::Relaxed))
-}
-
 /// #3281: which empty-terminal-response visibility event (if any) applies to
 /// this finalize. Pure so the gating is unit-testable. `None` owner keeps the
 /// pre-#3281 `bridge_output_owner_none_empty_response` semantics verbatim;
@@ -117,10 +68,6 @@ pub(super) fn emit_bridge_empty_terminal_response_visibility(
         "current_msg_id": current_msg_id,
         "watcher_owns_assistant_relay": watcher_owns_assistant_relay,
         "watcher_relay_available_for_turn": watcher_relay_available_for_turn,
-        "live_watcher_registered": live_watcher_registered_for_relay(
-            shared,
-            watcher_owner_channel_id,
-        ),
         "standby_relay_owns_output": standby_relay_owns_output,
         "rx_disconnected": rx_disconnected,
         "response_sent_offset": response_sent_offset,
@@ -209,44 +156,5 @@ mod tests {
             ),
             None,
         );
-    }
-
-    #[test]
-    fn bridge_entry_watcher_adoption_owns_pending_detached_response() {
-        let terminal_error_path = false;
-        let bridge_response_pending = true;
-        assert!(recovered_watcher_owns_output_at_bridge_entry(
-            true,
-            true,
-            true,
-            terminal_error_path,
-        ));
-        assert!(!should_delegate_bridge_relay_to_watcher(
-            true,
-            true,
-            bridge_response_pending,
-            false,
-            false,
-            false,
-            false,
-        ));
-    }
-
-    #[test]
-    fn later_watcher_reclaim_cannot_aba_bridge_entry_owner_with_pending_bytes() {
-        let bridge_response_pending = true;
-        assert!(!recovered_watcher_owns_output_at_bridge_entry(
-            false, // invalidated by Watcher -> None -> new Watcher handoff
-            true, true, false,
-        ));
-        assert!(!should_delegate_bridge_relay_to_watcher(
-            true,
-            true,
-            bridge_response_pending,
-            false,
-            false,
-            false,
-            false,
-        ));
     }
 }

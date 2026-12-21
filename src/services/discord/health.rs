@@ -74,7 +74,7 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::activity::tests::{
-    BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
+    BindingRoot, ReadyPane, settled_reason,
 };
 mod presence_unknown;
 pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
@@ -114,8 +114,6 @@ pub(crate) use turn_deliver::{
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.
-#[cfg(all(test, unix))]
-pub(crate) use recovery::StaleSweepWarrantFixture;
 #[cfg(test)]
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
@@ -131,9 +129,8 @@ pub use recovery::{
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{
-    channel_has_active_turn, clear_resume_runtime_owner_after_death,
-    rebind_channel_provider_session, release_zombie_foreground_turn_by_tmux_name,
-    resume_runtime_for_channel, retain_resume_runtime_owner_before_teardown, stop_channel_runtime,
+    channel_has_active_turn, release_zombie_foreground_turn_by_tmux_name,
+    resume_runtime_for_channel, stop_channel_runtime,
 };
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]

@@ -294,7 +294,7 @@ pub(super) fn recover(kind: HostKind, request: HostRecover<'_>) -> HostRecovery 
     let recovery = match kind {
         HostKind::Herdr => read_herdr(request.record, request.witness),
         // Only a Herdr execution keeps a stored location to read again.
-        HostKind::Tmux | HostKind::Process => HostRecovery::Unknown(HerdrUnknown::ProbeFailed),
+        HostKind::Process => HostRecovery::Unknown(HerdrUnknown::ProbeFailed),
     };
     #[cfg(any(test, feature = "test-support"))]
     IN_PORT.set(entered);

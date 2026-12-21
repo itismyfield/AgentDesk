@@ -12,8 +12,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
-#[path = "fresh_resume_tests.rs"]
-pub(crate) mod fresh_resume;
 
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,

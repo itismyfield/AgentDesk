@@ -53,7 +53,7 @@ describe("HomePageView stale session cleanup", () => {
     document.body.innerHTML = "";
   });
 
-  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes live sessions", async () => {
+  it("cleans up a 7+ day idle unlinked session via the idle cleanup route and refreshes live sessions", async () => {
     const agKey = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
     mockSessions = [{
       id: "144925",

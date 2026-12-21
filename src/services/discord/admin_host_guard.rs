@@ -1,35 +1,21 @@
 //! Host check for admin commands, HTTP routes and diagnostics that reach a session by its
 //! tmux name: another or unknown host is reported as such, never probed or changed as tmux.
 
-use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
-use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::SharedData;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use super::host_defer_gate::{configured_refusal, host_decision_of};
+pub(crate) use super::host_defer_gate::host_decision_of;
+use crate::services::session_host::host_decision::HostDecision;
 
-/// Why a channel's session may not be changed or observed by its tmux name. A found legacy
-/// row, or no row yet with no marker or inflight trace of another host, keeps main's path.
 pub(super) async fn channel_refusal(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_name: &str,
+    _shared: &SharedData,
+    _provider: &ProviderKind,
+    _channel_id: u64,
+    _session_name: &str,
 ) -> Option<String> {
-    // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
-    #[cfg(test)]
-    if shared.pg_pool.is_none() {
-        return None;
-    }
-    let deferred = super::host_defer_gate::channel_session_deferred;
-    deferred(shared, provider, channel_id, tmux_name)
-        .await
-        .then(|| {
-            format!("`{tmux_name}`의 호스트가 legacy tmux로 확인되지 않아요 (Herdr·미확인·충돌)")
-        })
+    Some("this operation requires the channel's registered execution".into())
 }
 
 pub(super) async fn diagnostic_pane(
@@ -139,242 +125,38 @@ pub(super) async fn managed_reset_refusal(
     provider: &ProviderKind,
     channel_id: ChannelId,
     reset_provider_state: bool,
-    recreate_tmux: bool,
+    recreate_session: bool,
     explicit_session_key: Option<&str>,
 ) -> Option<String> {
-    let kills = reset_provider_state && provider.uses_managed_tmux_backend();
-    if !(kills || recreate_tmux) {
-        // A Herdr-configured channel keeps its provider state whatever the runtime's backend.
-        if !reset_provider_state {
-            return None;
-        }
-        return configured_refusal(shared, provider, channel_id.get()).await;
+    if recreate_session || explicit_session_key.is_some() {
+        return Some("no reset operation for a named session is authorized".into());
     }
-    let name = session_channel_name(shared, channel_id).await;
-    let reason = reset_refusal(shared, provider, channel_id, explicit_session_key, name).await?;
-    let channel_id = channel_id.get();
-    tracing::warn!(channel_id, %reason, "managed session reset refused");
-    Some(reason)
-}
-
-/// The in-memory `channel_name` first, then the registered fallback name; with neither, only
-/// the channel's own row admits the reset.
-async fn reset_refusal(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    explicit_session_key: Option<&str>,
-    channel_name: Option<String>,
-) -> Option<String> {
-    let approved_tmux =
-        explicit_session_key.and_then(super::session_identity::tmux_name_from_session_key);
-    if let Some(reason) = super::commands::control::verified_codex_reset_refusal_for_target(
-        shared,
-        provider,
-        channel_id,
-        approved_tmux.as_deref(),
-    )
-    .await
-    {
-        return Some(reason.to_owned());
-    }
-    if let Some(reason) = configured_refusal(shared, provider, channel_id.get()).await {
-        return Some(reason);
-    }
-    // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
-    #[cfg(test)]
-    if shared.pg_pool.is_none() {
+    if !reset_provider_state {
         return None;
     }
-    if let Some(key) = explicit_session_key {
-        let Some(pool) = shared.pg_pool.as_ref() else {
-            return Some("no postgres pool to read the session's host".to_string());
-        };
-        let Some(identity) = super::session_identity::SessionIdentity::parse(key) else {
-            return Some(format!("`{key}` names no tmux session"));
-        };
-        let name = identity.tmux_name.as_str();
-        let refused = session_key_refusal(pool, Some(provider), Some(channel_id.get()), key, name);
-        if let Some(reason) = refused.await {
-            return Some(format!("`{name}`: {reason}"));
+    match host_decision_of(shared, provider, channel_id.get()).await {
+        HostDecision::Unconfigured => {}
+        HostDecision::Herdr { endpoint_key, .. } => {
+            return Some(format!("Herdr 실행은 등록된 호스트에서만 초기화할 수 있어요({endpoint_key})"));
+        }
+        HostDecision::Hold(reason) => {
+            return Some(format!("실행 호스트를 확인하지 못해 초기화하지 않았어요({reason})"));
         }
     }
-    if let Some(name) = channel_name {
-        let tmux_name = provider.build_tmux_session_name(&name);
-        return channel_refusal(shared, provider, channel_id.get(), &tmux_name).await;
+    if super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get()).await {
+        return Some("the channel's process state is unverified".into());
     }
-    let deferred = super::host_defer_gate::nameless_channel_deferred;
-    deferred(shared, provider, channel_id.get())
-        .await
-        .then(|| "채널 이름이 없어 세션 호스트를 legacy tmux로 확인하지 못했어요".to_string())
+    None
 }
 
-async fn session_channel_name(shared: &SharedData, channel_id: ChannelId) -> Option<String> {
-    let data = shared.core.lock().await;
-    let session = data.sessions.get(&channel_id);
-    session.and_then(|session| session.channel_name.clone())
-}
-
-/// Guard for the legacy stale/orphan cleanup branches. Hosted settlement requires its own proof.
 pub(super) async fn turn_release_refusal(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<String> {
-    // Test runtimes built without a pool predate the guard; production requires PostgreSQL.
-    #[cfg(test)]
-    if shared.pg_pool.is_none() {
-        return None;
-    }
-    let name = match shared.tmux_watchers.channel_binding(&channel_id) {
-        Some(binding) => Some(binding.tmux_session_name),
-        None => {
-            let row = super::inflight::legacy_channel_state_result;
-            match row(provider, channel_id.get()) {
-                Ok(row) => row.and_then(|row| row.tmux_session_name),
-                Err(error) => {
-                    return Some(format!("the turn's inflight row is unreadable: {error}"));
-                }
-            }
-        }
-    };
-    let name = match name.filter(|name| !name.trim().is_empty()) {
-        Some(name) => Some(name),
-        None if provider.uses_managed_tmux_backend() => {
-            let data = shared.core.lock().await;
-            let session = data.sessions.get(&channel_id);
-            let channel_name = session.and_then(|session| session.channel_name.as_deref());
-            channel_name.map(|name| provider.build_tmux_session_name(name))
-        }
-        None => None,
-    };
-    if let Some(name) = name {
-        return channel_refusal(shared, provider, channel_id.get(), &name).await;
-    }
-    let deferred = super::host_defer_gate::nameless_channel_deferred;
-    let held = deferred(shared, provider, channel_id.get()).await;
-    held.then(|| "the turn's channel names no session to confirm as legacy tmux".to_string())
-}
-
-/// [`channel_refusal`] for a caller holding the session's own key: only a found legacy row
-/// with no host trace admits it.
-pub(crate) async fn session_key_refusal(
-    pool: &PgPool,
-    provider: Option<&ProviderKind>,
-    channel_id: Option<u64>,
-    session_key: &str,
-    tmux_name: &str,
-) -> Option<String> {
-    let channel = channel_id.filter(|id| *id != 0).map(ChannelId::new);
-    let refusal = super::host_defer_gate::resume_host_refusal;
-    refusal(pool, provider, channel, session_key, tmux_name).await
-}
-
-/// [`session_key_refusal`] as the boxed port the session output route hands to KE.
-pub(crate) fn session_key_refusal_port<'a>(
-    pool: &'a PgPool,
-    provider: Option<&'a ProviderKind>,
-    channel_id: Option<u64>,
-    session_key: &'a str,
-    tmux_name: &'a str,
-) -> BoxFuture<'a, Option<String>> {
-    Box::pin(session_key_refusal(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        tmux_name,
-    ))
-}
-
-/// [`row_refusal`] as the boxed port the agent turn routes hand to KE.
-pub(crate) fn row_refusal_port<'a>(
-    pool: &'a PgPool,
-    provider: Option<&'a str>,
-    channel_id: Option<&'a str>,
-    session_key: &'a str,
-    tmux_name: &'a str,
-) -> BoxFuture<'a, Option<String>> {
-    Box::pin(row_refusal(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        tmux_name,
-    ))
-}
-
-/// [`session_key_refusal`] on a stored row's provider and channel columns.
-pub(crate) async fn row_refusal(
-    pool: &PgPool,
-    provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: &str,
-) -> Option<String> {
-    let provider = provider.and_then(ProviderKind::from_str);
-    let channel = channel_id.and_then(|raw| raw.trim().parse::<u64>().ok());
-    session_key_refusal(pool, provider.as_ref(), channel, session_key, tmux_name).await
-}
-
-/// Read-only turn status already holds the exact sessions row in its query snapshot.
-pub(crate) fn row_snapshot_refusal(
-    lookup: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
-    provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: &str,
-) -> Option<String> {
-    let Some(provider) = provider.and_then(ProviderKind::from_str) else {
-        return Some("the session's provider is unknown".to_string());
-    };
-    let channel = channel_id
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let verdict = super::inflight::teardown_for_lookup(
-        lookup,
-        &provider,
-        channel,
-        Some(session_key),
-        tmux_name,
-        None,
-        "session_resume",
-    );
-    super::host_defer_gate::resume_refusal_for_verdict(verdict)
-}
-
-/// Read-only tmux classification; a process admitted by the teardown guard is still not tmux.
-pub(crate) async fn row_is_legacy_tmux(
-    pool: &PgPool,
-    provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: &str,
-) -> bool {
-    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
-        return false;
-    }
-    let Some(provider) = provider.and_then(ProviderKind::from_str) else {
-        return false;
-    };
-    let channel = channel_id
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    super::inflight::keyed_is_legacy_tmux(pool, &provider, channel, session_key, tmux_name).await
-}
-
-/// What a diagnostic of a stored row shows in place of the tmux observations its host check
-/// refuses; `None` keeps main's tmux readings.
-pub(crate) async fn row_unsupported(
-    pool: &PgPool,
-    provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: Option<&str>,
-) -> Option<Value> {
-    let tmux_name = tmux_name?;
-    let reason = row_refusal(pool, provider, channel_id, session_key, tmux_name).await?;
-    Some(json!({"state": "host_unsupported", "tmux_session": tmux_name, "reason": reason}))
+    super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get())
+        .await
+        .then(|| "the channel's current execution is unverified".into())
 }
 
 #[cfg(all(test, unix))]

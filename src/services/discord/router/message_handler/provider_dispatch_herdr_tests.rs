@@ -19,7 +19,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     SourceRef,
 };
 use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
-use crate::services::claude::session_handoff::EarlierExecution;
 use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
@@ -131,10 +130,6 @@ fn expected(nonce: &str) -> ExpectedExecution {
     }
 }
 
-#[path = "provider_dispatch_herdr_exact_close_tests.rs"]
-pub(crate) mod exact_close_tests;
-use exact_close_tests::OldTmux;
-
 /// The production attach and reconcile, with this test's launch host and hook receiver.
 struct Ports<'a> {
     boot: BootPorts<'a>,
@@ -147,7 +142,6 @@ struct Ports<'a> {
     /// The turn is cancelled once its attach returns, before its prompt.
     cancel_after_attach: bool,
     cancel: &'a Mutex<Arc<CancelToken>>,
-    old_tmux: Arc<OldTmux>,
     overlay: Option<ProviderAuthOverlay>,
     /// The bot whose channel lease an unplaced launch's resolution takes.
     lease: Option<&'a Arc<crate::services::discord::SharedData>>,
@@ -164,9 +158,6 @@ impl HerdrTurnPorts for Ports<'_> {
 
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
-    }
-    fn earlier_tmux<'a>(&self, _logical: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        self.old_tmux.view()
     }
 
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
@@ -372,10 +363,6 @@ impl Fixture {
             attaches: Mutex::default(),
             cancel_after_attach: false,
             cancel: &self.cancel,
-            old_tmux: Arc::new(OldTmux::new(
-                self.logical(),
-                self.session.lock().unwrap().clone(),
-            )),
             overlay: self.overlay.lock().unwrap().clone(),
             lease: None,
         }
@@ -922,9 +909,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         system_prompt: None,
         allowed_tools: &[],
         cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
         tmux_session_name: None,
-        teardown: None,
+        session_key: None,
         host: &host,
         channel_id: CHANNEL,
         model: None,
@@ -936,7 +922,6 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         compact_token_limit: None,
         dispatch_type: None,
         force_fresh: false,
-        submission: None,
     };
     for effort in [
         None,
@@ -951,4 +936,88 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         let launch = herdr::claude_turn(&turn, plan, &pool, owner.clone());
         assert_eq!(launch.effort, effort);
     }
+}
+
+/// A host reboot after every logged record: the transcript's volume comes back under another
+/// device number, so each recorded identity keeps its inode and loses its device.
+fn reboot_renumbers_the_volume() {
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+    let shift = |source: Option<&mut Value>| {
+        if let Some(source) = source
+            && let Some(dev) = source.get("dev").and_then(Value::as_u64)
+        {
+            source["dev"] = (dev + 1).into();
+        }
+    };
+    let log = events::log_path(CHANNEL).unwrap().unwrap();
+    let mut rows = String::new();
+    for line in std::fs::read_to_string(&log).unwrap().lines() {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        shift(row.get_mut("old"));
+        shift(row.pointer_mut("/new/source"));
+        shift(row.pointer_mut("/new/resolved/source"));
+        row["committed_at"] = "2000-01-01T00:00:00Z".into();
+        rows.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(&log, rows).unwrap();
+    events::forget_channel_for_tests(CHANNEL);
+}
+
+#[test]
+fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcript_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fx = Fixture::with_root("herdr-reboots", None, root);
+    let (session, path) = fx.seed_resumable(true);
+    let mut sends = 0;
+    for turn in 0..3 {
+        let launcher = Arc::new(Launcher::default());
+        let ports = fx.ports(&launcher);
+        let (result, _) = fx.turn(&fx.record(), &ports, || {
+            if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
+                assert_eq!((&started.session, &started.path), (&session, &path));
+                fx.answer_after(&started, sends);
+            }
+        });
+        assert_eq!(result, Ok(()), "turn {turn}");
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1, "turn {turn}");
+        assert_eq!(fx.row(), Some(HostedState::Bound), "turn {turn}");
+        sends += 2;
+        assert_eq!(fx.rig.sends().len(), sends, "turn {turn}");
+        // Recovery retires the execution the reboot ended; its transcript comes back renumbered.
+        let HostedRecord::Known(mut record) = fx.record() else {
+            panic!("turn {turn} left no hosted record");
+        };
+        record.state = HostedState::Retired;
+        fx.store(&record);
+        reboot_renumbers_the_volume();
+    }
+    // A Retired row of another execution proves nothing about the one that logged the binding:
+    // its renumbered transcript is refused, and nothing is launched, logged or stored.
+    let HostedRecord::Known(mut record) = fx.record() else {
+        panic!("no hosted record");
+    };
+    let other = "f".repeat(32);
+    record.execution_nonce = other.clone();
+    record.source_ref.execution_nonce = other.clone();
+    if let Some(expected) = record.expected.as_mut() {
+        expected.binding_nonce = other;
+    }
+    fx.store(&record);
+    let stored = fx.record();
+    assert!(matches!(stored, HostedRecord::Known(_)));
+    let log = crate::services::tui_prompt_dedupe::binding_events::log_path(CHANNEL);
+    let log = log.unwrap().unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let launcher = Arc::new(Launcher::default());
+    let ports = fx.ports(&launcher);
+    let (result, _) = fx.turn(&stored, &ports, || {});
+    assert_eq!(
+        result,
+        Err("herdr launch current_session: handoff transcript identity changed".into())
+    );
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 0);
+    assert!(launcher.nonces.lock().unwrap().is_empty());
+    assert_eq!(fx.rig.sends().len(), sends);
+    assert_eq!(fx.record(), stored);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), logged);
 }

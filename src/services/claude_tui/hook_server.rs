@@ -15,6 +15,9 @@ pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
 pub mod adoption_retry;
 pub mod observation_ingress;
+#[cfg(all(test, unix))]
+#[path = "hook_server/rehydration_ingress_tests.rs"]
+mod rehydration_ingress_tests;
 pub mod relay_receipts;
 pub use adoption_retry::retry_deferred_claude_adoptions;
 pub use observation_ingress::{

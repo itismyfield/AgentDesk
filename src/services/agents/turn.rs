@@ -1,12 +1,11 @@
 use chrono::{DateTime, TimeZone, Utc};
-use futures::future::BoxFuture;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
@@ -44,6 +43,7 @@ pub struct AgentTurnSession {
     pub effective_status: &'static str,
     pub effective_active_dispatch_id: Option<String>,
     pub is_working: bool,
+    pub turn_nonce: Option<String>,
     /// Why the session may not be probed or captured by its tmux name, if it may not.
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
@@ -114,6 +114,7 @@ struct AgentTurnSessionRow {
     session_key: String,
     provider: Option<String>,
     raw_status: Option<String>,
+    turn_nonce: Option<String>,
     active_dispatch_id: Option<String>,
     last_heartbeat: Option<String>,
     created_at: Option<String>,
@@ -132,6 +133,7 @@ impl AgentTurnSessionRow {
             session_key: row.try_get("session_key")?,
             provider: row.try_get("provider")?,
             raw_status: row.try_get("status")?,
+            turn_nonce: row.try_get("active_turn_nonce")?,
             active_dispatch_id: row.try_get("active_dispatch_id")?,
             last_heartbeat: pg_timestamp_to_rfc3339(row.try_get("last_heartbeat")?),
             created_at: pg_timestamp_to_rfc3339(row.try_get("created_at")?),
@@ -143,20 +145,10 @@ impl AgentTurnSessionRow {
         })
     }
 
-    fn resolve(
-        self,
-        resolver: &mut SessionActivityResolver,
-        probe_local: bool,
-    ) -> AgentTurnSession {
+    fn resolve(self, resolver: &mut SessionActivityResolver) -> AgentTurnSession {
         let session_key =
             (!self.session_key.trim().is_empty()).then_some(self.session_key.as_str());
-        let resolve = if probe_local && self.host_unsupported.is_none() {
-            SessionActivityResolver::resolve
-        } else {
-            SessionActivityResolver::resolve_db_only
-        };
-        let effective = resolve(
-            resolver,
+        let effective = resolver.resolve_db_only(
             session_key,
             self.raw_status.as_deref(),
             self.active_dispatch_id.as_deref(),
@@ -173,6 +165,7 @@ impl AgentTurnSessionRow {
             effective_active_dispatch_id: effective.active_dispatch_id,
             is_working: effective.is_working,
             host_unsupported: self.host_unsupported,
+            turn_nonce: self.turn_nonce,
             #[cfg(unix)]
             herdr_stop: self.herdr_stop,
         }
@@ -212,35 +205,19 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()
-        .map(|row| row.resolve(&mut resolver, true))
+        .map(|row| row.resolve(&mut resolver))
         .collect()
 }
-
-/// Why a stored session row may not be probed by its tmux name; the owner runtime supplies it.
-pub(crate) type RowRefusal = for<'a> fn(
-    &'a sqlx::PgPool,
-    Option<&'a str>,
-    Option<&'a str>,
-    &'a str,
-    &'a str,
-) -> BoxFuture<'a, Option<String>>;
 
 pub async fn find_agent_turn_session_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-    row_refusal: RowRefusal,
 ) -> Result<Option<AgentTurnSession>, sqlx::Error> {
-    let raw_rows = load_agent_turn_rows_pg(pool, agent_id).await?;
-    let mut rows = raw_rows
+    let rows = load_agent_turn_rows_pg(pool, agent_id).await?
         .iter()
         .map(|row| AgentTurnSessionRow::from_pg(row, agent_id))
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    for row in &mut rows {
-        // The stop path checks the current host again before choosing a mutation target.
-        row.host_unsupported = turn_host_refusal(pool, row, row_refusal).await;
-    }
-    let sessions = resolve_agent_turn_sessions(rows);
-    Ok(select_agent_turn_session(&sessions))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(select_agent_turn_session(&resolve_agent_turn_sessions(rows)))
 }
 
 async fn load_agent_turn_rows_pg(
@@ -273,103 +250,28 @@ async fn load_agent_turn_rows_pg(
     .await
 }
 
-type SnapshotRefusal = fn(HostedLookup, Option<&str>, Option<&str>, &str, &str) -> Option<String>;
-
 pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-    refusal: SnapshotRefusal,
 ) -> Result<(serde_json::Value, AgentChannelBindings), AgentTurnLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
         .ok_or(AgentTurnLookupError::AgentNotFound)?;
-    let agent_lookup = started.elapsed();
-    let query_started = Instant::now();
-    let rows = load_agent_turn_rows_pg(pool, agent_id).await?;
-    let session_query = query_started.elapsed();
-
-    let classify_started = Instant::now();
-    let mut host_check = Duration::ZERO;
-    let mut host_checks = 0;
-    let mut check = |raw: &PgRow, key: &str, provider: Option<&str>, channel: Option<&str>| {
-        let name = extract_tmux_name(key)?;
-        let started = Instant::now();
-        let reason = refusal(
-            HostedLookup::from_session_row(raw),
-            provider,
-            channel,
-            key,
-            &name,
-        );
-        host_check += started.elapsed();
-        host_checks += 1;
-        reason
-    };
-    let mut resolver = SessionActivityResolver::new();
-    let mut sessions = Vec::with_capacity(rows.len());
-    let mut first_needs_check = false;
-    let mut selected = None;
-    for (index, raw) in rows.iter().enumerate() {
-        let mut row = AgentTurnSessionRow::from_pg(raw, agent_id)?;
-        // Only local pane probes need a verdict during classification. Other rows use
-        // heartbeat evidence, and only the selected row can expose a refusal or capture output.
-        let probe_local = resolver.needs_local_probe(
-            &row.session_key,
-            row.raw_status.as_deref(),
-            row.active_dispatch_id.as_deref(),
-        );
-        if probe_local {
-            row.host_unsupported = check(
-                raw,
-                &row.session_key,
-                row.provider.as_deref(),
-                row.runtime_channel_id.as_deref(),
-            );
-        } else if index == 0 {
-            first_needs_check = true;
-        }
-        let mut session = row.resolve(&mut resolver, probe_local);
-        if selected.is_none() && session.is_working {
-            if !probe_local {
-                session.host_unsupported = check(
-                    raw,
-                    &session.session_key,
-                    session.provider.as_deref(),
-                    session.runtime_channel_id.as_deref(),
-                );
-            }
-            selected = Some(index);
-        }
-        sessions.push(session);
-    }
-    if selected.is_none() && first_needs_check {
-        let session = &mut sessions[0];
-        session.host_unsupported = check(
-            &rows[0],
-            &session.session_key,
-            session.provider.as_deref(),
-            session.runtime_channel_id.as_deref(),
-        );
-    }
-
-    let session_resolve = classify_started.elapsed().saturating_sub(host_check);
-    let response_started = Instant::now();
-    let session = sessions.get(selected.unwrap_or(0)).cloned();
-    let mut status = build_agent_turn_status(agent_id, session);
+    let raw = load_agent_turn_rows_pg(pool, agent_id).await?;
+    let rows = raw.iter().map(|row| {
+        let mut session = AgentTurnSessionRow::from_pg(row, agent_id)?;
+        session.host_unsupported = match HostedLookup::from_session_row(row) {
+            HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => Some("execution identity unverified".into()),
+            _ => None,
+        };
+        Ok(session)
+    }).collect::<Result<Vec<_>, sqlx::Error>>()?;
+    let sessions = resolve_agent_turn_sessions(rows);
+    let mut status = build_agent_turn_status(agent_id, select_agent_turn_session(&sessions));
     status["active_sessions"] = active_sessions_json(&sessions);
-    tracing::debug!(
-        agent_id,
-        session_rows = rows.len(),
-        host_checks,
-        agent_lookup_ms = agent_lookup.as_millis() as u64,
-        session_query_ms = session_query.as_millis() as u64,
-        host_check_ms = host_check.as_millis() as u64,
-        session_resolve_ms = session_resolve.as_millis() as u64,
-        response_ms = response_started.elapsed().as_millis() as u64,
-        total_ms = started.elapsed().as_millis() as u64,
-        "agent turn status lookup"
-    );
+    tracing::debug!(agent_id, session_rows = raw.len(), total_ms = started.elapsed().as_millis() as u64,
+                    "agent turn status lookup");
     Ok((status, bindings))
 }
 
@@ -421,7 +323,9 @@ fn build_agent_turn_status(agent_id: &str, session: Option<AgentTurnSession>) ->
     }
 
     let tmux_name = extract_tmux_name(&session.session_key);
-    let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
+    let inflight = load_inflight_snapshot(
+        session.provider.as_deref(), session.runtime_channel_id.as_deref(), &session.session_key,
+    );
     let started_at = inflight
         .as_ref()
         .and_then(|snapshot| snapshot.started_at.clone())
@@ -461,19 +365,6 @@ fn build_agent_turn_status(agent_id: &str, session: Option<AgentTurnSession>) ->
         status["host_unsupported"] = json!(reason);
     }
     status
-}
-
-/// Why the row's session may not be probed or captured by its tmux name, if it may not.
-async fn turn_host_refusal(
-    pool: &sqlx::PgPool,
-    session: &AgentTurnSessionRow,
-    refusal: RowRefusal,
-) -> Option<String> {
-    let tmux_name = extract_tmux_name(&session.session_key)?;
-    let runtime = session.runtime_channel_id.as_deref();
-    let channel = runtime.or(session.thread_channel_id.as_deref());
-    let (provider, key) = (session.provider.as_deref(), &session.session_key);
-    refusal(pool, provider, channel, key, &tmux_name).await
 }
 
 pub fn extract_tmux_name(session_key: &str) -> Option<String> {
@@ -559,78 +450,31 @@ pub fn sanitize_status_line(text: &str) -> Option<String> {
 
 pub fn load_inflight_snapshot(
     provider: Option<&str>,
-    tmux_name: Option<&str>,
+    channel: Option<&str>,
+    session_key: &str,
 ) -> Option<InflightTurnSnapshot> {
-    let tmux_name = tmux_name?.trim();
-    if tmux_name.is_empty() {
+    let provider = crate::services::provider::ProviderKind::from_str(provider?)?;
+    let channel = channel?.parse::<u64>().ok().filter(|channel| *channel > 0)?;
+    let path = crate::config::runtime_root()?
+        .join("runtime").join("discord_inflight")
+        .join(provider.as_str()).join(format!("{channel}.json"));
+    let data = std::fs::read_to_string(path).ok()?;
+    let state: serde_json::Value = serde_json::from_str(&data).ok()?;
+    if state["provider"].as_str() != Some(provider.as_str())
+        || state["channel_id"].as_u64() != Some(channel)
+        || state["session_key"].as_str() != Some(session_key)
+    {
         return None;
     }
-
-    let inflight_root = crate::config::runtime_root()?
-        .join("runtime")
-        .join("discord_inflight");
-    let provider_dirs: Vec<std::path::PathBuf> =
-        match provider.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(provider) => vec![inflight_root.join(provider)],
-            None => std::fs::read_dir(&inflight_root)
-                .ok()?
-                .flatten()
-                .map(|entry| entry.path())
-                .collect(),
-        };
-
-    for dir in provider_dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(data) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(state) = serde_json::from_str::<serde_json::Value>(&data) else {
-                continue;
-            };
-            if state
-                .get("tmux_session_name")
-                .and_then(|value| value.as_str())
-                != Some(tmux_name)
-            {
-                continue;
-            }
-            return Some(InflightTurnSnapshot {
-                started_at: state
-                    .get("started_at")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                updated_at: state
-                    .get("updated_at")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                current_tool_line: state
-                    .get("current_tool_line")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                prev_tool_status: state
-                    .get("prev_tool_status")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                full_response: state
-                    .get("full_response")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                task_notification_kind: state
-                    .get("task_notification_kind")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-            });
-        }
-    }
-
-    None
+    let field = |name: &str| state.get(name).and_then(serde_json::Value::as_str).map(str::to_owned);
+    Some(InflightTurnSnapshot {
+        started_at: field("started_at"),
+        updated_at: field("updated_at"),
+        current_tool_line: field("current_tool_line"),
+        prev_tool_status: field("prev_tool_status"),
+        full_response: field("full_response"),
+        task_notification_kind: field("task_notification_kind"),
+    })
 }
 
 pub fn inflight_recent_output(snapshot: &InflightTurnSnapshot) -> Option<String> {
@@ -840,6 +684,7 @@ mod tests {
             session_key: session_key.to_string(),
             provider: Some("codex".to_string()),
             raw_status: Some(raw_status.to_string()),
+            turn_nonce: None,
             active_dispatch_id: None,
             last_heartbeat: Some("2026-05-06T03:45:52Z".to_string()),
             created_at: Some("2026-05-06T03:40:00Z".to_string()),

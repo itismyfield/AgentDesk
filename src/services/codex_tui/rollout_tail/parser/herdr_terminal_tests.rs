@@ -233,6 +233,30 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
 }
 
+#[test]
+fn herdr_terminal_body_applies_mirror_superset_and_append_once() {
+    let root = tempfile::tempdir().unwrap();
+    for (case, fallback, expected) in [
+        ("mirror", "partial", "partial"),
+        ("superset", "complete partial", "complete partial"),
+        ("divergent", "final answer", "partial\n\nfinal answer"),
+    ] {
+        let terminal = record(json!({"type": "event_msg", "payload": {
+            "type": "task_complete", "turn_id": "t1", "last_agent_message": fallback
+        }}));
+        let path = root.path().join(format!("{case}.jsonl"));
+        let rollout = running_turn() + &terminal + &terminal;
+        std::fs::write(&path, &rollout).unwrap();
+        let token = herdr_token(false);
+        let (result, frames) = read_rollout(&path, &token, true, |_, _| true);
+        assert!(matches!(result, ReadOutputResult::Completed { .. }), "{case}");
+        let (kind, offset, body, _) = terminal_proof(&frames);
+        assert_eq!(kind, NativeTerminalKind::Completed, "{case}");
+        assert_eq!(offset as usize, rollout.len() - terminal.len(), "{case}");
+        assert_eq!(body, expected, "{case}");
+    }
+}
+
 fn quota(turn: Option<&str>, message: &str) -> String {
     record(json!({
         "type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn,

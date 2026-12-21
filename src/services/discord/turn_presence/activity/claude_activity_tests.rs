@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::claude_tui::{hook_server, input::submission::tests::ScriptedTmux};
+use crate::services::claude_tui::hook_server;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context as context, binding_events as events,
@@ -155,31 +155,16 @@ async fn same_tool_hook_is_busy_across_narrow_resize_footer_and_capture_failure(
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = Rig::new();
     r.hook("PreToolUse").await;
-    let wide = format!(
-        "{}\n❯\n{}\n  ⏵⏵ bypass permissions on · esc to interrupt\n",
-        "─".repeat(80),
-        "─".repeat(80)
-    );
-    assert!(crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&wide));
-    let tmux = ScriptedTmux::new(&wide);
     let ports = LivePorts {
         root: events::test_root(),
     };
-    assert!(ports.claude_busy(&r.session).is_busy());
-    for width in [46, 22, 80, 46] {
-        tmux.show(&format!(
-            "{}\n❯\n{}\n  ⏵⏵ bypass permissions on\n  (shift+tab to cycle)\n  context 1%\n",
-            "─".repeat(width),
-            "─".repeat(width)
-        ));
-        assert!(
-            ports.claude_busy(&r.session).is_busy(),
-            "same accepted hook/transcript, width={width}"
-        );
+    let missing_tools = tempfile::tempdir().unwrap();
+    let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "PATH", missing_tools.path(),
+    );
+    for _ in 0..4 {
+        assert!(ports.claude_busy(&r.session).is_busy());
     }
-    fs::write(tmux.directory().join("capture_fail"), "1").unwrap();
-    assert!(ports.claude_busy(&r.session).is_busy());
-    assert!(tmux.sends().is_empty());
 }
 
 #[path = "claude_activity_leaf_tests.rs"]

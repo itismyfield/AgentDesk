@@ -1,5 +1,5 @@
 use super::{
-    HostCapabilities, HostKind, HostKindMarker, TmuxHost, herdr_endpoints, host_for,
+    HostCapabilities, HostKind, HostKindMarker, herdr_endpoints,
     read_host_kind_marker,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
-use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
+use crate::services::session_host::TmuxSourceAuthority;
 use sqlx::PgPool;
 
 pub type IdleCleanupPreserved = (&'static str, Option<serde_json::Value>);
@@ -31,41 +31,17 @@ pub struct IdleWorkspaceSweep<'a> {
 
 pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<(), &'static str> {
     match kind {
-        HostKind::Tmux | HostKind::Herdr if capabilities.idle_cleanup => Ok(()),
+        HostKind::Herdr if capabilities.idle_cleanup => Ok(()),
         HostKind::Herdr => Err("herdr_idle_cleanup_requires_core"),
         _ => Err("host_idle_cleanup_unsupported"),
     }
 }
 
 pub(super) fn cleanup(
-    kind: HostKind,
-    request: IdleCleanupRequest<'_>,
+    _kind: HostKind,
+    _request: IdleCleanupRequest<'_>,
 ) -> Result<bool, IdleCleanupPreserved> {
-    if kind != HostKind::Tmux {
-        return Err(("host_idle_cleanup_unsupported", None));
-    }
-    with_tmux_source_authority(request.session_name, |authority| {
-        (request.prove_idle)(authority)?;
-        Ok(TmuxHost
-            .kill_output_timeout(
-                request.session_name,
-                request.reason,
-                std::time::Duration::from_secs(2),
-            )
-            .is_ok_and(|output| output.status.success()))
-    })
-}
-
-pub fn first_non_tmux_marker(row: &CleanupRow) -> Option<HostKindMarker> {
-    row.locator_keys()
-        .filter_map(tmux_name_from_session_key)
-        .map(|name| read_host_kind_marker(&name))
-        .find(|marker| {
-            !matches!(
-                marker,
-                HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-            )
-        })
+    Err(("host_idle_cleanup_unsupported", None))
 }
 
 #[derive(Clone, Copy)]
@@ -84,32 +60,9 @@ pub fn idle_cleanup_support(
         .and_then(tmux_name_from_session_key)
         .is_none()
     {
-        return Err(CleanupHostRefusal::NotLegacyTmux);
+        return Err(CleanupHostRefusal::NotHosted);
     }
     let support = match row.hosted_record() {
-        Ok(HostedRecord::Legacy) => match first_non_tmux_marker(row) {
-            None => {
-                let process = row
-                    .locator_keys()
-                    .filter_map(tmux_name_from_session_key)
-                    .any(|name| {
-                        crate::services::session_backend::process_session_pid(&name).is_some()
-                    });
-                host_for(if process {
-                    HostKind::Process
-                } else {
-                    HostKind::Tmux
-                })
-                .idle_cleanup_support()
-            }
-            Some(HostKindMarker::Known(HostKind::Herdr)) => {
-                herdr_endpoints().idle_cleanup_support(None)
-            }
-            Some(HostKindMarker::Known(HostKind::Process)) => {
-                host_for(HostKind::Process).idle_cleanup_support()
-            }
-            Some(_) => return Err(CleanupHostRefusal::NotLegacyTmux),
-        },
         Ok(HostedRecord::Known(record)) => {
             herdr_endpoints()
                 .idle_cleanup_support(Some(&record))
@@ -145,7 +98,7 @@ pub fn idle_cleanup_support(
             }
             Ok(())
         }
-        Ok(HostedRecord::Unknown(_)) => return Err(CleanupHostRefusal::NotLegacyTmux),
+        Ok(HostedRecord::Legacy | HostedRecord::Unknown(_)) => return Err(CleanupHostRefusal::NotHosted),
         Err(_) => return Err(CleanupHostRefusal::RowConflict),
     };
     support.map_err(CleanupHostRefusal::Unsupported)
@@ -247,10 +200,9 @@ pub async fn confirm_idle_cleanup_key_pg(
         return Err(CleanupHostRefusal::RowConflict);
     }
     match found.record {
-        HostedRecord::Legacy => Ok(None),
         HostedRecord::Known(record) => {
             let minutes = minimum_idle_minutes
-                .ok_or(CleanupHostRefusal::NotLegacyTmux)?
+                .ok_or(CleanupHostRefusal::NotHosted)?
                 .max((policy.minimum_idle_minutes)());
             if row.session_key.as_deref() != Some(session_key)
                 || !eligible_hosted_pg(pool, &[row.id], minutes)
@@ -267,7 +219,7 @@ pub async fn confirm_idle_cleanup_key_pg(
                 record: Box::new(record),
             }))
         }
-        HostedRecord::Unknown(_) => Err(CleanupHostRefusal::NotLegacyTmux),
+        HostedRecord::Legacy | HostedRecord::Unknown(_) => Err(CleanupHostRefusal::NotHosted),
     }
 }
 
@@ -276,7 +228,7 @@ pub enum CleanupHostRefusal {
     RowMissing,
     LookupFailed,
     RowConflict,
-    NotLegacyTmux,
+    NotHosted,
     Unsupported(&'static str),
 }
 
@@ -286,7 +238,7 @@ impl CleanupHostRefusal {
             Self::RowMissing => "host_row_missing",
             Self::LookupFailed => "host_lookup_failed",
             Self::RowConflict => "host_row_conflict",
-            Self::NotLegacyTmux | Self::Unsupported(_) => "host_not_legacy_tmux",
+            Self::NotHosted | Self::Unsupported(_) => "host_not_herdr",
         }
     }
 

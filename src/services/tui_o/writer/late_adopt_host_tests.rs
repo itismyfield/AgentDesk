@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::config::Config;
-use crate::services::session_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::time::Duration;
@@ -127,13 +126,7 @@ async fn late_claude_first_output_after_failed_first_session() {
     )) {
         return;
     }
-    use std::os::unix::process::CommandExt;
-
     use crate::services::provider::ProviderKind;
-    use crate::services::provider_teardown::{self, test_support::FakeTmux};
-    use crate::services::session_host::{
-        HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
-    };
     use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::binding_context::{
         PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker,
@@ -146,8 +139,15 @@ async fn late_claude_first_output_after_failed_first_session() {
         let _root = crate::config::set_agentdesk_root_for_test(runtime);
         p5::set_test_root(Some(runtime));
         let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
-        let fake = FakeTmux::install(&tmux);
-        fake.become_missing_after_kill();
+        let mut predecessor = std::process::Command::new(if before_start { "/usr/bin/true" } else { "/bin/cat" })
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn().unwrap();
+        if before_start {
+            assert!(predecessor.wait().unwrap().success());
+        } else {
+            assert!(predecessor.try_wait().unwrap().is_none());
+        }
         let bind = |session: &str, path: &Path| {
             let launch = PreparedIncarnation::prepare_pinned(
                 "claude",
@@ -159,7 +159,7 @@ async fn late_claude_first_output_after_failed_first_session() {
                 (None, None),
             )
             .unwrap();
-            session_host::record_tmux_host_marker(&tmux);
+
             launch
                 .finish_spawn(tc::spawn_markers::stamp_spawn_markers(&tmux, Some(&launch)))
                 .unwrap();
@@ -175,47 +175,16 @@ async fn late_claude_first_output_after_failed_first_session() {
             });
             assert_eq!(result.unwrap(), p5::Committed::Appended);
         };
-        let end_predecessor = || {
-            let mut command = if before_start {
-                std::process::Command::new("/bin/true")
-            } else {
-                let mut command = std::process::Command::new("/bin/sleep");
-                command.arg("10");
-                command
-            };
-            let mut pane = command.process_group(0).spawn().unwrap();
-            fake.run_pane(pane.id());
-            let reaper = std::thread::spawn(move || pane.wait());
-            let live_reaper = if before_start {
-                assert!(join_within(reaper, WAIT_CAP).unwrap().success());
-                fake.keep_pane_alive();
-                fake.mark_dead_pane();
-                None
-            } else {
-                Some(reaper)
-            };
-            let clearance = provider_teardown::test_support::cleared(&tmux);
-            provider_teardown::teardown_tmux(
-                Some(&clearance),
-                &tmux,
-                "claude_tui_provider",
-                "stale_session_recreate",
-                "end the predecessor before the successor launch",
-            )
-            .unwrap();
-            if let Some(reaper) = live_reaper {
-                assert!(!join_within(reaper, WAIT_CAP).unwrap().success());
-            }
-            assert_eq!(
-                TmuxHost.presence(HostSessionRef::tmux(&tmux)),
-                HostPresence::Missing
-            );
-            tc::cleanup_session_temp_files(&tmux);
-            assert_eq!(observe_spawn_nonce_marker(&tmux), SpawnNonceMarker::Absent);
+        let end_predecessor = move |logical: &str| {
+            drop(predecessor.stdin.take());
+            let waiter = std::thread::spawn(move || predecessor.wait());
+            assert!(join_within(waiter, WAIT_CAP).unwrap().success());
+            tc::cleanup_session_temp_files(logical);
+            assert_eq!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Absent);
         };
+        let mut retire = Some(end_predecessor);
         let successor = runtime.join("successor.jsonl");
         let bind_successor = || {
-            fake.mark_present();
             std::fs::write(&successor, b"{\"type\":\"mode\",\"sessionId\":\"s2\"}\n").unwrap();
             bind("s2", &successor);
         };
@@ -228,7 +197,7 @@ async fn late_claude_first_output_after_failed_first_session() {
         }
         bind("s1", &f.path);
         if before_start {
-            end_predecessor();
+            retire.take().unwrap()(&tmux);
             bind_successor();
         }
         let handle = f.start();
@@ -236,7 +205,7 @@ async fn late_claude_first_output_after_failed_first_session() {
             polls(1).await;
             assert_eq!(adoption(CHANNEL), Adoption::Deferred);
             assert!(!f.harness.store.has_channel_dir(CHANNEL));
-            end_predecessor();
+            retire.take().unwrap()(&tmux);
             bind_successor();
         }
         if old_output {

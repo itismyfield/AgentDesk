@@ -128,7 +128,7 @@ fn rewind_observes_owner_after_lock_contention() {
             &root,
             &desired,
             expected_owner,
-            InflightDeliveryRewindReason::MissingWatcherReclaim,
+            InflightDeliveryRewindReason::TerminalErrorReset,
         );
         sender.send(result).unwrap();
     });

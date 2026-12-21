@@ -1,11 +1,4 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude::first_input::{Submitted, submit};
-use crate::services::claude_tui::guarded_outcome::SubmissionError;
-use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
-use crate::services::claude_tui::{
-    guarded_outcome,
-    host_input::{SpyGuard, SpyState},
-};
 use crate::services::provider::CancelToken;
 use crate::services::provider::native_stop::NativeUserPin;
 use crate::services::session_host;
@@ -13,7 +6,6 @@ use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::sync::Arc;
 
-const IDLE: &str = include_str!("../../../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
 fn user(text: &str, id: &str) -> String {
     json!({"type":"user","uuid":id,"sessionId":"receipt-sid","message":{"role":"user","content":text}}).to_string()
 }
@@ -30,25 +22,29 @@ fn binding(session: &str, path: &std::path::Path) {
             relay_last_offset: None,
         },
     );
-    crate::services::claude_tui::readiness::test_support::pre_source(session, path);
 }
-fn ready() -> SpyGuard {
-    SpyGuard::install(SpyState {
-        captures: std::iter::repeat_n(Some(IDLE.into()), 64).collect(),
-        ..Default::default()
-    })
+fn fresh(session: &str, path: &std::path::Path, prompt: &str, token: &CancelToken) {
+    let receipt = crate::services::claude_tui::input::UserReceipt::before_fresh_for_test(
+        session,
+        prompt,
+        &path.display().to_string(),
+        "receipt-sid",
+    )
+    .unwrap();
+    let sink = token.native_stop.receipt_sink();
+    sink.receipt_for_test(receipt);
+    sink.finished_for_test(&crate::services::claude_tui::host_input::InputRun::Applied);
 }
-fn fresh(
-    session: &str,
-    path: &std::path::Path,
-    prompt: &str,
-    token: &CancelToken,
-) -> Result<Submitted, SubmissionError> {
-    guarded_outcome::with_owner(None, || {
-        guarded_outcome::fresh_receipt(session, prompt, &path.display().to_string(), "receipt-sid");
-        submit(&path.display().to_string(), 0, Some(token), session, prompt)
-    })
+
+fn append(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),
+        "{text}"
+    )
+    .unwrap();
 }
+
 fn observed(token: &Arc<CancelToken>, path: &std::path::Path) -> Option<Result<NativeUserPin, ()>> {
     use std::io::Write;
     std::fs::OpenOptions::new()
@@ -79,10 +75,7 @@ fn observed(token: &Arc<CancelToken>, path: &std::path::Path) -> Option<Result<N
 fn b1_fresh_writer_pins_after_real_boundary_for_existing_and_enoent() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
     for exists in [true, false] {
-        tmux.clear();
         let session = format!("b1-fresh-{exists}");
         let path = dir.path().join(format!("{exists}.jsonl"));
         let past = format!(
@@ -93,10 +86,9 @@ fn b1_fresh_writer_pins_after_real_boundary_for_existing_and_enoent() {
             std::fs::write(&path, &past).unwrap();
         }
         binding(&session, &path);
-        tmux.on_enter(&path, &user("own", "first-a"));
         let token = Arc::new(CancelToken::new());
-        fresh(&session, &path, "own", &token).unwrap();
-        assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+        fresh(&session, &path, "own", &token);
+        append(&path, &user("own", "first-a"));
         let pin = observed(&token, &path)
             .expect("Applied writer must reach token sink")
             .unwrap();
@@ -108,76 +100,18 @@ fn b1_fresh_writer_pins_after_real_boundary_for_existing_and_enoent() {
 }
 
 #[test]
-fn b2_idle_leaf_collects_for_turn_without_enabling_cancel_gate() {
-    use crate::services::discord::queue_io::input_owner::effect::{Completion, idle_claude};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("idle.jsonl");
-    let past = format!(
-        "{}\n{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n",
-        user("own", "past")
-    );
-    std::fs::write(&path, &past).unwrap();
-    let session = "b2-idle";
-    binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    tmux.on_enter(&path, &user("own", "idle-a"));
-    let token = Arc::new(CancelToken::new());
-    token
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(
-        idle_claude(
-            crate::services::session_host::BusyTarget::with_program(
-                session,
-                crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
-                    "tmux".into()
-                )
-            )
-            .expect("managed scripted pane"),
-            session.into(),
-            7_212_901,
-            token.clone(),
-        )("own".into()),
-        Ok(Completion::Submitted)
-    );
-    assert_eq!(
-        tmux.sends(),
-        ["load", "paste", "Enter"],
-        "B keeps idle cancel=None"
-    );
-    token
-        .cancelled
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    let pin = observed(&token, &path)
-        .expect("idle receipt belongs to its turn")
-        .unwrap();
-    assert_eq!(pin.uuid, "idle-a");
-    assert_eq!(pin.range.0, past.len() as u64);
-    assert_eq!(
-        CancelToken::new().native_stop.receipt_sink().observed(),
-        None,
-        "a restart/restore token cannot inherit writer evidence"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
 fn b3_first_foreign_user_is_irrevocable_even_when_exact_arrives_later() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("foreign.jsonl");
     let session = "b3-foreign";
     binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    tmux.on_enter(
+    let token = Arc::new(CancelToken::new());
+    fresh(session, &path, "own", &token);
+    append(
         &path,
         &format!("{}\n{}", user("foreign", "b"), user("own", "a")),
     );
-    let token = Arc::new(CancelToken::new());
-    fresh(session, &path, "own", &token).unwrap();
     assert_eq!(
         observed(&token, &path),
         Some(Err(())),
@@ -196,10 +130,7 @@ fn b3_first_foreign_user_is_irrevocable_even_when_exact_arrives_later() {
 fn b5_crlf_wrapper_is_exact_but_replacement_inode_is_rejected() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
     for replace in [false, true] {
-        tmux.clear();
         let session = format!("b5-exact-{replace}");
         let path = dir.path().join(format!("{replace}.jsonl"));
         let frame = format!("head\r\n{}\r\ntail", "긴 입력 ".repeat(500));
@@ -212,7 +143,9 @@ fn b5_crlf_wrapper_is_exact_but_replacement_inode_is_rejected() {
         )
         .unwrap();
         binding(&session, &path);
-        tmux.on_enter(
+        let token = Arc::new(CancelToken::new());
+        fresh(&session, &path, &frame, &token);
+        append(
             &path,
             &user(
                 &format!(
@@ -222,8 +155,6 @@ fn b5_crlf_wrapper_is_exact_but_replacement_inode_is_rejected() {
                 "exact-a",
             ),
         );
-        let token = Arc::new(CancelToken::new());
-        fresh(&session, &path, &frame, &token).unwrap();
         if replace {
             let replacement = path.with_extension("new");
             std::fs::copy(&path, &replacement).unwrap();
@@ -255,10 +186,8 @@ fn b6_reader_observes_native_user_appended_after_applied_and_seal() {
     std::fs::write(&path, "").unwrap();
     let session = "b6-reader-late";
     binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
     let token = Arc::new(CancelToken::new());
-    fresh(session, &path, "own", &token).unwrap();
+    fresh(session, &path, "own", &token);
     assert_eq!(
         token.native_stop.receipt_sink().observed(),
         None,
@@ -306,7 +235,6 @@ fn b6_reader_observes_native_user_appended_after_applied_and_seal() {
             .uuid,
         "late-a"
     );
-    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
     tui_prompt_dedupe::clear_tmux_runtime_binding(session);
 }
 
@@ -314,10 +242,7 @@ fn b6_reader_observes_native_user_appended_after_applied_and_seal() {
 fn b7_sid_spawn_partial_and_missing_uuid_never_borrow_a_later_user() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
     for case in ["sid", "spawn", "uuid", "fuzzy", "partial"] {
-        tmux.clear();
         let session = format!("b7-{case}");
         let path = dir.path().join(format!("{case}.jsonl"));
         std::fs::write(&path, "").unwrap();
@@ -331,11 +256,11 @@ fn b7_sid_spawn_partial_and_missing_uuid_never_borrow_a_later_user() {
             "fuzzy" => first["message"]["content"] = json!("prefix own suffix"),
             _ => {}
         }
-        if case != "partial" {
-            tmux.on_enter(&path, &first.to_string());
-        }
         let token = Arc::new(CancelToken::new());
-        fresh(&session, &path, "own", &token).unwrap();
+        fresh(&session, &path, "own", &token);
+        if case != "partial" {
+            append(&path, &first.to_string());
+        }
         if case == "spawn" {
             let marker = session_host::session_temp_path(&session, "spawn_nonce");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
@@ -382,123 +307,6 @@ fn b7_sid_spawn_partial_and_missing_uuid_never_borrow_a_later_user() {
 }
 
 #[test]
-fn b8_managed_receipt_and_token_share_one_writer_snapshot() {
-    use crate::services::discord::inflight::{
-        InflightTurnState, install_managed_submission_boundary, save_inflight_state_create_new,
-    };
-    use crate::services::{
-        claude_tui::submission_fence, provider::ProviderKind, turn_host::TurnHost,
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("managed.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let session = "b8-managed-writer";
-    binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    tmux.on_enter(&path, &user("own", "managed-a"));
-    let mut row = InflightTurnState::new(
-        ProviderKind::Claude,
-        7_212_808,
-        Some("receipt-sid".into()),
-        7,
-        11,
-        12,
-        "own".into(),
-        None,
-        Some(session.into()),
-        None,
-        None,
-        0,
-    );
-    row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    let managed = install_managed_submission_boundary(&mut row, &TurnHost::Tmux).unwrap();
-    save_inflight_state_create_new(&row).unwrap();
-    let token = Arc::new(CancelToken::new());
-    guarded_outcome::with_owner(Some(managed.observer()), || {
-        submission_fence::with_scope(Some(managed.fence()), || {
-            guarded_outcome::fresh_receipt(
-                session,
-                "own",
-                &path.display().to_string(),
-                "receipt-sid",
-            );
-            let _seal = guarded_outcome::seal_on_exit(session);
-            submit(&path.display().to_string(), 0, Some(&token), session, "own").unwrap();
-        });
-    });
-    assert!(
-        managed.exact_user_receipt(),
-        "Native collection preserves the existing owner's receipt"
-    );
-    assert_eq!(observed(&token, &path).unwrap().unwrap().uuid, "managed-a");
-    assert!(
-        managed.exact_user_receipt(),
-        "Native positional reads cannot disturb the managed FD cursor"
-    );
-    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
-fn b4_modal_veto_and_each_write_failure_never_pin_or_replay() {
-    use crate::services::claude_tui::submission_fence::{
-        self, PreSubmitPersistenceRefused, SubmissionFence,
-    };
-    struct Veto;
-    impl SubmissionFence for Veto {
-        fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused> {
-            Err(PreSubmitPersistenceRefused {
-                reason: "veto".into(),
-            })
-        }
-        fn refusal(&self) -> Option<PreSubmitPersistenceRefused> {
-            None
-        }
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    for case in ["modal", "veto", "load", "paste", "enter"] {
-        let tmux = ScriptedTmux::new(&if case == "modal" {
-            format!("Run this tool? allow / deny\n{}", view("draft", false))
-        } else {
-            view("draft", false)
-        });
-        let _spy = ready();
-        let session = format!("b4-{case}");
-        let path = dir.path().join(format!("{case}.jsonl"));
-        std::fs::write(&path, "").unwrap();
-        binding(&session, &path);
-        match case {
-            "load" => tmux.fail_send(0),
-            "paste" => tmux.fail_send(1),
-            "enter" => tmux.fail_send(2),
-            _ => {}
-        }
-        let token = Arc::new(CancelToken::new());
-        let fence: Option<Arc<dyn SubmissionFence>> =
-            (case == "veto").then(|| Arc::new(Veto) as Arc<dyn SubmissionFence>);
-        let result = submission_fence::with_scope(fence, || fresh(&session, &path, "own", &token));
-        assert!(result.is_err(), "{case}");
-        std::fs::write(&path, format!("{}\n", user("own", "unproven"))).unwrap();
-        assert_eq!(
-            observed(&token, &path),
-            Some(Err(())),
-            "{case} cannot activate a writer pin"
-        );
-        let expected = match case {
-            "modal" | "veto" => vec![],
-            "load" => vec!["load"],
-            "paste" => vec!["load", "paste"],
-            _ => vec!["load", "paste", "Enter"],
-        };
-        assert_eq!(tmux.sends(), expected, "{case} cannot replay");
-        tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
-    }
-}
-
-#[test]
 fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
@@ -506,11 +314,9 @@ fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
     let session = "p2-rearm";
     std::fs::write(&path, "").unwrap();
     binding(session, &path);
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
     let token = Arc::new(CancelToken::new());
-    tmux.on_enter(&path, &user("foreign", "first-foreign"));
-    fresh(session, &path, "own", &token).unwrap();
+    fresh(session, &path, "own", &token);
+    append(&path, &user("foreign", "first-foreign"));
     assert_eq!(observed(&token, &path), Some(Err(())));
     std::io::Write::write_all(
         &mut std::fs::OpenOptions::new()
@@ -521,8 +327,8 @@ fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
     )
     .unwrap();
     // Another Applied attempt on the same pane must not erase the first foreign user.
-    tmux.on_enter(&path, &user("own", "same-pane-a"));
-    fresh(session, &path, "own", &token).unwrap();
+    fresh(session, &path, "own", &token);
+    append(&path, &user("own", "same-pane-a"));
     assert_eq!(
         observed(&token, &path),
         Some(Err(())),
@@ -551,9 +357,8 @@ fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
         &incarnation.context.execution_nonce,
     )
     .unwrap();
-    crate::services::claude_tui::readiness::test_support::pre_source(session, &path);
-    tmux.on_enter(&path, &user("own", "new-pane-a"));
-    fresh(session, &path, "own", &token).unwrap();
+    fresh(session, &path, "own", &token);
+    append(&path, &user("own", "new-pane-a"));
     assert!(
         observed(&token, &path).unwrap().is_ok(),
         "new pane must rearm after rejection"
@@ -570,10 +375,8 @@ fn p2_missing_binding_or_unreadable_marker_stays_pending_until_retry() {
     std::fs::write(&path, "").unwrap();
     binding(session, &path);
     let token = Arc::new(CancelToken::new());
-    let tmux = ScriptedTmux::new(&view("", false));
-    let _spy = ready();
-    tmux.on_enter(&path, &user("own", "a"));
-    fresh(session, &path, "own", &token).unwrap();
+    fresh(session, &path, "own", &token);
+    append(&path, &user("own", "a"));
     tui_prompt_dedupe::clear_tmux_runtime_binding(session);
     assert_eq!(
         observed(&token, &path),

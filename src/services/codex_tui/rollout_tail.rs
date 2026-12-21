@@ -1,30 +1,25 @@
 mod confirmed_dead_pane;
 mod discovery;
-mod handoff;
 mod options;
 pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
 use confirmed_dead_pane::ConfirmedDeadPane;
-use discovery::{latest_rollout_for_cwd_and_session_since, rollout_file_len, same_path};
-use handoff::{
-    discord_handoff_tail_options, pane_busy_probe_for_tmux,
-    tail_latest_rollout_for_cwd_with_handoff_options,
-};
 #[cfg(test)]
 use options::DEFAULT_PANE_BUSY_VETO_CAP_SECS;
 
 #[cfg(test)]
 use serde_json::Value;
-use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::SystemTime;
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::platform::tmux::PaneLiveness;
+use crate::services::session_host::HostLiveness;
 use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
 use parser::{
     RolloutParseState, emit_done, process_rollout_line_bytes,
@@ -42,7 +37,6 @@ mod parser;
 pub(crate) mod provenance;
 
 pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
-use legacy_selection::{wait_for_latest_rollout_for_cwd, wait_for_resumed_rollout_for_session};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {
@@ -54,16 +48,7 @@ pub struct RolloutTailOutcome {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexTuiTailResult {
-    pub read_result: ReadOutputResult,
-    pub rollout_path: PathBuf,
-    pub final_offset: u64,
-    pub session_id: Option<String>,
-}
-
 pub struct RolloutTailOptions {
-    pub wait_for_rollout: Duration,
     pub terminal_drain: Duration,
     /// Maximum time the tailer waits at EOF for the assistant text to begin
     /// streaming. `None` disables the deadline (used by `replay_rollout_file`).
@@ -113,73 +98,6 @@ pub struct RolloutTailOptions {
     terminal_range_eligible: bool,
     /// The Codex native turn a direct input's tail answers; its reply ends with that turn.
     own_turn: Option<String>,
-    launch_context: Option<crate::services::tui_prompt_dedupe::binding_context::BindingContext>,
-}
-
-pub fn tail_latest_rollout_for_cwd_with_handoff_for_tmux<L: Into<PaneLiveness>>(
-    cwd: &Path,
-    modified_since: SystemTime,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-    discord_origin_prompt: Option<&str>,
-) -> Result<CodexTuiTailResult, String> {
-    let options = discord_handoff_tail_options(tmux_session_name, discord_origin_prompt);
-    tail_latest_rollout_for_cwd_with_handoff_options(
-        cwd,
-        modified_since,
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-}
-
-/// The launch retains its pinned sessions root until discovery and source publication finish.
-pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    cwd: &Path,
-    modified_since: SystemTime,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    prompt: &str,
-) -> Result<CodexTuiTailResult, String> {
-    let admitted = context.channel_id.is_some_and(|channel| {
-        crate::services::tui_o::cutover::boot_snapshot()
-            .and_then(|boot| boot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.late_adopt_origin()
-                    && matches!(
-                        candidate.peek(),
-                        crate::services::tui_o::channel_policy::Adoption::Pending
-                            | crate::services::tui_o::channel_policy::Adoption::Deferred
-                    )
-                    && candidate.first_mark().is_some()
-            })
-    });
-    if context.launch_mode != "fresh" || !admitted {
-        return tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            &context.tmux_session,
-            Some(prompt),
-        );
-    }
-    let mut options = discord_handoff_tail_options(&context.tmux_session, Some(prompt));
-    options.launch_context = Some(context.clone());
-    tail_latest_rollout_for_cwd_with_handoff_options(
-        cwd,
-        modified_since,
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -210,7 +128,7 @@ pub fn replay_rollout_file(
     }
 }
 
-pub fn tail_rollout_file_from_offset<L: Into<PaneLiveness>>(
+pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
     session_id: Option<&str>,
@@ -231,34 +149,7 @@ pub fn tail_rollout_file_from_offset<L: Into<PaneLiveness>>(
     .map(|result| result.0)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn tail_rollout_file_from_offset_for_tmux<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: Option<&str>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-) -> Result<ReadOutputResult, String> {
-    tail_recovery_rollout_for_tmux(
-        rollout_path,
-        start_offset,
-        session_id,
-        sender,
-        cancel_token,
-        is_alive,
-        tmux_session_name,
-    )
-    .map(|result| result.0)
-}
-
-pub use following_source::{
-    FixedRecoverySource, tail_fixed_recovery_rollout, tail_recovery_rollout_for_tmux,
-};
-
-#[allow(clippy::too_many_arguments)]
-fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
+fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<HostLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
     session_id: Option<&str>,
@@ -270,9 +161,7 @@ fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
 ) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
     let mut defaults = RolloutTailOptions::default();
     defaults.pane_busy_probe = pane_busy_probe;
-    defaults.tmux_session_name = tmux_session_name
-        .filter(|_| super::verified_tail::is_verified(tmux_session_name))
-        .map(str::to_owned);
+    defaults.tmux_session_name = tmux_session_name.map(str::to_owned);
     tail_rollout_file_until_assistant_response_with_pane_busy_probe(
         rollout_path,
         start_offset,
@@ -292,188 +181,7 @@ fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
 /// Discord-origin prompt in the turn-local parser state preserves dedupe even
 /// if the global pending ledger expires during a long response.
 #[allow(clippy::too_many_arguments)]
-pub fn tail_warm_followup_rollout_for_tmux<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-    discord_origin_prompt: &str,
-) -> Result<CodexTuiTailResult, String> {
-    persist_codex_tui_rollout_marker(
-        Some(tmux_session_name),
-        rollout_path,
-        Some(session_id),
-        Some(start_offset),
-    );
-    let options = discord_handoff_tail_options(tmux_session_name, Some(discord_origin_prompt));
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        Some(session_id.to_string()),
-        &sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-    .map(|(read_result, outcome)| CodexTuiTailResult {
-        read_result,
-        rollout_path: outcome.rollout_path,
-        final_offset: outcome.final_offset,
-        session_id: outcome.session_id,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn tail_resumed_rollout_for_session_with_handoff_for_tmux<L: Into<PaneLiveness>>(
-    cwd: &Path,
-    session_id: &str,
-    previous_rollout_path: &Path,
-    previous_start_offset: u64,
-    modified_since: SystemTime,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-    discord_origin_prompt: Option<&str>,
-) -> Result<CodexTuiTailResult, String> {
-    if super::verified_tail::is_verified(Some(tmux_session_name)) {
-        return tail_latest_rollout_for_cwd_with_handoff_options(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            discord_handoff_tail_options(tmux_session_name, discord_origin_prompt),
-        );
-    }
-    let sessions_dir = default_codex_sessions_dir()
-        .ok_or_else(|| "Codex sessions directory is unavailable".to_string())?;
-    // #5264 PR-B: this entry point was the one that left `terminal_range_eligible` at its
-    // default, so resumed turns kept the duplicate-replay hazard this change closes for
-    // fresh and warm ones. Its sole production caller passes `Some(prompt)`, as its two
-    // siblings do.
-    let options = discord_handoff_tail_options(tmux_session_name, discord_origin_prompt);
-    tail_resumed_rollout_for_session_with_handoff_options(
-        cwd,
-        session_id,
-        previous_rollout_path,
-        previous_start_offset,
-        modified_since,
-        &sessions_dir,
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
-    cwd: &Path,
-    session_id: &str,
-    previous_rollout_path: &Path,
-    previous_start_offset: u64,
-    modified_since: SystemTime,
-    sessions_dir: &Path,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    mut is_alive: impl FnMut() -> L,
-    options: RolloutTailOptions,
-) -> Result<CodexTuiTailResult, String> {
-    if super::verified_tail::is_verified(options.tmux_session_name.as_deref()) {
-        return tail_latest_rollout_for_cwd_with_handoff_options(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            options,
-        );
-    }
-    let mut death = ConfirmedDeadPane::default();
-    let mut startup =
-        super::startup_dialog::StartupCheck::new(cwd, options.tmux_session_name.as_deref());
-    let discovered = wait_for_resumed_rollout_for_session(
-        cwd,
-        session_id,
-        previous_rollout_path,
-        previous_start_offset,
-        modified_since,
-        sessions_dir,
-        cancel_token.as_deref(),
-        &mut || startup.alive(!death.observe(is_alive().into(), None)),
-        options.wait_for_rollout,
-    );
-    let rollout_path = startup.finish(discovered, || {
-        if rollout_file_len(previous_rollout_path).is_some_and(|len| len > previous_start_offset) {
-            Some(previous_rollout_path.to_path_buf())
-        } else {
-            latest_rollout_for_cwd_and_session_since(cwd, session_id, modified_since, sessions_dir)
-        }
-    })?;
-    let start_offset = if same_path(&rollout_path, previous_rollout_path) {
-        previous_start_offset
-    } else {
-        0
-    };
-    persist_codex_tui_rollout_marker(
-        options.tmux_session_name.as_deref(),
-        &rollout_path,
-        Some(session_id),
-        Some(start_offset),
-    );
-    let known_session_id = (start_offset > 0).then(|| session_id.to_string());
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        &rollout_path,
-        start_offset,
-        known_session_id,
-        &sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-    .map(|(read_result, outcome)| CodexTuiTailResult {
-        read_result,
-        rollout_path: outcome.rollout_path,
-        final_offset: outcome.final_offset,
-        session_id: outcome.session_id,
-    })
-}
-
-fn persist_codex_tui_rollout_marker(
-    tmux_session_name: Option<&str>,
-    rollout_path: &Path,
-    session_id: Option<&str>,
-    rollout_start_offset: Option<u64>,
-) {
-    let Some(tmux_session_name) = tmux_session_name else {
-        return;
-    };
-    if super::verified_tail::is_verified(Some(tmux_session_name)) {
-        return;
-    }
-    if let Err(error) =
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-            tmux_session_name,
-            rollout_path,
-            session_id,
-            rollout_start_offset,
-        )
-    {
-        tracing::warn!(
-            tmux_session_name,
-            rollout_path = %rollout_path.display(),
-            error,
-            "failed to persist Codex TUI rollout marker after transcript discovery"
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn tail_rollout_file_until_assistant_response<L: Into<PaneLiveness>>(
+fn tail_rollout_file_until_assistant_response<L: Into<HostLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
     initial_session_id: Option<String>,
@@ -531,8 +239,6 @@ use following_source::tail_rollout_file_until_assistant_response_with_pane_busy_
 struct RelaySuppressionSender<'a> {
     inner: &'a Sender<StreamMessage>,
     cancel_token: Option<&'a CancelToken>,
-    source_pin: Option<super::verified_tail::SourcePin>,
-    source_identity: crate::services::cluster::stream_relay::SourceFileIdentity,
 }
 
 impl<'a> RelaySuppressionSender<'a> {
@@ -540,9 +246,7 @@ impl<'a> RelaySuppressionSender<'a> {
         Self {
             inner,
             cancel_token,
-            source_pin: None,
-            source_identity:
-                crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable,
+
         }
     }
 
@@ -551,13 +255,6 @@ impl<'a> RelaySuppressionSender<'a> {
     }
 
     fn send(&self, message: StreamMessage) {
-        if self
-            .source_pin
-            .as_ref()
-            .is_some_and(|pin| !pin.wait(self.cancel_token, self.source_identity))
-        {
-            return;
-        }
         if self.cancel_observed() {
             // Post-cancel relay suppression. Dropping the message here is
             // intentional: the cancelled turn must not emit any further
@@ -789,12 +486,10 @@ fn heuristic_finalize_allowed(
 }
 
 #[cfg(test)]
-mod child_binding_tests;
-
-#[cfg(test)]
 mod tests {
     use super::parser::{observe_rollout_user_prompt, token_count_status};
     use super::*;
+    use std::collections::HashSet;
     use std::io::Write;
     use std::sync::mpsc;
 
@@ -805,7 +500,7 @@ mod tests {
         let mut calls = 0;
         let result = tail_rollout_file_from_offset(file.path(), 0, None, tx, None, || {
             calls += 1;
-            PaneLiveness::DeadOrAbsent
+            HostLiveness::DeadOrAbsent
         })
         .unwrap();
         assert!(matches!(
@@ -828,7 +523,7 @@ mod tests {
                     "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"late answer\"}}\n"
                 )).unwrap();
             }
-            PaneLiveness::DeadOrAbsent
+            HostLiveness::DeadOrAbsent
         }).unwrap();
         assert!(
             matches!(result, ReadOutputResult::Completed { .. }),
@@ -842,6 +537,44 @@ mod tests {
             })
             .collect();
         assert_eq!(done, ["late answer"]);
+    }
+
+    #[test]
+    fn codex_temporary_eof_accepts_later_output_once() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut probes = 0;
+        let result = tail_rollout_file_from_offset(file.path(), 0, None, tx, None, || {
+            probes += 1;
+            match probes {
+                1 => HostLiveness::DeadOrAbsent,
+                2 => HostLiveness::Live,
+                3 => {
+                    std::fs::write(
+                        file.path(),
+                        concat!(
+                            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"after EOF\"}]}}\n",
+                            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"after EOF\"}}\n",
+                        ),
+                    )
+                    .unwrap();
+                    HostLiveness::Live
+                }
+                _ => HostLiveness::DeadOrAbsent,
+            }
+        })
+        .unwrap();
+        assert!(probes >= 3);
+        assert!(matches!(result, ReadOutputResult::Completed { offset } if offset == file.as_file().metadata().unwrap().len()));
+        assert_eq!(
+            rx.try_iter()
+                .filter_map(|message| match message {
+                    StreamMessage::Done { result, .. } => Some(result),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["after EOF"]
+        );
     }
 
     fn collect_rollout(lines: &str, start_offset: u64) -> Vec<StreamMessage> {
@@ -1135,34 +868,24 @@ mod tests {
             .unwrap();
         let (tx, rx) = mpsc::channel();
 
-        tail_resumed_rollout_for_session_with_handoff_options(
-            cwd.path(),
-            "session-1",
+        tail_rollout_file_until_assistant_response(
             &prior,
             offset,
-            SystemTime::now(),
-            dir.path(),
-            tx,
+            Some("session-1".to_owned()),
+            &tx,
             None,
             || false,
-            RolloutTailOptions {
-                wait_for_rollout: Duration::from_millis(10),
-                terminal_drain: Duration::ZERO,
-                assistant_response_deadline: None,
-                pending_tool_call_deadline: None,
-                enable_task_complete_fast_path: true,
-                legacy_terminal_drain: None,
-                apply_pending_tool_deadline_without_assistant_text: true,
-                tmux_session_name: None,
-                discord_origin_prompt: None,
-                pane_busy_probe: None,
-                pane_busy_veto_cap: Duration::from_secs(DEFAULT_PANE_BUSY_VETO_CAP_SECS),
-                terminal_range_eligible: false,
-                own_turn: None,
-                launch_context: None,
-            },
+            Duration::ZERO,
+            None,
+            None,
+            true,
+            None,
+            true,
+            None,
+            None,
         )
         .unwrap();
+        drop(tx);
 
         let messages = rx.iter().collect::<Vec<_>>();
         assert!(messages.iter().all(
@@ -2431,6 +2154,3 @@ mod tests {
         assert!(logs.is_empty(), "{logs:?}");
     }
 }
-
-#[cfg(all(test, unix))]
-mod startup_dialog_tests;

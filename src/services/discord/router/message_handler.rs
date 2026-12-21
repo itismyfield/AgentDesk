@@ -44,8 +44,6 @@ pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
-#[cfg(all(test, unix))]
-pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
 #[cfg(unix)]
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
@@ -71,10 +69,7 @@ mod tui_followup;
 mod turn_lifecycle;
 mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
-mod watchdog;
 mod writer_turn;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use watchdog::incident_attach;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
@@ -110,7 +105,6 @@ pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_tur
 use self::turn_lifecycle::{
     cleanup_terminal_delivery_marker_after_turn_start, should_add_turn_pending_reaction,
 };
-use self::watchdog::*;
 
 type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
 
@@ -203,7 +197,7 @@ async fn resolve_channel_runtime_for_launch(
         }
     }
     drop(data);
-    let tmux_session_name = if provider.uses_managed_tmux_backend() {
+    let tmux_session_name = if provider.supports_tui_hosting() {
         channel_name
             .as_ref()
             .map(|name| provider.build_tmux_session_name(name))
@@ -305,8 +299,6 @@ mod session_strategy_lifecycle_tests;
 #[cfg(all(test, unix))]
 mod turn_mark_admission_tests;
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) mod codex_resume_companion_queue_tests;
 
 mod turn_context;
 use input_payload::TurnContext;

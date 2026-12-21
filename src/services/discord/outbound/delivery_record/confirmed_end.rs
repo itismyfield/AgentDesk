@@ -87,7 +87,7 @@ fn advance_watcher_confirmed_end_inner(
     let confirmed_end =
         relay_coord.advance_untyped_frontier(committed_end_offset, mtime_at_attempt);
     let confirmed_reached_current = confirmed_end >= committed_end_offset;
-    crate::services::discord::tmux::record_watcher_invariant(
+    record_watcher_invariant(
         confirmed_reached_current,
         Some(provider),
         channel_id,
@@ -105,4 +105,37 @@ fn advance_watcher_confirmed_end_inner(
         "watcher confirmed_end_offset must reach committed output end"
     );
     confirmed_reached_current
+}
+
+pub(in crate::services::discord) fn record_watcher_invariant(
+    condition: bool,
+    provider: Option<&ProviderKind>,
+    channel_id: ChannelId,
+    invariant: &'static str,
+    code_location: &'static str,
+    message: &'static str,
+    details: serde_json::Value,
+) -> bool {
+    crate::services::observability::record_invariant_check(
+        condition,
+        crate::services::observability::InvariantViolation {
+            provider: provider.map(ProviderKind::as_str),
+            channel_id: Some(channel_id.get()),
+            dispatch_id: None,
+            session_key: None,
+            turn_id: None,
+            invariant,
+            code_location,
+            message,
+            details,
+        },
+    )
+}
+
+#[cfg(all(test, unix))]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::advance_watcher_confirmed_end;
+    }
 }

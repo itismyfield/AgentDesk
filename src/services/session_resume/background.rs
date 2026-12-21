@@ -111,3 +111,10 @@ mod login_tests {
         crate::config::test_instance::test_support::assert_single_test_passed(&output, selector);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::lists_background;
+    use serde_json::json;
+
+}

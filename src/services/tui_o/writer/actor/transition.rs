@@ -689,9 +689,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "scoped_transition_support.rs"]
-pub(super) mod scoped_support;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {

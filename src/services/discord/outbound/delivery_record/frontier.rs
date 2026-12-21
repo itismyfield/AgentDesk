@@ -278,28 +278,6 @@ fn transcript_file_snapshot(path: &Path) -> Option<TranscriptFileSnapshot> {
     })
 }
 
-/// Capture the transcript identity before the Discord edit await. A missing
-/// watcher path or generation marker cannot establish range identity and leaves
-/// fallback delivery enabled.
-pub fn capture_edit_failure_transcript_identity(
-    shared: &crate::services::discord::SharedData,
-    tmux_session_name: &str,
-) -> Option<EditFailureTranscriptIdentity> {
-    let output_path = PathBuf::from(
-        shared
-            .tmux_watchers
-            .watcher_output_path(tmux_session_name)?,
-    );
-    let generation_mtime_ns = current_generation_mtime_ns(tmux_session_name);
-    if generation_mtime_ns == 0 {
-        return None;
-    }
-    Some(EditFailureTranscriptIdentity {
-        output_path,
-        generation_mtime_ns,
-    })
-}
-
 pub(super) fn stable_edit_failure_frontier_at<P, G, H>(
     record_path: &Path,
     expected: &EditFailureTranscriptIdentity,
@@ -340,44 +318,6 @@ where
         return None;
     }
     Some(frontier)
-}
-
-/// Re-read a stable path+generation+EOF+frontier snapshot after an edit failure
-/// and decide whether a fallback POST would duplicate a confirmed JSONL range.
-/// The expected path and generation were captured before the edit await. The
-/// record lock serializes conforming frontier writers, while the post-read
-/// identity check detects wrapper rotation or transcript replacement during the
-/// snapshot. Any missing or changing component fails open for delivery.
-pub fn range_committed_after_edit_failure(
-    shared: &crate::services::discord::SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    tmux_session_name: &str,
-    expected: Option<&EditFailureTranscriptIdentity>,
-    range_end: u64,
-) -> bool {
-    let Some(expected) = expected else {
-        return false;
-    };
-    let Some(record_path) = delivery_record_path(provider, channel.get()) else {
-        return false;
-    };
-    let frontier = stable_edit_failure_frontier_at(
-        &record_path,
-        expected,
-        || {
-            shared
-                .tmux_watchers
-                .watcher_output_path(tmux_session_name)
-                .map(PathBuf::from)
-        },
-        || current_generation_mtime_ns(tmux_session_name),
-        || {},
-    );
-    range_already_committed(
-        range_end,
-        frontier.map(|frontier| frontier.range.1).unwrap_or(0),
-    )
 }
 
 /// A nonzero JSONL range is already delivered when its end is at or below the committed offset.

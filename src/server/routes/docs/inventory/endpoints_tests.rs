@@ -16,16 +16,6 @@ mod public_surfaces {
                 ),
                 (
                     "POST",
-                    "/tui/send",
-                    &[
-                        "Only loopback peers",
-                        "valid configured Bearer token",
-                        "when `server.auth_token` is unset, loopback is required",
-                        "Send user input",
-                    ][..],
-                ),
-                (
-                    "POST",
                     "/tui/wait",
                     &[
                         "Only loopback peers",

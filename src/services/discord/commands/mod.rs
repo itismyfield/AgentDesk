@@ -43,7 +43,6 @@ mod skill;
 pub(in crate::services::discord) mod stop;
 mod system_prompt;
 mod text_commands;
-mod tmux_recreate;
 mod tool_call;
 mod tui_passthrough;
 mod usage_footer;

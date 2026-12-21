@@ -143,7 +143,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
     assert!(record_thread_child_by_id(81, 81).await.is_err());
     for channel in [81, 85, 86] {
         assert_eq!(relation(channel), Relation::NotChild);
-        assert_eq!(parent_policy(channel), PolicyHost::Tmux);
+        assert_eq!(parent_policy(channel), PolicyHost::Unconfigured);
     }
 
     assert!(record_thread_child_by_id(84, 81).await.is_err());

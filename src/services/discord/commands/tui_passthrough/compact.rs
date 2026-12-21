@@ -4,7 +4,6 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{
     ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings,
-    passthrough_block,
 };
 use crate::services::claude_tui::input::compact::{Outcome, Target};
 use crate::services::session_host::host_decision::HostDecision;
@@ -46,42 +45,10 @@ pub(super) async fn prepare(
                 target: Target::Herdr(pane),
             })
         }
-        HostDecision::Tmux => {
-            if CompactAdapter::for_provider(provider) != Some(CompactAdapter::Claude) {
-                return Err(super::unsupported_notice(
-                    provider,
-                    ClaudeSlashPassthrough::Compact,
-                ));
-            }
-            if let Some(reason) = passthrough_block(
-                shared,
-                provider,
-                channel.get(),
-                logical,
-                ClaudeSlashPassthrough::Compact,
-            )
-            .await
-            {
-                return Err(reason);
-            }
-            let core = shared.core.lock().await;
-            let session = core.sessions.get(&channel);
-            if session
-                .and_then(|s| s.channel_name.as_deref())
-                .is_some_and(|name| provider.build_tmux_session_name(name) != logical)
-            {
-                return Err("채널의 현재 세션이 바뀌었습니다".into());
-            }
-            let native = session.and_then(|s| s.session_id.clone());
-            drop(core);
-            let target = Target::tmux(logical).ok_or("현재 tmux pane 미확인")?;
-            Ok(Approved {
-                provider: provider.clone(),
-                logical: logical.into(),
-                native,
-                target,
-            })
-        }
+        HostDecision::Unconfigured => Err(super::live_session_required_notice(
+            provider,
+            ClaudeSlashPassthrough::Compact,
+        )),
         HostDecision::Hold(reason) => Err(reason.to_string()),
     }
 }

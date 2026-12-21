@@ -6,12 +6,11 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::SharedData;
 use poise::serenity_prelude::ChannelId;
-use std::sync::Arc;
 
 /// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
 /// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
 pub async fn admitted(
-    shared: &Arc<SharedData>,
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {

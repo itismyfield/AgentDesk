@@ -164,39 +164,12 @@ pub(in crate::services::discord) fn claude_tui_launch_context(
 ///   3. Other sessions' registered runtime bindings — belt-and-suspenders.
 #[cfg(unix)]
 pub(in crate::services::discord) fn other_session_claimed_transcripts(
-    shared: &Arc<SharedData>,
+    _: &Arc<SharedData>,
     tmux_session_name: &str,
 ) -> std::collections::HashSet<PathBuf> {
-    let mut claimed: std::collections::HashSet<PathBuf> =
-        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(
-            RuntimeHandoffKind::ClaudeTui,
-        )
-        .into_iter()
-        .filter(|(other_session, _)| other_session != tmux_session_name)
-        .map(|(_, other_binding)| PathBuf::from(other_binding.output_path))
-        .collect();
-    for entry in shared.tmux_watchers.iter() {
-        if entry.key() == tmux_session_name {
-            continue;
-        }
-        let output_path = entry.value().output_path.clone();
-        if !output_path.is_empty() {
-            claimed.insert(PathBuf::from(output_path));
-        }
-    }
-    if let Ok(sessions) = crate::services::platform::tmux::list_session_names() {
-        for other_session in sessions {
-            if other_session == tmux_session_name {
-                continue;
-            }
-            if let Some(other_binding) =
-                rehydrated_claude_tui_binding_for_tmux_session(&other_session)
-            {
-                claimed.insert(PathBuf::from(other_binding.output_path));
-            }
-        }
-    }
-    claimed
+    crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
+        .into_iter().filter(|(other, _)| other != tmux_session_name)
+        .map(|(_, binding)| PathBuf::from(binding.output_path)).collect()
 }
 
 /// #2843: resolve the freshest active Claude transcript for a tmux session.
@@ -209,135 +182,19 @@ pub(in crate::services::discord) fn other_session_claimed_transcripts(
 /// Discord-turn recovery and offset advances reconcile against the right path.
 #[cfg(unix)]
 pub(super) fn freshest_claude_transcript_for_session(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
+    _: &Arc<SharedData>,
+    _: &str,
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
 ) -> Option<(PathBuf, Option<String>)> {
     // Existing paths remain authoritative unless all continuation-cutover
     // evidence agrees. This preserves #2843's shared-cwd anti-steal rule while
     // closing #4423, where the old transcript remains on disk forever after
     // Claude compaction moves the live pane to a new UUID.
-    let bound_path = PathBuf::from(&binding.output_path);
-    let bound_exists = bound_path.exists();
-    // A headless SDK transcript in the same project dir is never this pane's TUI transcript.
-    let bound_is_headless = bound_exists
-        && crate::services::claude_tui::transcript_tail::claude_transcript_is_headless_sdk(
-            &bound_path,
-        );
-    if bound_exists && !bound_is_headless {
-        // This function runs in the 500ms idle poll. Keep the ordinary
-        // (<10-minute-stale) path to one local stat and return before the
-        // blocking tmux/session inventory and project-directory scan.
-        let now = std::time::SystemTime::now();
-        let bound_mtime = transcript_mtime(&bound_path);
-        let bound_stale_for_threshold = now
-            .duration_since(bound_mtime)
-            .is_ok_and(|age| age.as_secs() >= CLAUDE_CONTINUATION_BOUND_STALE_SECS);
-        if !bound_stale_for_threshold {
-            return Some((bound_path, binding.session_id.clone()));
-        }
-        let claimed_by_other_sessions =
-            other_session_claimed_transcripts(shared, tmux_session_name);
-        let candidate =
-            claude_tui_launch_context(tmux_session_name).and_then(|(cwd, launch_mtime)| {
-                crate::services::claude_tui::transcript_tail::latest_claude_transcript_for_cwd(
-                    &cwd,
-                    launch_mtime,
-                    None,
-                    &claimed_by_other_sessions,
-                )
-            });
-        let Some(candidate_path) = candidate.filter(|candidate| candidate != &bound_path) else {
-            return Some((bound_path, binding.session_id.clone()));
-        };
-        let candidate_mtime = transcript_mtime(&candidate_path);
-        if candidate_mtime <= bound_mtime
-            || !crate::services::discord::host_liveness::local_tmux(tmux_session_name, None)
-            || !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name)
-        {
-            return Some((bound_path, binding.session_id.clone()));
-        }
-        let candidate_grew_across_samples =
-            observe_claude_continuation_candidate_growth(tmux_session_name, &candidate_path);
-        if !candidate_grew_across_samples {
-            return Some((bound_path, binding.session_id.clone()));
-        }
-        let candidate_starts_after_bound_activity = match (
-            crate::services::claude_tui::transcript_tail::claude_transcript_timestamp_bounds(
-                &bound_path,
-            ),
-            crate::services::claude_tui::transcript_tail::claude_transcript_timestamp_bounds(
-                &candidate_path,
-            ),
-        ) {
-            (Ok(Some((_, bound_last))), Ok(Some((candidate_first, _)))) => {
-                candidate_first > bound_last
-            }
-            _ => false,
-        };
-        let facts = ClaudeContinuationAdoptionFacts {
-            bound_stale_for_threshold,
-            pane_alive: true,
-            candidate_newer_than_bound: candidate_mtime > bound_mtime,
-            candidate_grew_across_samples,
-            candidate_starts_after_bound_activity,
-        };
-        if !should_adopt_newer_claude_transcript(facts) {
-            return Some((bound_path, binding.session_id.clone()));
-        }
-        let session_id = candidate_path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::to_string);
-        let Some(candidate_session_id) = session_id.as_deref() else {
-            return Some((bound_path, binding.session_id.clone()));
-        };
-        let Some(bound_session_id) = binding.session_id.as_deref() else {
-            return Some((bound_path, binding.session_id.clone()));
-        };
-        if let Err(error) =
-            crate::services::claude_tui::session::persist_claude_continuation_session(
-                tmux_session_name,
-                candidate_session_id,
-            )
-        {
-            tracing::error!(
-                tmux_session_name,
-                bound_session_id,
-                candidate_session_id,
-                error,
-                "deferred Claude continuation adoption because durable artifact cutover failed"
-            );
-            return Some((bound_path, binding.session_id.clone()));
-        }
-        clear_claude_continuation_candidate_growth(tmux_session_name);
-        tracing::warn!(
-            tmux_session_name,
-            bound_path = %bound_path.display(),
-            candidate_path = %candidate_path.display(),
-            bound_session_id = binding.session_id.as_deref().unwrap_or(""),
-            candidate_session_id = session_id.as_deref().unwrap_or(""),
-            bound_stale_secs = now.duration_since(bound_mtime).map(|age| age.as_secs()).unwrap_or(0),
-            "adopted growing Claude continuation transcript after bounded two-sample proof"
-        );
-        return Some((candidate_path, session_id));
-    }
-    if bound_is_headless {
-        return super::headless::claude_tui_transcript_replacing_headless(
-            shared,
-            tmux_session_name,
-            &bound_path,
-        );
-    }
-    // Bound transcript is gone: take the freshest project transcript no other live session claims,
-    // unless a restore bound this exact path before it existed and only that file may bind.
-    if crate::services::tui_prompt_dedupe::pending::awaits_exact_path(tmux_session_name, binding) {
-        return None;
-    }
-    super::headless::freshest_unclaimed_claude_transcript(shared, tmux_session_name)
+    let bound = PathBuf::from(&binding.output_path);
+    (bound.is_file() && !crate::services::claude_tui::transcript_tail::claude_transcript_is_headless_sdk(&bound))
+        .then(|| (bound, binding.session_id.clone()))
 }
 
-/// Register the source at the caller's scan position without consuming its prompt.
 #[cfg(unix)]
 pub(super) fn refresh_claude_runtime_binding(
     tmux_session_name: &str,
@@ -421,25 +278,6 @@ pub(super) fn resolved_claude_idle_relay_transcript_with_scan_offset(
     Some(transcript_path)
 }
 
-#[cfg(unix)]
-pub(super) fn watcher_covers_claude_transcript(
-    shared: &SharedData,
-    tmux_session_name: &str,
-    transcript_path: &Path,
-) -> bool {
-    // Registration does not retarget a running watcher: compare its own output path.
-    shared
-        .tmux_watchers
-        .tmux_session_live_for_relay(tmux_session_name)
-        .is_some_and(|live| live)
-        && transcript_path.exists()
-        && shared
-            .tmux_watchers
-            .watcher_output_path(tmux_session_name)
-            .is_some_and(|watcher_path| Path::new(&watcher_path) == transcript_path)
-}
-
-#[cfg(unix)]
 fn transcript_recent_enough_for_binding_refresh(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::mpsc;
 
-pub(in super::super) fn tail_with_clock<L: Into<PaneLiveness>>(
+pub(in super::super) fn tail_with_clock<L: Into<HostLiveness>>(
     location: (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,

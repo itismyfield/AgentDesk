@@ -5,7 +5,7 @@
 mod dormancy_tests;
 
 #[cfg(unix)]
-#[path = "turn_presence/activity/unbound/live_owner_tests.rs"]
+#[path = "turn_presence/activity/unbound/native_owner_tests.rs"]
 mod owner_tests;
 
 #[cfg(unix)]

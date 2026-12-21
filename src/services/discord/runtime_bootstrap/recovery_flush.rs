@@ -1,14 +1,4 @@
 use super::*;
-use crate::services::discord::tui_prompt_relay::synthetic_start::restore_pending_starts;
-
-pub(super) async fn restore_watchers_and_pending_starts(
-    _http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-) {
-    #[cfg(unix)]
-    restore_tmux_watchers(_http, shared).await;
-    restore_pending_starts(shared);
-}
 
 /// Restore inflight turns FIRST, then flush restart reports (leader-only).
 /// Recovery skips channels that have a pending restart report, so the report
@@ -40,7 +30,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     tokio::spawn(async move {
         let is_utility_bot = shared_for_tmux2.settings.read().await.agent.is_some();
         if is_utility_bot {
-            restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
             mark_reconcile_complete(&shared_for_tmux2);
         } else {
             // #429: Recover restart-gap messages first so new user input gets queued
@@ -61,30 +50,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
 
-            // #226: Collect channels that recovery already handled (spawned + ended watchers).
-            // restore_tmux_watchers must skip these to prevent duplicate watcher creation.
-            // The issue: recovery watcher starts → session ends quickly → watcher removes
-            // itself from DashMap → restore_tmux_watchers sees empty slot → creates second watcher.
-            #[cfg(unix)]
-            {
-                // Mark all channels that recovery touched as "recently handled"
-                // by inserting a recovery_handled marker in kv_meta.
-                // restore_tmux_watchers checks this and skips those channels.
-                let recovery_channels: Vec<u64> = shared_for_tmux2
-                    .restart
-                    .recovering_channels
-                    .iter()
-                    .map(|entry| entry.key().get())
-                    .collect();
-                super::tmux::store_recovery_handled_channels(&shared_for_tmux2, &recovery_channels)
-                    .await;
-            }
-            restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
-            #[cfg(unix)]
-            {
-                // Clean up recovery markers
-                super::tmux::clear_recovery_handled_channels(&shared_for_tmux2).await;
-            }
 
             // Remove retired durable handoffs so stale legacy JSON cannot
             // influence startup.
@@ -141,7 +106,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
-            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
         }
 
         // Kick off again to drain messages queued during reconcile window

@@ -1,7 +1,6 @@
 //! Timer-driven lease recovery, deadline finalization, and ledger expiry.
 
 use super::completion_admission::publish_claimed_queue_eligible;
-use super::watcher_backstop::watcher_backstop_check;
 use super::*;
 
 fn generic_backstop_allowed(shared: &SharedData, entry: &LedgerEntry) -> bool {
@@ -87,7 +86,6 @@ async fn run_backstop_finalize(
         entry.phase = Phase::Finalized;
         entry.finalized_at = Some(now);
         entry.terminal_deadline = None;
-        entry.watcher_backstop_deadline = None;
     }
 }
 
@@ -243,119 +241,6 @@ pub async fn reconcile(
 
     for (ledger_key, turn_key, provider) in due {
         run_backstop_finalize(ledger, ledger_key, turn_key, provider, shared, now).await;
-    }
-
-    // #3277 (Defect C) — proven-terminal fast-path probe (no await). For
-    // watcher-owned Pending entries whose far deadline is still distant, run
-    // the STRICT (`at_deadline = false`) predicate: transcript-proven `Done`
-    // under a LIVE unpaused handle ONLY — absent/cancelled/stale handles and
-    // non-JSONL runtimes always defer here (codex r1, #3277 verify-3). After
-    // WATCHER_BACKSTOP_TERMINAL_STREAK interval-spaced terminal probes, pull
-    // the deadline in to GATE_BACKSTOP for the deadline arm's third (still
-    // strict — the entry is flagged `pulled`) confirmation within seconds
-    // instead of 1800s. Any non-terminal probe resets the streak.
-    let probe_due: Vec<(LedgerKey, TurnKey, ProviderKind)> = ledger
-        .iter()
-        .filter_map(|(ledger_key, entry)| {
-            let probe_spacing_elapsed = entry.watcher_backstop_probe_at.is_none_or(|at| {
-                now.duration_since(at) >= WATCHER_BACKSTOP_TERMINAL_PROBE_INTERVAL
-            });
-            if entry.phase == Phase::Pending
-                && entry.relay_owner == RelayOwnerKind::Watcher
-                && probe_spacing_elapsed
-                && let Some(deadline) = entry.watcher_backstop_deadline
-                && deadline > now + GATE_BACKSTOP
-            {
-                Some((*ledger_key, entry.turn_key, entry.provider.clone()))
-            } else {
-                None
-            }
-        })
-        .collect();
-    for (ledger_key, turn_key, provider) in probe_due {
-        let channel_id = turn_key.channel_id;
-        let terminal = watcher_backstop_turn_is_terminal(shared, turn_key, &provider, false);
-        let Some(entry) = ledger.get_mut(&ledger_key) else {
-            continue;
-        };
-        entry.watcher_backstop_probe_at = Some(now);
-        if !terminal {
-            entry.watcher_backstop_terminal_streak = 0;
-            continue;
-        }
-        entry.watcher_backstop_terminal_streak =
-            entry.watcher_backstop_terminal_streak.saturating_add(1);
-        if entry.watcher_backstop_terminal_streak == WATCHER_BACKSTOP_TERMINAL_STREAK {
-            if !generic_backstop_allowed(shared, entry) {
-                continue;
-            }
-            entry.watcher_backstop_deadline = Some(now + GATE_BACKSTOP);
-            entry.watcher_backstop_deadline_pulled = true;
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                provider = %provider.as_str(),
-                streak = entry.watcher_backstop_terminal_streak,
-                "#3277: watcher-owned turn is provably terminal but no terminal was ever \
-                 submitted — pulling the far-backstop deadline in"
-            );
-        }
-    }
-
-    // #3016 phase-5a — the watcher-owned `register_start` FAR backstop. Collect
-    // watcher-owned Pending entries whose generous `watcher_backstop_deadline`
-    // elapsed (those the watcher fresh-idle finalize never caught — the
-    // under-finalize gap the `placeholder_sweeper` SKIPS once content was
-    // delivered). Snapshot first so no `&mut` borrow is held across the awaits.
-    let watcher_due: Vec<(LedgerKey, TurnKey, ProviderKind, bool)> = ledger
-        .iter()
-        .filter_map(|(ledger_key, entry)| {
-            if entry.phase == Phase::Pending
-                && entry.relay_owner == RelayOwnerKind::Watcher
-                && let Some(deadline) = entry.watcher_backstop_deadline
-                && now >= deadline
-            {
-                let pulled = entry.watcher_backstop_deadline_pulled;
-                Some((*ledger_key, entry.turn_key, entry.provider.clone(), pulled))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    for (ledger_key, turn_key, provider, pulled) in watcher_due {
-        // Liveness re-check: NEVER finalize a paused-live / still-busy turn at
-        // the deadline; a still-live one EXTENDS its backstop a full horizon.
-        // A fast-path-PULLED deadline stays STRICT (codex r1) so a transiently
-        // absent/stale handle cannot smuggle a busy turn past the third check.
-        match watcher_backstop_check(shared, turn_key, &provider, !pulled) {
-            Ok(()) => {
-                run_backstop_finalize(ledger, ledger_key, turn_key, provider, shared, now).await;
-            }
-            Err(reason) => {
-                let Some(entry) = ledger
-                    .get_mut(&ledger_key)
-                    .filter(|entry| entry.phase == Phase::Pending)
-                else {
-                    continue;
-                };
-                entry.watcher_backstop_deadline = Some(now + WATCHER_REGISTER_BACKSTOP);
-                // #3277: re-prove from scratch on the restored generous horizon.
-                entry.watcher_backstop_deadline_pulled = false;
-                entry.watcher_backstop_terminal_streak = 0;
-                if pulled {
-                    tracing::info!(
-                        channel_id = ledger_key.channel_id.get(),
-                        user_msg_id = ledger_key.user_msg_id,
-                        generation = ledger_key.generation,
-                        provider = provider.as_str(),
-                        reason,
-                        event = "watcher_backstop_deadline_extended",
-                        extension_secs = WATCHER_REGISTER_BACKSTOP.as_secs(),
-                        "watcher backstop strict re-check deferred and extended the deadline"
-                    );
-                }
-            }
-        }
     }
 
     ledger.retain(|_, entry| {

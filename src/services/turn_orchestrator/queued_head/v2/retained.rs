@@ -449,7 +449,6 @@ impl Owner {
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
-        let cold_pane = proof.cold_pane_held();
         proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         let mut next = self.snapshot.clone();
         let head = next
@@ -459,26 +458,7 @@ impl Owner {
         let message = head.original.message_id;
         if wait == HeldWait::Readiness {
             use crate::services::claude_tui::input::PreparationHold;
-            let cause = if cold_pane {
-                PreparationHold::COLD_PANE_UNOBSERVED
-            } else {
-                PreparationHold::IDLE_EVIDENCE_PENDING
-            };
-            let saved = next.remember_readiness_hold(head.members(), cause, now);
-            if cold_pane {
-                let hold = next
-                    .readiness_holds
-                    .iter_mut()
-                    .find(|hold| **hold == saved)
-                    .ok_or("cold pane readiness hold missing")?;
-                let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
-                    attempt: key.attempt.clone(),
-                    epoch: None,
-                });
-                if pane.epoch.is_none() {
-                    pane.epoch = head.resolved_target.clone();
-                }
-            }
+            next.remember_readiness_hold(head.members(), PreparationHold::IDLE_EVIDENCE_PENDING, now);
         }
         if pre_key_hold
             && head

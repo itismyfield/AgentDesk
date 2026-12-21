@@ -84,7 +84,6 @@ async fn bridge(
         final_session_status: "idle",
         status_panel_started_at: 0,
         has_queued_turns: false,
-        defer_watcher_resume: true,
         can_chain_locally: false,
         single_message_panel_footer_mode:
             crate::services::discord::single_message_panel::footer_mode_enabled(case.single),
@@ -96,7 +95,7 @@ async fn bridge(
         turn_start: std::time::Instant::now(),
     };
     let state = CompletionPostludeState {
-        watcher_delivery_pin: None,
+
         full_response: "answer".into(),
         user_text_owned: "question".into(),
         role_binding: None,

@@ -37,33 +37,28 @@ pub(super) async fn verified_session(
     if name.is_empty() {
         return None;
     }
-    let hosted_nonce = if crate::services::discord::host_liveness::local_tmux(name, None) {
-        crate::services::tmux_diagnostics::tmux_session_has_live_pane(name).then_some(())?;
-        None
-    } else {
-        let (pool, key, token_hash) = hosted?;
-        let HostedLookup::Found(row) =
-            load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await
-        else {
-            return None;
-        };
-        let HostedRecord::Known(record) = row.record else {
-            return None;
-        };
-        if kind != RuntimeHandoffKind::CodexTui
-            || record.owner.logical_key != name
-            || record.owner.channel_id != channel.to_string()
-            || record.owner.provider != provider.as_str()
-            || record.owner.discord_token_hash != token_hash
-            || !herdr_endpoints().stale_turn_target_matches(&record, None)
-            || !tokio::task::spawn_blocking(bound_execution_probe(&record)?)
-                .await
-                .ok()?
-        {
-            return None;
-        }
-        Some(record.execution_nonce)
+    let (pool, key, token_hash) = hosted?;
+    let HostedLookup::Found(row) =
+        load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await
+    else {
+        return None;
     };
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    if kind != RuntimeHandoffKind::CodexTui
+        || record.owner.logical_key != name
+        || record.owner.channel_id != channel.to_string()
+        || record.owner.provider != provider.as_str()
+        || record.owner.discord_token_hash != token_hash
+        || !herdr_endpoints().stale_turn_target_matches(&record, None)
+        || !tokio::task::spawn_blocking(bound_execution_probe(&record)?)
+            .await
+            .ok()?
+    {
+        return None;
+    }
+    let hosted_nonce = record.execution_nonce;
     let binding = runtime_binding_for_tmux_session(name)?;
     let id = binding.session_id?.trim().to_owned();
     let path = std::path::PathBuf::from(binding.output_path);
@@ -75,15 +70,13 @@ pub(super) async fn verified_session(
         else {
             return None;
         };
-        if let Some(expected) = hosted_nonce {
-            if nonce != expected {
-                return None;
-            }
-            let (source, _) =
-                crate::services::codex::herdr_turn::verified_start(channel, name, &nonce).ok()?;
-            if source.session_id != id || source.path != path {
-                return None;
-            }
+        if nonce != hosted_nonce {
+            return None;
+        }
+        let (source, _) =
+            crate::services::codex::herdr_turn::verified_start(channel, name, &nonce).ok()?;
+        if source.session_id != id || source.path != path {
+            return None;
         }
         let launch = context::execution_context(provider.as_str(), &nonce).ok()?;
         let meta = crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)?;

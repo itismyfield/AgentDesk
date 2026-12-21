@@ -23,8 +23,6 @@ mod prepared;
 pub mod retire;
 pub mod retired_hold;
 pub mod runtime_marker;
-mod tmux_permit;
-pub use tmux_permit::TmuxCreatePermit;
 pub mod unplaced;
 
 use crate::config::session_hosts::EndpointMode;
@@ -64,7 +62,6 @@ pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
 #[cfg(unix)]
-pub(crate) use tmux_permit::HERDR_NOT_ADMITTED;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 /// The row kind of a channel's canonical owner: every launch but a planned relay's.
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;

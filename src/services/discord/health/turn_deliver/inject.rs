@@ -22,7 +22,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use super::super::CodexLedger;
 use super::{HumanInputRequest, queue_entry};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::busy_inject::{self, Outcome};
+use crate::services::claude_tui::busy_inject;
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
@@ -39,7 +39,7 @@ use crate::services::turn_orchestrator::{
     ActiveTurnKind, ChannelMailboxSnapshot, ExpectedClaim, HANDBACK_NOT_WRITTEN, HeadOutcome,
     HeadSettle, InjectionSettlement, Intervention, QueueIdentity, QueuedHeadClaim, ReserveOutcome,
 };
-use names::{codex_unconfirmed_name, codex_veto_name, veto_name};
+use names::{codex_unconfirmed_name, codex_veto_name};
 use queued_support::{HEAD_UNKNOWN, queued_target_matches};
 use tokio::sync::OwnedMutexGuard;
 
@@ -207,7 +207,7 @@ struct Target {
     row: Option<RowKey>,
     binding: Option<BindingKey>,
     /// The gated pane of a Herdr-hosted session; the effect then never calls tmux.
-    herdr: Option<HerdrTarget>,
+    herdr: HerdrTarget,
 }
 
 async fn observe(
@@ -222,59 +222,49 @@ async fn observe(
     (snapshot, row)
 }
 
-/// The channel's name, read under the core lock.
-async fn channel_name(shared: &SharedData, channel: ChannelId) -> Option<String> {
-    let data = shared.core.lock().await;
-    let session = data.sessions.get(&channel);
-    session.and_then(|session| session.channel_name.clone())
-}
-
-/// The channel's `runtime` pane and transcript. A row stamped with another runtime, or a first
-/// bound candidate (watcher, row, channel name) of another runtime, means the session is not it.
-pub(super) fn tui_session(
+async fn live_tui_session(
+    shared: &SharedData,
+    channel: ChannelId,
     provider: &ProviderKind,
     runtime: RuntimeHandoffKind,
     row: Option<&InflightTurnState>,
-    watcher: Option<String>,
-    named: Option<String>,
-) -> Option<(String, PathBuf)> {
-    let kind = row.and_then(|row| row.runtime_kind);
-    if kind.is_some_and(|kind| kind != runtime) {
+) -> Option<(String, PathBuf, HerdrTarget)> {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+    if row.and_then(|row| row.runtime_kind).is_some_and(|kind| kind != runtime) {
         return None;
     }
-    let candidates = [
-        watcher,
-        row.and_then(|row| row.tmux_session_name.clone()),
-        named.map(|name| provider.build_tmux_session_name(&name)),
-    ];
-    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
-    let (session, binding) = candidates
-        .into_iter()
-        .flatten()
-        .find_map(|session| binding(&session).map(|binding| (session, binding)))?;
-    let output = match provider {
-        ProviderKind::Codex => binding.output_path.as_str(),
-        _ => binding.relay_output_path(),
-    };
-    (binding.runtime_kind == runtime).then(|| (session, PathBuf::from(output)))
-}
-
-fn live_tui_session(
-    shared: &SharedData,
-    request: &HumanInputRequest,
-    runtime: RuntimeHandoffKind,
-    row: Option<&InflightTurnState>,
-    named: Option<String>,
-) -> Option<(String, PathBuf)> {
-    let watcher = shared.tmux_watchers.channel_binding(&request.channel_id);
-    let watcher = watcher.map(|binding| binding.tmux_session_name);
-    tui_session(&request.provider, runtime, row, watcher, named)
-}
-
-// Only confirmed transcript-output Claude channels on tmux can submit without a busy veto.
-fn turn_mode_tmux(channel: u64) -> bool {
-    crate::services::tui_o::turn_mode::transcript_turns(channel)
-        && !crate::services::session_host::thread_host::runs_herdr(channel)
+    let hashes = [shared.token_hash.clone()];
+    let session = crate::services::discord::host_key_derivation::derive_channel_session_name(
+        shared.pg_pool.as_ref()?,
+        &hashes,
+        provider,
+        channel.get(),
+    )
+    .await
+    .ok()?;
+    if row.and_then(|row| row.tmux_session_name.as_deref())
+        .is_some_and(|name| name != session)
+    {
+        return None;
+    }
+    let target = herdr::bound_pane(shared, provider, channel.get(), &session).await?;
+    let path = crate::services::session_host::with_tmux_source_authority(&session, |authority| {
+        let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
+        if binding.runtime_kind != runtime
+            || observe_spawn_nonce_marker(&session)
+                != SpawnNonceMarker::Known(target.execution_nonce().to_owned())
+        {
+            return None;
+        }
+        let path: &str = match provider {
+            ProviderKind::Codex => &binding.output_path,
+            _ => binding.relay_output_path(),
+        };
+        Some(PathBuf::from(path))
+    })?;
+    Some((session, path, target))
 }
 
 /// Whether the transcript shows a turn the input can join: a live Claude turn, or the open Codex
@@ -331,28 +321,13 @@ pub(in crate::services::discord) async fn has_inject_turn(
         _ => return declined("provider_unsupported"),
     };
     let row = crate::services::discord::inflight::legacy_channel_state(provider, channel.get());
-    let watcher = shared.tmux_watchers.channel_binding(&channel);
-    let named = channel_name(shared, channel).await;
-    tui_session(
-        provider,
-        runtime,
-        row.as_ref(),
-        watcher.map(|binding| binding.tmux_session_name),
-        named,
-    )
-    .map_or_else(
-        || declined(SESSION_UNRESOLVED),
-        |(_, transcript)| {
-            if runtime == RuntimeHandoffKind::ClaudeTui && turn_mode_tmux(channel.get()) {
-                true
-            } else {
-                match busy_turn(runtime, &transcript) {
-                    Ok(_) => true,
-                    Err(reason) => declined(reason),
-                }
-            }
+    match live_tui_session(shared, channel, provider, runtime, row.as_ref()).await {
+        Some((_, transcript, _)) => match busy_turn(runtime, &transcript) {
+            Ok(_) => true,
+            Err(reason) => declined(reason),
         },
-    )
+        None => declined(SESSION_UNRESOLVED),
+    }
 }
 
 /// Every veto that needs no pane call, in the documented order.
@@ -372,18 +347,12 @@ async fn resolve(
         // session-transition guard or issuing pane I/O.
         let read = crate::services::discord::inflight::legacy_channel_state;
         let row = read(&request.provider, channel);
-        let named = channel_name(shared, request.channel_id).await;
-        let live = |row: Option<&InflightTurnState>, named| {
-            live_tui_session(shared, request, runtime, row, named)
-        };
-        let pane = live(row.as_ref(), named).ok_or(SESSION_UNRESOLVED)?;
+
+        let pane = live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
+            .await
+            .ok_or(SESSION_UNRESOLVED)?;
         let binding = binding_key(&pane.0);
-        // Transcript-output Claude follows the resulting native turn, whether idle or busy now.
-        let native_turn = if runtime == RuntimeHandoffKind::ClaudeTui && turn_mode_tmux(channel) {
-            None
-        } else {
-            busy_turn(runtime, &pane.1)?
-        };
+        let native_turn = busy_turn(runtime, &pane.1)?;
         // Held until the pane effect ends. Bounded waiters (claim handback, headless start, /clear,
         // /resume) give up after 3s; intake and kickoff never wait and fall back to their queue.
         let transition = shared
@@ -396,29 +365,20 @@ async fn resolve(
         if !queued {
             backlog(&snapshot, &request.provider, request.channel_id)?;
         }
-        // A host the check keeps off tmux takes input only as its Bound Herdr execution's pane.
-        let deferred = crate::services::discord::host_defer_gate::channel_session_deferred;
-        let herdr = if deferred(shared, &request.provider, channel, &pane.0).await {
-            let herdr = herdr::bound_pane(shared, &request.provider, channel, &pane.0).await;
-            Some(herdr.ok_or(SESSION_UNRESOLVED)?)
-        } else {
-            None
-        };
-        // Paths that skip the transition may queue or claim while these lookups wait; the owner's
-        // reservation checks the claim and the queue after them, and the row is read last here.
         #[cfg(test)]
         test_hook::final_name_lookup(channel);
-        let named = channel_name(shared, request.channel_id).await;
         let row = read(&request.provider, channel);
-        if live(row.as_ref(), named).as_ref() != Some(&pane)
-            || (queued && binding_key(&pane.0) != binding)
+        if live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
+            .await
+            .as_ref() != Some(&pane)
+            || binding_key(&pane.0) != binding
         {
             return Err(SESSION_UNRESOLVED);
         }
         if row.as_ref().map(row_key) != first.row {
             return Err(HOLDER_CHANGED);
         }
-        let (session, transcript) = pane;
+        let (session, transcript, herdr) = pane;
         Ok(Target {
             session,
             transcript,
@@ -453,15 +413,6 @@ pub(crate) async fn attempt(
     shared: &Arc<SharedData>,
     request: &HumanInputRequest,
     origin: Origin,
-) -> InjectAttempt {
-    attempt_with_timing(shared, request, origin, &busy_inject::TIMING).await
-}
-
-pub(super) async fn attempt_with_timing(
-    shared: &Arc<SharedData>,
-    request: &HumanInputRequest,
-    origin: Origin,
-    timing: &'static busy_inject::Timing,
 ) -> InjectAttempt {
     let origin = match catch_up_race::own_queued_head(shared, request, origin).await {
         Ok(attempt) => return attempt,
@@ -530,7 +481,7 @@ pub(super) async fn attempt_with_timing(
         reply,
     };
     // The owner outlives a cancelled request: it settles the reservation and any handback itself.
-    match tokio::spawn(owner.run(target, input.clone(), timing)).await {
+    match tokio::spawn(owner.run(target, input.clone())).await {
         Ok(attempt) => attempt,
         // The owner panicked; its reservation is an orphan and its paste is unknown.
         Err(_) => {
@@ -573,11 +524,10 @@ impl Owner {
         self,
         target: Target,
         input: Arc<Input>,
-        timing: &'static busy_inject::Timing,
     ) -> InjectAttempt {
         let channel = self.channel_id.get();
         let provider = self.provider.as_str().to_string();
-        let result = self.run_inner(target, input, timing).await;
+        let result = self.run_inner(target, input).await;
         let (outcome, reason, head_state) = result.queued_report();
         tracing::info!(
             channel_id = channel,
@@ -595,7 +545,6 @@ impl Owner {
         self,
         target: Target,
         input: Arc<Input>,
-        timing: &'static busy_inject::Timing,
     ) -> InjectAttempt {
         let Owner {
             shared,
@@ -641,28 +590,12 @@ impl Owner {
         let effect = tokio::task::spawn_blocking({
             let (input, session, turn_id) = (input.clone(), session.clone(), turn_id.clone());
             move || {
-                let pane = if herdr.is_some() && native_turn.is_none() {
-                    None
+                if !bound {
+                    InjectAttempt::NotSent(imsg_reply::UNBOUND)
+                } else if let Some(native) = native_turn {
+                    run_codex(&herdr, (&session, &transcript, &native), turn_id, message, &input)
                 } else {
-                    pane(input.channel, &session).ok()
-                };
-                match native_turn {
-                    _ if !bound => InjectAttempt::NotSent(imsg_reply::UNBOUND),
-
-                    None => run_claude(
-                        (pane.as_ref(), herdr.as_ref()),
-                        (&session, &transcript),
-                        turn_id,
-                        &input,
-                        timing,
-                    ),
-                    Some(native) => {
-                        let target = (session.as_str(), transcript.as_path(), native.as_str());
-                        match pane.as_ref() {
-                            Some(pane) => run_codex(pane, target, turn_id, message, &input),
-                            None => InjectAttempt::NotSent("unverified_session_owner"),
-                        }
-                    }
+                    herdr::run(&herdr, &session, &transcript, turn_id, &input)
                 }
             }
         });
@@ -775,68 +708,9 @@ pub(in crate::services::discord) struct Input {
     pub(in crate::services::discord) nonce: String,
 }
 
-fn run_claude(
-    (pane, herdr): (Option<&busy_inject::BusyTarget>, Option<&HerdrTarget>),
-    (session, transcript): (&str, &std::path::Path),
-    turn_id: Option<String>,
-    input: &Input,
-    timing: &busy_inject::Timing,
-) -> InjectAttempt {
-    if let Some(herdr) = herdr {
-        return herdr::run(herdr, session, transcript, turn_id, input);
-    }
-    let Some(pane) = pane else {
-        return InjectAttempt::NotSent("unverified_session_owner");
-    };
-    let nonce = &input.nonce;
-    let request = busy_inject::Request {
-        session,
-        transcript,
-        source: &input.source,
-        author: &input.author,
-        name: &input.name,
-        nonce,
-        text: &input.text,
-    };
-    let inject = || {
-        let report = if turn_mode_tmux(input.channel) {
-            busy_inject::inject_report_any_turn
-        } else {
-            busy_inject::inject_report
-        };
-        let report = report(pane, &request, timing);
-        let receipt = busy_inject::confirm(&request, &report, timing);
-        (report.outcome, receipt)
-    };
-    // A panic may come after the paste, so it is reported like any later failure.
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject));
-    let alert = |detail| unconfirmed(input, session, turn_id.clone(), detail);
-    let result = match outcome {
-        Ok((Outcome::NotSent(veto), _)) => InjectAttempt::NotSent(veto_name(veto)),
-        Ok((Outcome::Injected, Ok(()))) => {
-            tracing::info!(
-                channel_id = input.channel,
-                tmux_session = %session,
-                nonce = %nonce,
-                "busy turn took the human input"
-            );
-            InjectAttempt::Injected {
-                turn_id: turn_id.clone(),
-            }
-        }
-        Ok((Outcome::Injected, Err(error))) => alert(error.reason()),
-        Ok((Outcome::Failed(detail), _)) => alert(match detail {
-            busy_inject::WriteFailure::Paste => "paste_failed",
-            busy_inject::WriteFailure::Enter => "enter_failed",
-        }),
-        Err(_) => alert("executor_failed"),
-    };
-    result
-}
-
 /// The Codex pane effect: `target` is the session, its rollout and the model turn read as open.
 fn run_codex(
-    pane: &busy_inject::BusyTarget,
+    pane: &HerdrTarget,
     (session, rollout, target_turn): (&str, &std::path::Path, &str),
     turn_id: Option<String>,
     message: Option<MessageId>,
@@ -859,7 +733,7 @@ fn run_codex(
         target_turn,
         message,
     };
-    let inject = || codex_inject::inject(pane, &request, &ledger, &codex_inject::TIMING);
+    let inject = || crate::services::codex::herdr_turn::busy::inject(pane, &request, &ledger);
     // A panic may come after the paste, so it is reported like any later failure.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject));
     let alert = |detail| unconfirmed(input, session, turn_id.clone(), detail);
@@ -907,11 +781,6 @@ fn unconfirmed(
     InjectAttempt::Unconfirmed { turn_id, detail }
 }
 
-fn pane(channel_id: u64, session: &str) -> Result<busy_inject::BusyTarget, String> {
-    busy_inject::BusyTarget::with_program(session, settings::channel(channel_id).program())
-}
-
-/// Per-channel mode and tmux program for tests, so parallel tests never share a switch.
 #[cfg(test)]
 pub(crate) mod test_hook;
 

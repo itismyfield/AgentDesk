@@ -6,7 +6,6 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
     IngressOutcome, observe_binding_hook,
 };
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::codex_verified::{self, DeliveryPermission};
 use crate::services::tui_prompt_dedupe::*;
@@ -19,8 +18,6 @@ use crate::services::tui_prompt_dedupe::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, atomic::Ordering, mpsc};
-use std::time::Duration;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -34,7 +31,6 @@ fn digest(s: &str) -> String {
 }
 
 struct Fixture {
-    _fake_tmux: crate::services::provider_teardown::test_support::FakeTmux,
     env: [TestEnvVarGuard; 2],
     root: tempfile::TempDir,
     context: BindingContext,
@@ -88,11 +84,7 @@ impl Fixture {
         fs::write(marker, &context.execution_nonce).unwrap();
         register_tmux_channel(&context.tmux_session, channel);
         codex_verified::set_permission_for_tests(&context, DeliveryPermission::Allowed);
-        let fake_tmux = crate::services::provider_teardown::test_support::FakeTmux::install(
-            &context.tmux_session,
-        );
         Self {
-            _fake_tmux: fake_tmux,
             env,
             root,
             context,
@@ -298,26 +290,6 @@ fn cached_generic_binding_and_forged_marker_cannot_satisfy_a_getter() {
     assert!(h.consumer().is_none());
 }
 
-fn with_selector_deadline<T>(select: impl FnOnce(Arc<CancelToken>) -> T) -> T {
-    let cancel = Arc::new(CancelToken::new());
-    let result = std::thread::scope(|scope| {
-        let (_completion, finished) = mpsc::channel::<()>();
-        let deadline_token = &cancel;
-        scope.spawn(move || {
-            if finished.recv_timeout(Duration::from_secs(2)) == Err(mpsc::RecvTimeoutError::Timeout)
-            {
-                deadline_token.cancelled.store(true, Ordering::Release);
-            }
-        });
-        select(cancel.clone())
-    });
-    assert!(
-        !cancel_requested(Some(&cancel)),
-        "selection hit its deadline"
-    );
-    result
-}
-
 fn append_tail_response(path: &Path, text: &str) {
     use std::io::Write;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -330,62 +302,40 @@ fn append_tail_response(path: &Path, text: &str) {
 }
 
 #[test]
-fn actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime() {
+fn verified_native_consumer_still_replays_the_owned_source_when_an_unowned_rollout_is_newer() {
     const COMPETING_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
-    for canary in [true, false] {
-        let h = if canary {
-            Fixture::with_identity(
-                "fresh",
-                None,
-                Some("verified"),
-                Some(CANARY_TMUX),
-                CANARY_CHANNEL,
-            )
-        } else {
-            Fixture::new("fresh", None)
-        };
-        let _codex_home =
-            TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", h.root.path());
-        h.header(ID, false);
-        h.send("session-start", ID, Value::Null, None);
-        h.assert_proof();
-        append_tail_response(&h.path(ID), "owned-source");
-        h.header(COMPETING_ID, false);
-        append_tail_response(&h.path(COMPETING_ID), "newer-unowned-source");
-        for (id, seconds) in [(ID, 10), (COMPETING_ID, 20)] {
-            fs::File::options()
-                .write(true)
-                .open(h.path(id))
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-                .unwrap();
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let result = with_selector_deadline(|cancel| {
-            crate::services::codex_tui::rollout_tail::tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-                h.root.path(), std::time::UNIX_EPOCH, tx, Some(cancel), || false,
-                &h.context.tmux_session, Some(PROMPT),
-            )
-        });
-        let result = result.expect("the selected owned source must complete before the deadline");
-        let expected = if canary { ID } else { COMPETING_ID };
-        assert_eq!(
-            result.rollout_path.canonicalize().unwrap(),
-            h.path(expected).canonicalize().unwrap()
-        );
-        assert_eq!(result.session_id.as_deref(), Some(expected));
-        let messages: Vec<_> = rx.try_iter().collect();
-        assert!(messages.iter().any(|message| matches!(message,
-            crate::services::agent_protocol::StreamMessage::Text { content }
-                if content == if canary {"owned-source"} else {"newer-unowned-source"})));
-        if canary {
-            assert_eq!(h.consumer().unwrap().last_offset, 0);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&fs::read(h.marker()).unwrap()).unwrap()["rollout_start_offset"],
-                json!(0)
-            );
-        }
+    let h = Fixture::with_identity("fresh", None, Some("verified"), Some(CANARY_TMUX), CANARY_CHANNEL);
+    h.header(ID, false);
+    h.send("session-start", ID, Value::Null, None);
+    h.assert_proof();
+    append_tail_response(&h.path(ID), "owned-source");
+    h.header(COMPETING_ID, false);
+    append_tail_response(&h.path(COMPETING_ID), "newer-unowned-source");
+    for (id, seconds) in [(ID, 10), (COMPETING_ID, 20)] {
+        fs::File::options()
+            .write(true)
+            .open(h.path(id))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
     }
+    let owned = h.consumer().unwrap();
+    assert_eq!(owned.session_id.as_deref(), Some(ID));
+    assert_eq!(Path::new(&owned.output_path), h.path(ID));
+    assert_eq!(owned.last_offset, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::services::codex_tui::rollout_tail::replay_rollout_file(
+        Path::new(&owned.output_path), owned.last_offset, &tx,
+    ).unwrap();
+    let bodies: Vec<_> = rx.try_iter().filter_map(|message| match message {
+        crate::services::agent_protocol::StreamMessage::Done { result, .. } => Some(result),
+        _ => None,
+    }).collect();
+    assert_eq!(bodies, ["owned-source"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(h.marker()).unwrap()).unwrap()["rollout_start_offset"],
+        json!(0),
+    );
 }
 
 #[path = "codex_verified_executed_resume_tests.rs"]

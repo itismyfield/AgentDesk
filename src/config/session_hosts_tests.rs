@@ -205,3 +205,17 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
     }
     assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
+
+
+#[test]
+fn tmux_session_assignments_reject_nonempty_legacy_config() {
+    for raw in ["{}", r#"{"tmux_channels":[]}"#] {
+        let hosts = serde_json::from_str::<SessionHostsConfig>(raw).unwrap();
+        assert!(configured_assignments(&hosts).is_ok());
+    }
+    let hosts = serde_json::from_str::<SessionHostsConfig>(
+        r#"{"tmux_channels":["41"]}"#,
+    ).unwrap();
+    let error = configured_assignments(&hosts).err().unwrap();
+    assert!(error.to_string().contains("tmux session hosting has been retired"));
+}

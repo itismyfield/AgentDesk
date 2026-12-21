@@ -213,7 +213,7 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     })
     .await;
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "the veto came before the pane"
     );
@@ -257,7 +257,7 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
         fixture.slow_check().await;
     }
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "a parked input is never typed"
     );
@@ -324,7 +324,7 @@ async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() 
     let again = fixture.probe.offers().iter().filter(|id| **id == h).count();
     assert!(again > offered, "the slow check did offer the same input");
     assert_eq!(
-        fixture.pane.tmux_calls(),
+        fixture.pane.host_calls(),
         0,
         "the second worker reached no pane"
     );
@@ -410,10 +410,10 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
 
         // The unknown head is never typed again and nothing behind it is typed in its place.
-        let calls = fixture.pane.tmux_calls();
+        let calls = fixture.pane.host_calls();
         fixture.slow_check().await;
         quiet().await;
-        assert_eq!(fixture.pane.tmux_calls(), calls);
+        assert_eq!(fixture.pane.host_calls(), calls);
         assert_eq!(fixture.receipts(), ["status?"]);
         let blocked = fixture.rows();
         let last = blocked.last().unwrap();
@@ -516,7 +516,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         [(h.message_id.get(), "not_sent", "unavailable")],
         "this attempt never kept the head the other worker settled"
     );
-    assert_eq!(raced.pane.tmux_calls(), 0);
+    assert_eq!(raced.pane.host_calls(), 0);
 }
 
 /// A thread gated by its parent alone stays watched while it cannot be read: the enqueue's look and
@@ -539,7 +539,7 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         fixture.refuse_channel_reads(true) > refused,
         "the look did fail to read"
     );
-    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.pane.host_calls(), 0);
     fixture.refuse_channel_reads(false);
     fixture.slow_check().await;
     fixture

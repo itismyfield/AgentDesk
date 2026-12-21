@@ -2,23 +2,6 @@
 
 use super::*;
 
-pub(super) struct LiveWatcherRelayObservation {
-    pub(super) incarnation: WatcherClaimIncarnation,
-}
-
-pub(super) fn live_watcher_relay_observation(
-    shared: &SharedData,
-    owner_channel_id: ChannelId,
-) -> Option<LiveWatcherRelayObservation> {
-    let watcher = shared.tmux_watchers.get(&owner_channel_id)?;
-    if watcher.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    Some(LiveWatcherRelayObservation {
-        incarnation: WatcherClaimIncarnation::from_handle(owner_channel_id, &watcher),
-    })
-}
-
 pub(super) fn relay_owner_flags(
     owner_kind: crate::services::discord::inflight::RelayOwnerKind,
     watcher_registered: bool,

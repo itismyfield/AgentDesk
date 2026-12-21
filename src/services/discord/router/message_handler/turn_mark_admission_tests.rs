@@ -172,21 +172,6 @@ async fn intake_at_provider(resumed: bool, ending: &str, user_text: &str) -> Str
                 )
                 .await;
             }
-            #[cfg(unix)]
-            "terminate" => {
-                crate::services::provider_teardown::teardown_tmux(
-                    Some(&crate::services::provider_teardown::TeardownClearance::Unkeyed(None)),
-                    &ProviderKind::Codex.build_tmux_session_name("turn-mark-entry"),
-                    "fixture",
-                    "terminate",
-                    "end admitted attempt",
-                )
-                .unwrap();
-                assert!(
-                    !current.cancelled.load(std::sync::atomic::Ordering::Acquire),
-                    "terminate releases the reservation independently of Cancel"
-                );
-            }
             "clear-timeout" => {
                 let transition = shared.session_transition_locks.lock(channel);
                 let held = transition.lock_owned().await;

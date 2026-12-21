@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{attempt, identity, producer};
+use super::{attempt, identity};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
@@ -11,7 +11,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
 use crate::services::{
     session_host::{TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority},
     tui_o::store::codex_end::{self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal},
-    tui_prompt_dedupe::binding_events::{self, BindingCause, SourceId, codex::settled},
+    tui_prompt_dedupe::binding_events::{self, BindingCause, BindingEvent, BindingTarget, SourceId, codex::settled},
 };
 
 /// The pane's settled native source must belong to this execution, even during cursor drain.
@@ -283,7 +283,7 @@ impl Successor {
             ));
         }
         let (binding_seq, bound) =
-            producer::first_source(first, &rows, &self.context.execution_nonce)
+            first_source(first, &rows, &self.context.execution_nonce)
                 .map_err(Rejected)?;
         if bound != Some(&self.source) || self.source == end.source {
             return Err(Rejected(
@@ -318,4 +318,44 @@ fn herdr_source_root(
     source: &SourceId,
 ) -> Result<PathBuf, identity::SourceFailure> {
     identity::verify_source_for(context, source, None)
+}
+
+fn first_source<'a>(
+    first: &'a BindingEvent,
+    rows: &[&'a BindingEvent],
+    nonce: &str,
+) -> Result<(u64, Option<&'a SourceId>), String> {
+    let same_execution = |row: &&BindingEvent| {
+        row.provider == "codex" && row.execution_nonce.as_deref() == Some(nonce)
+    };
+    if rows.iter().any(|row| !same_execution(row)) {
+        return Err("successor binding execution changed".into());
+    }
+    match &first.new {
+        BindingTarget::Source(source) if rows.len() == 1 => Ok((first.seq, Some(source))),
+        BindingTarget::Pending {
+            payload_session_id,
+            payload_transcript_path,
+        } => {
+            let Some(resolved) = rows.get(1) else {
+                return Ok((first.seq, None));
+            };
+            match &resolved.new {
+                BindingTarget::Resolved {
+                    pending_seq,
+                    source,
+                } if *pending_seq == first.seq
+                    && rows.len() == 2
+                    && payload_session_id == &source.session_id
+                    && payload_transcript_path
+                        .as_deref()
+                        .is_some_and(|path| std::path::Path::new(path) == source.path) =>
+                {
+                    Ok((resolved.seq, Some(source)))
+                }
+                _ => Err("first Pending was not exactly resolved".into()),
+            }
+        }
+        _ => Err("first binding is not an exact fresh source".into()),
+    }
 }

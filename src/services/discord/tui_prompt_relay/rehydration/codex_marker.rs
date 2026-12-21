@@ -1,81 +1,8 @@
 use super::*;
 use crate::services::discord::outbound::delivery_record::parked_owner::finish_confirmed_parked_owners;
 use crate::services::session_host::{
-    TmuxSourceAuthority, resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
+    session_temp_path,
 };
-
-pub(super) fn normalize_existing(
-    authority: &TmuxSourceAuthority<'_>,
-    existing: Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-) -> Option<Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>> {
-    let Some(mut binding) = existing else {
-        return Some(None);
-    };
-    if binding.runtime_kind != RuntimeHandoffKind::CodexTui
-        || !Path::new(&binding.output_path).exists()
-    {
-        return Some(Some(binding));
-    }
-    let path = Path::new(&binding.output_path);
-    let boundary =
-        crate::services::codex_tui::session::checkpoint::at(path, binding.last_offset).ok()?;
-    if boundary != binding.last_offset {
-        crate::services::tui_prompt_dedupe::migrate_codex_raw_marker(authority, &binding).ok()?;
-        binding.last_offset = boundary;
-        if binding.relay_output_path.is_none() {
-            binding.relay_last_offset = Some(boundary);
-        }
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker_under_source_authority(
-            authority,
-            path,
-            binding.session_id.as_deref(),
-            Some(boundary),
-        )
-        .ok()?;
-        if !crate::services::tui_prompt_dedupe::register_tmux_runtime_binding_under_source_authority(
-            authority,
-            binding.clone(),
-        ) {
-            return None;
-        }
-    }
-    Some(Some(binding))
-}
-
-/// Eligibility never freezes a new history boundary for an already published source.
-pub(super) fn existing_source_is_live(
-    tmux: &str,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    path: &Path,
-    session: Option<&str>,
-) -> Option<bool> {
-    use crate::services::codex_tui::session::{checkpoint::Source, codex_tui_rollout_paths_same};
-    let observed = codex_rollout_session_id(path);
-    let session = session.map(str::to_owned).or_else(|| observed.clone());
-    if crate::services::codex_tui::rollout_index::rollout_is_subagent(path)
-        || session
-            .as_ref()
-            .zip(observed.as_ref())
-            .is_some_and(|(a, b)| a != b)
-    {
-        return None;
-    }
-    if !codex_tui_rollout_paths_same(path, Path::new(&binding.output_path))
-        || binding
-            .session_id
-            .as_ref()
-            .zip(session.as_ref())
-            .is_some_and(|(a, b)| a != b)
-        || binding
-            .relay_output_path
-            .as_ref()
-            .is_some_and(|current| Some(current) != relay_checkpoint(tmux, path).0.as_ref())
-    {
-        return Some(false);
-    }
-    Source::open(tmux, path, session).ok()?.0.check(tmux).ok()?;
-    Some(crate::services::tui_prompt_dedupe::codex_restore_source_current(tmux, path))
-}
 
 pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Option<u64> {
     use crate::services::codex_tui::session::checkpoint::{ScanStats, Source};
@@ -98,8 +25,6 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
         if let Some((start, restored)) = dedupe::codex_restore_scan_floor(tmux, path) {
             return (!custody || restored).then_some(start);
         }
-        #[cfg(test)]
-        super::idempotency_tests::bootstrap_pause(tmux);
         finish_confirmed_parked_owners(tmux, None);
         let plan = dedupe::prepare_codex_restore(tmux, source.clone(), custody).ok()?;
         let mut offset = 0;
@@ -217,101 +142,6 @@ fn custody_source_matches(tmux: &str, path: &Path, session: Option<&str>) -> Opt
     Some(linked)
 }
 
-#[cfg(all(unix, test))]
-pub(crate) fn run_codex_rehydrate_pass_for_tests(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-) -> Option<u64> {
-    struct RestoreView(Option<Vec<String>>);
-    impl Drop for RestoreView {
-        fn drop(&mut self) {
-            CODEX_PASS_TMUX_VIEW.set(self.0.take());
-        }
-    }
-    let _view = RestoreView(CODEX_PASS_TMUX_VIEW.replace(Some(vec![tmux_session_name.to_owned()])));
-    rehydrate_existing_codex_tui_bindings(shared);
-    shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(tmux_session_name)
-        .map(|channel| channel.get())
-}
-
-#[cfg(all(unix, test))]
-pub(crate) async fn run_codex_rehydrate_pass_on_blocking_pool_for_tests(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-) -> Option<u64> {
-    use crate::services::tui_prompt_dedupe::binding_events;
-    struct RestoreBindingRoot(Option<PathBuf>);
-    impl Drop for RestoreBindingRoot {
-        fn drop(&mut self) {
-            binding_events::set_test_root(self.0.as_deref());
-        }
-    }
-
-    let shared = shared.clone();
-    let tmux = tmux_session_name.to_owned();
-    let binding_root = binding_events::test_root();
-    tokio::task::spawn_blocking(move || {
-        let _restore = RestoreBindingRoot(binding_events::test_root());
-        binding_events::set_test_root(binding_root.as_deref());
-        run_codex_rehydrate_pass_for_tests(&shared, &tmux)
-    })
-    .await
-    .expect("Codex discovery pass")
-}
-
-pub(super) fn restore_codex_owner_channel(
-    shared: &Arc<SharedData>,
-    tmux: &str,
-    channel: u64,
-    epoch: &TmuxMirrorEpoch,
-) -> Option<bool> {
-    with_tmux_source_authority(tmux, |authority| {
-        (epoch.is_current(authority)
-            && crate::services::tui_prompt_dedupe::codex_verified_channel_allowed_under_source_authority(
-                authority, channel,
-            ))
-        .then(|| {
-            shared
-                .tmux_watchers
-                .restore_owner_channel_for_tmux_session(tmux, ChannelId::new(channel))
-        })
-    })
-}
-
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum CodexTuiMarkerRehydrateDecision {
-    Use {
-        rollout_path: PathBuf,
-        session_id: Option<String>,
-    },
-    TryFallback,
-}
-
-#[cfg(unix)]
-pub(super) fn codex_tui_marker_rehydrate_decision(
-    marker: &crate::services::codex_tui::session::CodexTuiRolloutMarker,
-    claimed_rollout_paths: &HashSet<PathBuf>,
-    duplicate_marker_paths: &HashSet<PathBuf>,
-) -> CodexTuiMarkerRehydrateDecision {
-    let path = &marker.rollout_path;
-    let claim_path = canonical_rollout_claim_path(path);
-    if path.exists()
-        && !crate::services::codex_tui::rollout_index::rollout_is_subagent(path)
-        && !duplicate_marker_paths.contains(&claim_path)
-        && !rollout_path_is_claimed_for_other_session(path, claimed_rollout_paths)
-    {
-        return CodexTuiMarkerRehydrateDecision::Use {
-            rollout_path: path.clone(),
-            session_id: marker.session_id.clone(),
-        };
-    }
-    CodexTuiMarkerRehydrateDecision::TryFallback
-}
-
-#[cfg(unix)]
 pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(
     rollout_path: &Path,
 ) -> Option<String> {
@@ -333,17 +163,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
-}
-
-#[cfg(unix)]
-pub(super) fn codex_tui_launch_modified_since(tmux_session_name: &str) -> std::time::SystemTime {
-    resolve_session_temp_path(tmux_session_name, "sh")
-        .and_then(|path| {
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-        })
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
 }
 
 /// Only an exact native receipt can classify an already delivered span.

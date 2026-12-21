@@ -7,6 +7,10 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
 use super::*;
+
+#[cfg(unix)]
+#[path = "restart_marker/handoff.rs"]
+pub mod handoff;
 use crate::services::discord::SharedData;
 
 /// Rewrites `message_id` to `marker` (reposting only on a 4xx rejection) and reports whether
@@ -128,7 +132,7 @@ mod tests {
             state.full_response = PARTIAL.to_string();
             inflight::save_inflight_state(&state).unwrap();
             let state = inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).unwrap();
-            crate::services::discord::tmux_restart_handoff::start_restart_handoff_from_state(
+            handoff::start_restart_handoff_from_state(
                 ChannelId::new(CHANNEL),
                 &recorder.http,
                 &shared,

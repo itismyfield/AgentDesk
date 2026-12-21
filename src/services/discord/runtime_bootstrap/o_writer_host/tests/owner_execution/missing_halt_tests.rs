@@ -1740,28 +1740,6 @@ async fn missing_halt_durable_binding_retries_once_pg() {
     }
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_fresh_input_breaks_writer_cycle_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_fresh_input_breaks_writer_cycle_pg"
-    )) {
-        super::fresh_input_after_halt(false).await;
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn missing_halt_clear_waits_for_successor_binding_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::missing_halt_clear_waits_for_successor_binding_pg"
-    )) {
-        super::fresh_input_after_halt(true).await;
-    }
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn missing_halt_source_returns_before_wait_pg() {
     if isolated(concat!(

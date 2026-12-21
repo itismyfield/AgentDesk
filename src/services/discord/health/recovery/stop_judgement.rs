@@ -127,7 +127,7 @@ pub(crate) async fn stop_channel_runtime(
         let same = actor.is_some_and(|actor| {
             execution.active()
                 && actor.token().turn_nonce() == execution.nonce.as_deref()
-                && actor.legacy_name() == approved.flatten()
+                && approved.flatten().is_none() && !actor.refused()
         });
         if !same {
             return host_guard_preserved(shared, channel_id).await;

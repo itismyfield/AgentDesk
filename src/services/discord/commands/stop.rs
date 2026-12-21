@@ -12,9 +12,8 @@ pub(in crate::services::discord) struct StopReply {
 
 pub(super) fn command_text(stop: &CommandStop) -> &'static str {
     match stop {
-        CommandStop::Native(stop) => stop.text(),
-        CommandStop::Observed(sent) => turn_stop::NativeStop::observed_text(*sent),
-        CommandStop::Session(_) | CommandStop::Stop(_) => super::STOPPING_RESPONSE,
+        CommandStop::Observed(sent) => turn_stop::observed_stop_text(*sent),
+        CommandStop::Stop(_) => super::STOPPING_RESPONSE,
         #[cfg(unix)]
         CommandStop::Herdr(stop) => stop.reply(),
         CommandStop::AlreadyStopping => super::ALREADY_STOPPING_RESPONSE,
@@ -36,11 +35,10 @@ impl StopReply {
         let outcome =
             |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
         match &self.stop {
-            CommandStop::Native(stop) => stop.wire(),
             CommandStop::Observed(sent) => {
                 serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"}, "effect_started": sent})
             }
-            CommandStop::Session(_) | CommandStop::Stop(_) => {
+            CommandStop::Stop(_) => {
                 serde_json::json!({"outcome": "stopping", "effect_started": true})
             }
             #[cfg(unix)]
@@ -71,15 +69,7 @@ impl StopReply {
         let _ = cancelled_herdr;
         {
             match stop {
-                CommandStop::Native(stop) => {
-                    if stop.finish().await.token.is_some() {
-                        after_native_publish(shared, provider, channel, None).await;
-                    }
-                }
                 CommandStop::Observed(_) => {}
-                CommandStop::Session(stop) => {
-                    stop.interrupt("/stop").await;
-                }
                 CommandStop::Stop(stop) => {
                     stop.stop(
                         crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
@@ -195,8 +185,8 @@ fn holder_reply(answer: &serde_json::Value) -> String {
             );
         }
         ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
-        ("unconfirmed", _) => turn_stop::NativeStop::observed_text(false),
-        ("native_pending", _) => turn_stop::NativeStop::observed_text(true),
+        ("unconfirmed", _) => turn_stop::observed_stop_text(false),
+        ("native_pending", _) => turn_stop::observed_stop_text(true),
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
         ("stopping", _) => super::STOPPING_RESPONSE,
         ("already_stopping", _) => super::ALREADY_STOPPING_RESPONSE,
@@ -257,4 +247,40 @@ pub(in crate::services::discord) async fn after_native_publish(
         queue_depth_after = release.queue_depth_after,
         queue_kickoff_scheduled = release.queue_kickoff_scheduled,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poise::serenity_prelude::{MessageId, UserId};
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn a2b_committed_terminal_protects_only_its_exact_episode() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        for (same, live) in [(true, true), (true, false), (false, true)] {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let channel = ChannelId::new(7_212_330 + u64::from(same) + 2 * u64::from(live));
+            let committed = Arc::new(CancelToken::new());
+            let _bridge = live.then(|| committed.native_stop.register_bridge());
+            committed.native_stop.completed();
+            let active = if same { committed.clone() } else { Arc::new(CancelToken::new()) };
+            assert!(shared.mailbox(channel).try_start_turn(
+                active.clone(), UserId::new(42), MessageId::new(channel.get() + 1),
+            ).await);
+
+            let stop = turn_stop::begin_user_stop(&shared, &ProviderKind::Claude, channel, false, "!stop").await;
+            if same && live {
+                assert!(matches!(stop, CommandStop::NoActiveTurn));
+                assert!(!active.cancelled.load(Ordering::Acquire));
+                let owner = shared.mailbox_peek(channel).unwrap().cancel_token().await.unwrap();
+                assert!(owner.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, &active)));
+                #[cfg(unix)]
+                assert!(turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_none());
+            } else {
+                assert!(matches!(stop, CommandStop::Stop(_)));
+                assert!(active.cancelled.load(Ordering::Acquire));
+            }
+        }
+    }
 }

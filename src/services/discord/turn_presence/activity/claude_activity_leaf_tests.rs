@@ -347,8 +347,10 @@ async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_fra
         writeln!(transcript, "{row}").unwrap();
     }
     drop(transcript);
-    let static_frame = "✻ Working… (1s · esc to interrupt)\n";
-    let tmux = ScriptedTmux::new(static_frame);
+    let missing_tools = tempfile::tempdir().unwrap();
+    let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "PATH", missing_tools.path(),
+    );
     let watch = Arc::new(Mutex::new(Watch::default()));
     let ports: Arc<dyn Ports> = Arc::new(Immediate(LivePorts {
         root: events::test_root(),
@@ -378,24 +380,13 @@ async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_fra
         "real production leaf consumes the accepted pair"
     );
     let snapshot = collector::observe(&r.session);
-    for width in [46, 18, 80, 46] {
-        tmux.show(&format!(
-            "{}\n❯\n{}\nmode\ncontext\nfooter\n",
-            "─".repeat(width),
-            "─".repeat(width)
-        ));
+    for _ in 0..4 {
         assert_eq!(collector::observe(&r.session), snapshot);
         assert_eq!(ask().activity, Activity::Busy);
     }
     r.append(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-a","is_error":true}]}}));
     r.append(json!({"type":"system","subtype":"turn_duration"}));
-    tmux.show(static_frame);
     assert_eq!(ask().activity, Activity::Idle);
-    assert!(tmux.sends().is_empty());
-    assert!(
-        tmux.pane_calls(&r.session).is_empty(),
-        "activity/presence did not capture or send keys"
-    );
 }
 
 #[path = "claude_activity_p2_tests.rs"]

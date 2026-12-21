@@ -855,7 +855,7 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct paths now make right after `create_session`).
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 1 nonce");
-    let key1 = crate::services::discord::tmux::session_panel_instance_key(&tmux_name)
+    let key1 = crate::services::discord::turn_bridge::session_panel_instance_key(&tmux_name)
         .expect("tui spawn 1 must produce an instance key");
     assert!(events.set_session_panel_lifecycle_event(
         channel_id,
@@ -868,7 +868,7 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct spawn #2 (same tmux name) mints a DISTINCT nonce → distinct key.
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 2 nonce");
-    let key2 = crate::services::discord::tmux::session_panel_instance_key(&tmux_name)
+    let key2 = crate::services::discord::turn_bridge::session_panel_instance_key(&tmux_name)
         .expect("tui spawn 2 must produce an instance key");
     assert_ne!(
         key1, key2,

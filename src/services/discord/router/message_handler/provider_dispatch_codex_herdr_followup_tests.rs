@@ -701,13 +701,10 @@ fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
 
 fn after_child_close_refusal(revert: bool) {
     use crate::db::dispatched_sessions::hosted_execution::test_support;
-    use session_host::{HostPresence, HostSessionRef, test_support::InjectedPresenceGuard};
     let parent = 8118570;
     let (mut fx, mut writer) = with_parent_writer("child-options", Some(parent));
     fx.owner.runtime_root = writer.root().display().to_string();
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
-    let _presence =
-        InjectedPresenceGuard::set(HostSessionRef::tmux(fx.logical()), HostPresence::Missing);
     let owner = HostedOwner {
         channel_id: parent.to_string(),
         logical_key: "AgentDesk-codex-parent".into(),

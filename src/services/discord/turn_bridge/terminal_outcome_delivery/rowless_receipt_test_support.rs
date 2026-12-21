@@ -63,7 +63,6 @@ pub async fn run_postlude_for_owner(
         final_session_status: "idle",
         status_panel_started_at: 0,
         has_queued_turns: false,
-        defer_watcher_resume: true,
         can_chain_locally: true,
         single_message_panel_footer_mode: footer,
         is_external_input_tui_direct,
@@ -74,7 +73,7 @@ pub async fn run_postlude_for_owner(
         turn_start: output.turn_start,
     };
     let state = postlude::CompletionPostludeState {
-        watcher_delivery_pin: driver.parts().0.watcher_delivery_pin,
+
         full_response: output.full_response,
         user_text_owned: output.user_text_owned,
         role_binding: None,

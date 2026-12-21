@@ -57,15 +57,8 @@ use self::idle_transcript_scan::{
 
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
-#[cfg(all(unix, test))]
-use self::rehydration::pane_is_confirmed_dead_orphaned;
 #[cfg(unix)]
-use self::rehydration::{
-    codex_tui_rehydrated_binding_from_rollout_path, rehydrate_existing_claude_tui_bindings,
-    rehydrate_existing_codex_tui_bindings, rehydrated_claude_tui_binding_for_tmux_session,
-};
-#[cfg(all(unix, test))]
-pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
+use self::rehydration::codex_tui_rehydrated_binding_from_rollout_path;
 
 #[cfg(test)]
 #[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
@@ -86,8 +79,6 @@ mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 mod relay_ownership;
-#[cfg(test)]
-use self::relay_ownership::external_input_relay_owner_for_watchers;
 #[cfg(unix)]
 use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
@@ -95,20 +86,12 @@ use self::relay_ownership::{
     clear_observed_external_turn_lease_if_current, external_input_relay_binding,
     external_input_relay_output_path, external_input_relay_start_offset,
     parse_external_input_relay_owner, record_observed_external_turn_lease,
-    session_bound_discord_delivery_enabled,
 };
 
-mod synthetic_orphan_reclaim; // #3982 orphan-at-birth reclaim trigger (see module doc)
 pub(in crate::services::discord) mod synthetic_start;
 #[cfg(unix)]
 pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_dormant_partial;
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
-#[cfg(test)]
-use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
-#[cfg(test)]
-pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use super::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use super::task_notification_delivery::background_child_completion;
@@ -175,7 +158,6 @@ static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
-    synthetic_start::prepare_pending_start_restore(&shared, provider.as_str());
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Codex) {
         spawn_codex_idle_rollout_relay(shared.clone());
@@ -196,10 +178,6 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
     );
 }
 
-pub(super) fn restore_pending_starts(shared: &Arc<SharedData>) {
-    synthetic_start::restore_pending_starts(shared);
-}
-
 pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
     let _unannounced_prompt_id = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
@@ -215,63 +193,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         return synthetic_start_wiring::post_steer_echo(shared, &prompt, channel_id).await;
     }
     if let Some(control) = relay_prompt_decision.local_only_control.as_ref() {
-        let provider = ProviderKind::from_str_or_unsupported(&prompt.provider);
-        super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider,
-            channel_id,
-            "local_only_slash_command",
-        );
-        let kind = control.kind.as_str();
-        let Some(note) = prepare_local_only_slash_control_note(&prompt, kind) else {
-            tracing::info!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                tmux_session_name = %prompt.tmux_session_name,
-                slash_command_kind = %kind,
-                "deduped near-simultaneous local slash-command control half"
-            );
-            return;
-        };
-        let Some(notify_http) = shared.serenity_http_or_token_fallback() else {
-            tracing::warn!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                tmux_session_name = %prompt.tmux_session_name,
-                slash_command_kind = %kind,
-                "skipping local-only slash-command note; provider serenity http unavailable"
-            );
-            return;
-        };
-        match super::http::dispatch_channel_message(
-            &notify_http,
-            channel_id,
-            serenity::CreateMessage::new().content(note),
-        )
-        .await
-        {
-            Ok(message) => {
-                crate::services::tui_prompt_dedupe::record_local_only_entry_id_after_note_delivery(
-                    &prompt,
-                );
-                tracing::info!(
-                    provider = %prompt.provider,
-                    channel_id = channel_id.get(),
-                    tmux_session_name = %prompt.tmux_session_name,
-                    slash_command_kind = %kind,
-                    note_message_id = message.id.get(),
-                    "rendered local-only slash command without relay lease, anchor, or synthetic lifecycle"
-                );
-            }
-            Err(error) => tracing::warn!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                tmux_session_name = %prompt.tmux_session_name,
-                slash_command_kind = %kind,
-                error = %error,
-                "failed to send local-only slash-command note"
-            ),
-        }
+        relay_local_only_control(shared, &prompt, channel_id, control.kind.as_str()).await;
         return;
     }
     // #3178 (codex P1 lease-overwrite): run the slash-command-control dedupe BEFORE
@@ -319,216 +241,72 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     let injected_class = relay_prompt_decision.injected_class;
     let task_notification =
         task_notification_prompt::observe(shared, &prompt, channel_id, injected_class);
-    let Some(task_notification) = synthetic_start_wiring::post_passive_prompt_notice(
-        shared,
-        &prompt,
+    synthetic_start_wiring::post_passive_prompt_notice(
+        shared, &prompt, channel_id, &relay_prompt_decision, task_notification,
+    ).await;
+}
+
+async fn relay_local_only_control(
+    shared: &Arc<SharedData>,
+    prompt: &ObservedTuiPrompt,
+    channel_id: ChannelId,
+    kind: &str,
+) {
+    let provider = ProviderKind::from_str_or_unsupported(&prompt.provider);
+    super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider,
         channel_id,
-        &relay_prompt_decision,
-        task_notification,
-    )
-    .await
-    else {
-        return;
-    };
-    let has_consumer = relay_prompt_decision.starts_external_turn_lifecycle()
-        && synthetic_start::claim::synthetic_relay_has_consumer(
-            shared,
-            &prompt.provider,
-            channel_id,
-            &prompt.tmux_session_name,
-        );
-    let mut lease = if has_consumer {
-        shared
-            .ui
-            .placeholder_live_events
-            .set_turn_request_anchor(channel_id, None, None);
-        record_observed_external_turn_lease(shared, &prompt, channel_id)
-    } else {
-        ExternalInputRelayLease::unassigned(Some(channel_id.get()))
-    };
-    let mut observed_lease_early_return_guard = TuiDirectObservedLeaseEarlyReturnGuard::arm(
-        &prompt.provider,
-        &prompt.tmux_session_name,
-        channel_id,
-        if has_consumer {
-            lease.generation
-        } else {
-            prompt.external_input_lease_generation
-        },
+        "local_only_slash_command",
     );
-    let Some(task_gate) = task_notification_prompt::resolve_gate(
-        shared,
-        &prompt,
-        channel_id,
-        injected_class,
-        &lease,
-        task_notification,
-    )
-    .await
-    else {
-        return;
-    };
-    let notify_http = task_gate.notify_http;
-    let task_card_anchor = task_gate.card_anchor;
-    // #5188 (R3): kind-aware gate — a session-resetting `/clear` joins the
-    // passive classes; its inflight was pinned to a transcript about to freeze.
-    let suppresses_user_turn_lifecycle = injected_prompt_suppresses_user_turn_lifecycle(
-        injected_class,
-        relay_prompt_decision.slash_command_kind.as_deref(),
-    );
-    if suppresses_user_turn_lifecycle {
-        // #3178/#5188: SystemContinuation and a session-resetting `/clear` render
-        // a neutral note and stop there — no anchor, no ⏳, no synthetic inflight.
-        // Every other SlashCommandControl takes the active-turn `else` block.
-        synthetic_start_wiring::post_suppressed_injection_note(
-            &notify_http,
-            channel_id,
-            &prompt,
-            injected_class,
-            relay_prompt_decision.slash_command_kind.as_deref(),
-        )
-        .await;
-        return;
-    } else {
-        // #3178 (codex fix): a SlashCommandControl is a FULL active turn now (anchor +
-        // ⏳ + synthetic inflight like HumanTuiDirect). Its anchor content carries the
-        // /loop directive body but never the <command-*> wrapper or Compacted stdout;
-        // the #3153 duplicate half was already dropped before the lease record above.
-        // #4055: a `<task-notification>` auto-turn's card was already confirmed
-        // through the durable authority above. This block only attaches the
-        // existing card id to the normal synthetic-turn lifecycle.
-        // HumanTuiDirect keeps the raw render; SystemContinuation handled above (#3100).
-        let content = if matches!(injected_class, InjectedPromptClass::SlashCommandControl) {
-            let kind = relay_prompt_decision
-                .slash_command_kind
-                .as_deref()
-                .expect("slash command control decisions carry a kind");
-            format_slash_command_control_note(&prompt.tmux_session_name, kind, &prompt.prompt)
-        } else if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-            String::new()
-        } else {
-            scheduled_prompt::direct_prompt_notice(&prompt).await
-        };
-        let notification_anchor_message_id = if let Some(message_id) = task_card_anchor {
-            synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
-            message_id
-        } else {
-            match super::http::dispatch_channel_message(
-                &notify_http,
-                channel_id,
-                serenity::CreateMessage::new().content(content),
-            )
-            .await
-            {
-                Ok(message) => {
-                    synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
-                    message.id
-                }
-                Err(error) => {
-                    synthetic_start_wiring::record_prompt_id_after_post(&prompt, Some(&error));
-                    tracing::warn!(
-                        provider = %prompt.provider,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        relay_owner = lease.relay_owner.as_str(),
-                        runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                        error = %error,
-                        "failed to send SSH-direct TUI prompt notify"
-                    );
-                    return;
-                }
-            }
-        };
-        if !has_consumer {
-            return;
-        }
-        let provider_http = shared.serenity_http_or_token_fallback();
-        let synthetic_anchor =
-            synthetic_start_wiring::establish_tui_direct_synthetic_lifecycle_anchor(
-                shared,
-                provider_http.clone(),
-                channel_id,
-                &prompt,
-                notification_anchor_message_id,
-                &relay_prompt_decision,
-                lease.generation,
-            )
-            .await;
-        let anchor_message_id = synthetic_anchor.message_id;
-        // Pure decision: [`decide_deferred_anchor_completion_drain`]; no-marker no-op.
-        match decide_deferred_anchor_completion_drain(
-            &prompt.provider,
-            &prompt.tmux_session_name,
-            lease.generation,
-            provider_http.is_some(),
-        ) {
-            DeferredAnchorCompletionDrain::Complete => {
-                let _ = complete_tui_direct_prompt_anchor_lifecycle_if_present(
-                    shared,
-                    &prompt.provider,
-                    &prompt.tmux_session_name,
-                    channel_id,
-                    lease.generation,
-                    "relay_record_prompt_anchor_drains_deferred_lease_gated_completion",
-                )
-                .await;
-            }
-            DeferredAnchorCompletionDrain::LeftIntactHttpUnavailable => {
-                tracing::warn!(
-                    provider = %prompt.provider,
-                    channel_id = channel_id.get(),
-                    tmux_session_name = %prompt.tmux_session_name,
-                    turn_lease_generation = lease.generation,
-                    "#3174: deferred lease-gated completion owed but provider_http unavailable; left marker intact (fail-open) rather than dropping the ⏳ swap"
-                );
-            }
-            DeferredAnchorCompletionDrain::NoMarker => {}
-        }
-        // #3099: a `<task-notification>` auto-turn earns the same synthetic ownership
-        // as human direct input (its ⏳ cleanup anchors on its own id), so it does NOT
-        // short-circuit here. Only SystemContinuation skips this active-turn block.
-        debug_assert!(
-            injected_class.is_human_active_turn()
-                || matches!(
-                    injected_class,
-                    InjectedPromptClass::TaskNotificationEvent
-                        | InjectedPromptClass::SlashCommandControl
-                ),
-            "passive system injections must not reach active-turn handling",
-        );
-        let owns_lifecycle = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
-            shared,
-            channel_id,
-            &prompt,
-            anchor_message_id,
-            &mut lease,
-        )
-        .await;
-        if owns_lifecycle {
-            observed_lease_early_return_guard.disarm();
-        } else {
-            synthetic_start_wiring::release_unclaimed_observation(
-                shared,
-                channel_id,
-                &prompt,
-                synthetic_anchor,
-                lease.generation,
-            )
-            .await;
-        }
+    let Some(note) = prepare_local_only_slash_control_note(prompt, kind) else {
         tracing::info!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
             tmux_session_name = %prompt.tmux_session_name,
-            turn_id = lease.turn_id.as_deref().unwrap_or(""),
-            session_key = lease.session_key.as_deref().unwrap_or(""),
-            relay_owner = lease.relay_owner.as_str(),
-            runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-            anchor_message_id = anchor_message_id.get(),
-            owns_lifecycle,
-            "SSH-direct TUI prompt notified; runtime relay attached synthetic ownership when possible"
+            slash_command_kind = %kind,
+            "deduped near-simultaneous local slash-command control half"
         );
+        return;
+    };
+    let Some(notify_http) = shared.serenity_http_or_token_fallback() else {
+        tracing::warn!(
+            provider = %prompt.provider,
+            channel_id = channel_id.get(),
+            tmux_session_name = %prompt.tmux_session_name,
+            slash_command_kind = %kind,
+            "skipping local-only slash-command note; provider serenity http unavailable"
+        );
+        return;
+    };
+    match super::http::dispatch_channel_message(
+        &notify_http,
+        channel_id,
+        serenity::CreateMessage::new().content(note),
+    )
+    .await
+    {
+        Ok(message) => {
+            crate::services::tui_prompt_dedupe::record_local_only_entry_id_after_note_delivery(
+                prompt,
+            );
+            tracing::info!(
+                provider = %prompt.provider,
+                channel_id = channel_id.get(),
+                tmux_session_name = %prompt.tmux_session_name,
+                slash_command_kind = %kind,
+                note_message_id = message.id.get(),
+                "rendered local-only slash command without relay lease, anchor, or synthetic lifecycle"
+            );
+        }
+        Err(error) => tracing::warn!(
+            provider = %prompt.provider,
+            channel_id = channel_id.get(),
+            tmux_session_name = %prompt.tmux_session_name,
+            slash_command_kind = %kind,
+            error = %error,
+            "failed to send local-only slash-command note"
+        ),
     }
 }
 
@@ -545,74 +323,49 @@ fn owner_channel_for_prompt(
     )
 }
 
-/// Tmux and poll owners require the watcher registry. Herdr prompts may use a dedupe
-/// candidate approved by the boot configuration because their watcher can be absent.
 fn owner_channel_for_tmux_session(
-    shared: &Arc<SharedData>,
+    _: &Arc<SharedData>,
     provider: &ProviderKind,
     tmux_session_name: &str,
     emission_kind: RelayEmissionKind,
 ) -> Option<ChannelId> {
-    let registry_owner = shared
-        .tmux_watchers
-        .owner_channel_for_tmux_session(tmux_session_name);
-    let dedupe_owner =
-        crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name);
-    let runs_herdr = |channel| {
-        crate::services::session_host::thread_host::execution_for(channel, provider)
-            .endpoint()
-            .is_some()
-    };
-    #[cfg(unix)]
-    if let (RelayEmissionKind::Poll, None, Some(channel)) =
-        (emission_kind, registry_owner, dedupe_owner)
-        && ((runs_herdr(channel) && relay_ownership::herdr_source(tmux_session_name))
-            || (provider == &ProviderKind::Codex
-                && relay_ownership::codex_poll_source_retired(channel, tmux_session_name)))
-    {
-        return None;
-    }
-    let resolved = resolve_owner_channel_authoritatively(
-        emission_kind,
-        registry_owner,
-        dedupe_owner,
-        runs_herdr,
-    );
-    if let (None, None, Some(dedupe_channel)) = (resolved, registry_owner, dedupe_owner) {
-        let observed_prompt = matches!(emission_kind, RelayEmissionKind::ObservedPrompt);
-        let warn_decision = super::idle_relay_drift::should_emit_drift_warn(tmux_session_name);
-        if warn_decision.emit {
-            tracing::warn!(
-                tmux_session_name = %tmux_session_name,
-                dedupe_channel_id = dedupe_channel,
-                suppressed_count = warn_decision.suppressed_count,
-                drift_age_secs = warn_decision.drift_age_secs,
-                observed_prompt,
-                "observed prompt has no tmux-session→channel registry owner; dropping"
-            );
+    use crate::services::tui_prompt_dedupe as dedupe;
+    let channel = dedupe::owner_channel_for_tmux_session(tmux_session_name)?;
+    crate::services::session_host::thread_host::execution_for(channel, provider).endpoint()?;
+    if matches!(emission_kind, RelayEmissionKind::Poll) {
+        let row = super::inflight::load_inflight_state(provider, channel)?;
+        let nonce = row.hosted_execution_nonce.as_deref().filter(|value| !value.is_empty())?;
+        if row.hosted_record_id.is_none()
+            || row.turn_source != TurnSource::ExternalInput
+            || row.tmux_session_name.as_deref() != Some(tmux_session_name)
+        {
+            return None;
         }
-        super::idle_relay_drift::on_idle_relay_drift(
-            shared,
-            provider.clone(),
-            tmux_session_name,
-            observed_prompt as u64,
-        );
+        crate::services::session_host::with_tmux_source_authority(tmux_session_name, |authority| {
+            use crate::services::session_host;
+            let marker = session_host::session_temp_path_read_only(tmux_session_name, "spawn_nonce");
+            if dedupe::owner_channel_for_tmux_session(tmux_session_name) != Some(channel)
+                || session_host::execution_closing(nonce)
+                || !std::fs::symlink_metadata(&marker).ok()?.is_file()
+                || std::fs::read_to_string(&marker).ok()?.trim() != nonce
+            {
+                return None;
+            }
+            let binding = dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
+            let session = binding.session_id.as_deref()?;
+            if row.session_id.as_deref() != Some(session)
+                || row.output_path.as_deref() != Some(binding.output_path.as_str())
+            {
+                return None;
+            }
+            let pin = hosted_source::capture(
+                provider.as_str(), tmux_session_name, channel,
+                Path::new(&binding.output_path), Some(session),
+            )?;
+            (pin.execution_nonce == nonce && hosted_source::validate(&pin)).then_some(())
+        })?;
     }
-    resolved
-}
-
-fn resolve_owner_channel_authoritatively(
-    emission_kind: RelayEmissionKind,
-    registry_owner: Option<ChannelId>,
-    dedupe_owner: Option<u64>,
-    runs_herdr: impl FnOnce(u64) -> bool,
-) -> Option<ChannelId> {
-    match (emission_kind, registry_owner, dedupe_owner) {
-        (RelayEmissionKind::ObservedPrompt, None, Some(channel)) if runs_herdr(channel) => {
-            Some(ChannelId::new(channel))
-        }
-        _ => registry_owner,
-    }
+    Some(ChannelId::new(channel))
 }
 
 /// Dedupe the two slash-control halves before lease/anchor/synthetic ownership.

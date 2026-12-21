@@ -160,26 +160,3 @@ async fn context_followup_chunks_p2_allowed_mentions_preserve_users() {
         );
     }
 }
-
-pub(in crate::services::discord) mod idle_relay_harness {
-    use std::sync::Arc;
-
-    /// A registered, heartbeating tmux watcher handle for `session`.
-    pub(in crate::services::discord) fn live_watcher(
-        session: &str,
-        output_path: &str,
-    ) -> crate::services::discord::TmuxWatcherHandle {
-        crate::services::discord::TmuxWatcherHandle {
-            tmux_session_name: session.to_string(),
-            output_path: output_path.to_string(),
-            paused: Arc::default(),
-            resume_offset: Arc::default(),
-            cancel: Arc::default(),
-            pause_epoch: Arc::default(),
-            turn_delivered: Arc::default(),
-            last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                crate::services::discord::tmux_watcher_now_ms(),
-            )),
-        }
-    }
-}

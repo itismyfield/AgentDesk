@@ -73,7 +73,7 @@ impl Fixture {
         let head = self.queue().await[0].message_id;
         self.pane.set("fail_paste", "");
         self.kick().await;
-        std::fs::remove_file(self.pane.path("fail_paste")).unwrap();
+        self.pane.clear_paste_failure();
         assert_eq!(self.disk()["head_injection"]["phase"], "unknown");
         assert!(
             self.pane.keys().is_empty(),

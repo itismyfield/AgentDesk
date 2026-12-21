@@ -898,15 +898,7 @@ pub(in crate::services::discord::inflight) fn lock_and_save_existing_inflight_re
     if on_disk.restart_mode != state.restart_mode {
         return Err(GuardedSaveOutcome::AuthorityPinned);
     }
-    // #4400 (b) r2: zero-id `expected` authorizes this save ONLY for the
-    // adoptable #3107 self-heal orphan carrying a birth `turn_start_offset`
-    // (the id-0 fail-closed rule of `identity_matches_with_offset_guard`); all
-    // other zero-id shapes keep the unconditional refusal (I2).
-    if !expected.matches_state(&on_disk)
-        || (expected.user_msg_id == 0
-            && !(on_disk.is_adoptable_orphaned_synthetic_watcher_row()
-                && on_disk.turn_start_offset.is_some()))
-    {
+    if !expected.matches_state(&on_disk) || expected.user_msg_id == 0 {
         return Err(GuardedSaveOutcome::from_durable_authority(&on_disk));
     }
     if let Some(expected_offset) = expected_turn_start_offset {

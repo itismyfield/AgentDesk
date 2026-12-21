@@ -1,9 +1,7 @@
 use crate::services::claude::herdr_unanswered_stop::settled_end;
 use crate::services::claude_tui::busy_inject::screen::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
-use crate::services::claude_tui::input::{
-    PromptReadinessSnapshot, TuiInputAction, final_prompt_ready,
-};
+use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
@@ -78,31 +76,6 @@ pub(crate) fn wait_for<T>(
     }
 }
 
-fn observation(capture: Option<&str>) -> ControlFlow<bool> {
-    let Some(pane) = capture else {
-        return ControlFlow::Continue(());
-    };
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
-    let plain =
-        crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
-            &plain,
-        );
-    if crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain) {
-        return ControlFlow::Break(false);
-    }
-    let snapshot = PromptReadinessSnapshot {
-        prompt_marker_detected:
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(&plain),
-        tmux_pane_alive: true,
-        capture_available: true,
-        pane_tail: plain,
-    };
-    if final_prompt_ready(&snapshot) {
-        ControlFlow::Break(true)
-    } else {
-        ControlFlow::Continue(())
-    }
-}
 
 pub(super) fn wait_for_clear(
     session: &str,
@@ -321,25 +294,6 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
         });
     }
     None
-}
-
-pub(crate) fn run_exit(target: &HerdrTarget, plan: &[TuiInputAction]) -> InputRun {
-    let capture = || target.capture_ansi(-80);
-    when_ready_to_exit(capture, None, || run_herdr(target, plan, None))
-}
-
-pub(crate) fn when_ready_to_exit(
-    mut capture: impl FnMut() -> Option<String>,
-    cancel: Option<&CancelToken>,
-    send: impl FnOnce() -> InputRun,
-) -> InputRun {
-    match wait_for(cancel, COMPOSER_READY_WAIT, || {
-        observation(capture().as_deref())
-    }) {
-        Ok(true) => send(),
-        Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
-        Ok(false) | Err(WaitStop::TimedOut) => InputRun::Refused(InputRefusal::Unknown),
-    }
 }
 
 #[cfg(test)]

@@ -503,7 +503,7 @@ pub(super) async fn handle_stream_content_message(
                             }
                             if ordinary {
                                 sync_terminal_error_delivery_state_for_bridge_owner(&full_response, &mut response_sent_offset, &mut bridge_confirmed_response_sent_offset,
-                                    inflight_state, channel_id, watcher_owns_assistant_relay && watcher_relay_available_for_turn);
+                                    inflight_state, channel_id);
                             }
                             SessionTranscriptEvent::append(
                                 &mut transcript_events,
@@ -551,15 +551,15 @@ pub(super) async fn handle_stream_content_message(
                             cache_create_tokens,
                             cache_read_tokens,
                         } => {
-                            let managed_turn = crate::services::discord::
-                                ManagedCompactTurnIdentity::capture(inflight_state);
                             if active_usage_snapshot_is_eligible_for_compact(
                                 &provider,
                                 inflight_state.turn_source,
                                 inflight_state.tmux_session_name.as_deref(),
-                            ) {
+                            ) && let Some(managed_turn) = crate::services::discord::ManagedCompactTurnIdentity::capture_hosted(
+                                inflight_state, &shared_owned,
+                            ).await {
                                 let _ = crate::services::claude_compact_trigger::observe_active_usage(
-                                    managed_turn.expect("eligible active usage has managed turn identity"),
+                                    managed_turn,
                                     &provider,
                                     model.as_deref(),
                                     (Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)),

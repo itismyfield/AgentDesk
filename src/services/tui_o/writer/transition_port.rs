@@ -332,6 +332,11 @@ impl Operation {
 }
 
 impl Receiver {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) async fn wait_for_test(&mut self) -> Option<Envelope> {
+        self.receive.recv().await
+    }
+
     pub(super) fn pending(&self) -> bool {
         !self.receive.is_empty()
     }

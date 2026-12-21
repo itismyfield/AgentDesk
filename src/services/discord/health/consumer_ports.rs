@@ -21,7 +21,6 @@ use crate::services::discord::herdr_terminate::{
     http_force::{Expected, Released, terminate_for_http},
     terminate_idle_herdr,
 };
-use crate::services::discord::host_defer_gate;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
@@ -298,48 +297,10 @@ impl ResumeRuntimePort for HealthRegistry {
         ))
     }
 
-    fn retain_resume_runtime_owner_before_teardown(
-        shared: &SharedData,
-        channel_id: ChannelId,
-        tmux_session_name: &str,
-    ) -> bool {
-        super::retain_resume_runtime_owner_before_teardown(shared, channel_id, tmux_session_name)
-    }
-
-    fn clear_resume_runtime_owner_after_death(shared: &SharedData, tmux_session_name: &str) {
-        super::clear_resume_runtime_owner_after_death(shared, tmux_session_name)
-    }
-
-    fn rebind_channel_provider_session<'a>(
-        shared: &'a SharedData,
-        provider: &'a ProviderKind,
-        channel_id: ChannelId,
-        cwd: &'a str,
-        session_id: &'a str,
-        tmux_session_name: &'a str,
-        retain_runtime_owner: bool,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(super::rebind_channel_provider_session(
-            shared,
-            provider,
-            channel_id,
-            cwd,
-            session_id,
-            tmux_session_name,
-            retain_runtime_owner,
-        ))
-    }
 }
 
 pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {
-    ResumePorts {
-        registry,
-        host_refusal: |pool, provider, channel, key, tmux| {
-            Box::pin(host_defer_gate::resume_host_refusal(
-                pool, provider, channel, key, tmux,
-            ))
-        },
-    }
+    ResumePorts { registry }
 }
 
 pub(in crate::services::discord) fn registry_for(

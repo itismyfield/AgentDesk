@@ -943,7 +943,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     let api = Recorder::start().await;
     crate::services::discord::internal_api::init(api.port, None);
     let (provider, http) = (ProviderKind::Antigravity, Arc::new(Http::new("")));
-    assert!(!provider.uses_managed_tmux_backend());
+    assert!(!provider.supports_tui_hosting());
     let channel = ChannelId::new(1_479_671_303_674_000_000);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),

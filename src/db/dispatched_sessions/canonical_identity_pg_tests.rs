@@ -1147,7 +1147,8 @@ async fn seed_retention(pool: &PgPool, prefix: &str, base: &str, status: &str, t
     }
 }
 
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 8] = [
+    "a-legacy",
     "c-pending",
     "d-bound",
     "e-future",
@@ -1164,7 +1165,7 @@ async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
     seed_retention(&pool, "disc-", "2000", "disconnected", false).await;
     insert_session(&pool, "idle-legacy", "idle", None).await;
 
-    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 2);
+    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 1);
     let mut expected: Vec<String> = KEPT.iter().map(|name| format!("disc-{name}")).collect();
     expected.push("idle-legacy".into());
     assert_eq!(remaining_keys(&pool).await, expected);
@@ -1187,19 +1188,15 @@ async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
             "{key}: {error:?}"
         );
     }
-    for key in ["del-a-legacy", "del-b-retired"] {
-        let result = delete_session_by_key_pg(&pool, key).await.unwrap();
-        assert!(result.session_id.is_some(), "{key}");
-        assert_eq!(result.deleted, 1, "{key}");
-    }
+    let result = delete_session_by_key_pg(&pool, "del-b-retired").await.unwrap();
+    assert!(result.session_id.is_some());
+    assert_eq!(result.deleted, 1);
     let kept: Vec<String> = KEPT.iter().map(|name| format!("del-{name}")).collect();
     assert_eq!(remaining_keys(&pool).await, kept);
     pool.close().await;
     db.drop().await;
 }
 
-/// A NULL record keeps its row at every cleanup site unless each locator's `.host_kind`
-/// marker is absent or tmux; the alias row has its Herdr marker only on the alias.
 #[tokio::test]
 async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1240,35 +1237,22 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
                 _ => std::fs::write(marker(name), name).unwrap(),
             }
         }
-        let deletable = |name: &str| matches!(name, "absent" | "tmux");
         match site {
-            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 2),
+            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 0),
             "gc" => {
-                let expected = [key("absent"), key("tmux")];
-                let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probed| {
-                    assert!(
-                        expected.contains(&probed),
-                        "preserved marker reached the probe"
-                    );
-                    async { SessionPresence::Missing }
+                let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
+                    panic!("unverified row reached the cleanup witness");
                 })
                 .await;
-                deleted.sort();
-                assert_eq!(deleted, expected);
+                assert!(deleted.is_empty());
             }
             _ => {
                 for name in names {
-                    let result = delete_session_by_key_pg(&pool, &key(name)).await;
-                    let deleted = result.as_ref().map(|result| result.deleted);
-                    assert_eq!(deleted.is_ok(), deletable(name), "{name}: {deleted:?}");
+                    assert!(delete_session_by_key_pg(&pool, &key(name)).await.is_err(), "{name}");
                 }
             }
         }
-        let mut kept: Vec<String> = names
-            .into_iter()
-            .filter(|n| !deletable(n))
-            .map(key)
-            .collect();
+        let mut kept: Vec<String> = names.into_iter().map(key).collect();
         kept.sort();
         assert_eq!(remaining_keys(&pool).await, kept, "{site}");
         sqlx::query("DELETE FROM sessions")
@@ -1604,15 +1588,19 @@ async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg
     let spelled = respelled(wire(&record(&owner("4202"), "n1", HostedState::Retired)));
     set_raw_in(&mut lock, "c-respelled", spelled).await;
     lock.commit().await.unwrap();
-    assert_eq!(bulk.await.unwrap(), Ok(3));
+    assert_eq!(bulk.await.unwrap(), Ok(1));
     assert_eq!(
         remaining_keys(&pool).await,
-        ["b-other-owner", "c-respelled"]
+        ["a-legacy", "b-other-owner", "c-respelled", "e-legacy"]
     );
 
     // A DELETE that fails after an earlier one in the batch leaves every row in place.
-    insert_session(&pool, "f-legacy", "disconnected", None).await;
-    insert_session(&pool, "g-poison", "disconnected", None).await;
+    for (key, channel) in [("f-retired", "4205"), ("g-poison", "4206")] {
+        insert_session(&pool, key, "disconnected", None).await;
+        set_identity(&pool, key, channel).await;
+        let retired = record(&owner(channel), "n1", HostedState::Retired);
+        set_raw(&pool, key, Some(wire(&retired))).await;
+    }
     sqlx::query(
         "CREATE FUNCTION test_poison_delete() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
@@ -1634,7 +1622,7 @@ async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg
     assert!(failed.is_err_and(|error| error.contains("poisoned delete")));
     assert_eq!(
         remaining_keys(&pool).await,
-        ["b-other-owner", "c-respelled", "f-legacy", "g-poison"]
+        ["a-legacy", "b-other-owner", "c-respelled", "e-legacy", "f-retired", "g-poison"]
     );
     pool.close().await;
     db.drop().await;
@@ -1660,7 +1648,7 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
         let thread = format!("15006283718294285{index:02}");
         insert_session(&pool, &key(name), "idle", Some(&thread)).await;
         set_identity(&pool, &key(name), &channel).await;
-        if matches!(name, "then-respelled" | "then-rehomed" | "then-pending") {
+        if name != "traced" {
             let record = record(&owner(&channel), "n1", HostedState::Retired);
             set_raw(&pool, &key(name), Some(wire(&record))).await;
         }
@@ -1696,10 +1684,10 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
     })
     .await;
     deleted.sort();
-    assert_eq!(deleted, [key("a-legacy"), key("b-retired")]);
+    assert_eq!(deleted, [key("b-retired")]);
     let mut probed = probed.lock().unwrap().clone();
     probed.sort();
-    let mut expected: Vec<_> = ["a-legacy", "b-retired"]
+    let mut expected: Vec<_> = ["b-retired"]
         .into_iter()
         .chain(changed)
         .map(key)
@@ -1707,7 +1695,7 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
     expected.sort();
     assert_eq!(
         probed, expected,
-        "only rows judged legacy or retired reach the tmux probe"
+        "only rows with an exact retired record reach the cleanup witness"
     );
     let mut kept: Vec<_> = KEPT
         .into_iter()
@@ -2512,7 +2500,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
             .unwrap()
             .unwrap();
         assert!(
-            crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate)
+            crate::services::dispatched_sessions::hosted_cleanup::cleanup_row_deletable(&candidate)
         );
         match change {
             "raw" => set_raw(&pool, &key, Some(wire(&pending(&owner(&channel), "new")))).await,
@@ -2548,7 +2536,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
         .await
         .unwrap()
         .unwrap();
-    assert!(crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate));
+    assert!(crate::services::dispatched_sessions::hosted_cleanup::cleanup_row_deletable(&candidate));
     set_raw(&pool, key, Some(wire(&pending(&owner("434"), "new")))).await;
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));

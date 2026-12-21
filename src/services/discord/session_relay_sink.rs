@@ -27,12 +27,12 @@ use super::{DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder, task_supervi
 use crate::services::cluster::stream_relay::{
     RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
+#[cfg(test)]
 use crate::services::cluster::watcher_supervisor::{SupervisorConfig, run_watcher_supervisor_loop};
 use crate::services::provider::ProviderKind;
 use tracing::Instrument;
 
 mod routing;
-use super::relay_coord::SESSION_BOUND_DISCORD_DELIVERY_ENABLED;
 pub(in crate::services::discord) use super::relay_coord::{
     session_bound_discord_delivery_enabled, session_bound_discord_relay_can_own_terminal_delivery,
 };
@@ -58,7 +58,6 @@ mod short_controller;
 mod supervision;
 #[cfg(test)]
 use supervision::run_idle_jsonl_relay_loop;
-pub(crate) use supervision::run_session_bound_discord_relay_supervisor;
 // #3960: orphaned `SessionBoundRelay` TUI-direct reclaim (producer-liveness TOCTOU).
 mod orphan_reclaim;
 mod relay_format;
@@ -277,7 +276,7 @@ impl SessionBoundDiscordRelaySink {
         ) {
             return false;
         }
-        super::tmux::advance_watcher_confirmed_end(
+        dr::advance_watcher_confirmed_end(
             shared,
             provider,
             ChannelId::new(channel_id),

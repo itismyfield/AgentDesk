@@ -628,3 +628,42 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
         }
     }
 }
+
+#[tokio::test]
+async fn retired_watcher_ownership_never_authorizes_terminal_replay() {
+    use crate::services::discord::inflight::RelayOwnerKind;
+
+    for (legacy_bool, cancelled) in [(true, false), (false, true)] {
+        let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
+        let (mut ctx, mut state, _) = receipt_parts(&driver, ProviderKind::Codex);
+        ctx.entry_was_rowless = false;
+        ctx.cancelled = cancelled;
+        state.inflight_state.relay_owner_kind = if legacy_bool {
+            RelayOwnerKind::None
+        } else {
+            RelayOwnerKind::Watcher
+        };
+        state.inflight_state.watcher_owns_live_relay = legacy_bool;
+        state.inflight_state.full_response = state.full_response.clone();
+        state.inflight_state.response_sent_offset = state.full_response.len() / 2;
+        let prior_offset = state.inflight_state.response_sent_offset;
+        inflight::save_inflight_state(&state.inflight_state).unwrap();
+
+        let output = run(ctx, state).await;
+        assert!(matches!(
+            output.outcome,
+            TerminalOutcomeDeliveryOutcome::Unresolved { .. }
+        ));
+        assert!(output.preserve_inflight_for_cleanup_retry);
+        assert!(!output.terminal_delivery_committed);
+        assert!(!output.bridge_should_emit_completion);
+        assert!(driver.observations().is_empty());
+        assert_eq!(output.inflight_state.response_sent_offset, prior_offset);
+        let row = inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID).unwrap();
+        assert_eq!(row.effective_relay_owner_kind(), RelayOwnerKind::Unknown);
+        assert_eq!(row.response_sent_offset, prior_offset);
+        assert_eq!(row.watcher_owns_live_relay, legacy_bool);
+        assert_eq!(driver.completed_publications(), 0);
+        assert!(custody_records(&driver).is_empty());
+    }
+}

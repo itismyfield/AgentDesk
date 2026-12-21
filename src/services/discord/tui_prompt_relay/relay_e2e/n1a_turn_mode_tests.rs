@@ -18,7 +18,6 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
         h.answer_placeholders_immediately();
         h.use_mock_provider_bot(Duration::from_secs(5)).await;
         let tmux = "n1a-confirmed-direct-prompt";
-        h.attach_tmux_watcher(tmux, "n1a-direct.jsonl");
         let _confirmed = TestConfirmation::new(CHANNEL_ID);
         let existing_request = 6_325_901;
         h.shared.ui.placeholder_live_events.set_turn_request_anchor(
@@ -41,7 +40,12 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
             native_turn_id: None,
             steer_echo: false,
         };
-        super::super::relay_observed_prompt(&h.shared, prompt).await;
+        use super::super::{relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring, task_notification_prompt};
+        let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
+        let observation = task_notification_prompt::observe(&h.shared, &prompt, h.channel_id, decision.injected_class);
+        synthetic_start_wiring::post_passive_prompt_notice(
+            &h.shared, &prompt, h.channel_id, &decision, observation,
+        ).await;
 
         assert!(
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL_ID).is_none(),

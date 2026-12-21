@@ -1,7 +1,6 @@
 mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
-use crate::services::session_host;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -337,11 +336,6 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         let queued_id = serenity::MessageId::new(60163002);
         shared.settings.write().await.owner_user_id = Some(author.get());
         let token = Arc::new(CancelToken::new());
-        *token.tmux_binding.lock().expect("token binding") = Some(
-            crate::services::provider::cancel_token_cleanup::authority::TmuxBinding::NameOnly {
-                name: "AgentDesk-claude-command-action".into(),
-            },
-        );
         assert!(
             shared
                 .mailbox(channel)
@@ -409,126 +403,4 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         pool.close().await;
         db.drop().await;
     });
-}
-
-fn native_idle_slash_recovery(missing: bool, completed: bool) {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux(&root);
-    if !missing {
-        std::fs::write(root.path().join("tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in capture-pane) printf 'Ready for input (type message + Enter)\\n❯\\n' ;; esac\nexit 0\n").unwrap();
-    }
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Box::pin(async {
-    let db=crate::db::dispatch_test_db::DispatchPostgresTestDb::create("native_slash_recovery","native slash recovery").await;
-    let pool=db.connect_and_migrate_with_max_connections(4).await;
-    let shared=crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
-    let author = serenity::UserId::new(42);
-    shared.settings.write().await.owner_user_id = Some(author.get());
-    let session = "native-idle-slash-recovery";
-    assert_eq!(crate::config::runtime_root().as_deref(),Some(root.path()));
-    let transcript=std::path::PathBuf::from(session_host::session_temp_path(session,"jsonl"));
-    crate::services::tmux_common::write_tmux_runtime_kind_marker(session,crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui).unwrap();
-    let mut content = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[]}}\n".to_string();
-    if !missing {
-        content.push_str("{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n");
-    }
-    std::fs::write(&transcript, content).unwrap();
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        session,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: transcript.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    let token = Arc::new(CancelToken::new());
-    token.bind_claude_tmux_session(session);
-    if completed { token.native_stop.completed(); }
-    if missing { let failed=token.native_stop.attempt("before_session_death".into(),Arc::new(||false)).unwrap();failed.complete(false); }
-    assert!(
-        shared
-            .mailbox(channel)
-            .try_start_turn(token.clone(), author, serenity::MessageId::new(71930001))
-            .await
-    );
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![pending(author, serenity::MessageId::new(71930002))],
-            crate::services::discord::queue_persistence_context(
-                &shared,
-                &ProviderKind::Claude,
-                channel,
-            ),
-        )
-        .await;
-    let evidence=crate::services::discord::zombie_foreground_release::collect_zombie_foreground_evidence(&ProviderKind::Claude,Some(&token));
-    eprintln!("native zombie fixture missing={missing} evidence={evidence:?}");
-    assert!(evidence.mailbox_holds_active_turn && !evidence.active_turn_cancelled && !evidence.bridge_live);
-    assert_eq!(evidence.tui_structurally_idle,Some(true),"the launch-shaped fixture is independently terminal");
-    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = count.clone();
-    let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
-        move |_, _, at, _| {
-            let seen = seen.clone();
-            Box::pin(async move {
-                if at != channel {
-                    return None;
-                }
-                seen.fetch_add(1, Ordering::SeqCst);
-                Some(crate::services::discord::IdleQueueKickoffChannelOutcome { started: true })
-            })
-        },
-    ));
-    let mut events = shared.turn_completion_events.subscribe();
-    let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
-    let data = Data {
-        shared: shared.clone(),
-        token: "test-token".into(),
-        provider: ProviderKind::Claude,
-    };
-    invoke_real_stop_action(&transport.ctx, &data, channel, author).await;
-    assert!(
-        shared
-            .mailbox(channel)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none(),
-        "idle native slash must release the zombie foreground: cancelled={} replies={:?}", token.cancelled.load(Ordering::Acquire), transport.replies.lock().unwrap()
-    );
-    assert_eq!(crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::finish_status(channel), Some("finished"));
-    // Judged zombie recovery uses main's QueueEligible completion; MailboxReleased is finalizer-only.
-    let mut releases = 0;
-    while let Ok(event) = events.try_recv() {
-        if event.channel_id == channel && event.phase==crate::services::discord::turn_completion_events::TurnCompletionPhase::QueueEligible {releases+=1;}
-    }
-    assert_eq!(releases, 1, "one completion for the removed zombie token");
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while count.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        count.load(Ordering::SeqCst),
-        1,
-        "zombie release schedules one queue kickoff"
-    );
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-    drop(data);drop(shared);drop(transport);pool.close().await;db.drop().await;
-    }));
-}
-
-#[test]
-fn preserve_stop_idle_native_slash_recovers_zombie_and_queue_pg() {
-    for (missing, completed) in [(false, false), (true, false), (false, true)] {
-        native_idle_slash_recovery(missing, completed);
-    }
 }

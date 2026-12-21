@@ -38,27 +38,6 @@ impl TailClock for SystemTailClock {
     }
 }
 
-pub fn tail_recovery_rollout_for_tmux<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: Option<&str>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_rollout_file_from_offset_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        session_id,
-        sender,
-        cancel_token,
-        is_alive,
-        Some(pane_busy_probe_for_tmux(tmux_session_name)),
-        Some(tmux_session_name),
-    )
-}
-
 pub fn tail_fixed_recovery_rollout(
     source: FixedRecoverySource,
     rollout_path: &Path,
@@ -92,7 +71,7 @@ pub fn tail_fixed_recovery_rollout(
 }
 
 pub(super) fn tail_rollout_file_until_assistant_response_with_pane_busy_probe<
-    L: Into<PaneLiveness>,
+    L: Into<HostLiveness>,
 >(
     rollout_path: &Path,
     start_offset: u64,
@@ -137,7 +116,7 @@ fn validate_fixed_record(line: &[u8], turn: &str, session: Option<&str>) -> Resu
     Ok(())
 }
 
-fn tail_source<L: Into<PaneLiveness>>(
+fn tail_source<L: Into<HostLiveness>>(
     source: RolloutSource,
     location: (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
@@ -166,9 +145,9 @@ fn completed(
     (result, outcome(state, source_start, path))
 }
 
-fn tail_source_with_clock<L: Into<PaneLiveness>>(
+fn tail_source_with_clock<L: Into<HostLiveness>>(
     source: RolloutSource,
-    (rollout_path, mut start_offset, mut initial_session_id): (&Path, u64, Option<String>),
+    (rollout_path, start_offset, initial_session_id): (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
     mut is_alive: impl FnMut() -> L,
@@ -191,42 +170,12 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
         ..
     } = options;
     let fixed = matches!(source, RolloutSource::FixedOpened(_));
-    let mut current_path = rollout_path.to_path_buf();
-    let mut source_pin = (!fixed)
-        .then(|| {
-            super::super::verified_tail::SourcePin::new(
-                tmux_session_name.as_deref(),
-                rollout_path,
-                initial_session_id.as_deref(),
-            )
-        })
-        .flatten();
+    let current_path = rollout_path.to_path_buf();
     let (mut ready, mut observe) = (None, None);
     let mut file = if let RolloutSource::FixedOpened(source) = source {
         ready = source.ready;
         observe = source.observe;
         source.file
-    } else if let Some(pin) = source_pin.clone() {
-        let Some(opened) = pin.open(cancel_token.as_deref(), start_offset) else {
-            return Ok((
-                ReadOutputResult::Cancelled {
-                    offset: start_offset,
-                },
-                RolloutTailOutcome {
-                    rollout_path: current_path.clone(),
-                    harvest: Default::default(),
-                    lines_read: 0,
-                    bytes_read: 0,
-                    final_offset: start_offset,
-                    session_id: initial_session_id,
-                },
-            ));
-        };
-        current_path = opened.path;
-        start_offset = opened.offset;
-        initial_session_id = opened.session_id;
-        source_pin = Some(opened.pin);
-        opened.file
     } else {
         std::fs::File::open(rollout_path)
             .map_err(|error| format!("open Codex rollout {}: {error}", rollout_path.display()))?
@@ -235,10 +184,10 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
         .metadata()
         .map_err(|error| format!("stat Codex rollout {}: {error}", rollout_path.display()))?
         .len();
-    if (fixed || source_pin.is_some()) && start_offset > file_len {
+    if fixed && start_offset > file_len {
         return Err("verified start is beyond the pinned native source".into());
     }
-    let mut seek_offset = super::super::session::checkpoint::boundary(&mut file, start_offset)
+    let seek_offset = super::super::session::checkpoint::boundary(&mut file, start_offset)
         .map_err(|error| error.to_string())?;
     if fixed && seek_offset != start_offset {
         return Err("fixed recovery origin is not a complete record boundary".into());
@@ -263,19 +212,15 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
     let mut buf = [0u8; 8192];
     let mut last_output_at: Option<Instant> = None;
     let mut pane_busy_veto_started_at: Option<Instant> = None;
-    let mut started_at = clock.now();
+    let started_at = clock.now();
     let mut hook_events = crate::services::claude_tui::hook_server::subscribe_hook_events();
-    let mut terminal_range = (
+    let terminal_range = (
         seek_offset,
         cancel_token.as_deref().and_then(CancelToken::turn_nonce),
         terminal_range_eligible,
     );
     // The producer suppresses all rollout emissions after cancellation.
-    let mut source_identity =
-        crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&file);
-    let mut sender = RelaySuppressionSender::new(sender, cancel_token.as_deref());
-    sender.source_pin = source_pin.clone();
-    sender.source_identity = source_identity;
+    let sender = RelaySuppressionSender::new(sender, cancel_token.as_deref());
     let accept = parser::RecordAcceptance::new(cancel_token.as_ref());
     let accept = accept.with_own_turn(own_turn.as_deref(), &mut state);
 
@@ -304,66 +249,6 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
             ));
         }
 
-        if let Some(pin) = &source_pin {
-            if let super::super::verified_tail::PinState::Advanced(binding) =
-                pin.state(source_identity)
-            {
-                sender.source_pin = None;
-                current_path = PathBuf::from(&binding.output_path);
-                source_pin = super::super::verified_tail::SourcePin::new(
-                    state.tmux_session_name.as_deref(),
-                    &current_path,
-                    binding.session_id.as_deref(),
-                );
-                let Some(opened) = source_pin
-                    .clone()
-                    .and_then(|pin| pin.open(cancel_token.as_deref(), binding.last_offset))
-                else {
-                    continue;
-                };
-                file = opened.file;
-                current_path = opened.path;
-                source_pin = Some(opened.pin);
-                source_identity =
-                    crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(
-                        &file,
-                    );
-                seek_offset = super::super::session::checkpoint::boundary(&mut file, opened.offset)
-                    .map_err(|error| error.to_string())?;
-                file.seek(SeekFrom::Start(seek_offset))
-                    .map_err(|error| error.to_string())?;
-                current_offset = seek_offset;
-                state = RolloutParseState {
-                    session_id: opened.session_id,
-                    tmux_session_name: state.tmux_session_name.take(),
-                    discord_origin_prompt: state.discord_origin_prompt.take(),
-                    harvest: crate::services::session_backend::ReadHarvestStats {
-                        source_file: Some(source_identity),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                partial_line.clear();
-                last_output_at = None;
-                started_at = clock.now();
-                pane_busy_veto_started_at = None;
-                death.reset();
-                terminal_range.0 = seek_offset;
-                sender.source_pin = source_pin.clone();
-                sender.source_identity = source_identity;
-                continue;
-            }
-            if !pin.wait(cancel_token.as_deref(), source_identity) {
-                continue;
-            }
-            if !file
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() >= current_offset)
-            {
-                clock.sleep(Duration::from_millis(100));
-                continue;
-            }
-        }
         if fixed
             && !file
                 .metadata()
@@ -448,10 +333,6 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                         terminal_range,
                     );
                     return Ok(completed(offset, &state, seek_offset, path));
-                }
-                if source_pin.is_some() {
-                    clock.sleep(Duration::from_millis(100));
-                    continue;
                 }
                 // Keep in-flight tools out of the drain timer. Legacy writers without lifecycle
                 // signals use the longer drain; explicit short or zero overrides remain effective.
@@ -622,11 +503,6 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                     if accept.accept_next_record(&state) == parser::NextRecord::StopBefore {
                         break;
                     }
-                    if let Some(pin) = &source_pin
-                        && !pin.wait(cancel_token.as_deref(), source_identity)
-                    {
-                        break;
-                    }
                     let line: Vec<u8> = partial_line.drain(..=pos).collect();
                     if fixed {
                         validate_fixed_record(
@@ -654,9 +530,6 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                         last_output_at = Some(clock.now());
                     }
                 }
-            }
-            Some(Err(_)) if source_pin.is_some() => {
-                clock.sleep(Duration::from_millis(100));
             }
             Some(Err(error)) => {
                 return Err(format!(

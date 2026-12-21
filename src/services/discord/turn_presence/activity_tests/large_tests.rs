@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::mailbox_snapshot;
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
@@ -40,26 +41,18 @@ fn queued(id: u64) -> Intervention {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_large_default_limits_reads_idle_and_dequeues_exact_head() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let _binding = BindingRoot::enter(root.path());
     for (index, large) in [false, true].into_iter().enumerate() {
-        let channel = ChannelId::new(69_182_200 + index as u64);
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let rig = Rig::new(69_182_200 + index as u64, true, false).await;
+        let shared = rig.shared.clone();
+        let channel = rig.channel;
         let provider = ProviderKind::Claude;
-        let path = root.path().join(format!("{channel}.jsonl"));
+        let path = rig.root.path().join(format!("{channel}.jsonl"));
         if large {
             large_transcript(&path);
         } else {
             write(&path, &[prompt("control"), end()]);
         }
-        let _turn = bind_turn_mode_transcript(
-            &shared,
-            &provider,
-            channel.get(),
-            &format!("s1-promotion-{channel}"),
-            &path,
-        );
+        let _turn = rig.bind_transcript(&provider, &path).await;
         assert_eq!(
             settled_reason(&shared, &provider, channel.get()).await,
             "closed"
@@ -127,10 +120,11 @@ async fn s1_unbound_restored_owner_without_core_is_not_idle() {
     let channel = ChannelId::new(69_181_002);
     let provider = ProviderKind::Claude;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
-    shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session("s1-restored", channel);
-    assert!(shared.tmux_watchers.channel_binding(&channel).is_none());
+    let path = root.path().join("s1-restored.jsonl");
+    write(&path, &[prompt("prior"), end()]);
+    crate::services::discord::turn_presence::activity::tests::log_turn_source(
+        &provider, channel.get(), "s1-restored", "archived", &path,
+    );
     assert!(!shared.core.lock().await.sessions.contains_key(&channel));
     let observed = activity_now(&shared, &provider, channel).await;
     assert_eq!(

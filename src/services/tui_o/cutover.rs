@@ -40,20 +40,6 @@ pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
 
-/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
-#[cfg(unix)]
-pub(super) fn install_first_claude_writer_end_policy() {
-    use super::channel_policy::Adoption;
-
-    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
-        boot_snapshot()
-            .and_then(|snapshot| snapshot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-            })
-    });
-}
-
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
 /// the writer host derives its channels from this, never from a reloaded config.
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
@@ -286,15 +272,7 @@ fn record_read(
     };
     let kind = snapshot.kind(parent);
     let surface = kind.and_then(|kind| VerifiedSurface::from_discord(read, kind));
-    let hosted = snapshot.resolve_child(channel, parent, surface, fresh);
-    #[cfg(unix)]
-    if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
-        crate::services::claude::tui_session_launch::install_thread_writer_policy(
-            claude_thread::launch_policy,
-            claude_thread::reserve_resume,
-        );
-    }
-    Ok(hosted)
+    Ok(snapshot.resolve_child(channel, parent, surface, fresh))
 }
 
 /// What thread_gc pins for `channel` before its row delete; none unless it is an active child.
@@ -714,7 +692,6 @@ pub mod test_override {
         super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
         #[cfg(unix)]
-        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

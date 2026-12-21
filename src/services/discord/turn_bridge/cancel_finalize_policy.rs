@@ -98,20 +98,6 @@ pub fn should_record_final_turn_transcript(
         && !full_response.trim().is_empty()
 }
 
-/// #3041 P1-2 (codex P1-a): resolve the AUTHORITATIVE owner channel a turn's
-/// tmux session belongs to, so the bridge's availability check AND its delivery
-/// lease acquire+advance key on the SAME channel the (possibly reused) watcher
-/// leases+advances on.
-pub fn resolve_bridge_owner_channel(
-    tmux_watchers: &TmuxWatcherRegistry,
-    tmux_session_name: Option<&str>,
-    dispatch_channel_id: ChannelId,
-) -> ChannelId {
-    tmux_session_name
-        .and_then(|session| tmux_watchers.owner_channel_for_tmux_session(session))
-        .unwrap_or(dispatch_channel_id)
-}
-
 #[cfg(test)]
 mod transcript_delivery_gate_tests {
     use super::should_record_final_turn_transcript;
@@ -333,100 +319,6 @@ mod cancel_recv_toctou_tests {
             must_finalize_terminal,
             "Done MUST finalize: it would otherwise set done = true and \
              suppress the outer cancel arm"
-        );
-    }
-}
-
-#[cfg(test)]
-mod bridge_owner_channel_resolution_tests {
-    use super::*;
-
-    fn live_watcher_handle(tmux_session_name: &str) -> TmuxWatcherHandle {
-        TmuxWatcherHandle {
-            tmux_session_name: tmux_session_name.to_string(),
-            output_path: format!("/tmp/{tmux_session_name}.jsonl"),
-            paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            resume_offset: Arc::new(std::sync::Mutex::new(None)),
-            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-        }
-    }
-
-    // #3041 P1-2 (codex P1-a): a RECOVERED/restored bridge whose dispatch channel
-    // (Y) differs from a REUSED watcher's owner channel (X) for the SAME tmux
-    // session must resolve the AUTHORITATIVE owner channel to X — so its
-    // availability check and delivery-lease acquire+advance key on the SAME cell
-    // the watcher leases+advances on (single-holder B2), not the dispatch
-    // channel's separate cell (which would let both deliver = duplicate).
-    #[test]
-    fn recovered_bridge_resolves_reused_watcher_owner_channel_not_dispatch() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let tmux = "AgentDesk-claude-adk-cc-t1500000000000000001";
-        let owner_channel_x = ChannelId::new(1_500_000_000_000_000_001);
-        let dispatch_channel_y = ChannelId::new(2_600_000_000_000_000_002);
-        assert_ne!(owner_channel_x, dispatch_channel_y);
-
-        // A live (reused) watcher owns the session under channel X.
-        registry.insert(owner_channel_x, live_watcher_handle(tmux));
-
-        // The bridge dispatches on Y but the turn's session is owned by X →
-        // resolve to X (the channel the watcher leases on), NOT Y.
-        assert_eq!(
-            resolve_bridge_owner_channel(&registry, Some(tmux), dispatch_channel_y),
-            owner_channel_x,
-            "a recovered bridge must lease on the reused watcher's owner channel, not its dispatch channel"
-        );
-
-        // The watcher's OWN lease channel is exactly its
-        // `owner_channel_for_tmux_session` result — so the two truly match.
-        assert_eq!(
-            registry.owner_channel_for_tmux_session(tmux),
-            Some(owner_channel_x),
-            "the watcher's own lease channel must equal the resolved owner channel"
-        );
-    }
-
-    // #3105 restored-owner (no live watcher handle, settings-derived owner) is
-    // still authoritative: a recovered bridge resolves to it so it cannot lease a
-    // different cell than the relay path that re-registered the owner.
-    #[test]
-    fn recovered_bridge_resolves_restored_owner_channel() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let tmux = "AgentDesk-claude-adk-cc-t1500000000000000003";
-        let restored_owner = ChannelId::new(1_500_000_000_000_000_003);
-        let dispatch_channel_y = ChannelId::new(2_600_000_000_000_000_004);
-
-        registry.restore_owner_channel_for_tmux_session(tmux, restored_owner);
-        assert_eq!(
-            resolve_bridge_owner_channel(&registry, Some(tmux), dispatch_channel_y),
-            restored_owner,
-        );
-    }
-
-    // When NO reused watcher (and no restored owner) owns the session, the bridge
-    // owns its own channel → fall back to the dispatch channel.
-    #[test]
-    fn no_reused_watcher_falls_back_to_dispatch_channel() {
-        let registry =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let dispatch_channel = ChannelId::new(3_700_000_000_000_000_005);
-        assert_eq!(
-            resolve_bridge_owner_channel(
-                &registry,
-                Some("AgentDesk-claude-adk-cc-t-unowned"),
-                dispatch_channel,
-            ),
-            dispatch_channel,
-            "no owner mapping → the bridge owns its own dispatch channel"
-        );
-        // No tmux session at all → also falls back to the dispatch channel.
-        assert_eq!(
-            resolve_bridge_owner_channel(&registry, None, dispatch_channel),
-            dispatch_channel,
         );
     }
 }

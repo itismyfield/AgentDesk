@@ -6,9 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, test_support::record,
 };
 use crate::services::discord::adk_session;
-use crate::services::discord::turn_presence::activity::tests::{
-    bind_turn_mode_transcript, log_turn_source, settled_reason,
-};
+use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
@@ -170,9 +168,8 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         if case != Case::Open {
             writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
         }
-        let turn = bind_turn_mode_transcript(&rig.shared, &provider, id, &name, &path);
+        let turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         publish_restarted_source(id, &name, &path);
-        assert!(rig.shared.tmux_watchers.remove(&channel).is_some());
         turn
     };
     settle_and_take(&rig, case).await
@@ -452,7 +449,7 @@ async fn thread_rest(
 // A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
 // cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
+async fn restarted_channel_with_only_archived_session_evidence_keeps_queue_held_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     let rows = [
@@ -502,118 +499,39 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
             (reason, taken, notice.notice_count()),
         ));
     }
-    let drained = (Activity::Idle, "no_session");
-    let settled = ("no_session", true, 0);
-    assert_eq!(
-        results,
-        [
-            ((true, false, false), drained, settled),
-            ((false, false, false), drained, settled),
-            ((false, true, true), drained, settled),
-        ]
-    );
+    for ((_, thread, fetched), (boot, _), (_, taken, _)) in results {
+        assert_eq!(boot, Activity::Unknown);
+        assert!(!taken);
+        assert_eq!(thread, fetched);
+    }
 }
 
-// A change only PG holds after an Idle was published, a Legacy row turning active, reaches the
-// next tick; the old Idle is not published again.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() {
+async fn restarted_herdr_legacy_row_holds_even_without_active_dispatch_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let rig = Rig::new_on(make, 71_340_420, true, false).await;
+    let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     rig.history(&name);
     let key = seed_legacy(&rig, &name).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    let boot = tick(&rig).await;
-    assert_eq!((boot.activity, boot.reason), (Activity::Idle, "no_session"));
-    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE session_key = $1")
-        .bind(&key)
-        .execute(rig.shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let next = tick(&rig).await;
-    assert_ne!(
-        next.activity,
-        Activity::Idle,
-        "PG-only change reused old Idle"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_herdr_legacy_idle_row_drains_and_holds_when_active_pg() {
-    use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
-    use std::os::unix::fs::PermissionsExt;
-
-    let id = 71_340_421;
-    let rig = Rig::new_on(
-        crate::services::discord::make_shared_data_for_tests_with_storage,
-        id,
-        true,
-        false,
-    )
-    .await;
-    let name = rig.name();
-    rig.shared.core.lock().await.sessions.remove(&rig.channel);
-    rig.history(&name);
-    let key = seed_legacy(&rig, &name).await;
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let pool = rig.shared.pg_pool.as_ref().unwrap();
-    let executable = rig.root.path().join("legacy-live-inventory");
-    std::fs::write(&executable, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _inventory = ChannelCommand::new(id, executable.clone());
-    let cases = [
-        ("idle", None, Activity::Idle),
-        ("aborted", None, Activity::Idle),
-        ("turn_active", None, Activity::Unknown),
-        ("idle", Some("dispatch"), Activity::Unknown),
-    ];
-    let mut observed = Vec::new();
-    for (status, dispatch, expected) in cases {
+    for (status, dispatch) in [
+        ("idle", None),
+        ("aborted", None),
+        ("turn_active", None),
+        ("idle", Some("dispatch")),
+    ] {
         sqlx::query(
             "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
         )
         .bind(&key)
         .bind(status)
         .bind(dispatch)
-        .execute(pool)
+        .execute(rig.pool())
         .await
         .unwrap();
-        let result = tick(&rig).await;
-        observed.push((
-            status,
-            dispatch,
-            result.activity,
-            (expected == Activity::Idle).then_some(result.reason),
-        ));
+        assert_eq!(tick(&rig).await.activity, Activity::Unknown);
     }
-    sqlx::query("UPDATE sessions SET active_dispatch_id = NULL WHERE session_key = $1")
-        .bind(&key)
-        .execute(pool)
-        .await
-        .unwrap();
-    let command = format!(
-        "#!/bin/sh\nprintf '%s\\n' {}\n",
-        crate::services::process::shell_escape(&name)
-    );
-    std::fs::write(&executable, command).unwrap();
-    let live = tick(&rig).await;
-
-    assert_eq!(
-        observed,
-        cases.map(|(status, dispatch, activity)| (
-            status,
-            dispatch,
-            activity,
-            (activity == Activity::Idle).then_some("no_session"),
-        ))
-    );
-    assert_eq!(
-        (live.activity, live.reason),
-        (Activity::Unknown, "watcher_unbound"),
-        "live legacy session"
-    );
 }
 
 /// A thread with only a nameless history, registered only through its parent, stays on Hold

@@ -1,4 +1,4 @@
-use crate::services::{platform::tmux::PaneLiveness, session_host::SessionPresence};
+use crate::services::session_host::SessionPresence;
 
 pub use crate::domain::host_observation::HostKind;
 
@@ -11,13 +11,6 @@ pub struct HostSessionRef<'a> {
 }
 
 impl<'a> HostSessionRef<'a> {
-    pub fn tmux(name: &'a str) -> Self {
-        Self {
-            kind: HostKind::Tmux,
-            name,
-        }
-    }
-
     pub(crate) fn process(name: &'a str) -> Self {
         Self {
             kind: HostKind::Process,
@@ -35,7 +28,7 @@ impl<'a> HostSessionRef<'a> {
     /// The name for a tmux/process-registry lookup; a Herdr pane id is never one.
     pub fn legacy_name(self) -> Result<&'a str, HostError> {
         match self.kind {
-            HostKind::Tmux | HostKind::Process => Ok(self.name),
+            HostKind::Process => Ok(self.name),
             HostKind::Herdr => Err(HostError::Unsupported(HostKind::Herdr, "legacy_name")),
         }
     }
@@ -67,13 +60,9 @@ impl From<SessionPresence> for HostPresence {
     }
 }
 
-impl From<PaneLiveness> for HostLiveness {
-    fn from(value: PaneLiveness) -> Self {
-        match value {
-            PaneLiveness::Live => Self::Live,
-            PaneLiveness::DeadOrAbsent => Self::DeadOrAbsent,
-            PaneLiveness::ProbeError => Self::ProbeError,
-        }
+impl From<bool> for HostLiveness {
+    fn from(live: bool) -> Self {
+        if live { Self::Live } else { Self::DeadOrAbsent }
     }
 }
 

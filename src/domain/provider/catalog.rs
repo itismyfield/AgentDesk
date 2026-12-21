@@ -23,7 +23,6 @@ pub struct ProviderDescriptor {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
-    pub managed_tmux_backend: bool,
 }
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {

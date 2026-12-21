@@ -11,18 +11,15 @@ use crate::services::discord::turn_presence::activity::unbound::live::live_snaps
 use crate::services::discord::turn_presence::activity::unbound::live::{
     Snapshot, Stamp, local_trace, marker_path, read,
 };
-use crate::services::discord::turn_presence::activity::unbound::{Scope, Verdict, decide_unbound};
+use crate::services::discord::turn_presence::activity::unbound::{Scope, Verdict};
 use crate::services::discord::turn_presence::activity::{
     Activity, Observed, Watch, lock, observed,
 };
 use crate::services::discord::{adk_session, inflight};
-use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
-use crate::services::platform::tmux::session_inventory::{Inventory, observe_inventory};
 use crate::services::provider::ProviderKind;
 use crate::services::tmux_common;
 use crate::services::session_host::{self, HostKindMarker};
 use poise::serenity_prelude::ChannelId;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,8 +54,7 @@ enum Changed {
     Canonical,
 }
 async fn changed_publication(kind: Changed, id: u64) {
-    let rig = Rig::new_on(make, id, false, false).await;
-    let count = ChannelProbeTrace::new(id);
+    let rig = Rig::new_on(make, id, true, false).await;
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -78,7 +74,6 @@ async fn changed_publication(kind: Changed, id: u64) {
         observed(Activity::Idle, "no_session"),
         "positive absence failed: {kind:?}"
     );
-    assert!(count.calls() > 0, "successful probe was not observed");
     assert!(
         stamp.snapshot.is_some(),
         "Unknown error stamp is not an absence control"
@@ -242,32 +237,21 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
             Snapshot::collect(&rig.shared, &ProviderKind::Claude, rig.channel, rig.ports())
                 .await
                 .unwrap();
-        let decide = |s: &Snapshot| {
-            decide_unbound(
-                s.files.candidates.clone(),
-                s.scope(&rig.shared),
-                &Inventory::Sessions(vec![]),
-                &BTreeMap::new(),
-            )
-        };
-        assert!(
-            matches!(decide(&snapshot), Verdict::Absent(_)),
-            "positive history control: hosted={hosted} retired={retired} {:?}",
-            decide(&snapshot)
-        );
+        let decide = |s: &Snapshot| s.verdict(&rig.shared);
+        let prior = decide(&snapshot);
+        if !retired {
+            assert!(matches!(prior, Verdict::Hold(_)), "{prior:?}");
+        }
         let runtime = marker_path(name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT);
         std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
         let marker = marker_path(name, "host_kind");
         std::fs::write(&marker, "tmux").unwrap();
         std::fs::write(&runtime, "claude_tui").unwrap();
-        let benign =
+        let legacy =
             Snapshot::collect(&rig.shared, &ProviderKind::Claude, rig.channel, rig.ports())
                 .await
                 .unwrap();
-        assert!(
-            matches!(decide(&benign), Verdict::Absent(_)),
-            "benign historical tmux trace became a permanent hold"
-        );
+        assert!(matches!(decide(&legacy), Verdict::Hold(_)));
         std::fs::remove_file(&marker).unwrap();
         std::fs::remove_file(&runtime).unwrap();
         for trace in ["marker", "runtime", "runtime_io", "process"] {
@@ -313,7 +297,7 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
                     .await
                     .unwrap();
             assert!(
-                matches!(decide(&clean), Verdict::Absent(_)),
+                decide(&clean) == prior,
                 "fixture left an unrelated hold after {trace}"
             );
         }
@@ -323,7 +307,6 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_marker_change_during_second_snapshot_db_await_pg() {
     let rig = Rig::new_on(make, 69_182_006, false, false).await;
-    let count = ChannelProbeTrace::new(rig.channel.get());
     use futures::FutureExt as _;
     assert!(
         crate::services::discord::turn_presence::activity::unbound::live::live_snapshot_hook_test_support::after_files(rig.channel.get())
@@ -345,7 +328,6 @@ async fn s1e_marker_change_during_second_snapshot_db_await_pg() {
     tokio::time::timeout(std::time::Duration::from_secs(10), pause.entered.notified())
         .await
         .unwrap();
-    assert!(count.calls() > 0);
     let marker = marker_path(&rig.name(), "host_kind");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(marker, "process").unwrap();
@@ -358,127 +340,9 @@ async fn s1e_marker_change_during_second_snapshot_db_await_pg() {
     );
 }
 
-struct NamespaceLifetime {
-    socket: PathBuf,
-    fifo: PathBuf,
-}
-impl NamespaceLifetime {
-    fn new(root: &std::path::Path, socket: PathBuf) -> (Self, String) {
-        let fifo = root.join("publication-finish.fifo");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let read = format!(
-            "read adk_fixture_line < {}",
-            crate::services::process::shell_escape(fifo.to_str().unwrap())
-        );
-        let command = format!(
-            "/bin/sh -c {}",
-            crate::services::process::shell_escape(&read)
-        );
-        (Self { socket, fifo }, command)
-    }
-}
-impl Drop for NamespaceLifetime {
-    fn drop(&mut self) {
-        use std::os::unix::fs::OpenOptionsExt;
-        for _ in 0..300 {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&self.fifo)
-            {
-                let _ = std::io::Write::write_all(&mut file, b"done\n");
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        for _ in 0..300 {
-            if std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-}
-#[tokio::test(flavor = "current_thread")]
-async fn s1e_publication_rechecks_new_related_tmux_session_pg() {
-    let rig = Rig::new_on(make, 69_182_009, false, false).await;
-    let watch = rig.watch();
-    let counter = ChannelProbeTrace::new(rig.channel.get());
-    let (answer, stamp) = settled_owner_observation(
-        "A2_STABLE_OBSERVATION superseded_retries",
-        || {
-            read(
-                &rig.shared,
-                &ProviderKind::Claude,
-                rig.channel,
-                watch.clone(),
-            )
-        },
-        |sample| sample.0.reason == "superseded",
-    )
-    .await;
-    assert_eq!(answer, observed(Activity::Idle, "no_session"));
-    assert!(counter.calls() > 0);
-    assert!(publish(&stamp, &watch).await.is_some());
-    let socket = match &stamp.namespace.as_ref().unwrap().inventory {
-        Inventory::Empty(
-            crate::services::platform::tmux::session_inventory::EmptyReason::MissingSocket(path),
-        ) => path.clone(),
-        other => panic!("fresh private namespace expected: {other:?}"),
-    };
-    let (_lifetime, command) = NamespaceLifetime::new(rig.root.path(), socket.clone());
-    let name = rig.name();
-    let output = crate::services::platform::binary_resolver::runtime_command("tmux")
-        .unwrap()
-        .args([
-            "-u",
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-d",
-            "-s",
-            &name,
-            &command,
-        ])
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        socket.exists(),
-        "live fixture never created its private socket"
-    );
-    let channel = rig.channel.get();
-    let live = tokio::task::spawn_blocking(move || observe_inventory(channel))
-        .await
-        .unwrap();
-    assert_eq!(live.inventory, Inventory::Sessions(vec![name]));
-    let probes_before_publication = counter.calls();
-    assert!(
-        publish(&stamp, &watch).await.is_none(),
-        "new related live tmux reused an old empty inventory at publication"
-    );
-    assert_eq!(
-        counter.calls(),
-        probes_before_publication + 1,
-        "publication did not recheck the live inventory"
-    );
-}
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
-    let rig = Rig::new_on(make, 69_182_007, false, false).await;
-    let trace = ChannelProbeTrace::new(rig.channel.get());
+    let rig = Rig::new_on(make, 69_182_007, true, false).await;
     let first = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || {
@@ -492,7 +356,6 @@ async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
     )
     .await;
     assert_eq!(first.observed, observed(Activity::Idle, "no_session"));
-    assert!(trace.calls() > 0);
     assert!(first.session().is_none() && first.source().is_none());
     assert!(first.publish_if_current(|| ()).await.is_some());
     let second = settled_owner_observation(
@@ -532,7 +395,6 @@ async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
     let rig = Rig::new_on(make, 69_182_008, true, false).await;
-    let count = ChannelProbeTrace::new(rig.channel.get());
     let read = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || {
@@ -546,7 +408,6 @@ async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
     )
     .await;
     assert_eq!(read, observed(Activity::Idle, "no_session"));
-    assert!(count.calls() > 0);
     let name = rig.name();
     let legacy = LegacyFile(PathBuf::from(session_host::legacy_tmp_session_path(
         &name,
@@ -578,8 +439,7 @@ async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
-    let rig = Rig::new_on(make, 69_182_010, false, false).await;
-    let counter = ChannelProbeTrace::new(rig.channel.get());
+    let rig = Rig::new_on(make, 69_182_010, true, false).await;
     let pause = Arc::new(Pause {
         at: 2,
         count: AtomicUsize::new(0),
@@ -600,10 +460,6 @@ async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
     tokio::time::timeout(std::time::Duration::from_secs(10), pause.entered.notified())
         .await
         .unwrap();
-    assert!(
-        counter.calls() > 0,
-        "first observation never reached its successful probe"
-    );
     let second = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
         || {
@@ -636,7 +492,7 @@ async fn s1e_successful_unbound_reads_complete_in_reverse_order_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_unbound_publication_rejects_native_seq_and_namespace_changes_pg() {
     use crate::services::tui_prompt_dedupe::binding_events as p5;
-    let rig = Rig::new_on(make, 69_182_011, false, false).await;
+    let rig = Rig::new_on(make, 69_182_011, true, false).await;
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -654,12 +510,12 @@ async fn s1e_unbound_publication_rejects_native_seq_and_namespace_changes_pg() {
     assert_eq!(answer, observed(Activity::Idle, "no_session"));
     assert!(publish(&stamp, &watch).await.is_some());
     let other = tempfile::tempdir().unwrap();
-    let namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "TMUX_TMPDIR",
+    let root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
         other.path(),
     );
     assert!(publish(&stamp, &watch).await.is_none());
-    drop(namespace);
+    drop(root);
     assert!(publish(&stamp, &watch).await.is_some());
     let path = rig.root.path().join("pending.jsonl");
     let proposal = p5::Proposal {
@@ -684,7 +540,7 @@ async fn s1e_unbound_publication_rejects_native_seq_and_namespace_changes_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_marker_change_during_publication_db_await_pg() {
-    let rig = Rig::new_on(make, 69_182_012, false, false).await;
+    let rig = Rig::new_on(make, 69_182_012, true, false).await;
     let watch = rig.watch();
     let (answer, stamp) = settled_owner_observation(
         "A2_STABLE_OBSERVATION superseded_retries",
@@ -734,278 +590,6 @@ async fn s1e_marker_change_during_publication_db_await_pg() {
     );
 }
 
-struct InventoryPause {
-    fifo: PathBuf,
-    armed: PathBuf,
-    entered: PathBuf,
-    finished: PathBuf,
-    _path: crate::config::TestEnvVarGuard,
-}
-impl InventoryPause {
-    fn new(root: &std::path::Path) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = root.join("inventory-bin");
-        std::fs::create_dir(&bin).unwrap();
-        let fifo = root.join("inventory.fifo");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let armed = root.join("inventory-armed");
-        let entered = root.join("inventory-entered");
-        let finished = root.join("inventory-finished");
-        let quote =
-            |path: &std::path::Path| crate::services::process::shell_escape(path.to_str().unwrap());
-        let script = format!(
-            "#!/bin/sh\nif [ -f {} ]; then\n  : > {}\n  read adk_release < {}\n  : > {}\nfi\nprintf '%s\\n' {} >&2\nexit 1\n",
-            quote(&armed),
-            quote(&entered),
-            quote(&fifo),
-            quote(&finished),
-            crate::services::process::shell_escape(&format!(
-                "error connecting to {} (No such file or directory)",
-                root.canonicalize().unwrap().join("missing").display()
-            ))
-        );
-        let wrapper = bin.join("tmux");
-        std::fs::write(&wrapper, script).unwrap();
-        std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(&bin);
-        Self {
-            fifo,
-            armed,
-            entered,
-            finished,
-            _path: path,
-        }
-    }
-    fn release(&self) {
-        use std::os::unix::fs::OpenOptionsExt;
-        let _ = std::fs::remove_file(&self.armed);
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&self.fifo)
-        {
-            let _ = std::io::Write::write_all(&mut file, b"done\n");
-        }
-    }
-}
-impl Drop for InventoryPause {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-async fn hosted_row_during_publication_inventory(kind: Changed, id: u64) {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedOwner, HostedState, test_support::record,
-    };
-    use crate::services::discord::{mailbox_snapshot, mailbox_take_next_automatic_intervention};
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-    use poise::serenity_prelude::{MessageId, UserId};
-    let rig = Rig::new_on(make, id, false, false).await;
-    let pause = InventoryPause::new(rig.root.path());
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let trace = ChannelProbeTrace::new(id);
-    let reading = settled_owner_observation(
-        "A2_STABLE_OBSERVATION superseded_retries",
-        || {
-            crate::services::discord::turn_presence::activity::reading_now(
-                &rig.shared,
-                &ProviderKind::Claude,
-                rig.channel,
-            )
-        },
-        |sample| sample.observed.reason == "superseded",
-    )
-    .await;
-    assert_eq!(reading.observed, observed(Activity::Idle, "no_session"));
-    let normal_calls = AtomicUsize::new(0);
-    assert!(
-        reading
-            .publish_if_current(|| normal_calls.fetch_add(1, Ordering::SeqCst))
-            .await
-            .is_some()
-    );
-    assert_eq!(normal_calls.load(Ordering::SeqCst), 1);
-    let original = reading.unbound.as_ref().unwrap().snapshot.as_ref().unwrap();
-    assert_eq!(original.exact, HostedLookup::Missing);
-    assert_eq!(original.canonical, HostedLookup::Missing);
-    let message_id = MessageId::new(id + 1_000_000);
-    let queued = Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id,
-        queued_generation: 1,
-        source_message_ids: Vec::new(),
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "eligible inventory race".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    };
-    let context = crate::services::discord::queue_persistence_context(
-        &rig.shared,
-        &ProviderKind::Claude,
-        rig.channel,
-    );
-    rig.shared
-        .mailbox(rig.channel)
-        .replace_queue(vec![queued], context)
-        .await;
-    let before = mailbox_snapshot(&rig.shared, rig.channel).await;
-    assert!(before.pending_user_dispatch.is_none());
-    let probe_before = trace.calls();
-    assert!(probe_before > 0);
-    std::fs::write(&pause.armed, "pause").unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let published = calls.clone();
-    let task = tokio::spawn(async move {
-        reading
-            .publish_if_current(|| published.fetch_add(1, Ordering::SeqCst))
-            .await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !pause.entered.exists() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        trace.calls(),
-        probe_before + 1,
-        "publication never reached its post-DB inventory command"
-    );
-    assert!(
-        !task.is_finished(),
-        "inventory command did not block in the FIFO"
-    );
-    let name = if matches!(kind, Changed::Exact) {
-        rig.name()
-    } else {
-        ProviderKind::Claude.build_tmux_session_name("other")
-    };
-    let key = adk_session::build_namespaced_session_key(
-        &rig.shared.token_hash,
-        &ProviderKind::Claude,
-        &name,
-    );
-    let owner = HostedOwner {
-        provider: "claude".into(),
-        discord_token_hash: rig.shared.token_hash.clone(),
-        channel_id: rig.channel.to_string(),
-        logical_key: name,
-        owner_node: "test-node".into(),
-        runtime_root: rig.root.path().display().to_string(),
-    };
-    let execution = record(&owner, "inventory-race", HostedState::Pending);
-    inflight::seed_session_row_hashed(
-        rig.shared.pg_pool.as_ref().unwrap(),
-        &key,
-        id,
-        &rig.shared.token_hash,
-        Some(serde_json::to_value(execution).unwrap()),
-    )
-    .await;
-    let changed = Snapshot::collect(&rig.shared, &ProviderKind::Claude, rig.channel, rig.ports())
-        .await
-        .unwrap();
-    let pending = |lookup: &HostedLookup| {
-        matches!(lookup,
-        HostedLookup::Found(row) if matches!(&row.record,
-            HostedRecord::Known(execution) if execution.state == HostedState::Pending))
-    };
-    if matches!(kind, Changed::Exact) {
-        assert!(
-            pending(&changed.exact),
-            "exact row did not reach the observed lookup"
-        );
-    } else {
-        assert_eq!(
-            changed.exact,
-            HostedLookup::Missing,
-            "canonical-only fixture changed exact lookup"
-        );
-    }
-    assert!(
-        pending(&changed.canonical),
-        "canonical row did not reach the observed lookup"
-    );
-    pause.release();
-    let result = task.await.unwrap();
-    assert!(
-        pause.finished.exists(),
-        "inventory timed out instead of observing the release"
-    );
-    assert!(
-        result.is_none(),
-        "{kind:?} row created during inventory published the old Idle"
-    );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "stale publication callback ran"
-    );
-    let next = settled_owner_observation(
-        "A2_STABLE_OBSERVATION superseded_retries",
-        || {
-            crate::services::discord::turn_presence::activity::reading_now(
-                &rig.shared,
-                &ProviderKind::Claude,
-                rig.channel,
-            )
-        },
-        |sample| sample.observed.reason == "superseded",
-    )
-    .await;
-    assert_eq!(next.observed.activity, Activity::Unknown);
-    let take =
-        mailbox_take_next_automatic_intervention(&rig.shared, &ProviderKind::Claude, rig.channel)
-            .await;
-    assert!(take.intervention.is_none() && take.dispatch_lease.is_none());
-    assert!(take.persistence_error.is_none());
-    let after = mailbox_snapshot(&rig.shared, rig.channel).await;
-    assert_eq!(
-        after
-            .intervention_queue
-            .iter()
-            .map(|i| i.message_id)
-            .collect::<Vec<_>>(),
-        vec![message_id]
-    );
-    assert_eq!(after.pending_user_dispatch, before.pending_user_dispatch);
-    assert_eq!(
-        after.pending_user_dispatch_lease_held_by_caller,
-        before.pending_user_dispatch_lease_held_by_caller
-    );
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &ProviderKind::Claude,
-            &rig.shared.token_hash,
-            rig.channel
-        )
-        .is_none()
-    );
-    eprintln!(
-        "S1F_PUBLICATION_INVENTORY {kind:?} callback=0 queue_head={} pending=none probes={} skip=0",
-        message_id,
-        trace.calls()
-    );
-}
-#[tokio::test(flavor = "current_thread")]
-async fn s1f_publication_exact_change_during_inventory_pg() {
-    hosted_row_during_publication_inventory(Changed::Exact, 69_182_013).await;
-    hosted_row_during_publication_inventory(Changed::Canonical, 69_182_014).await;
-}
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_notice_keeps_the_canonical_nonce_and_hold_leaf_in_its_publication_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{

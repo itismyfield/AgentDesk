@@ -517,9 +517,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
                 state.explicit_composer_ready_seen = true;
             }
             state.lifecycle_activity = true;
-            if let Some(tmux_session_name) = state.tmux_session_name.as_deref() {
-                crate::services::codex_tui::input::record_rollout_composer_ready(tmux_session_name);
-            }
             None
         }
         "task_started" => {

@@ -170,8 +170,6 @@ mod state {
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
-        pub(super) scope_hold: Option<&'static str>,
-        pub(super) boot_previous_nonce: Option<String>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -269,8 +267,6 @@ mod notice_settlement;
 mod notice_work;
 #[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub use fresh_resume::{BEFORE_SCOPE_ATTEMPT, work_for_tests};
 mod automatic;
 pub(in crate::services::tui_o::writer) mod automatic_age;
 mod codex_age;
@@ -351,8 +347,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn observe_waiting(&mut self, restored: bool) {
-        let scope_waiting = self.scope_hold == Some("new_root_waiting");
-        if self.writer.is_stopped() || scope_waiting {
+        if self.writer.is_stopped() {
             return;
         }
         let now = tokio::time::Instant::now();
@@ -790,10 +785,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use transition::scoped_support::{
-    exercise_local_retry_retention_for_tests, exercise_scope_waiting_job_for_tests,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use transition::test_hooks as transition_hooks;
 #[cfg(any(test, feature = "test-support"))]

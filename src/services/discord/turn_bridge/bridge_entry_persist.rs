@@ -6,19 +6,10 @@ use super::chunk_compose::body_mutation_telemetry::{
 use super::*;
 use crate::services::discord::turn_context::BridgeCompletionSignal;
 use identity_and_owner::{
-    live_watcher_relay_observation, reconciled_watcher_owner_channel_id, relay_owner_flags,
+    reconciled_watcher_owner_channel_id, relay_owner_flags,
 };
 
 mod identity_and_owner;
-
-pub fn spawn_turn_bridge(
-    shared_owned: Arc<SharedData>,
-    cancel_token: Arc<CancelToken>,
-    rx: mpsc::Receiver<StreamMessage>,
-    bridge: TurnBridgeContext,
-) {
-    spawn_turn_bridge_with_pin(shared_owned, cancel_token, rx, bridge, None);
-}
 
 // The non-Clone receiver is the phase witness: capture consumes it before stream processing.
 pub async fn capture_bridge_clear_fence(
@@ -53,7 +44,7 @@ pub(super) struct BridgeEntryRuntimeState<'a> {
     pub(super) watcher_owner_channel_id: &'a mut ChannelId,
     pub(super) watcher_owns_assistant_relay: &'a mut bool,
     pub(super) watcher_relay_available_for_turn: &'a mut bool,
-    pub(super) watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
+
     pub(super) standby_relay_owns_output: &'a mut bool,
     pub(super) status_panel_msg_id: &'a mut Option<MessageId>,
     pub(super) status_panel_generation: &'a mut u64,
@@ -229,22 +220,11 @@ pub(super) fn reconcile_runtime_locals_from_inflight_state(
         state.inflight_state.watcher_owner_channel_id,
         state.inflight_state.channel_id,
     );
-    let watcher = live_watcher_relay_observation(shared, *state.watcher_owner_channel_id);
     (
         *state.watcher_owns_assistant_relay,
         *state.watcher_relay_available_for_turn,
         *state.standby_relay_owns_output,
-    ) = relay_owner_flags(
-        state.inflight_state.effective_relay_owner_kind(),
-        watcher.is_some(),
-    );
-    if *state.watcher_owns_assistant_relay
-        && let Some(watcher) = watcher
-    {
-        state
-            .watcher_delivery_pin
-            .get_or_insert(watcher.incarnation);
-    }
+    ) = relay_owner_flags(state.inflight_state.effective_relay_owner_kind(), false);
     *state.status_panel_msg_id = state
         .inflight_state
         .status_message_id
@@ -868,29 +848,6 @@ mod tests {
         assert!(mailbox.cancel_token.is_none() && mailbox.intervention_queue.is_empty());
     }
 
-    #[test]
-    fn post_authority_owner_snapshot_observes_same_identity_watcher_adoption() {
-        let mut detached = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_611,
-            Some("entry-owner-adoption".to_string()),
-            1_000_000_000_004_259_611,
-            77_611,
-            18,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-entry-owner-adoption".to_string()),
-            Some("/tmp/entry-owner-adoption.jsonl".to_string()),
-            Some("/tmp/entry-owner-adoption.input".to_string()),
-            512,
-        );
-        let pre_authority_owner_kind = detached.effective_relay_owner_kind();
-        detached.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        let bridge_entry_relay_owner_kind = detached.effective_relay_owner_kind();
-
-        assert_eq!(pre_authority_owner_kind, RelayOwnerKind::None);
-        assert_eq!(bridge_entry_relay_owner_kind, RelayOwnerKind::Watcher);
-    }
 
     struct ReconcileHarness<'a> {
         runtime: BridgeEntryRuntimeState<'a>,
@@ -918,7 +875,7 @@ mod tests {
                     watcher_owner_channel_id: Box::leak(Box::new(owner)),
                     watcher_owns_assistant_relay: Box::leak(Box::new(false)),
                     watcher_relay_available_for_turn: Box::leak(Box::new(false)),
-                    watcher_delivery_pin: Box::leak(Box::new(None)),
+
                     standby_relay_owns_output: Box::leak(Box::new(false)),
                     status_panel_msg_id: Box::leak(Box::new(None)),
                     status_panel_generation: Box::leak(Box::new(0)),
@@ -927,86 +884,7 @@ mod tests {
         }
     }
 
-    fn watcher_handle(
-        marker: Arc<std::sync::atomic::AtomicBool>,
-        cancelled: bool,
-    ) -> TmuxWatcherHandle {
-        TmuxWatcherHandle {
-            tmux_session_name: "AgentDesk-pin-reconcile".into(),
-            output_path: "/tmp/pin-reconcile.jsonl".into(),
-            paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            resume_offset: Arc::new(std::sync::Mutex::new(None)),
-            cancel: Arc::new(std::sync::atomic::AtomicBool::new(cancelled)),
-            pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            turn_delivered: marker,
-            last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-        }
-    }
 
-    fn watcher_durable(owner: ChannelId) -> InflightTurnState {
-        let mut durable = InflightTurnState::new(
-            ProviderKind::Codex,
-            owner.get(),
-            None,
-            1,
-            2,
-            0,
-            String::new(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        durable.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        durable
-    }
-
-    #[test]
-    fn saved_exit_reconcile_preserves_first_pin_across_registry_replacement() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let owner = ChannelId::new(4_259_612);
-        let incumbent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        shared
-            .tmux_watchers
-            .insert(owner, watcher_handle(incumbent.clone(), false));
-        let mut durable = watcher_durable(owner);
-        let mut harness = ReconcileHarness::new(&mut durable, owner);
-        reconcile_runtime_locals_from_inflight_state(&shared, &mut harness.runtime);
-        let replacement = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        shared
-            .tmux_watchers
-            .insert(owner, watcher_handle(replacement.clone(), false));
-        let mut last_edit_text = String::new();
-        let mut projection = super::stream_loop::exit_reconcile::SavedExitCandidateProjection {
-            runtime: harness.runtime,
-            last_edit_text: &mut last_edit_text,
-        };
-        super::stream_loop::exit_reconcile::reconcile_saved_exit_candidate(
-            &shared,
-            &mut projection,
-            MessageId::new(1),
-        );
-        let pin = projection.runtime.watcher_delivery_pin.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&pin.turn_delivered, &incumbent));
-        assert!(!Arc::ptr_eq(&pin.turn_delivered, &replacement));
-    }
-
-    #[test]
-    fn cancelled_watcher_is_unavailable_and_not_pinned_during_reconcile() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let owner = ChannelId::new(4_259_613);
-        let marker = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        shared
-            .tmux_watchers
-            .insert(owner, watcher_handle(marker, true));
-        let mut durable = watcher_durable(owner);
-        let mut harness = ReconcileHarness::new(&mut durable, owner);
-        reconcile_runtime_locals_from_inflight_state(&shared, &mut harness.runtime);
-        assert!(*harness.runtime.watcher_owns_assistant_relay);
-        assert!(!*harness.runtime.watcher_relay_available_for_turn);
-        assert!(harness.runtime.watcher_delivery_pin.is_none());
-    }
 
     #[test]
     fn same_turn_owner_advancement_suppresses_bridge_stream_relay() {

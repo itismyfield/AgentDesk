@@ -52,37 +52,6 @@ pub fn completion_signal_from_transcript(
     }
 }
 
-/// The backstop's signal for a turn it holds as Herdr's: under settlement the held turn's own Codex
-/// abort, read from that turn's own start in this transcript, ends it; else the existing signal.
-pub(super) fn herdr_completion_signal_from_transcript(
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-    transcript_path: &std::path::Path,
-    held: Option<&crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState>,
-) -> CompletionSignal {
-    use crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available;
-    let signal = completion_signal_from_transcript(provider, runtime_kind, transcript_path);
-    let own_abort = || {
-        let Some(held) = held else {
-            return false;
-        };
-        // A turn the reader already saw at this start must be the one read there now.
-        let seen = held.seen_turn_id();
-        held.read_own_codex_turn(transcript_path, seen.as_deref())
-            .is_some_and(|turn| turn.aborted)
-    };
-    match signal {
-        CompletionSignal::PausedLive
-            if *provider == ProviderKind::Codex
-                && herdr_stop_settlement_available()
-                && own_abort() =>
-        {
-            CompletionSignal::Done
-        }
-        signal => signal,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // =======================================================================
@@ -94,6 +63,124 @@ mod tests {
     // =======================================================================
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_held_herdr_turn_ends_on_its_own_abort() {
+        use crate::services::tui_o::shadow::{
+            ShadowProvider, SourceBinding, binding_reader::source_id_for,
+        };
+        use crate::services::tui_o::writer::input_facts::{InputFacts, Ordered, TurnState};
+        use serde_json::json;
+        use std::io::Write;
+
+        let poll_budget = 256 * 1024;
+        let root = tempfile::tempdir().unwrap();
+        let event = |kind: &str, id: &str| {
+            json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}})
+        };
+        let opener = event("task_started", "owned");
+        let foreign = event("turn_aborted", "another");
+        let own = event("turn_aborted", "owned");
+        for kib in [70, 1100] {
+            let path = root.path().join(format!("long-{kib}.jsonl"));
+            let mut file = std::fs::File::create(&path).unwrap();
+            let header = json!({"type":"session_meta","payload":{"id":"parent"}});
+            writeln!(file, "{header}").unwrap();
+            writeln!(file, "{opener}").unwrap();
+            let reasoning = json!({
+                "type":"response_item",
+                "payload":{"type":"reasoning","summary":"x".repeat(1024)}
+            });
+            for _ in 0..kib {
+                writeln!(file, "{reasoning}").unwrap();
+            }
+            writeln!(file, "{foreign}").unwrap();
+            write!(file, "{own}").unwrap();
+            let file_len = file.metadata().unwrap().len();
+            let binding = SourceBinding {
+                channel_id: 78,
+                provider: ShadowProvider::Codex,
+                source: source_id_for("parent", &path).unwrap(),
+            };
+            let mut reader = InputFacts::open_observation_at(binding, 0).unwrap();
+            let mut polls = 0;
+            while reader.observation_progress().0 < file_len {
+                let before = reader.observation_progress();
+                let fact = reader.poll(poll_budget).unwrap();
+                let after = reader.observation_progress();
+                assert!(after.0 > before.0);
+                assert!(after.1 - before.1 <= poll_budget);
+                assert_ne!(fact.state, TurnState::Idle);
+                assert_eq!(reader.last_close_aborted(), None);
+                polls += 1;
+                assert!(polls < 10, "{kib} KiB never reached the partial abort");
+            }
+            assert!(kib < 1024 || polls > 4, "{kib} KiB read over {polls} polls");
+            writeln!(file).unwrap();
+            assert_eq!(reader.poll(poll_budget).unwrap().state, TurnState::Idle);
+            assert_eq!(reader.last_close_aborted(), Some(true));
+            assert!(reader.events().iter().any(|event| matches!(
+                event,
+                Ordered::Closed { native_turn_id: Some(id), aborted: true, .. } if id == "owned"
+            )));
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::rename(&path, path.with_extension("prior")).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            assert!(reader.poll(poll_budget).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_turn_ends_only_on_the_turn_its_reader_saw() {
+        use crate::services::tui_o::shadow::{
+            ShadowProvider, SourceBinding, binding_reader::source_id_for,
+        };
+        use crate::services::tui_o::writer::input_facts::{InputFacts, Ordered, TurnState};
+        use serde_json::json;
+        use std::os::unix::fs::MetadataExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let event = |kind: &str, id: &str| {
+            format!("{}\n", json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}}))
+        };
+        let header = format!("{}\n", json!({"type":"session_meta","payload":{"id":"parent"}}));
+        let opened = header.clone() + &event("task_started", "a");
+        for id in ["a", "b"] {
+            let path = root.path().join(format!("{id}.jsonl"));
+            std::fs::write(&path, &opened).unwrap();
+            let before = std::fs::metadata(&path).unwrap();
+            let mut reader = InputFacts::open_observation_at(
+                SourceBinding {
+                    channel_id: 79,
+                    provider: ShadowProvider::Codex,
+                    source: source_id_for("parent", &path).unwrap(),
+                },
+                0,
+            )
+            .unwrap();
+            assert_ne!(reader.poll(256 * 1024).unwrap().state, TurnState::Idle);
+            let replacement = header.clone() + &event("task_started", id) + &event("turn_aborted", id);
+            std::fs::write(&path, &replacement).unwrap();
+            let after = std::fs::metadata(&path).unwrap();
+            assert_eq!(before.ino(), after.ino());
+            assert_eq!(after.len(), (opened.len() + event("turn_aborted", "a").len()) as u64);
+
+            let result = reader.poll(256 * 1024);
+            if id == "a" {
+                assert_eq!(result.unwrap().state, TurnState::Idle);
+                assert!(reader.events().iter().any(|event| matches!(
+                    event,
+                    Ordered::Closed { native_turn_id: Some(id), aborted: true, .. } if id == "a"
+                )));
+            } else {
+                assert!(result.is_err() || result.is_ok_and(|fact| fact.state != TurnState::Idle));
+                assert_eq!(reader.last_close_aborted(), None);
+            }
+        }
+    }
+
 
     fn write_transcript(lines: &[&str]) -> tempfile::NamedTempFile {
         let file = tempfile::NamedTempFile::new().unwrap();

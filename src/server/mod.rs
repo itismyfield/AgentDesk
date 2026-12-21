@@ -49,7 +49,6 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::health_port::{AxisBSite, stale_sweep_port};
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
@@ -145,15 +144,6 @@ pub(crate) async fn run(
     startup_preflight::run();
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
-    let startup_pool = startup_pg_pool.as_ref().or(pg_pool.as_ref());
-    if let Some(pool) = startup_pool {
-        crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
-            pool,
-            stale_sweep_port(health_registry.as_deref()),
-            AxisBSite::BootReconcileSweep,
-        )
-        .await?;
-    }
     drop(startup_pg_pool);
 
     let mut worker_registry = worker_registry::SupervisedWorkerRegistry::new(
@@ -1204,7 +1194,7 @@ mod control_plane_auth_tests {
     use axum::body::{Body, to_bytes};
     use axum::extract::ConnectInfo;
     use axum::http::{Method, Request, StatusCode, header::AUTHORIZATION};
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use tower::ServiceExt;
 
     use crate::server::routes::AppState;
@@ -1212,7 +1202,7 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::router_for_test;
+    use crate::services::claude_tui::tui_relay::router;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -1233,7 +1223,7 @@ mod control_plane_auth_tests {
     }
 
     fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_for_test().layer(axum::middleware::from_fn_with_state(
+        router().layer(axum::middleware::from_fn_with_state(
             test_app_state(auth_token),
             auth_middleware,
         ))
@@ -1245,17 +1235,12 @@ mod control_plane_auth_tests {
         )
     }
 
-    fn tui_send_request(peer: &str, token: Option<&str>, text: &str) -> Request<Body> {
-        let body = json!({
-            "session_name": "test-session",
-            "text": text,
-            "submit": true,
-        });
+    fn tui_wait_request(peer: &str, token: Option<&str>) -> Request<Body> {
         let mut request = Request::builder()
             .method(Method::POST)
-            .uri("/tui/send")
+            .uri("/tui/wait")
             .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
+            .body(Body::from(r#"{"session_name":""}"#))
             .expect("build request");
         request.extensions_mut().insert(ConnectInfo(
             peer.parse::<SocketAddr>().expect("valid socket addr"),
@@ -1296,11 +1281,11 @@ mod control_plane_auth_tests {
     }
 
     #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_protected() {
+    async fn tui_wait_rejects_unauthenticated_non_loopback_when_protected() {
         let app = protected_tui_router(Some("secret"));
 
         let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
+            .oneshot(tui_wait_request("10.0.0.5:8791", None))
             .await
             .expect("response");
 
@@ -1308,13 +1293,13 @@ mod control_plane_auth_tests {
     }
 
     #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_unconfigured() {
+    async fn tui_wait_rejects_unauthenticated_non_loopback_when_unconfigured() {
         // Defense in depth: even with no auth_token configured ("local-only
         // mode"), a non-loopback caller must NOT reach the control plane.
         let app = protected_tui_router(None);
 
         let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
+            .oneshot(tui_wait_request("10.0.0.5:8791", None))
             .await
             .expect("response");
 
@@ -1322,33 +1307,27 @@ mod control_plane_auth_tests {
     }
 
     #[tokio::test]
-    async fn tui_send_valid_input_with_valid_auth_returns_success() {
+    async fn tui_wait_authorized_request_reaches_validation() {
         let app = protected_tui_router(Some("secret"));
 
         let response = app
-            .oneshot(tui_send_request(
-                "10.0.0.5:8791",
-                Some("secret"),
-                "hello\nworld",
-            ))
+            .oneshot(tui_wait_request("10.0.0.5:8791", Some("secret")))
             .await
             .expect("response");
         let status = response.status();
         let body = response_json(response).await;
 
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], true);
-        assert_eq!(body["session_name"], "test-session");
-        assert_eq!(body["bytes"].as_u64(), Some("hello\nworld".len() as u64));
-        assert_eq!(body["submitted"], true);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "session_name is required");
     }
 
     #[tokio::test]
-    async fn tui_send_allows_loopback_without_bearer_when_protected() {
+    async fn tui_wait_allows_loopback_without_bearer_when_protected() {
         let app = protected_tui_router(Some("secret"));
 
         let response = app
-            .oneshot(tui_send_request("127.0.0.1:8791", None, "hello"))
+            .oneshot(tui_wait_request("127.0.0.1:8791", None))
             .await
             .expect("response");
 

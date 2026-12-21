@@ -108,15 +108,7 @@ impl Stamp {
     }
 
     pub(in crate::services::discord::turn_presence) fn local_poll_unchanged(&self) -> bool {
-        let Some((snapshot, namespace)) = self.snapshot.as_ref().zip(self.namespace.as_ref())
-        else {
-            return false;
-        };
-        let fresh = observe_inventory(self.channel.get());
-        namespace.same_namespace(&fresh)
-            && namespace.inventory == fresh.inventory
-            && fresh.current()
-            && snapshot.local_inputs_current(MemoryCheck::IdlePoll)
+        self.snapshot.as_ref().is_some_and(|snapshot| snapshot.local_inputs_current(MemoryCheck::IdlePoll))
     }
 
     pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(
@@ -164,7 +156,7 @@ impl Stamp {
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
         self.publish_checked(watch, || ())?;
         if let Some(snapshot) = &self.snapshot {
-            if !Box::pin(snapshot.revalidate(self.namespace.as_ref()?)).await {
+            if !Box::pin(snapshot.revalidate()).await {
                 return None;
             }
         }
@@ -189,8 +181,7 @@ impl Stamp {
             (Some(old), Some(now)) => Arc::ptr_eq(old, now),
             (None, None) => true,
             _ => false,
-        } || !self.namespace.as_ref().is_none_or(Observation::current)
-            || !self
+        } || !self
                 .snapshot
                 .as_ref()
                 .and_then(|s| s.ownership.as_ref())
@@ -205,11 +196,7 @@ impl Stamp {
             let guard = watch.try_lock().map_err(|_| "watch_busy")?;
             let core = shared.core.try_lock().map_err(|_| "core_busy")?;
             let session = core.sessions.get(&self.channel);
-            if shared
-                .tmux_watchers
-                .channel_binding(&self.channel)
-                .is_some()
-                || session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
+            if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
                 || self.snapshot.as_ref().is_some_and(|snapshot| {
                     snapshot.child_session_free
                         && snapshot.core_basis != CoreExecutionBasis::from_session(session)

@@ -757,10 +757,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             target
-                .endpoint_for_test("/api/sessions/42/tmux-output")
+                .endpoint_for_test("/api/sessions/42/output")
                 .unwrap()
                 .as_str(),
-            "https://worker.example/api/sessions/42/tmux-output"
+            "https://worker.example/api/sessions/42/output"
         );
         assert_eq!(
             target
@@ -792,7 +792,7 @@ mod tests {
             &[("worker.example".to_string(), 8791)]
         );
         let request = target
-            .request(Method::GET, "/api/sessions/42/tmux-output")
+            .request(Method::GET, "/api/sessions/42/output")
             .unwrap()
             .build()
             .unwrap();

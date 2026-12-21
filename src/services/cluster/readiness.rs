@@ -606,7 +606,7 @@ fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe,
     if start.elapsed() >= COLLECTION_LIMIT {
         return Err(ProbeError::Timeout);
     }
-    let mut tool_names = vec!["git", "tmux"];
+    let mut tool_names = vec!["git"];
     if let Some(configured) = config
         .cluster
         .capabilities
@@ -649,9 +649,6 @@ fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe,
         })
         .collect();
     let mut backends = vec!["process".into()];
-    if cfg!(unix) && platform::tmux::is_available() {
-        backends.push("tmux".into());
-    }
     let root = crate::config::runtime_root().unwrap_or_else(|| config.data.dir.clone());
     Ok(ExecutionProbe {
         schema: 1,

@@ -103,7 +103,7 @@ async fn u_local_row_identity_pg() {
             Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
         ),
-        Scope::LocalInventory
+        Scope::Hold("host_unconfigured")
     );
     assert_eq!(
         scope(
@@ -164,7 +164,7 @@ async fn u_local_row_identity_pg() {
             Ok(no_row.clone()),
             HostKindMarker::Absent,
         ),
-        Scope::LocalInventory
+        Scope::Hold("host_unconfigured")
     );
     assert!(matches!(
         resolve_session_target(

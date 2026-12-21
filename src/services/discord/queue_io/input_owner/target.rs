@@ -45,11 +45,6 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     ClaudeBusy,
-    ClaudeIdle,
-    /// A busy Codex tmux pane: main's Codex busy transaction aimed at the open model turn.
-    CodexBusy,
-    /// An idle Codex tmux pane: the owner's pinned paste and Enter after one composer read.
-    CodexIdle,
     /// A busy Codex pane hosted on Herdr: the owner's adapter of that transaction on the gate.
     CodexHerdrBusy,
     /// The first prompt of an execution the provider's launch creates.
@@ -75,11 +70,8 @@ pub fn route(
         return Some(Route::Held(Cause::RemotePlacement));
     }
     Some(match (provider, host, phase) {
-        ("claude" | "codex", "tmux" | "herdr", Phase::Absent) => Route::Cold,
-        ("claude", "tmux" | "herdr", Phase::Busy) => Route::ClaudeBusy,
-        ("claude", "tmux", Phase::Idle) => Route::ClaudeIdle,
-        ("codex", "tmux", Phase::Busy) => Route::CodexBusy,
-        ("codex", "tmux", Phase::Idle) => Route::CodexIdle,
+        ("claude" | "codex", "herdr", Phase::Absent) => Route::Cold,
+        ("claude", "herdr", Phase::Busy) => Route::ClaudeBusy,
         ("codex", "herdr", Phase::Busy) => Route::CodexHerdrBusy,
         ("claude" | "codex", "herdr", Phase::Idle) => Route::HerdrIdle,
         _ => Route::Held(Cause::ProviderUnsupported),
@@ -109,9 +101,7 @@ mod tests {
             InputOrigin::Decision,
         ] {
             for (provider, host, busy) in [
-                ("claude", "tmux", Route::ClaudeBusy),
                 ("claude", "herdr", Route::ClaudeBusy),
-                ("codex", "tmux", Route::CodexBusy),
                 ("codex", "herdr", Route::CodexHerdrBusy),
             ] {
                 assert_eq!(
@@ -125,7 +115,7 @@ mod tests {
     #[test]
     fn imessage_joins_busy_panes_as_discord_does() {
         for provider in ["claude", "codex"] {
-            for host in ["tmux", "herdr"] {
+            for host in ["herdr"] {
                 let route_for =
                     |origin| route(Execution::LocalTui, origin, provider, host, Phase::Busy);
                 assert_eq!(

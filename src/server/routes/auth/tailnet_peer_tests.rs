@@ -29,7 +29,6 @@ const HOOK_TUI: [&str; 6] = [
     "/api/hook/skill-usage",
     "/api/hook/session/example",
     "/hooks/claude/Stop",
-    "/tui/send",
     "/tui/wait",
 ];
 
@@ -83,7 +82,7 @@ fn protected(token: Option<&str>) -> (Router, tempfile::TempDir) {
         .map(|(p, _)| *p)
         .chain(OTHER_INTERNAL)
         .chain(HOOK_TUI.into_iter().filter(|p| p.starts_with("/api/")))
-        .chain(["/api/sessions/example/tmux-output"])
+        .chain(["/api/sessions/example/output"])
     {
         api = api.route(path.strip_prefix("/api").unwrap(), any(principal));
     }
@@ -159,7 +158,7 @@ async fn socket_peer_and_route_matrix_preserves_control_boundaries() {
         }
         assert_strength(
             &app,
-            request("/api/sessions/example/tmux-output", Method::GET, peer),
+            request("/api/sessions/example/output", Method::GET, peer),
             Some("None"),
         )
         .await;
@@ -197,7 +196,7 @@ async fn receiver_token_and_bearer_precedence_remains_explicit() {
         assert_strength(
             &app,
             request(
-                "/api/sessions/example/tmux-output",
+                "/api/sessions/example/output",
                 Method::GET,
                 Some("100.64.0.7:1"),
             ),

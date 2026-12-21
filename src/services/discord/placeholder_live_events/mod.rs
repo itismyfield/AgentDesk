@@ -487,20 +487,6 @@ impl PlaceholderLiveEvents {
         // subagents/tasks/todos/workflows exactly once, on the transition INTO a
         // new session INSTANCE.
         //
-        // The boundary is keyed on the snapshot's `session_instance_key` — a
-        // STABLE per-INSTANCE marker derived from the tmux `.spawn_nonce` spawn
-        // file (`"{tmux_session_name}#{nonce}"`, where `nonce` is a per-spawn v4
-        // UUID). That marker is written once per spawn and never rewritten by the
-        // live wrapper, so it is invariant across every status tick and every
-        // TURN of one session, and invariant across the `None`→`Some`
-        // provider-session-id assignment that lands mid-turn on
-        // `StreamMessage::Init`. A genuinely new session is a new tmux spawn
-        // (`/clear`, idle-timeout, turn-cap, cancel→respawn, …) which mints a
-        // fresh nonce, so the instance key changes exactly once on the real
-        // boundary. (Earlier rounds keyed on the `.generation` mtime, which a
-        // missing/duplicate mtime could collapse — the nonce is guaranteed
-        // unique per spawn; see `tmux_session_files::session_panel_instance_key`.)
-        //
         // This replaces the earlier per-turn `turn_id` keying, which reset on
         // EVERY turn of a no-provider-id session (each turn carries a new
         // turn_id) and was therefore BLOCKED. Resetting on a CHANGE of the

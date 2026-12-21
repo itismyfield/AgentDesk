@@ -25,131 +25,12 @@ pub fn launch_policy(channel: u64) -> Option<String> {
     })
 }
 
-/// Whether a cold tmux resume of `native` in this thread is one the reservation refuses for want
-/// of a hook-verified binding. A history that cannot be read answers false, so the refusal stands.
-#[cfg(unix)]
-pub fn cold_resume_unverified(channel: u64, native: &str) -> bool {
-    launch_policy(channel).is_some()
-        && matches!(claude_fold::names_session(channel, native), Ok(false))
-}
-
-#[cfg(unix)]
-pub fn reserve_resume(
-    channel: u64,
-    session: &str,
-    native: &str,
-    path: &std::path::Path,
-    pane: crate::services::claude::tui_session_launch::ResumePane<'_>,
-) -> Result<(), String> {
-    use crate::services::claude::tui_session_launch::ResumePane;
-    use crate::services::session_host::with_tmux_source_authority;
-    let selected = !matches!(
-        pane,
-        ResumePane::BeforeKey {
-            selected: false,
-            ..
-        }
-    );
-    let child = super::test_override::with_channels(|snapshot| snapshot?.child(channel)?.ok())
-        .filter(|child| child.kind == RuntimeHandoffKind::ClaudeTui);
-    let Some(child) = child else {
-        return if selected {
-            Err("the Claude thread policy changed before reservation".into())
-        } else {
-            Ok(())
-        };
-    };
-    let _body_fence = child.candidate.lock_thread_body();
-    let adoption = child.candidate.lock();
-    if adoption.owned() {
-        if let ResumePane::BeforeKey {
-            nonce, warm: false, ..
-        } = pane
-        {
-            let expected = nonce
-                .and_then(|nonce| own_context(channel, session, nonce))
-                .filter(|context| context.launch_mode == "resume")
-                .and_then(|context| context.expected_native_session_id);
-            return claude_fold::check_thread_resume(
-                channel,
-                child.parent,
-                session,
-                native,
-                expected.as_deref(),
-                path,
-            )
-            .map_err(|error| error.to_string());
-        }
-        return Ok(());
-    }
-    if !selected {
-        return Ok(());
-    }
-    with_tmux_source_authority(session, |authority| {
-        if let ResumePane::BeforeKey { nonce, warm, .. } = pane {
-            let current = observe_spawn_nonce_marker(session);
-            match (nonce, current) {
-                (None, SpawnNonceMarker::Absent) if warm => {}
-                (Some(expected), SpawnNonceMarker::Known(actual)) if expected == actual => {
-                    let context = own_context(channel, session, &actual)
-                        .ok_or("the Claude pane changed before writer reservation")?;
-                    if !warm && context.launch_mode == "resume" {
-                        if context.expected_native_session_id.as_deref() != Some(native) {
-                            return Err(
-                                "the Claude resume native session changed before its first key"
-                                    .into(),
-                            );
-                        }
-                    } else if context.claude_thread_writer_parent() == Some(child.parent)
-                        && context.expected_native_session_id.as_deref() == Some(native)
-                    {
-                        return Ok(());
-                    }
-                }
-                _ => return Err("the Claude pane changed before writer reservation".into()),
-            }
-        }
-        let transcript = (path, matches!(pane, ResumePane::Cold));
-        claude_fold::reserve_thread_resume(
-            channel,
-            child.parent,
-            authority,
-            native,
-            transcript,
-            || {
-                if matches!(pane, ResumePane::BeforeKey { warm: false, .. }) {
-                    return Err(std::io::Error::other(
-                        "the Claude resume source changed before its first key",
-                    ));
-                }
-                let (started, finished) = child.candidate.sends();
-                if started != finished
-                    || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(
-                        channel,
-                    )
-                    .map_err(std::io::Error::other)?
-                {
-                    return Err(std::io::Error::other(
-                        "the earlier turn still owns delivery",
-                    ));
-                }
-                Ok(())
-            },
-        )
-        .map_err(|error| error.to_string())
-    })
-}
-
-fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
-    use crate::domain::host_observation::HostKind;
-    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+fn protected_context(channel: u64, session: &str) -> Option<BindingContext> {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(session) else {
         return None;
     };
     let context = own_context(channel, session, &nonce)?;
-    (context.claude_thread_writer_parent().is_some()
-        || read_host_kind_marker(session) == HostKindMarker::Known(HostKind::Tmux))
-    .then_some(context)
+    context.claude_thread_writer_parent().map(|_| context)
 }
 
 pub(crate) fn reserve_herdr_child(
@@ -207,7 +88,7 @@ pub fn restored_kind(
         return None;
     }
     let tmux = tmux?;
-    let context = tmux_context(channel, tmux)?;
+    let context = protected_context(channel, tmux)?;
     if context.expected_native_session_id.as_deref() != Some(native_session) {
         return None;
     }
@@ -381,7 +262,7 @@ fn protected_for(snapshot: &BootChannels, context: Option<BindingContext>) -> bo
 }
 
 pub(super) fn held_runtime_context(channel: u64, session: &str) -> bool {
-    tmux_context(channel, session).is_some_and(|ctx| ctx.claude_thread_writer_parent().is_some())
+    protected_context(channel, session).is_some_and(|ctx| ctx.claude_thread_writer_parent().is_some())
 }
 
 fn resume_under(snapshot: &BootChannels, channel: u64, session: Option<&str>) -> bool {
@@ -407,7 +288,7 @@ pub(super) fn holds_body(snapshot: &BootChannels, channel: u64, session: Option<
     if resume_under(snapshot, channel, session) {
         return true;
     }
-    let known = |session: &str| protected_for(snapshot, tmux_context(channel, session));
+    let known = |session: &str| protected_for(snapshot, protected_context(channel, session));
     if session.is_some_and(known) {
         return true;
     }

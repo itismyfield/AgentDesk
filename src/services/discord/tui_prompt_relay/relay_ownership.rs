@@ -139,11 +139,7 @@ pub(super) fn record_observed_external_turn_lease(
         channel_id,
         binding.as_ref(),
     );
-    let relay_owner = external_input_relay_owner_for_output(
-        shared,
-        &prompt.tmux_session_name,
-        relay_output_path.as_deref(),
-    );
+    let relay_owner = ExternalInputRelayOwner::BridgeAdapter;
     let session_key = provider.as_ref().map(|provider| {
         super::super::adk_session::build_namespaced_session_key(
             &shared.token_hash,
@@ -392,8 +388,7 @@ pub(super) fn record_external_turn_lease_for_output(
         output_path,
         None,
     );
-    let relay_owner =
-        external_input_relay_owner_for_output(shared, tmux_session_name, Some(output_path));
+    let relay_owner = ExternalInputRelayOwner::BridgeAdapter;
     let lease = ExternalInputRelayLease {
         channel_id: Some(channel_id.get()),
         turn_id: Some(external_input_turn_id(
@@ -437,64 +432,6 @@ pub(super) fn external_input_turn_id(
     )
 }
 
-pub(super) fn external_input_relay_owner_for_output(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-    output_path: Option<&Path>,
-) -> ExternalInputRelayOwner {
-    external_input_relay_owner_for_watchers(
-        &shared.tmux_watchers,
-        tmux_session_name,
-        output_path,
-        session_bound_discord_delivery_enabled(),
-    )
-}
-
-pub(super) fn session_bound_discord_delivery_enabled() -> bool {
-    #[cfg(unix)]
-    {
-        super::super::session_relay_sink::session_bound_discord_delivery_enabled()
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-pub(super) fn external_input_relay_owner_for_watchers(
-    watchers: &super::super::TmuxWatcherRegistry,
-    tmux_session_name: &str,
-    output_path: Option<&Path>,
-    session_bound_discord_delivery_enabled: bool,
-) -> ExternalInputRelayOwner {
-    let watcher_alive = watchers
-        .tmux_session_live_for_relay(tmux_session_name)
-        .is_some_and(|live| live);
-    if !watcher_alive {
-        return ExternalInputRelayOwner::BridgeAdapter;
-    }
-
-    let watcher_covers_output = match output_path {
-        Some(output_path) => watchers
-            .watcher_output_path(tmux_session_name)
-            .is_some_and(|watcher_path| Path::new(&watcher_path) == output_path),
-        None => true,
-    };
-    if !watcher_covers_output {
-        return ExternalInputRelayOwner::BridgeAdapter;
-    }
-
-    if session_bound_discord_delivery_enabled {
-        // TUI-direct observations do not create a foreground inflight row yet.
-        // A session-bound StreamRelay can only be the terminal owner for an
-        // external-input turn once such an inflight exists; otherwise the
-        // watcher can acknowledge frames without a Discord terminal commit.
-        ExternalInputRelayOwner::BridgeAdapter
-    } else {
-        ExternalInputRelayOwner::TmuxWatcher
-    }
-}
-
 pub(super) fn claim_should_adopt_relay_owner(
     claimed: bool,
     current_owner: ExternalInputRelayOwner,
@@ -507,7 +444,6 @@ pub(super) fn parse_external_input_relay_owner(value: &str) -> ExternalInputRela
     match value {
         "bridge_adapter" => ExternalInputRelayOwner::BridgeAdapter,
         "tui_prompt_relay" => ExternalInputRelayOwner::TuiPromptRelay,
-        "tmux_watcher" => ExternalInputRelayOwner::TmuxWatcher,
         "session_bound_relay" => ExternalInputRelayOwner::SessionBoundRelay,
         _ => ExternalInputRelayOwner::Unassigned,
     }

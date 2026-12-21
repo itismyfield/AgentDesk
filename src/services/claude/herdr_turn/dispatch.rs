@@ -88,6 +88,6 @@ pub fn execute_planned(
             });
         }
         let notice = ports.hold_notice();
-        prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
+        prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender, ports)
     })
 }

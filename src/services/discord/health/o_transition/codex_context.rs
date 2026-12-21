@@ -1,7 +1,7 @@
 //! Typed Codex context preparation and final local evidence revalidation. No source publication.
 use super::codex_census as census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, health::HealthRegistry};
+use crate::services::discord::{SharedData, health::HealthRegistry, turn_presence::activity::unbound::herdr_bound};
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::writer::codex_snapshot::{self as model, Observer};
@@ -19,6 +19,7 @@ pub(super) struct Prepared {
 }
 struct Read {
     shared: Arc<SharedData>,
+    registry: &'static session_host::HerdrRegistry,
     target: model::Target,
     context: BindingContext,
     binding: dedupe::TuiRuntimeBinding,
@@ -33,8 +34,6 @@ struct Read {
 enum_labels!(
     #[derive(Debug)]
     pub(crate) enum Component {
-        WatcherBinding => "watcher_binding",
-        WatcherOwnership => "watcher_ownership",
         NonceMarker => "nonce_marker",
         LaunchContext => "launch_context",
         HostIdentity => "host_identity",
@@ -71,25 +70,13 @@ pub(super) async fn prepare(
 }
 
 async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepared, Unavailable> {
-    let binding = shared
-        .tmux_watchers
-        .channel_binding(&ChannelId::new(channel))
-        .ok_or_else(|| {
-            Unavailable::new(
-                Component::WatcherBinding,
-                "current authoritative watcher binding unavailable",
-            )
-        })?;
-    let tmux = binding.tmux_session_name;
-    if binding.owner_channel_id.get() != channel
-        || shared.tmux_watchers.owner_channel_for_tmux_session(&tmux)
-            != Some(ChannelId::new(channel))
-    {
-        return Err(Unavailable::new(
-            Component::WatcherOwnership,
-            "current watcher ownership mismatch",
-        ));
-    }
+    let tmux = herdr_bound::admitted(
+        &shared,
+        &crate::services::provider::ProviderKind::Codex,
+        ChannelId::new(channel),
+    )
+    .await
+    .ok_or_else(|| Unavailable::new(Component::HostedExecution, "local Herdr execution is not admitted"))?;
     let SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(&tmux) else {
         return Err(Unavailable::new(
             Component::NonceMarker,
@@ -101,13 +88,12 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
     let host = context::stable_host_identity().ok_or_else(|| {
         Unavailable::new(Component::HostIdentity, "local host identity unavailable")
     })?;
-    let (host_path, physical) = if launch.codex_herdr_source() {
-        hosted(&shared, channel, &tmux, &nonce)
-            .await
-            .map_err(|reason| Unavailable::new(Component::HostedExecution, reason))?
-    } else {
-        (model::HostPath::Legacy, None)
-    };
+    if !launch.codex_herdr_source() {
+        return Err(Unavailable::new(Component::LaunchContext, "launch context is not Herdr"));
+    }
+    let (host_path, physical) = hosted(&shared, channel, &tmux, &nonce)
+        .await
+        .map_err(|reason| Unavailable::new(Component::HostedExecution, reason))?;
     let target = model::Target {
         channel,
         tmux: tmux.clone(),
@@ -116,7 +102,9 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
         owner_runtime_root: session_host::current_tmux_owner_marker(),
         host_path,
     };
-    let host = census::host_inventory(physical.as_deref(), &tmux)
+    let registry = session_host::herdr_endpoints();
+    let host = census::host_inventory(registry, physical.as_deref(), &tmux)
+
         .map_err(|reason| Unavailable::new(Component::HostInventory, reason))?;
     let reader = tokio::task::spawn_blocking(move || {
         let binding = session_host::with_tmux_source_authority(&tmux, current_binding)
@@ -158,10 +146,11 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
         .map_err(|reason| Unavailable::new(Component::NativeSource, reason))?;
         let log = codex::observe_channel(channel, census::LIMIT)
             .map_err(|reason| Unavailable::new(Component::BindingLog, reason))?;
-        let (_, census) = census::read(&shared, &target, &launch, &log.events, &host)
+        let (_, census) = census::read(&target, &launch, &log.events, &host)
             .map_err(|reason| Unavailable::new(Component::PaneCensus, reason))?;
         Ok::<_, Unavailable>(Read {
             shared,
+            registry,
             target,
             context: launch,
             binding,
@@ -224,16 +213,12 @@ impl Observer for Read {
                 .as_deref()
                 .map(str::trim)
                 != Some(self.target.owner_runtime_root.as_str())
-            || self
-                .shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(authority.session())
-                != Some(ChannelId::new(self.target.channel))
+            || dedupe::owner_channel_for_tmux_session(authority.session()) != Some(self.target.channel)
             || !same_pin(&current_binding(authority)?, &self.binding)
         {
             return Err("current Codex publication/context changed".into());
         }
-        let host = census::host_inventory(self.physical.as_deref(), &self.target.tmux)?;
+        let host = census::host_inventory(self.registry, self.physical.as_deref(), &self.target.tmux)?;
         if host.identity != self.host.identity || host.live != self.host.live {
             return Err("Codex host inventory changed after preparation".into());
         }
@@ -247,7 +232,6 @@ impl Observer for Read {
         }
         let log = codex::observe_channel(self.target.channel, census::LIMIT)?;
         let (panes, digest) = census::read(
-            &self.shared,
             &self.target,
             &self.context,
             &log.events,
@@ -255,7 +239,6 @@ impl Observer for Read {
         )?;
         let after = codex::observe_channel(self.target.channel, census::LIMIT)?;
         let (_, after_census) = census::read(
-            &self.shared,
             &self.target,
             &self.context,
             &after.events,

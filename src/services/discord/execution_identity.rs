@@ -316,6 +316,30 @@ mod tests {
         format!("AgentDesk-5071-{label}-{}", uuid::Uuid::new_v4().simple())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn readonly_marker_probes_never_create_sessions_or_normalize_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _env) = isolated_runtime_root();
+        let name = unique_session("readonly-source");
+        let marker = std::path::PathBuf::from(
+            crate::services::session_host::session_temp_path_read_only(&name, SPAWN_NONCE_SUFFIX),
+        );
+        let sessions = marker.parent().unwrap();
+        assert_eq!(read_spawn_nonce(&name), None);
+        assert!(!root.path().join("runtime").exists());
+        std::fs::create_dir_all(sessions).unwrap();
+        std::fs::set_permissions(sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&marker, b"captured\n").unwrap();
+        assert_eq!(read_spawn_nonce(&name).as_deref(), Some("captured"));
+        assert_eq!(std::fs::read(&marker).unwrap(), b"captured\n");
+        assert_eq!(
+            std::fs::metadata(sessions).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(std::fs::read_dir(sessions).unwrap().count(), 1);
+    }
+
     /// Fixed mutation gate (a): rewriting the absent-nonce arm of
     /// `compare_spawn_nonce` to `IncarnationObservation::Match` must fail here.
     /// Absence of evidence is not evidence of the same incarnation, so every

@@ -177,16 +177,10 @@ pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
     {
         return false;
     }
-    let record = Record::Stat;
-    let published = register_rehydrated_under_source_authority(
-        authority, provider, channel_id, binding, record, cause,
+    register_rehydrated_under_source_authority(
+        authority, provider, channel_id, binding, Record::Stat, cause,
     )
-    .is_some_and(Persisted::published);
-    #[cfg(unix)]
-    if published && provider == "codex" {
-        crate::services::codex_tui::execution_end::producer::binding_published_under(authority);
-    }
-    published
+    .is_some_and(Persisted::published)
 }
 
 /// A restore names how the pane's binding is logged; see `Record`. `None` when nothing was published;

@@ -137,7 +137,7 @@ async fn actual_driver_case(mode: &'static str) {
     .unwrap();
     dedupe::register_tmux_channel(tmux, channel);
     dedupe::binding_events::set_test_root(Some(harness._runtime.path()));
-    let fake = crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
+    let fake = crate::services::session_host::test_support::FakeTmux::install(tmux);
     let _binary = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_CODEX_PATH",
         &binary,

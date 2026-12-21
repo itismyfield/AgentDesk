@@ -1167,3 +1167,9 @@ fn completion_context(
     row.replay_hold_reasons = field(context, "replay_hold_reasons")?;
     Ok(row)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+}

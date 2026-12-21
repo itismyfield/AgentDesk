@@ -121,7 +121,7 @@ mod unwind {
             state.finish_input(&mut input, ended.0, ended.1);
         }
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
-        let host = TurnHost::Tmux;
+        let host = TurnHost::NonTerminal;
         let turn = StreamingTurn {
             #[cfg(unix)]
             native_context: None,
@@ -136,9 +136,8 @@ mod unwind {
             system_prompt: None,
             allowed_tools: &[],
             cancel: token.clone(),
-            codex_observation: None,
             tmux_session_name: None,
-            teardown: None,
+            session_key: None,
             host: &host,
             channel_id: channel.get(),
             model: None,
@@ -150,7 +149,6 @@ mod unwind {
             compact_token_limit: None,
             dispatch_type: None,
             force_fresh: false,
-            submission: None,
         };
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reply: super::super::owner_input::Reply = Arc::new({

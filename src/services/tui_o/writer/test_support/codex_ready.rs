@@ -11,7 +11,7 @@ use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
 use crate::services::tui_o::store::rotation::{Rotation, Successor};
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_o::writer::actor::{Owing, spawn_projecting, transition_hooks as hooks};
-use crate::services::tui_o::writer::transition_port::{Refused, Reply, TransitionPort};
+use crate::services::tui_o::writer::transition_port::TransitionPort;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 pub const NONCE: &str = "11111111111111111111111111111111";
@@ -123,47 +123,37 @@ where
     result
 }
 
-/// A live mailbox whose actor deliberately does not poll, with a shared suspension witness.
-pub async fn with_blocked_codex<T, F, Fut>(source: SourceId, run: F) -> T
+pub async fn with_blocked_codex<T, F, Fut>(run: F) -> T
 where
-    F: FnOnce(Arc<crate::services::tui_o::writer::host::Readiness>, Box<dyn Fn() -> bool>) -> Fut,
+    F: FnOnce(Arc<crate::services::tui_o::writer::host::Readiness>, tokio::sync::mpsc::UnboundedReceiver<()>) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
     let harness = Harness::build_channel(7, |_| Vec::new());
     harness.gate.acquired();
     let (_stopping, stopped) = watch::channel(false);
     let (_resumed, resumed) = watch::channel(true);
-    let suspension = crate::services::tui_o::writer::suspension::Suspension::default();
-    let (port, receiver) = TransitionPort::new(
+    let (port, mut receiver) = TransitionPort::new(
         1,
         harness.gate.clone(),
         Arc::new(SystemTime::now),
         stopped.clone(),
     );
-    let port = port
-        .with_provider(ShadowProvider::Codex)
-        .with_suspension(suspension.clone());
     let ready = Arc::new(crate::services::tui_o::writer::host::Readiness::default());
-    let _hosted = ready.host_port_for_test(7, &harness.gate, port, (resumed, stopped));
-    let receiver = Arc::new(std::sync::Mutex::new(receiver));
-    let mailbox = receiver.clone();
-    let result = run(
-        ready,
-        Box::new(move || {
-            let Ok(Some(envelope)) = mailbox.lock().unwrap().try_next() else {
-                return false;
-            };
-            suspension.extend("fresh".into(), [source.clone()]);
-            let id = &envelope.operation.request_ref().job_id;
-            envelope
-                .reply
-                .send(Reply::refused(id, Refused::CodexDeferred))
-                .unwrap();
-            true
-        }),
-    )
-    .await;
-    drop(receiver);
+    let _hosted = ready.host_port_for_test(7, &harness.gate, port.with_provider(ShadowProvider::Codex), (resumed, stopped));
+    let (queued, waiting) = tokio::sync::mpsc::unbounded_channel();
+    let blocked = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Some(envelope) = receiver.wait_for_test().await {
+            assert!(matches!(&envelope.operation, crate::services::tui_o::writer::transition_port::Operation::Inspect(_)));
+            held.push(envelope);
+            if queued.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    let result = run(ready, waiting).await;
+    blocked.abort();
+    let _ = blocked.await;
     result
 }
 

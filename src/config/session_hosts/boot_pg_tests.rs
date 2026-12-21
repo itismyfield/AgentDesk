@@ -206,7 +206,8 @@ fn boot_entries_select_approved_hosts_pg() {
             if scenario == "first" {
                 herdr.channels.clear();
                 herdr.default_endpoint = Some("herdr.default".into());
-                old_config.session_hosts.tmux_channels.push("42".into());
+                let claude = old_config.agents[0].channels.get("claude").unwrap().clone();
+                old_config.agents[0].channels = crate::config::AgentChannels::new().with("claude", claude);
             } else {
                 for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
                     let endpoint = herdr.channels.remove(raw).unwrap();
@@ -243,7 +244,8 @@ fn boot_entries_select_approved_hosts_pg() {
             let herdr = &mut candidate.session_hosts.herdr;
             herdr.channels.clear();
             herdr.default_endpoint = Some("herdr.default".into());
-            candidate.session_hosts.tmux_channels.push("42".into());
+            let claude = candidate.agents[0].channels.get("claude").unwrap().clone();
+            candidate.agents[0].channels = crate::config::AgentChannels::new().with("claude", claude);
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
@@ -298,7 +300,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 Some("no-such-session"),
             )
             .await;
-            if matches!(result, TurnHost::Tmux) {
+            if matches!(result, TurnHost::NonTerminal) {
                 tmux += 1;
             }
             assert!(
@@ -356,7 +358,7 @@ fn boot_entries_select_approved_hosts_pg() {
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
-                TurnHost::Tmux
+                TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
             ));
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(

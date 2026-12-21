@@ -9,7 +9,6 @@ use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
-use crate::services::platform::tmux::PaneLiveness;
 
 /// Carries the channel's unfinished restart on: cancelled when its old TUI still runs, else its end
 /// is recorded and its continuation admitted under the stored ticket, so a repeat adds nothing.
@@ -48,38 +47,17 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         let Some(cut) = &intent.cut else {
             return false;
         };
-        // A Herdr execution ended only once its row is retired; a live or replaced one owes nothing.
-        if let Some(nonce) = &cut.herdr {
-            // The restart still running here decides it; its gate's release wakes the owner again.
-            let gate = crate::services::discord::queue_io::input_owner::restart_gate::inflight;
-            if gate(provider.as_str(), &shared.token_hash, channel.get()) {
-                return false;
-            }
-            match super::herdr::ended(shared, provider, channel, nonce).await {
-                None => return false,
-                Some(false) => {
-                    return cancel(shared, channel, &intent.operation).await;
-                }
-                Some(true) => {}
-            }
+        let Some(nonce) = &cut.herdr else {
+            return false;
+        };
+        let gate = crate::services::discord::queue_io::input_owner::restart_gate::inflight;
+        if gate(provider.as_str(), &shared.token_hash, channel.get()) {
+            return false;
         }
-        let liveness = match &cut.herdr {
-            Some(_) => PaneLiveness::DeadOrAbsent,
-            None => crate::services::tmux_diagnostics::tmux_session_pane_liveness(&cut.tmux),
-        };
-        // A live pane still bound to the process the restart named, or to one it could not name.
-        let same = || {
-            let bound = super::witness::bound(provider, channel.get(), &cut.tmux);
-            let now = bound.ok().flatten().map(|bound| bound.nonce().to_string());
-            cut.bind_nonce.is_none() || now == cut.bind_nonce
-        };
-        match liveness {
-            PaneLiveness::ProbeError => return false,
-            PaneLiveness::Live if same() => {
-                // The old TUI never ended: the cut turn still runs and owes nothing.
-                return cancel(shared, channel, &intent.operation).await;
-            }
-            PaneLiveness::Live | PaneLiveness::DeadOrAbsent => {}
+        match super::herdr::ended(shared, provider, channel, nonce).await {
+            None => return false,
+            Some(false) => return cancel(shared, channel, &intent.operation).await,
+            Some(true) => {}
         }
         super::super::control::consume_reflected(shared, provider, channel).await;
     }
@@ -106,8 +84,6 @@ pub(in crate::services::discord) enum Restart {
     /// The TUI ended and its turn was cut; the continuation's admission is not confirmed yet and
     /// is asked again, under the same ticket, on the owner's next wake.
     Admitting { told: bool },
-    /// No TUI runs: the next launch takes the level.
-    NotRunning,
     /// Nothing was ended, for this reason.
     Kept(String),
     /// The TUI ended and its turn was cut, but the continuation is not admitted.

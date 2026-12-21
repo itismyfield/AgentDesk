@@ -18,11 +18,11 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     )) {
         return;
     }
-    let f = Fixture::new(true).await;
+    let f = Fixture::new().await;
     // A user /clear emptied the cache and the stored selector; the rotation must not refill them.
     f.set(None, true, None).await;
     f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     assert_eq!(f.turn_start_session().await, Some(None));
     assert_eq!(f.stored().await, (None, None));
@@ -31,13 +31,13 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     let newer = "0e5a7c11-0000-4000-8000-000000008261";
     f.set(Some(OLD), false, Some(newer)).await;
     f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert_eq!(f.stored().await.0.as_deref(), Some(newer));
 
     // An empty cache leaves the next turn to the stored selector, which follows the pane.
     f.set(None, false, Some(OLD)).await;
     f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
     assert_eq!(f.restore().await, (new.clone(), "selector_loaded"));
@@ -52,13 +52,13 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
         .lock(f.channel)
         .lock_owned()
         .await;
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_some());
     assert_eq!(f.stored().await.0.as_deref(), Some(OLD));
     let followed = (new.clone(), "claude_session_rotation_followed");
     assert_eq!(f.restore().await, followed);
     drop(transition);
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
 
@@ -66,10 +66,10 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     f.set(Some(OLD), false, Some(OLD)).await;
     f.move_row("0").await;
     f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_some());
     f.move_row(&f.channel.get().to_string()).await;
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
     assert_eq!(f.stored().await, (new.clone(), new));
@@ -85,7 +85,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     )) {
         return;
     }
-    let f = Fixture::new(true).await;
+    let f = Fixture::new().await;
     f.set(Some(OLD), false, Some(OLD)).await;
     let (provider, path) = (ProviderKind::Claude, f.frozen.display().to_string());
     let len = std::fs::metadata(&f.frozen).unwrap().len();
@@ -115,7 +115,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
         sqlx::query(statement).execute(&f.pool).await.unwrap();
     }
     f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     let load = crate::services::discord::inflight::load_inflight_state;
     assert!(load(&ProviderKind::Claude, channel).is_none());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
@@ -126,7 +126,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
         .execute(&f.pool)
         .await
         .unwrap();
-    settle_claude_session_rotations(&f.shared).await;
+    f.settle().await;
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
@@ -151,7 +151,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(watcher: bool) -> Self {
+    async fn new() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let mut shared = shared_on(&pool).await;
@@ -175,21 +175,6 @@ impl Fixture {
             .get_mut(&channel)
             .unwrap()
             .current_path = Some(dir.path().display().to_string());
-        if watcher {
-            shared.tmux_watchers.insert(
-                channel,
-                crate::services::discord::TmuxWatcherHandle {
-                    tmux_session_name: tmux.clone(),
-                    output_path: rotated.display().to_string(),
-                    paused: Arc::new(false.into()),
-                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                    cancel: Arc::new(false.into()),
-                    pause_epoch: Arc::new(0.into()),
-                    turn_delivered: Arc::new(false.into()),
-                    last_heartbeat_ts_ms: Arc::new(0.into()),
-                },
-            );
-        }
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                    discord_token_hash, channel_id, claude_session_id)
@@ -214,6 +199,11 @@ impl Fixture {
             frozen,
             rotated,
         }
+    }
+
+    async fn settle(&self) {
+        let rotation = dedupe::claude_session_rotation_for_tmux(&self.tmux).unwrap();
+        settle_owned_claude_session_rotation(&self.shared, self.channel, &rotation).await;
     }
 
     async fn close(self) {

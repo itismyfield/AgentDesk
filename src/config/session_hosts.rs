@@ -129,7 +129,6 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
 
 struct HostAssignments {
     herdr: BTreeMap<u64, ChannelEndpoint>,
-    tmux: BTreeSet<u64>,
     default: Option<ChannelEndpoint>,
 }
 
@@ -137,7 +136,7 @@ impl HostAssignments {
     fn unassigned_tui_channels(&self, config: &Config) -> BTreeSet<u64> {
         tui_binding_ids(config)
             .flatten()
-            .filter(|id| !self.herdr.contains_key(id) && !self.tmux.contains(id))
+            .filter(|id| !self.herdr.contains_key(id))
             .collect()
     }
 }
@@ -205,21 +204,9 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
             "{CHANNELS_KEY}: channel {channel} is listed twice"
         );
     }
-    let mut tmux = BTreeSet::new();
-    for raw in &hosts.tmux_channels {
-        let channel = parse_channel_id(raw, TMUX_KEY)?;
-        ensure!(
-            !channels.contains_key(&channel),
-            "channel {channel} is listed in both {CHANNELS_KEY} and {TMUX_KEY}"
-        );
-        ensure!(
-            tmux.insert(channel),
-            "{TMUX_KEY}: channel {channel} is listed twice"
-        );
-    }
+    ensure!(hosts.tmux_channels.is_empty(), "{TMUX_KEY}: tmux session hosting has been retired");
     Ok(HostAssignments {
         herdr: channels,
-        tmux,
         default,
     })
 }

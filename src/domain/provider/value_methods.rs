@@ -169,11 +169,7 @@ impl ProviderKind {
         }
     }
 
-    /// Returns true when this provider can own a reusable local tmux/process
-    /// session that AgentDesk may need to clear or pre-seed in inflight state.
-    pub fn uses_managed_tmux_backend(&self) -> bool {
-        self.catalog_entry()
-            .map(|entry| entry.managed_tmux_backend)
-            .unwrap_or(false)
+    pub fn supports_tui_hosting(&self) -> bool {
+        self.catalog_entry().is_some_and(|entry| entry.supports_tui_hosting)
     }
 }

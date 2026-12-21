@@ -11,10 +11,7 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     super::super::task_supervisor::spawn_observed(
         "claude_idle_transcript_relay",
         async move {
-            let mut next_rehydrate = tokio::time::Instant::now();
             loop {
-                super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
-                    .await;
                 let mut candidates = Vec::new();
                 for phase in CLAUDE_IDLE_TICK_PHASES {
                     match phase {
@@ -350,12 +347,6 @@ pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
     let durable = crate::services::tmux_common::read_tmux_channel_binding(tmux_session_name);
     durable
         .or_else(|| {
-            shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(tmux_session_name)
-                .map(|channel| channel.get())
-        })
-        .or_else(|| {
             let provider = crate::services::provider::session_source::tmux_session_provider(
                 tmux_session_name,
             )?;
@@ -449,7 +440,3 @@ pub(super) fn advance_claude_tmux_runtime_binding_offset(
         offset,
     )
 }
-
-#[cfg(all(test, unix))]
-#[path = "claude_source_idle_tests.rs"]
-mod source_idle_tests;

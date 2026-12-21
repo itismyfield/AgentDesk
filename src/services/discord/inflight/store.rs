@@ -15,7 +15,6 @@ enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum InflightDeliveryRewindReason {
         TerminalErrorReset => "terminal_error_reset",
-        MissingWatcherReclaim => "missing_watcher_reclaim",
     }
     pub(in crate::services::discord) fn as_str(self) -> &'static str
 );
@@ -582,8 +581,6 @@ fn persist_under_lock_inner(
     }
     bump_save_generation_for_write(path, &mut updated)?;
     let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
-    #[cfg(any(test, feature = "test-support"))]
-    super::managed_submission::fault::check(path, updated.channel_id, caller, &json)?;
     publish_row(path, &json)?;
     Ok(Some(updated))
 }

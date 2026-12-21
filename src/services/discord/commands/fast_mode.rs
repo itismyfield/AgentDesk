@@ -3,7 +3,7 @@ use crate::services::provider::ProviderKind;
 use super::super::{Context, Error, check_auth};
 use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{
-    channel_fast_mode_setting, claude_local_tui_relaunch_applies, effective_provider_for_channel,
+    channel_fast_mode_setting, effective_provider_for_channel,
     fallback_channel_name_for_feature_toggle, native_fast_mode_supported,
     session_toggle_reset_line, update_channel_fast_mode,
 };
@@ -131,8 +131,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
     )
     .await?;
 
-    if claude_local_tui_relaunch_applies(effective_provider, runtime_channel_id, &host)
-        || super::config::herdr_codex(effective_provider, runtime_channel_id, host.is_herdr())
+    if super::config::herdr_codex(effective_provider, runtime_channel_id, host.is_herdr())
     {
         let shared_with_parent = runtime_channel_id != channel_id;
         return Ok(build_fast_relaunch_notice(

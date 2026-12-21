@@ -6,14 +6,11 @@ use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::discord::codex_absence::InflightObs;
-use crate::services::discord::inflight::{ManagedSubmission, SubmissionFailure};
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
 use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
-use crate::services::provider_teardown::TeardownClearance;
-use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
-use crate::services::{claude, claude_tui, codex};
+use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
+use crate::services::{claude, codex};
 
 #[cfg(unix)]
 mod owner_input;
@@ -30,14 +27,7 @@ pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
-pub(in crate::services::discord) fn permits_cold_dispatch(
-    host: &TurnHost,
-    logical: Option<&str>,
-) -> bool {
-    let absent =
-        logical.is_some_and(crate::services::discord::previous_provider_session::tmux_missing);
-    crate::services::turn_host::permits_cold_dispatch(host, absent)
-}
+use crate::services::turn_host::recheck_cold_dispatch;
 pub(super) mod replay_scope;
 mod stream_json_turn;
 pub(super) use stream_json_turn::AgyForeground;
@@ -76,10 +66,8 @@ pub(super) struct StreamingTurn<'a> {
     pub system_prompt: Option<&'a str>,
     pub allowed_tools: &'a [String],
     pub cancel: Arc<CancelToken>,
-    pub codex_observation: Option<&'a InflightObs>,
     pub tmux_session_name: Option<&'a str>,
-    /// Host-guard verdict for the turn's tmux teardowns, judged before spawn.
-    pub teardown: Option<&'a TeardownClearance>,
+    pub session_key: Option<&'a str>,
     pub host: &'a TurnHost,
     pub channel_id: u64,
     pub model: Option<&'a str>,
@@ -92,29 +80,6 @@ pub(super) struct StreamingTurn<'a> {
     pub compact_token_limit: Option<u64>,
     pub dispatch_type: Option<&'a str>,
     pub force_fresh: bool,
-    /// Pre-payload fence of a managed Claude TUI turn; only the Claude legacy driver reads it.
-    pub submission: Option<&'a ManagedSubmission>,
-}
-
-pub(super) async fn observe_codex_turn(
-    provider: &ProviderKind,
-    channel: u64,
-    tmux: Option<&str>,
-    host: &TurnHost,
-    token: &Arc<CancelToken>,
-) -> Option<InflightObs> {
-    if !matches!(provider, ProviderKind::Codex) || !matches!(host, TurnHost::Tmux) {
-        return None;
-    }
-    let tmux = tmux?;
-    let episode = async {
-        crate::services::discord::inflight::read_only_owner_snapshot::codex_episode_snapshot(
-            channel, tmux, token,
-        )
-        .await
-        .map(|snapshot| snapshot.episode().clone())
-    };
-    crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -257,41 +222,13 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
 
 /// The bridge message for a provider `Err`. A prompt held before submit sends none, so the
 /// bridge keeps the Waiting row instead of finishing the turn as a provider failure.
-pub(super) fn producer_error(
-    submission: Option<&ManagedSubmission>,
-    channel_id: u64,
-    error: String,
-) -> Option<StreamMessage> {
-    if submission.is_some_and(|attempt| attempt.preparation_hold().is_some()) {
-        return None;
-    }
-    match submission.map(ManagedSubmission::classify_failure) {
-        Some(SubmissionFailure::GuardedStopped(run)) => {
-            tracing::warn!(channel_id, ?run, "guarded Claude submission remains held");
-            return None;
-        }
-        Some(SubmissionFailure::GuardedRunning) => return None,
-        Some(SubmissionFailure::PreSubmitPersistenceRefused(refused)) => {
-            tracing::warn!(channel_id, %refused, "provider held the prompt before submit");
-            return None;
-        }
-        Some(SubmissionFailure::IdleStashObserved) => {
-            tracing::warn!(
-                channel_id,
-                "provider failed after an observed idle-stash delivery"
-            );
-        }
-        Some(SubmissionFailure::SubmissionIndeterminate) => {
-            tracing::warn!(channel_id, "provider failed after the submission fence");
-        }
-        Some(SubmissionFailure::ProviderExecutionFailed) | None => {}
-    }
-    Some(StreamMessage::Error {
+pub(super) fn producer_error(error: String) -> StreamMessage {
+    StreamMessage::Error {
         message: error,
         stdout: String::new(),
         stderr: String::new(),
         exit_code: None,
-    })
+    }
 }
 
 pub(super) fn execute(
@@ -321,7 +258,7 @@ fn execute_inner(
         .as_ref()
         .is_some_and(AgyForeground::requires_agy)
         && (*turn.provider != ProviderKind::Antigravity
-            || !matches!(turn.host, TurnHost::Tmux)
+            || !matches!(turn.host, TurnHost::NonTerminal | TurnHost::StreamJson)
             || owner.is_some())
     {
         return Err("agy iMessage turn cannot use another execution path".into());
@@ -342,19 +279,6 @@ fn execute_inner(
     start
         .spend(&target, turn.prompt, &turn.cancel)
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
-    // The session comes back from Herdr first, then the owner or the driver runs it on tmux under
-    // a clearance that tears nothing down.
-    let (tmux, mut turn) = (TurnHost::Tmux, turn);
-    let returned;
-    if let TurnHost::Return(plan) = turn.host {
-        return_to_tmux(&turn, plan)?;
-        returned = TeardownClearance::Returned(
-            turn.teardown
-                .and_then(TeardownClearance::create_permit)
-                .cloned(),
-        );
-        (turn.host, turn.teardown) = (&tmux, Some(&returned));
-    }
     #[cfg(unix)]
     if let Some(owner) = owner {
         if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
@@ -385,11 +309,23 @@ fn execute_inner(
     drive(turn, sender).map_err(Into::into)
 }
 
+pub(super) fn cold_dispatch_is_current(
+    host: &TurnHost,
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    channel: u64,
+    key: Option<&str>,
+) -> bool {
+    tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        runtime.block_on(recheck_cold_dispatch(host, pool, provider, channel, key))
+    })
+}
+
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     if matches!(
         turn.host,
-        TurnHost::Herdr(_) | TurnHost::Tmux | TurnHost::StreamJson
+        TurnHost::Herdr(_) | TurnHost::NonTerminal | TurnHost::StreamJson
     ) {
         count_dispatch(turn.channel_id)?;
         {
@@ -413,7 +349,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::StreamJson if *turn.provider != ProviderKind::Antigravity => {
             return Err("stream-json provider mismatch".into());
         }
-        TurnHost::Tmux | TurnHost::StreamJson => {}
+        TurnHost::NonTerminal | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
         TurnHost::Herdr(plan) => {
@@ -421,22 +357,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 herdr_turn(&turn, plan, sender)
             });
         }
-        // `execute` brings a returning session back before any driver runs.
-        TurnHost::Return(_) => return Err("herdr return: not returned before the turn".into()),
     }
-    #[cfg(unix)]
-    let _registration =
-        crate::services::discord::session_locator::RegistrationScope::enter_for_legacy_launch(
-            turn.pool,
-            turn.shared
-                .map(|shared| shared.token_hash.as_str())
-                .unwrap_or(""),
-            turn.provider,
-            turn.channel_id,
-            turn.tmux_session_name,
-            turn.cancel.turn_nonce(),
-            turn.registration_origin,
-        )?;
     let _execution_guard = crate::services::cluster::execution_capacity::acquire(
         turn.pool,
         turn.provider.as_str(),
@@ -453,57 +374,42 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         }),
         ..turn
     };
-    #[cfg(any(test, feature = "test-support"))]
-    let _driver_setup =
-        crate::services::discord::codex_absence::test_setup::enter(turn.channel_id, turn.prompt);
     match turn.provider.legacy_streaming_dispatch_kind() {
-        LegacyDispatchKind::Claude => claude_tui::guarded_outcome::with_owner(
-            turn.submission.map(ManagedSubmission::observer),
-            || {
-                claude_tui::submission_fence::with_scope(
-                    turn.submission.map(ManagedSubmission::fence),
-                    || {
-                        #[cfg(any(test, feature = "test-support"))]
-                        if let Some(result) = claude_legacy_probe(turn.channel_id) {
-                            if result.is_ok() {
-                                let mut done = CLAUDE_LEGACY_DONE.lock().unwrap();
-                                if done
-                                    .as_ref()
-                                    .is_some_and(|(channel, _)| *channel == turn.channel_id)
-                                {
-                                    let (_, result) = done.take().unwrap();
-                                    let _ = sender.send(StreamMessage::Done {
-                                        result,
-                                        session_id: Some("start-failure-fixture".into()),
-                                    });
-                                }
-                            }
-                            return result;
-                        }
-                        claude::execute_command_streaming(
-                            turn.prompt,
-                            turn.session_id,
-                            turn.working_dir,
-                            sender,
-                            turn.system_prompt,
-                            Some(turn.allowed_tools),
-                            Some(turn.cancel),
-                            turn.tmux_session_name,
-                            turn.teardown,
-                            Some(turn.channel_id),
-                            Some(turn.provider.clone()),
-                            turn.model,
-                            turn.native_fast_mode,
-                            turn.effort,
-                            turn.compact_percent,
-                            turn.compact_lower_bound_tokens,
-                            turn.dispatch_type,
-                        )
-                    },
-                )
-            },
-        ),
-        LegacyDispatchKind::Codex => codex::execute_command_streaming_observed(
+        LegacyDispatchKind::Claude => {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(result) = claude_legacy_probe(turn.channel_id) {
+                if result.is_ok() {
+                    let mut done = CLAUDE_LEGACY_DONE.lock().unwrap();
+                    if done.as_ref().is_some_and(|(channel, _)| *channel == turn.channel_id) {
+                        let (_, result) = done.take().unwrap();
+                        let _ = sender.send(StreamMessage::Done {
+                            result,
+                            session_id: Some("start-failure-fixture".into()),
+                        });
+                    }
+                }
+                return result;
+            }
+        claude::execute_command_streaming(
+            turn.prompt,
+            turn.session_id,
+            turn.working_dir,
+            sender,
+            turn.system_prompt,
+            Some(turn.allowed_tools),
+            Some(turn.cancel),
+            None,
+            Some(turn.channel_id),
+            Some(turn.provider.clone()),
+            turn.model,
+            turn.native_fast_mode,
+            turn.effort,
+            turn.compact_percent,
+            turn.compact_lower_bound_tokens,
+            turn.dispatch_type,
+        )
+        },
+        LegacyDispatchKind::Codex => codex::execute_command_streaming_request(
             codex::CommandStreamingRequest {
                 prompt: turn.prompt,
                 session_id: turn.session_id,
@@ -512,8 +418,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 system_prompt: turn.system_prompt,
                 allowed_tools: Some(turn.allowed_tools),
                 cancel_token: Some(turn.cancel),
-                tmux_session_name: turn.tmux_session_name,
-                teardown: turn.teardown,
+                tmux_session_name: None,
                 report_channel_id: Some(turn.channel_id),
                 report_provider: Some(turn.provider.clone()),
                 model: turn.model,
@@ -521,9 +426,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 fast_mode_enabled: turn.native_fast_mode,
                 goals_enabled: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
-                force_fresh_provider_session: turn.force_fresh,
             },
-            turn.codex_observation,
         ),
         LegacyDispatchKind::StreamJsonCli(dialect) => {
             stream_json_turn::execute(dialect, &turn, sender)
@@ -540,34 +443,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
     }
 }
 
-/// Hands the channel's Herdr execution back to tmux before its tmux turn runs.
-#[cfg(unix)]
-fn return_to_tmux(turn: &StreamingTurn<'_>, plan: &ReturnPlan) -> Result<(), String> {
-    use crate::services::claude::herdr_return::{ProductionPorts, ReturnTurn, execute};
-    let pool = turn.pool.ok_or("herdr return: no database")?;
-    let back = ReturnTurn {
-        pool,
-        channel_id: turn.channel_id,
-        working_dir: turn.working_dir,
-        session_id: turn.session_id,
-        force_fresh: turn.force_fresh,
-    };
-    execute(
-        &back,
-        plan,
-        &tokio::runtime::Handle::current(),
-        &ProductionPorts,
-    )
-}
-
-#[cfg(not(unix))]
-fn return_to_tmux(_turn: &StreamingTurn<'_>, plan: &ReturnPlan) -> Result<(), String> {
-    let _ = (&plan.row, &plan.record);
-    Err("herdr return: unix only".into())
-}
-
-/// The switch is read first; off, the turn is refused before any I/O.
-#[cfg_attr(not(unix), allow(unused_variables))]
 fn herdr_turn(
     turn: &StreamingTurn<'_>,
     plan: &HerdrTurnPlan,
@@ -877,6 +752,17 @@ mod herdr {
             crate::services::discord::HERDR_OWNER_PORT
         }
 
+        fn observe_model(&self, selector: &str, answer: &serde_json::Value) {
+            if let Some(shared) = self.shared {
+                crate::services::discord::model_catalog::record_current_claude_model_answer(
+                    shared,
+                    crate::services::discord::ChannelId::new(self.channel_id),
+                    selector,
+                    answer,
+                );
+            }
+        }
+
         fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
             let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
             let post = crate::services::discord::queue_io::retained_notice::input_hold;
@@ -973,9 +859,6 @@ pub(crate) mod herdr_tests;
 #[path = "provider_dispatch_codex_herdr_tests.rs"]
 mod codex_herdr_tests;
 
-#[cfg(test)]
-#[path = "provider_dispatch_submission_tests.rs"]
-mod submission_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod input_result;

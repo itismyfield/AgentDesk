@@ -253,6 +253,15 @@ async fn settle_one_claude_session_rotation(
         return;
     };
 
+    settle_owned_claude_session_rotation(shared, channel_id, rotation).await;
+}
+
+#[cfg(unix)]
+async fn settle_owned_claude_session_rotation(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
+) {
     let inflight =
         super::super::inflight::load_inflight_state(&ProviderKind::Claude, channel_id.get());
     let inflight_bound_to_old_transcript = inflight.as_ref().is_some_and(|state| {

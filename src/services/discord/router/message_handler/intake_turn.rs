@@ -533,6 +533,7 @@ pub(super) async fn handle_text_message(
             let expires = Box::pin(previous_provider_session::expire_before_resume(
                 shared, &provider, channel_id,
                 previous_provider_session::ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref()),
                     cwd: &current_path,
                     key: adk_session_key.as_deref(),
                     logical: tmux_session_name.as_deref(),
@@ -582,7 +583,7 @@ pub(super) async fn handle_text_message(
             ).await;
         }
         #[cfg(unix)]
-        let (owner, legacy_busy_diagnostic) = match super::provider_dispatch::OwnerTurn::early(
+        let (owner, _) = match super::provider_dispatch::OwnerTurn::early(
             shared, &provider, channel_id, tmux_session_name.as_deref(),
             adk_session_key.as_deref(), owner,
             (expired_provider_session, intake_runtime_transition.guard()),
@@ -715,12 +716,7 @@ pub(super) async fn handle_text_message(
             .await.map(|_| IntakeExecution::Executed);
         }
 
-        let defer_busy_view = super::super::intake_gate::busy_inject::defer_owned_busy_view(
-            owner.is_some(), &provider, channel_id,
-            final_thread_parent.as_ref().map(|(parent, _)| *parent),
-        );
-        // Owned input remains durable while its pane decides between a start and a busy paste.
-        let _turn_start_attempt = if add_turn_pending && !defer_busy_view {
+        let _turn_start_attempt = if add_turn_pending {
             tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
                 .await
                 .attempt()
@@ -1073,21 +1069,8 @@ pub(super) async fn handle_text_message(
             provider_label,
             session_id.is_some(),
         );
-        let prelaunch_runtime_kind = prelaunch_runtime_kind_for_managed_session(
-            &provider,
-            tmux_session_name.is_some(),
-            Some(channel_id.get()),
-        );
-        #[cfg(unix)]
-        reconcile_managed_tmux_runtime_kind_for_config(
-            shared,
-            &provider,
-            channel_id,
-            adk_session_key.as_deref(),
-            tmux_session_name.as_deref(),
-            prelaunch_runtime_kind,
-        )
-        .await;
+        let prelaunch_runtime_kind =
+            prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
 
         let launch = super::super::super::commands::turn_launch_settings(
             shared, channel_id, channel_id, role_binding.as_ref(),
@@ -1116,301 +1099,6 @@ pub(super) async fn handle_text_message(
         )
         .await;
 
-        let ((inflight_tmux_name, inflight_output_path, inflight_input_fifo, mut inflight_offset), codex_seed) =
-            prelaunch_inflight_runtime_seed(
-                &provider,
-                tmux_session_name.as_deref(),
-                prelaunch_runtime_kind,
-            );
-        let watcher_tmux_name = inflight_tmux_name.clone();
-        #[cfg(unix)]
-        let mut recapture_offset_after_busy_wait = false;
-        // A busy transcript queues immediately; otherwise wait once for composer readiness.
-        #[cfg(unix)]
-        let tui_busy_diagnostic = {
-            let initial = legacy_busy_diagnostic.then(|| tui_busy_followup_diagnostic(
-                shared,
-                &provider,
-                channel_id,
-                tmux_session_name.as_deref(),
-                Some(&current_path),
-                session_id.as_deref(),
-            )).flatten();
-            if let Some(initial_diagnostic) = initial {
-                if initial_diagnostic.transcript_turn_state.is_busy() {
-                    tracing::info!(
-                        channel_id = channel_id.get(),
-                        user_msg_id = user_msg_id.get(),
-                        tmux_session_name = %initial_diagnostic.tmux_session_name,
-                        transcript_turn_state = initial_diagnostic.transcript_turn_state.as_str(),
-                        "tui follow-up: prior turn genuinely busy per JSONL; deferring to queue without readiness poll"
-                    );
-                    Some(initial_diagnostic)
-                } else {
-                    let wait_session_name = initial_diagnostic.tmux_session_name.clone();
-                    let wait_cancel_token = cancel_token.clone();
-                    let wait_result = tokio::task::spawn_blocking(move || {
-                        crate::services::codex_tui::input::wait_until_codex_tui_input_ready(
-                            &wait_session_name,
-                            crate::services::codex_tui::input::PromptReadinessKind::Followup,
-                            Some(&wait_cancel_token),
-                        )
-                    }).await.unwrap_or_else(|join_err| {
-                        Err(format!("wait_for_prompt_ready join error: {join_err}"))
-                    });
-                    let post_wait_diagnostic = tui_busy_followup_diagnostic(
-                        shared,
-                        &provider,
-                        channel_id,
-                        tmux_session_name.as_deref(),
-                        Some(&current_path),
-                        session_id.as_deref(),
-                    );
-                    match (
-                        wait_result,
-                        post_wait_diagnostic,
-                        cancel_token
-                            .cancelled
-                            .load(std::sync::atomic::Ordering::Relaxed),
-                    ) {
-                        (_, _, true) => {
-                            tracing::info!(
-                                channel_id = channel_id.get(),
-                                user_msg_id = user_msg_id.get(),
-                                tmux_session_name = %initial_diagnostic.tmux_session_name,
-                                "codex_tui follow-up: cancellation observed after busy wait; aborting injection"
-                            );
-                            Some(initial_diagnostic)
-                        }
-                        (Ok(()), None, _) => {
-                            recapture_offset_after_busy_wait = true;
-                            tracing::info!(
-                                channel_id = channel_id.get(),
-                                user_msg_id = user_msg_id.get(),
-                                tmux_session_name = %initial_diagnostic.tmux_session_name,
-                                "codex_tui follow-up: busy at first check, became ready after wait_for_prompt_ready"
-                            );
-                            None
-                        }
-                        (Ok(()), Some(diag), _) => {
-                            tracing::warn!(
-                                channel_id = channel_id.get(),
-                                user_msg_id = user_msg_id.get(),
-                                "codex_tui follow-up: wait_for_prompt_ready returned Ok but post-wait diagnostic still busy"
-                            );
-                            Some(diag)
-                        }
-                        (Err(err), diag_opt, _) => {
-                            let timed_out = crate::services::codex_tui::input::is_prompt_ready_timeout_error(&err);
-                            tracing::warn!(
-                                channel_id = channel_id.get(),
-                                user_msg_id = user_msg_id.get(),
-                                timed_out,
-                                error = %err,
-                                "codex_tui follow-up: wait_for_prompt_ready failed; emitting busy notice"
-                            );
-                            Some(diag_opt.unwrap_or(initial_diagnostic))
-                        }
-                    }
-                }
-            } else {
-                None
-            }
-        };
-        #[cfg(unix)]
-        let _turn_start_attempt = if defer_busy_view && add_turn_pending && tui_busy_diagnostic.is_none() {
-            tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
-                .await.attempt()
-        } else { _turn_start_attempt };
-        #[cfg(unix)]
-        if let Some(diagnostic) = tui_busy_diagnostic {
-            if let Some(owner) = owner {
-                busy_retry::defer_owned_front(
-                    busy_retry::FinalizeEnqueueContext {
-                        shared, http, provider: &provider, channel_id, user_msg_id,
-                        placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
-                        session_retry_context: None,
-                        wip_warning: wip_warning.as_deref(),
-                    },
-                    &cancel_token,
-                    &super::super::super::resolve_discord_bot_provider(token),
-                    defer_busy_view,
-                ).await;
-                post_adk_session_status(
-                    adk_session_key.as_deref(),
-                    adk_session_name.as_deref(),
-                    Some(provider.as_str()),
-                    "awaiting_user",
-                    &provider,
-                    Some(&adk_session_info),
-                    None,
-                    Some(&current_path),
-                    None,
-                    adk_thread_channel_id,
-                    Some(channel_id),
-                    role_binding
-                        .as_ref()
-                        .map(|binding| binding.role_id.as_str()),
-                    shared.api_port,
-                )
-                .await;
-                owner.legacy_diagnostic(
-                    shared, &provider, channel_id,
-                    (tmux_session_name.clone(), adk_session_key.clone()),
-                    (&current_path, session_id.clone()),
-                ).await;
-                intake_latency.log(channel_id.get(), provider_label, "deferred_busy");
-                return Ok(IntakeExecution::Executed);
-            }
-            let bot_owner_provider = super::super::super::resolve_discord_bot_provider(token);
-            let queue_kickoff_scheduled_by_release = release_mailbox_after_hosted_tui_busy_pre_submit(
-                shared,
-                &bot_owner_provider,
-                channel_id,
-            )
-            .await;
-            let enqueue_outcome = enqueue_busy_tui_followup_for_retry(
-                shared,
-                &bot_owner_provider,
-                channel_id,
-                request_owner,
-                user_msg_id,
-                user_text,
-                preserve_on_cancel,
-                prepared_prompt.context.requeue(),
-                has_reply_boundary,
-                merge_consecutive,
-                pending_uploads.clone(),
-            )
-            .await;
-            let queue_depth_after_busy_enqueue =
-                super::super::super::mailbox_snapshot(shared, channel_id)
-                    .await
-                    .intervention_queue
-                    .len();
-            let retry_present_or_accepted = busy_retry::finalize_enqueue(
-                busy_retry::FinalizeEnqueueContext {
-                    shared,
-                    http,
-                    provider: &provider,
-                    channel_id,
-                    user_msg_id,
-                    placeholder_msg_id,
-                    turn_start_attempt: _turn_start_attempt,
-                    session_retry_context: None,
-                    wip_warning: wip_warning.as_deref(),
-                },
-                &enqueue_outcome,
-            )
-            .await;
-            let queued_card_rendered = false;
-            let queue_kickoff_scheduled =
-                queue_kickoff_scheduled_by_release || retry_present_or_accepted;
-            let mut diagnostic_json = diagnostic.to_json();
-            if let Some(object) = diagnostic_json.as_object_mut() {
-                object.insert(
-                    "queued_for_retry".to_string(),
-                    serde_json::json!(enqueue_outcome.enqueued),
-                );
-                object.insert(
-                    "queue_merged".to_string(),
-                    serde_json::json!(enqueue_outcome.merged),
-                );
-                object.insert(
-                    "queue_depth_after".to_string(),
-                    serde_json::json!(queue_depth_after_busy_enqueue),
-                );
-                object.insert(
-                    "queued_card_rendered".to_string(),
-                    serde_json::json!(queued_card_rendered),
-                );
-                object.insert(
-                    "queue_kickoff_scheduled".to_string(),
-                    serde_json::json!(queue_kickoff_scheduled),
-                );
-                // #2728: when `enqueued == false` we previously had no signal in
-                // the producer-exit diagnostic to distinguish dup-guard / dedup /
-                // actor-unreachable refusals. Surface the refusal kind so the
-                // next adk-cc-style incident can be classified from the log.
-                if let Some(reason) = enqueue_outcome.refusal_reason {
-                    object.insert(
-                        "enqueue_refusal_reason".to_string(),
-                        serde_json::json!(reason.as_str()),
-                    );
-                }
-            }
-            tracing::info!(
-                channel_id = channel_id.get(),
-                user_msg_id = user_msg_id.get(),
-                diagnostics = %diagnostic_json,
-                "claude_tui follow-up queued because hosted TUI is busy before prompt submission"
-            );
-            crate::services::observability::emit_inflight_lifecycle_event(
-                provider.as_str(),
-                channel_id.get(),
-                None,
-                adk_session_key.as_deref(),
-                Some(turn_id.as_str()),
-                "claude_tui_followup_busy_pre_submit",
-                diagnostic_json,
-            );
-            super::super::super::saturating_decrement_global_active(shared);
-            shared.turn_start_times.remove(&channel_id);
-            post_adk_session_status(
-                adk_session_key.as_deref(),
-                adk_session_name.as_deref(),
-                Some(provider.as_str()),
-                "awaiting_user",
-                &provider,
-                Some(&adk_session_info),
-                None,
-                Some(&current_path),
-                None,
-                adk_thread_channel_id,
-                Some(channel_id),
-                role_binding
-                    .as_ref()
-                    .map(|binding| binding.role_id.as_str()),
-                shared.api_port,
-            )
-            .await;
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 📬 Claude TUI busy follow-up queued before prompt submission (channel {}, enqueued={}, merged={}, depth={}, card_rendered={}, queue_kickoff_scheduled={})",
-                channel_id,
-                enqueue_outcome.enqueued,
-                enqueue_outcome.merged,
-                queue_depth_after_busy_enqueue,
-                queued_card_rendered,
-                queue_kickoff_scheduled
-            );
-            cancel_token
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            // #3813 Phase 1a: prep done but input deferred pre-submit (TUI busy) —
-            // emit the partial span (input/total render `-`); the retry re-enters
-            // intake and emits its own `submitted` span.
-            intake_latency.log(channel_id.get(), provider_label, "deferred_busy");
-            return Ok(IntakeExecution::Executed);
-        }
-        #[cfg(unix)]
-        if recapture_offset_after_busy_wait {
-            let corrected_offset = recapture_inflight_offset_after_successful_busy_wait(
-                inflight_output_path.as_deref(),
-                inflight_offset,
-            );
-            if corrected_offset != inflight_offset {
-                tracing::info!(
-                    channel_id = channel_id.get(),
-                    user_msg_id = user_msg_id.get(),
-                    previous_offset = inflight_offset,
-                    corrected_offset,
-                    "claude_tui follow-up recaptured inflight offset after successful busy wait"
-                );
-            }
-            inflight_offset = corrected_offset;
-        }
-
         let (logical_channel_id, thread_id, thread_title) =
             if let Some((parent_id, _parent_name)) = final_thread_parent.as_ref() {
                 let title = resolve_channel_category(http, cache, channel_id);
@@ -1431,10 +1119,10 @@ pub(super) async fn handle_text_message(
                     placeholder_msg_id.map_or(0, MessageId::get),
                     user_text.to_string(),
                     session_id.clone(),
-                    inflight_tmux_name,
-                    inflight_output_path,
-                    inflight_input_fifo.clone(),
-                    inflight_offset,
+                    tmux_session_name.clone().filter(|_| prelaunch_runtime_kind.is_some()),
+                    None,
+                    None,
+                    0,
                 )
             });
         (inflight_state.input_origin_ids)
@@ -1506,8 +1194,9 @@ pub(super) async fn handle_text_message(
         };
         super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
+        let mode = crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref());
         let existing_host = || crate::services::turn_host::for_key(
-            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), !agy_dispatch,
+            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), !agy_dispatch, mode,
         );
         #[cfg(not(unix))]
         let turn_host = existing_host().await;
@@ -1543,15 +1232,11 @@ pub(super) async fn handle_text_message(
         )
         .await;
         let mut inflight_saved = false;
-        let (submission, original_registration) = if writer_owned || recorded_selected {
-            (None, None)
+        let original_registration = if writer_owned || recorded_selected {
+            None
         } else {
             use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};
             stamp_process_driver_start(&mut inflight_state, &turn_host, StartEntry::DiscordIntake);
-            let submission = crate::services::discord::inflight::install_managed_submission_boundary(
-                &mut inflight_state,
-                &turn_host,
-            );
             let original_registration = match crate::services::discord::live_bridge::register_or_requeue(
                 shared,
                 &provider,
@@ -1571,7 +1256,7 @@ pub(super) async fn handle_text_message(
                 }
             };
             let admitted = {
-                let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
+                let create = context::track_inflight_create(&mut inflight_saved, |state| crate::services::discord::inflight::save_inflight_state_create_new(state));
                 super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
             };
             if !matches!(admitted, Ok(true)) {
@@ -1579,38 +1264,7 @@ pub(super) async fn handle_text_message(
                 discard_refused("foreign_row").await;
                 return admitted.map(|_| IntakeExecution::Executed).map_err(Into::into);
             }
-            inflight_offset = inflight_state.last_offset;
-            let watcher_output_path = prelaunch_watcher_output_path(
-                watcher_tmux_name.as_deref(),
-                inflight_state.output_path.as_deref(),
-                prelaunch_runtime_kind,
-            );
-
-            if attach_intake_turn_watcher(
-                shared,
-                channel_id,
-                watcher_tmux_name.as_deref(),
-                watcher_output_path.is_some(),
-                &mut inflight_state,
-            )
-            .is_none()
-            {
-                let _ = attach_paused_turn_watcher_for_inflight(
-                    shared,
-                    http.clone(),
-                    &provider,
-                    channel_id,
-                    watcher_tmux_name,
-                    watcher_output_path,
-                    inflight_offset,
-                    "turn_start_message",
-                    final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
-                    &mut inflight_state,
-                )
-                .await;
-            }
-
-            (submission, original_registration)
+            original_registration
         };
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
         // Create channel for streaming
@@ -1683,26 +1337,8 @@ pub(super) async fn handle_text_message(
         let execution_pool = shared.pg_pool.clone();
         let turn_shared = shared.clone();
         let producer_registration = original_registration.clone();
-        let codex_observation = super::provider_dispatch::observe_codex_turn(
-            &provider,
-            channel_id.get(),
-            tmux_session_name.as_deref(),
-            &turn_host,
-            &cancel_token,
-        )
-        .await;
+        let execution_key = adk_session_key.clone();
         let timing = crate::logging::intake_timing::carry();
-        let teardown_clearance = super::super::super::turn_teardown_clearance::for_turn(
-            shared.pg_pool.as_ref(),
-            &provider,
-            channel_id.get(),
-            adk_session_key.as_deref(),
-            tmux_session_name.as_deref(),
-        )
-        .await;
-        let first_admission = matches!(turn_host, crate::services::turn_host::TurnHost::Tmux).then(|| {
-            crate::services::tui_o::cutover::admit_codex_first(channel_id.get(), &provider, session_id.as_deref(), &context_prompt, &cancel_token, tmux_session_name.as_deref())
-        }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
         super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host);
         #[cfg(unix)]
@@ -1724,7 +1360,6 @@ pub(super) async fn handle_text_message(
         let native_context = crate::services::discord::turn_finalizer::native_effects::execution_context(&inflight_state);
         let writer = writer_owned.then(|| super::writer_turn::WriterTurn::new(owner.is_some(), selector_generation));
         let producer = tokio::task::spawn_blocking(move || {
-            let mut first_admission = first_admission;
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
             let _timing = timing.entered();
@@ -1734,7 +1369,7 @@ pub(super) async fn handle_text_message(
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session && owner.is_none()
-                            && !super::provider_dispatch::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
+                            && !super::provider_dispatch::cold_dispatch_is_current(&turn_host, execution_pool.as_ref(), &provider_for_blocking, channel_id.get(), execution_key.as_deref())
                         {
                             return Err("NotSent(\"expired_session_host_changed\")".into());
                         }
@@ -1753,9 +1388,8 @@ pub(super) async fn handle_text_message(
                                 system_prompt: Some(&system_prompt_owned),
                                 allowed_tools: &allowed_tools,
                                 cancel: cancel_token_clone,
-                                codex_observation: codex_observation.as_ref(),
                                 tmux_session_name: tmux_session_name.as_deref(),
-                                teardown: teardown_clearance.as_ref(),
+                                session_key: execution_key.as_deref(),
                                 host: &turn_host,
                                 channel_id: channel_id.get(),
                                 model: model_for_turn.as_deref(),
@@ -1767,7 +1401,6 @@ pub(super) async fn handle_text_message(
                                 compact_token_limit: compact_token_limit_for_codex,
                                 dispatch_type: None,
                                 force_fresh: expired_provider_session,
-                                submission: submission.as_ref(),
                             },
                             replay_start,
                             tx.clone(),
@@ -1778,14 +1411,11 @@ pub(super) async fn handle_text_message(
             );
 
             let succeeded = matches!(&result, Ok(Ok(())));
-            if succeeded && let Some(admission) = &mut first_admission { admission.completed(); }
             match result {
                 Ok(Ok(())) => prompt_capture.success(),
                 Ok(Err(e)) => {
                     tracing::warn!("  [streaming] Error: {}", e);
-                    if let Some(message) = super::provider_dispatch::producer_error(submission.as_ref(), channel_id.get(), e) {
-                        let _ = tx.send(message);
-                    }
+                    let _ = tx.send(super::provider_dispatch::producer_error(e));
                 }
                 Err(info) => drop(tx.send(producer_panic("streaming", info))),
             }
@@ -1834,7 +1464,7 @@ pub(super) async fn handle_text_message(
                 current_msg_id: placeholder_msg_id,
                 response_sent_offset: 0,
                 full_response: String::new(),
-                tmux_last_offset: Some(inflight_offset),
+                tmux_last_offset: None,
                 selector_generation,
                 new_session_id: session_id.clone(),
                 defer_watcher_resume,

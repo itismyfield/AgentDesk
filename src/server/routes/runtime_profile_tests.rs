@@ -84,7 +84,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/quotas/local"),
             ("GET", "/dispatched-sessions"),
             ("POST", "/dispatched-sessions/webhook"),
-            ("GET", "/sessions/example/tmux-output"),
             ("POST", "/sessions/example/force-kill"),
             ("POST", "/turns/123/cancel"),
             ("POST", "/hook/reset-status"),

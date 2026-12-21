@@ -114,8 +114,8 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
         let mut buffer = tail.clone();
         let mut response = String::new();
         let mut state = crate::services::session_backend::StreamLineState::new();
-        let mut tools = crate::services::discord::tmux::WatcherToolState::new();
-        crate::services::discord::tmux::process_watcher_lines(
+        let mut tools = crate::services::discord::turn_finalizer::WatcherToolState::new();
+        crate::services::discord::turn_finalizer::process_watcher_lines(
             &mut buffer,
             &mut state,
             &mut response,
@@ -256,7 +256,7 @@ fn running_host_discovers_unknown_b_during_a_post_and_posts_each_piece_once() {
         );
         let before = f.channel().cursor(&f.a()).cloned();
         let b = format!("{}{}", prefix(&f), novel(&f, "N_BODY"));
-        f.discover(&b).await;
+        f.publish_provisional(&b);
         assert_eq!(f.channel().cursor(&f.a()).cloned(), before);
         f.mock.release_held_note.notify_one();
         until(|| f.posts() == ["A_BODY", "N_BODY"]).await;
@@ -341,7 +341,7 @@ fn a_tail_written_during_held_post_remains_owed_after_b_discovery() {
         let tail = record(&f.pane.a, "a2", "2026-10-01T01:30:00Z", "A_TAIL", false);
         append(&f.pane.path, &tail);
         let b = format!("{}{}", prefix(&f), novel(&f, "N_BODY"));
-        f.discover(&b).await;
+        f.publish_provisional(&b);
         assert_eq!(f.channel().cursor(&f.a()).cloned(), before);
         f.mock.release_held_note.notify_one();
         let mut e = delivery.await.unwrap();
@@ -407,7 +407,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 .unwrap();
         }
         let p = record(&f.pane.b, "a1", "2026-10-01T02:00:00Z", &text, false);
-        f.discover(&format!("{p}{}", novel(&f, "N_BODY"))).await;
+        f.publish_provisional(&format!("{p}{}", novel(&f, "N_BODY")));
         e.capture().unwrap();
         pending(&f);
         let last = pieces.last().unwrap();

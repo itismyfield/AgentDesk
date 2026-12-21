@@ -352,7 +352,7 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
     let host = crate::config::test_env::pin_runtime_host_with_lock(lock);
     let cwd = host.root.path();
     let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", cwd);
-    let _tmux = crate::services::provider_teardown::test_support::FakeTmux::install("-");
+    let _tmux = crate::services::session_host::test_support::FakeTmux::install("-");
     bindings::run_serial_test(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -462,6 +462,7 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
                 &provider,
                 channel,
                 ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::Interactive,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),
                     logical: Some(&logical),

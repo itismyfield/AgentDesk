@@ -71,7 +71,7 @@ const MAY_HAVE_WRITTEN: u8 = 3;
 #[derive(Default)]
 struct WriterReceipt {
     receipt: Option<crate::services::claude_tui::input::UserReceipt>,
-    pane: Option<Arc<crate::services::claude_tui::input::PaneIdentity>>,
+    pane: Option<Arc<crate::services::claude_tui::input::ReceiptSourceIdentity>>,
     applied: bool,
 }
 
@@ -417,10 +417,11 @@ impl State {
 
     pub(crate) fn admit(&self) -> Result<MutexGuard<'_, Inner>, ()> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner
-            .idle
-            .as_ref()
-            .is_some_and(|terminal| (inner.completed && !inner.orphan) || !terminal())
+        if (inner.completed && !inner.orphan && self.has_live_bridge())
+            || inner
+                .idle
+                .as_ref()
+                .is_some_and(|terminal| (inner.completed && !inner.orphan) || !terminal())
         {
             return Err(());
         }

@@ -6,18 +6,6 @@ use crate::services::{
     session_host::{HostKind, InteractiveSessionHost, ResolvedSessionTarget, TargetHost},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyTmuxName {
-    name: String,
-    approved: bool,
-}
-
-impl LegacyTmuxName {
-    pub(super) fn as_str(&self) -> &str {
-        &self.name
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopRefusal {
     Marker,
@@ -45,7 +33,6 @@ pub struct HerdrStopTarget {
 #[derive(Clone)]
 pub enum StopTarget {
     Process,
-    LegacyTmux(LegacyTmuxName),
     #[cfg(any(test, feature = "test-support"))]
     Herdr(HerdrStopTarget),
     Refused {
@@ -86,27 +73,13 @@ impl StopTarget {
         Self::judge(token.tmux_session_name(), None)
     }
 
-    pub(super) fn for_session(name: &str) -> Self {
-        Self::judge(Some(name.to_string()), None)
-    }
-
     pub(super) fn judge(name: Option<String>, approved: Option<Option<&str>>) -> Self {
         let Some(name) = name else {
             return Self::Process;
         };
-        let legacy = |approved| {
-            Self::LegacyTmux(LegacyTmuxName {
-                name: name.clone(),
-                approved,
-            })
-        };
         let refusal = match approved {
-            Some(approved) if Some(name.as_str()) == approved => return legacy(true),
-            Some(_) => StopRefusal::NotApproved,
-            None if crate::services::discord::host_liveness::local_tmux(&name, None) => {
-                return legacy(false);
-            }
-            None => StopRefusal::Marker,
+            Some(approved) if Some(name.as_str()) != approved => StopRefusal::NotApproved,
+            _ => StopRefusal::Marker,
         };
         Self::Refused { name, refusal }
     }
@@ -143,22 +116,13 @@ impl StopTarget {
         }
     }
 
-    pub(super) fn legacy_name(&self) -> Option<&LegacyTmuxName> {
-        match self {
-            Self::LegacyTmux(name) => Some(name),
-            _ => None,
-        }
-    }
-
     pub fn reaches_legacy_host(&self) -> bool {
-        matches!(self, Self::Process | Self::LegacyTmux(_))
+        matches!(self, Self::Process)
     }
 
     pub(super) fn expected_binding(&self) -> ExpectedBinding<'_> {
         match self {
             Self::Process => ExpectedBinding::Decided(None),
-            Self::LegacyTmux(name) if name.approved => ExpectedBinding::Approved(Some(&name.name)),
-            Self::LegacyTmux(name) => ExpectedBinding::Decided(Some(&name.name)),
             #[cfg(any(test, feature = "test-support"))]
             Self::Herdr(target) => ExpectedBinding::Decided(Some(&target.session)),
             Self::Refused { name, .. } => ExpectedBinding::Decided(Some(name)),
@@ -167,7 +131,7 @@ impl StopTarget {
 
     pub(super) fn settlement(&self, host_refused: bool) -> StopSettlement {
         match self {
-            Self::Process | Self::LegacyTmux(_) if !host_refused => StopSettlement::Legacy,
+            Self::Process if !host_refused => StopSettlement::Legacy,
             #[cfg(any(test, feature = "test-support"))]
             Self::Herdr(_) => StopSettlement::HostOwned,
             _ => StopSettlement::Refused,
@@ -203,7 +167,7 @@ pub async fn interrupt_unhosted(
         }
         StopTarget::Refused { name, refusal } => {
             let provider = provider.as_str();
-            let message = "stop interrupt refused: host is not a confirmed legacy tmux";
+            let message = "stop interrupt refused: no owned execution target";
             tracing::warn!(%name, ?refusal, provider, reason, "{message}");
             not_sent()
         }

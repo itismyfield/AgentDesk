@@ -39,7 +39,7 @@ export type DeployCheck = { kind: CheckKind, cmd: string, due_h: number, probe?:
 export type DiscordBinding = { agentId: string, channelId: string | null, counterModelChannelId: string | null, provider: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, source: string, };
 export type DiscordBindingsResponse = { bindings: Array<DiscordBinding>, };
 export type DiscordChannelInfo = { id?: string | null, guild_id?: string | null, name?: string | null, parent_id?: string | null, type?: number | null, };
-export type DiscordHealthSnapshot = { status: HealthStatus, fully_recovered: boolean, version: string, uptime_secs: number, global_active: number, global_finalizing: number, deferred_hooks: number, queue_depth: number, watcher_count: number, recovery_duration: number, degraded_reasons: Array<string>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, providers: Array<ProviderHealthSnapshot>, };
+export type DiscordHealthSnapshot = { status: HealthStatus, fully_recovered: boolean, version: string, uptime_secs: number, global_active: number, global_finalizing: number, deferred_hooks: number, queue_depth: number, recovery_duration: number, degraded_reasons: Array<string>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, providers: Array<ProviderHealthSnapshot>, };
 export type DispatchedSessionListResponse = { sessions: Array<DashboardDispatchedSession>, };
 export type DispatchedSessionView = { id: number, session_key: string | null, agent_id: string | null, provider: string | null, status: string, active_dispatch_id: string | null, model: string | null, tokens: number, cwd: string | null, last_heartbeat: string | null, thread_channel_id: string | null, channel_id: string | null, thread_id: string | null, guild_id: string | null, channel_web_url: string | null, channel_deeplink_url: string | null, deeplink_url: string | null, thread_deeplink_url: string | null, kanban_card_id: string | null, };
 export type DriftEntry = { node_id: string, issue_url: string, node_status: NodeStatus, reason: DriftReason, observed_at: string, };
@@ -119,10 +119,9 @@ export type RoutineRunSearchRecord = { id: string, routine_id: string, agent_id:
 export type RoutineRunsResponse = { runs: Array<RoutineRunRecord>, };
 export type RuntimeConfigKeyMetadata = { label_ko: string, };
 export type RuntimeConfigResponse = { current: { [key in string]: JsonValue }, defaults: { [key in string]: JsonValue }, explicit_keys: Array<string>, key_metadata: { [key in string]: RuntimeConfigKeyMetadata }, };
-export type SessionListItem = { active_dispatch_id: string | null, agent_id: string | null, cwd: string | null, id: number, instance_id: string | null, last_heartbeat: string | null, model: string | null, owner: SessionOwnerResponse, provider: string | null, session_key: string | null, status: string | null, tokens: number, } & Partial<SessionRestartGate>;
+export type SessionListItem = { active_dispatch_id: string | null, agent_id: string | null, cwd: string | null, id: number, instance_id: string | null, last_heartbeat: string | null, model: string | null, owner: SessionOwnerResponse, provider: string | null, session_key: string | null, status: string | null, tokens: number, };
 export type SessionListResponse = { sessions: Array<SessionListItem>, };
 export type SessionOwnerResponse = { api_base_url: string | null, instance_id: string | null, is_local: boolean, node_status: string | null, reason: string | null, routable: boolean, scope: string, };
-export type SessionRestartGate = { channel_id: string | null, restart_gate_local_tmux: boolean, };
 export type SettingsConfigEntriesResponse = { entries: Array<SettingsConfigEntry>, };
 export type SettingsConfigEntry = { key: string, value: string | null, category: string, label_ko: string, label_en: string, description_ko: string, default: string | null, baseline: string | null, baseline_source: string | null, override_active: boolean, editable: boolean, restart_behavior: string, };
 export type SettingsConfigPatchResponse = { ok: boolean, updated: number, rejected: Array<string>, };
@@ -144,7 +143,7 @@ export type WaitKind = "node" | "issue" | "deploy" | "decision" | "time" | "huma
 export type SummaryOmissions = "details" | "evidence" | "evidence_records" | "findings";
 export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;
 export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };
-export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'watcher_count' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;
+export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;
 
 export interface DashboardResponses {
   JoinInstructions: JoinInstructions;
