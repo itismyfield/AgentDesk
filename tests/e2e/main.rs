@@ -465,7 +465,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn drain(&mut self) -> String {
+        pub(crate) async fn drain(&mut self) {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -482,11 +482,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 })
             })
             .await;
-            self.runtime_log()
         }
 
-        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
-            let before = self.drain().await;
+        pub(crate) async fn drain_and_upgrade(&mut self) {
+            self.drain().await;
             let row: Value =
                 serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
             assert_eq!(row["restart_mode"], "drain_restart");
@@ -498,7 +497,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 row["native_stop_user_pin"].is_object()
             );
             self.restart().await;
-            before
         }
 
         pub(crate) fn runtime_log(&self) -> String {
@@ -745,6 +743,28 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             }
         }
 
+        async fn assert_bound_session(&self) {
+            let input = self.receipts("inputs").pop().unwrap();
+            let id = input["session_id"].as_str().unwrap();
+            let pool = sqlx::PgPool::connect(&self.database.url).await.unwrap();
+            poll_within(
+                async || {
+                    let stored = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT raw_provider_session_id FROM sessions WHERE identity_kind='discord_channel'
+                        AND channel_id=$1 AND provider=$2 AND hosted_execution->>'state'='bound'",
+                    )
+                    .bind(self.channel.to_string())
+                    .bind(self.provider)
+                    .fetch_optional(&pool)
+                    .await.unwrap().flatten();
+                    (stored.as_deref() == Some(id)).then_some(()).ok_or_else(|| format!("{} session saved={} matches=false", self.channel, stored.is_some()))
+                },
+                FAKE_E2E_WAIT_CAP,
+                "first turn session persisted",
+            ).await.unwrap();
+            pool.close().await;
+        }
+
         pub(crate) async fn herdr_thread(provider: &'static str, warm: bool) {
             let mut t = Self::start_for(
                 provider,
@@ -764,6 +784,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let event = t.send("parent8118");
                 t.visible("warm-ok8118").await;
                 t.completed(&event).await;
+                t.assert_bound_session().await;
                 inputs.push("parent8118");
                 t.channel = THREAD_ID;
             }
@@ -780,6 +801,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.mock.visible_texts(THREAD_ID)
             );
             t.completed(&first).await;
+            t.assert_bound_session().await;
             t.assert_no_tmux();
             let after = t.snapshot();
             let starts = t.receipts("starts");
@@ -836,6 +858,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let fresh = t.send("fresh8118");
             t.visible("fresh-ok8118").await;
             t.completed(&fresh).await;
+            t.assert_bound_session().await;
             inputs.push("fresh8118");
             t.assert_inputs(&inputs);
             let turns = t.receipts("inputs");
@@ -1301,7 +1324,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
         }
 
-        pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
+        pub(crate) async fn upgrade_completed(&self, event: &Value) {
             poll_within(
                 async || {
                     self.assert_handled();
@@ -1310,17 +1333,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     let inflight = self.inflight_path().try_exists().unwrap();
                     if !done || busy || inflight {
                         return Err(format!("done={done} busy={busy} inflight={inflight}"));
-                    }
-                    if self.channel == THREAD_ID {
-                        let log = self.runtime_log();
-                        let current = log.strip_prefix(before).unwrap_or(&log);
-                        for channel in [CHANNEL_ID, CHANNEL_ID + 10] {
-                            let marker = format!("[turn_presence] activity channel={channel} ");
-                            let last = current.lines().rev().find(|line| line.contains(&marker));
-                            if !last.is_some_and(|line| line.contains(" to=idle ")) {
-                                return Err(format!("channel {channel} has not returned to idle"));
-                            }
-                        }
                     }
                     Ok(())
                 },

@@ -388,6 +388,26 @@ fn execute_inner(
 
 /// The turn's driver, Herdr or tmux, after its start was spent.
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if matches!(turn.host, TurnHost::Herdr(_) | TurnHost::Tmux) {
+        count_dispatch(turn.channel_id)?;
+        {
+            let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
+            if probe
+                .as_ref()
+                .is_some_and(|(channel, _)| *channel == turn.channel_id)
+            {
+                let (_, capture) = probe.take().unwrap();
+                let _ = capture.send(SubmittedPrompt {
+                    prompt: turn.prompt.to_owned(),
+                    session_id: turn.session_id.map(str::to_owned),
+                });
+            }
+        }
+        if let Some(result) = input_effect_probe(&turn, &sender) {
+            return result;
+        }
+    }
     match turn.host {
         TurnHost::Tmux => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
@@ -413,26 +433,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             turn.cancel.turn_nonce(),
             turn.registration_origin,
         )?;
-    #[cfg(any(test, feature = "test-support"))]
-    count_dispatch(turn.channel_id)?;
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
-        if probe
-            .as_ref()
-            .is_some_and(|(channel, _)| *channel == turn.channel_id)
-        {
-            let (_, capture) = probe.take().unwrap();
-            let _ = capture.send(SubmittedPrompt {
-                prompt: turn.prompt.to_owned(),
-                session_id: turn.session_id.map(str::to_owned),
-            });
-        }
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(result) = input_effect_probe(&turn, &sender) {
-        return result;
-    }
     let _execution_guard = crate::services::cluster::execution_capacity::acquire(
         turn.pool,
         turn.provider.as_str(),

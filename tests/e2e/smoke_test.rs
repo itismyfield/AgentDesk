@@ -943,7 +943,7 @@ mod fake_discord {
                 .await;
                 let event = test.send("before-upgrade");
                 test.visible("upgrade-started").await;
-                let before = test.drain_and_upgrade().await;
+                test.drain_and_upgrade().await;
                 test.release();
                 test.visible("upgrade-finished").await;
                 test.until("turn summary", || test.summaries() > 0).await;
@@ -951,7 +951,7 @@ mod fake_discord {
                 assert_eq!(test.count("upgrade-started"), 1);
                 assert_eq!(test.count("upgrade-finished"), 1);
                 assert_eq!(test.summaries(), 1);
-                test.upgrade_completed(&event, &before).await;
+                test.upgrade_completed(&event).await;
                 if name == "upgrade-thread" {
                     let next = test.send("after-upgrade");
                     test.visible("after-ok8118").await;
@@ -978,7 +978,7 @@ mod fake_discord {
                 t.visible("working8705").await;
                 assert!(!t.inflight_path().try_exists().unwrap());
                 let pid = t.receipts("inputs")[0]["pid"].clone();
-                let before = t.drain().await;
+                t.drain().await;
                 t.restart().await;
                 let stream: Value = serde_json::from_slice(
                     &std::fs::read(t.evidence.join("streaming.json")).unwrap(),
@@ -998,7 +998,7 @@ mod fake_discord {
                 assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
-                t.upgrade_completed(&first, &before).await;
+                t.upgrade_completed(&first).await;
                 t.completed(&user).await;
                 t.assert_inputs(&["first8705", "user8705"]);
                 assert_eq!(t.count("finished8705"), 1);
