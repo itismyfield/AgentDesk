@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::MessageId;
 
 use super::{
-    ActiveTurnKind, ChannelMailboxState,
-    clear_pending_user_dispatch, pending_dispatch_lease_is_orphaned,
-    record_valve_cleared_pending_dispatch,
+    ActiveTurnKind, ChannelMailboxState, clear_pending_user_dispatch,
+    pending_dispatch_lease_is_orphaned, record_valve_cleared_pending_dispatch,
 };
 
 /// How long the drain may fail to advance, counting only time the slot stood
@@ -78,7 +77,8 @@ pub(super) fn claim_yields(
     if super::injected_inputs::owns(state, provider, user_message_id) {
         return true;
     }
-    let background = turn_kind.is_background() && (!state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some());
+    let background = turn_kind.is_background()
+        && (!state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some());
     let order = inbound_order_defers_claim(state, user_message_id, admission_order);
     // An injection reservation is held outside the fail-open and dequeued-head exceptions above.
     let behind = admission_order == TurnAdmissionOrder::BehindQueue;

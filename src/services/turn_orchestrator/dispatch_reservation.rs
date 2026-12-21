@@ -590,7 +590,10 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         .then(|| absorb_disk_queue(state, channel_id, persistence).persistence_error)
         .flatten();
     if state.pending_user_dispatch.is_some() || absorb_error.is_some() {
-        return Some(TakeNextSoftResult::withheld(&state.intervention_queue, absorb_error));
+        return Some(TakeNextSoftResult::withheld(
+            &state.intervention_queue,
+            absorb_error,
+        ));
     }
 
     let marker = marker_trusted(state, persistence).then(|| {
@@ -658,7 +661,10 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         "take_next_soft_restore_marker",
     );
     if let Some(error) = marker_result.persistence_error {
-        return Some(TakeNextSoftResult::withheld(&state.intervention_queue, Some(error)));
+        return Some(TakeNextSoftResult::withheld(
+            &state.intervention_queue,
+            Some(error),
+        ));
     }
     None
 }

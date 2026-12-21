@@ -1885,7 +1885,9 @@ fn input_mailbox_step(
             {
                 clear_pending_user_dispatch(&mut state);
                 if let Some(p) = state.last_persistence.clone() {
-                    let _ = reconcile_pending_dispatch_marker_before_take_next(&mut state, channel_id, &p);
+                    let _ = reconcile_pending_dispatch_marker_before_take_next(
+                        &mut state, channel_id, &p,
+                    );
                 }
                 wake();
             }
@@ -1899,7 +1901,10 @@ fn input_mailbox_step(
         } => {
             state.last_persistence = Some(persistence.clone());
             if injected_inputs::holds_order(&mut state) {
-                let _ = reply.send(TakeNextSoftResult::withheld(&state.intervention_queue, None));
+                let _ = reply.send(TakeNextSoftResult::withheld(
+                    &state.intervention_queue,
+                    None,
+                ));
                 return state;
             }
             if let Some(withheld) = queued_head::withhold_take(&mut state, channel_id, &persistence)
@@ -1925,7 +1930,10 @@ fn input_mailbox_step(
                 TakeHeadCondition::Unchecked => false,
             };
             if selection_stale {
-                let _ = reply.send(TakeNextSoftResult { selection_stale: true, ..TakeNextSoftResult::withheld(&state.intervention_queue, None) });
+                let _ = reply.send(TakeNextSoftResult {
+                    selection_stale: true,
+                    ..TakeNextSoftResult::withheld(&state.intervention_queue, None)
+                });
                 return state;
             }
             let previous_queue = state.intervention_queue.clone();
@@ -1961,9 +1969,14 @@ fn input_mailbox_step(
             ) {
                 TakeNextSoftResult::withheld(&state.intervention_queue, Some(error))
             } else {
-                let dispatch_lease = next_result.intervention.as_ref().map(|head|
-                    set_pending_user_dispatch(&mut state, head.message_id, &head.source_message_ids, on_drop)
-                );
+                let dispatch_lease = next_result.intervention.as_ref().map(|head| {
+                    set_pending_user_dispatch(
+                        &mut state,
+                        head.message_id,
+                        &head.source_message_ids,
+                        on_drop,
+                    )
+                });
                 TakeNextSoftResult {
                     selection_stale: false,
                     intervention: next_result.intervention,
@@ -4229,12 +4242,41 @@ mod active_turn_kind_tests {
         drop(taken);
         let snapshot = handle.snapshot().await;
         assert_eq!(snapshot.pending_user_dispatch, None);
-        assert_eq!(snapshot.intervention_queue[0].message_id, MessageId::new(201));
-        assert!(!handle.try_start_turn_kinded(Arc::new(CancelToken::new()), UserId::new(9), MessageId::new(900), ActiveTurnKind::Background).await);
+        assert_eq!(
+            snapshot.intervention_queue[0].message_id,
+            MessageId::new(201)
+        );
+        assert!(
+            !handle
+                .try_start_turn_kinded(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(9),
+                    MessageId::new(900),
+                    ActiveTurnKind::Background
+                )
+                .await
+        );
         let retry = handle.take_next_soft(test_persistence()).await;
         assert_eq!(retry.intervention.unwrap().message_id, MessageId::new(201));
-        assert!(handle.abandon_pending_dispatch_if_lease_matches(MessageId::new(201), retry.dispatch_lease.unwrap(), test_persistence()).await);
-        assert!(handle.try_start_turn_kinded(Arc::new(CancelToken::new()), UserId::new(9), MessageId::new(999), ActiveTurnKind::Background).await);
+        assert!(
+            handle
+                .abandon_pending_dispatch_if_lease_matches(
+                    MessageId::new(201),
+                    retry.dispatch_lease.unwrap(),
+                    test_persistence()
+                )
+                .await
+        );
+        assert!(
+            handle
+                .try_start_turn_kinded(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(9),
+                    MessageId::new(999),
+                    ActiveTurnKind::Background
+                )
+                .await
+        );
         assert!(handle.has_active_turn().await.unwrap());
     }
 
@@ -5815,12 +5857,20 @@ mod persistence_tests {
                 Some(head.message_id)
             );
             let lease = taken.dispatch_lease.unwrap();
-            let claim = |id| handle.try_start_turn_kinded_with_persistence(
-                Arc::new(CancelToken::new()), UserId::new(1), MessageId::new(id),
-                ActiveTurnKind::UserOrAgent, TurnAdmissionOrder::BehindQueue, persistence.clone(),
-            );
+            let claim = |id| {
+                handle.try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(1),
+                    MessageId::new(id),
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::BehindQueue,
+                    persistence.clone(),
+                )
+            };
             assert!(!claim(9_000).await.started);
-            handle.age_inbound_waits_for_test(INBOUND_ORDER_FAIL_OPEN_AFTER + Duration::from_secs(1)).await;
+            handle
+                .age_inbound_waits_for_test(INBOUND_ORDER_FAIL_OPEN_AFTER + Duration::from_secs(1))
+                .await;
             assert!(claim(9_001).await.started);
             drop(lease);
             assert_eq!(handle.snapshot().await.pending_user_dispatch, None);

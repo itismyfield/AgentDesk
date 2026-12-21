@@ -157,7 +157,17 @@ pub(super) async fn release(
     };
 
     use super::cleanup::{release_channel_routes, signal_released_token};
-    signal_released_token(shared, token, residue.allow_completion_cleanup && !residue.terminal_was_cancel);
-    release_channel_routes(shared, &residue.provider, channel_id, finish.has_pending, owned_role_override);
+    signal_released_token(
+        shared,
+        token,
+        residue.allow_completion_cleanup && !residue.terminal_was_cancel,
+    );
+    release_channel_routes(
+        shared,
+        &residue.provider,
+        channel_id,
+        finish.has_pending,
+        owned_role_override,
+    );
     true
 }

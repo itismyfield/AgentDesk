@@ -938,8 +938,13 @@ async fn start_reserved_headless_turn_admitted(
             inflight_state.followup_preserve_on_cancel = true;
         }
         let registration = live_bridge::register_for_turn(
-            shared, &provider, &inflight_state, &cancel_token, http_input,
-        ).await;
+            shared,
+            &provider,
+            &inflight_state,
+            &cancel_token,
+            http_input,
+        )
+        .await;
         let original_registration = match registration {
             Ok(registration) => registration,
             Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),

@@ -349,8 +349,13 @@ pub async fn kickoff_idle_queues_with_deps(
             channels_to_kick.push((channel_id, KickoffLane::Idle));
             continue;
         }
-        if queue_io::auto_queue_eligibility::has_ready_queued_candidate(shared, provider, channel_id, &snapshot) {
-            channels_to_kick.push((channel_id, KickoffLane::QueuedOnly("full_reconcile_queued_head")));
+        if queue_io::auto_queue_eligibility::has_ready_queued_candidate(
+            shared, provider, channel_id, &snapshot,
+        ) {
+            channels_to_kick.push((
+                channel_id,
+                KickoffLane::QueuedOnly("full_reconcile_queued_head"),
+            ));
         }
     }
 

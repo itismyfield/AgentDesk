@@ -65,7 +65,13 @@ impl ReleaseWait {
             };
             if let Err(reason) = result {
                 if let Some(http) = http.upgrade() {
-                    boot_custody::watch_source((&shared, &http), provider, source, Some(reason), false);
+                    boot_custody::watch_source(
+                        (&shared, &http),
+                        provider,
+                        source,
+                        Some(reason),
+                        false,
+                    );
                 }
                 return;
             }
@@ -193,43 +199,96 @@ mod tests {
             token: "route-test-token",
         };
         let held = super::super::super::response_format::build_race_requeued_intervention(
-            poise::serenity_prelude::UserId::new(32004), input, "held behind the route",
-            true, None, false, false, Vec::new(),
+            poise::serenity_prelude::UserId::new(32004),
+            input,
+            "held behind the route",
+            true,
+            None,
+            false,
+            false,
+            Vec::new(),
         );
-        shared.mailbox(channel).replace_queue(
-            vec![held], queue_persistence_context(&shared, &provider, channel),
-        ).await;
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![held],
+                queue_persistence_context(&shared, &provider, channel),
+            )
+            .await;
         let (tx, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-        let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, provider, at, reason| {
-            let tx = tx.clone();
-            Box::pin(async move {
-                if at != channel {
-                    return None;
-                }
-                assert_eq!(reason, "intake_route_released");
-                let took = runtime.mailbox(at).take_next_soft(
-                    queue_persistence_context(&runtime, &provider, at),
-                ).await;
-                tx.send(took.intervention.map(|item| item.message_id)).unwrap();
-                Some(IdleQueueKickoffChannelOutcome::default())
-            })
-        }));
+        let _hook =
+            set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, provider, at, reason| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    if at != channel {
+                        return None;
+                    }
+                    assert_eq!(reason, "intake_route_released");
+                    let took = runtime
+                        .mailbox(at)
+                        .take_next_soft(queue_persistence_context(&runtime, &provider, at))
+                        .await;
+                    tx.send(took.intervention.map(|item| item.message_id))
+                        .unwrap();
+                    Some(IdleQueueKickoffChannelOutcome::default())
+                })
+            }));
         let mut listening = pg_wakeup::subscribe_intake(&pool, "remote-worker", "claude");
-        timeout(WAIT, listening.changed()).await.expect("LISTEN reconciliation");
-        let held_route = OpenRouteWait { id: Some(id), stale_after_secs: None };
+        timeout(WAIT, listening.changed())
+            .await
+            .expect("LISTEN reconciliation");
+        let held_route = OpenRouteWait {
+            id: Some(id),
+            stale_after_secs: None,
+        };
         for _ in 0..2 {
             ReleaseWait::Route(held_route).watch(&deps, provider.clone(), (channel, input));
         }
 
-        assert!(intake_outbox::mark_done(&pool, unrelated, "runner").await.expect("other worker"));
-        assert!(timeout(Duration::from_millis(100), wakes.recv()).await.is_err());
-        assert_eq!(shared.mailbox(channel).snapshot().await.intervention_queue[0].message_id, input);
+        assert!(
+            intake_outbox::mark_done(&pool, unrelated, "runner")
+                .await
+                .expect("other worker")
+        );
+        assert!(
+            timeout(Duration::from_millis(100), wakes.recv())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            shared.mailbox(channel).snapshot().await.intervention_queue[0].message_id,
+            input
+        );
 
-        assert!(intake_outbox::mark_done(&pool, id, "runner").await.expect("settle worker route"));
-        assert_eq!(timeout(WAIT, wakes.recv()).await.expect("release reaches queue drain hook"), Some(Some(input)));
-        assert!(shared.mailbox(channel).snapshot().await.intervention_queue.is_empty());
-        assert!(!intake_outbox::mark_done(&pool, id, "runner").await.expect("duplicate completion"));
-        assert!(timeout(Duration::from_millis(100), wakes.recv()).await.is_err());
+        assert!(
+            intake_outbox::mark_done(&pool, id, "runner")
+                .await
+                .expect("settle worker route")
+        );
+        assert_eq!(
+            timeout(WAIT, wakes.recv())
+                .await
+                .expect("release reaches queue drain hook"),
+            Some(Some(input))
+        );
+        assert!(
+            shared
+                .mailbox(channel)
+                .snapshot()
+                .await
+                .intervention_queue
+                .is_empty()
+        );
+        assert!(
+            !intake_outbox::mark_done(&pool, id, "runner")
+                .await
+                .expect("duplicate completion")
+        );
+        assert!(
+            timeout(Duration::from_millis(100), wakes.recv())
+                .await
+                .is_err()
+        );
 
         let channel = channel.to_string();
         let after_settlement =

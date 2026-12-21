@@ -155,7 +155,9 @@ pub(in crate::services::discord) fn signal_released_token(
     if completion_cleanup {
         token.mark_completion_cleanup();
     }
-    token.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    token
+        .cancelled
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     crate::services::discord::saturating_decrement_global_active(shared);
 }
 

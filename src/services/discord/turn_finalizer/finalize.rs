@@ -311,7 +311,11 @@ pub(super) async fn do_finalize_with_probe(
         //     `mailbox_finish_turn` inline at the bridge/watcher call-sites.
         //     Moved here so they cannot diverge between the routed paths.
         super::cleanup::release_channel_routes(
-            shared, &provider, channel_id, finish.has_pending, owned_role_override,
+            shared,
+            &provider,
+            channel_id,
+            finish.has_pending,
+            owned_role_override,
         )
     };
 

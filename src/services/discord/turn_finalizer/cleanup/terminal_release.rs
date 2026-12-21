@@ -1,11 +1,14 @@
 //! Managed-turn release bundle: mailbox release, active-count decrement, queue wake and owned
 //! role-override cleanup, callable without body or status-panel handling.
 
-use std::sync::Arc;
 #[cfg(unix)]
 use super::{release_channel_routes, signal_released_token, snapshot_role_override};
 #[cfg(unix)]
-use crate::services::discord::{inflight, mailbox_finish_turn_if_matches, turn_finalizer::{TurnKey, claim_normal_episode}};
+use crate::services::discord::{
+    inflight, mailbox_finish_turn_if_matches,
+    turn_finalizer::{TurnKey, claim_normal_episode},
+};
+use std::sync::Arc;
 
 #[cfg(unix)]
 use serenity::model::id::MessageId;
@@ -31,9 +34,11 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     // This turn's Herdr row keeps its mailbox and token until its own end is proven.
     let row = inflight::load_inflight_state_read_only(provider, channel_id.get())
         .filter(|row| row.effective_finalizer_turn_id() == finalizer_turn_id);
-    let logical = row.as_ref().and_then(|row| row.tmux_session_name.as_deref()).unwrap_or_default();
-    if inflight::herdr_turn_held(shared, provider, row.as_ref(), logical).await
-    {
+    let logical = row
+        .as_ref()
+        .and_then(|row| row.tmux_session_name.as_deref())
+        .unwrap_or_default();
+    if inflight::herdr_turn_held(shared, provider, row.as_ref(), logical).await {
         return false;
     }
 
@@ -47,18 +52,26 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
 
     // Managed queued intake needs the completed episode's row retired before the
     // panel await; other sources retain their existing terminal cleanup order.
-    let clear_managed_inflight = inflight::load_inflight_state_read_only(provider, channel_id.get())
-        .is_some_and(|row| row.turn_source == inflight::TurnSource::Managed);
-    let finish = match claim_normal_episode(shared, provider, key, clear_managed_inflight, None).await {
-        Ok(Some(captured)) => {
-            captured.publish_release(shared, key);
-            captured.finish
-        }
-        Ok(None) => mailbox_finish_turn_if_matches(
-            shared, provider, channel_id, MessageId::new(finalizer_turn_id),
-        ).await,
-        Err(_) => return false,
-    };
+    let clear_managed_inflight =
+        inflight::load_inflight_state_read_only(provider, channel_id.get())
+            .is_some_and(|row| row.turn_source == inflight::TurnSource::Managed);
+    let finish =
+        match claim_normal_episode(shared, provider, key, clear_managed_inflight, None).await {
+            Ok(Some(captured)) => {
+                captured.publish_release(shared, key);
+                captured.finish
+            }
+            Ok(None) => {
+                mailbox_finish_turn_if_matches(
+                    shared,
+                    provider,
+                    channel_id,
+                    MessageId::new(finalizer_turn_id),
+                )
+                .await
+            }
+            Err(_) => return false,
+        };
     let Some(token) = finish.removed_token.as_ref() else {
         return false;
     };
@@ -67,7 +80,13 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
         .note_mailbox_released(key, shared.clone());
 
     signal_released_token(shared, token, false);
-    release_channel_routes(shared, provider, channel_id, finish.has_pending, pre_release_role_override);
+    release_channel_routes(
+        shared,
+        provider,
+        channel_id,
+        finish.has_pending,
+        pre_release_role_override,
+    );
     true
 }
 

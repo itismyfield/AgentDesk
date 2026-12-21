@@ -538,7 +538,10 @@ pub(super) fn withhold_take(
     if error.is_none() && state.queued_head.meta.head_injection.is_none() {
         return None;
     }
-    Some(TakeNextSoftResult::withheld(&state.intervention_queue, error))
+    Some(TakeNextSoftResult::withheld(
+        &state.intervention_queue,
+        error,
+    ))
 }
 
 /// Runs after the closed gate: an actor holding a V2 owner serves or refuses every queue-changing

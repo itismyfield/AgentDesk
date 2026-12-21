@@ -71,8 +71,18 @@ pub(in crate::services::discord::turn_finalizer) async fn already_finalized_acti
         .turn_finalizer
         .note_mailbox_released(key, shared.clone());
 
-    signal_released_token(shared, token, ctx.allow_completion_cleanup && !matches!(event, TerminalEvent::Cancel));
-    release_channel_routes(shared, provider, key.channel_id, finish.has_pending, owned_role_override);
+    signal_released_token(
+        shared,
+        token,
+        ctx.allow_completion_cleanup && !matches!(event, TerminalEvent::Cancel),
+    );
+    release_channel_routes(
+        shared,
+        provider,
+        key.channel_id,
+        finish.has_pending,
+        owned_role_override,
+    );
     DuplicateCleanup {
         row_cleared,
         token_released: true,
