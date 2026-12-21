@@ -184,16 +184,23 @@ fn checked_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+fn read_declaration(path: &Path) -> Result<Vec<u8>, String> {
     checked_path(path)?;
     if !std::fs::metadata(path)
-        .map_err(|_| rejected("read_json.metadata"))?
+        .map_err(|_| rejected("read_declaration.metadata"))?
         .is_file()
     {
-        return Err(rejected("read_json.file_type"));
+        return Err(rejected("read_declaration.file_type"));
     }
-    serde_json::from_slice(&std::fs::read(path).map_err(|_| rejected("read_json.read"))?)
-        .map_err(|_| rejected("read_json.parse"))
+    std::fs::read(path).map_err(|_| rejected("read_declaration.read"))
+}
+
+fn read_yaml(path: &Path) -> Result<Value, String> {
+    serde_yaml::from_slice(&read_declaration(path)?).map_err(|_| rejected("read_yaml.parse"))
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    serde_json::from_slice(&read_declaration(path)?).map_err(|_| rejected("read_json.parse"))
 }
 
 fn load_instance_declaration(
@@ -328,7 +335,7 @@ fn load_instance_declaration(
                 .clone(),
         );
     }
-    let config = read_json(config_path)?;
+    let config = read_yaml(config_path)?;
     if read_json(&root.join("receipt.json"))? != Value::Object(receipt)
         || config["cluster"]["instance_id"] != id
         || config["cluster"]["gateway_preferred_instance_id"] != id

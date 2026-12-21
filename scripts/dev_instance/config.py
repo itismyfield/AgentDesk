@@ -416,6 +416,13 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "agent": provider,
             "auth": {
                 "allowed_channel_ids": ids,
+                "require_mention_channel_ids": [],
+                "allowed_tools": [
+                    "Bash", "Read", "Edit", "Write", "Glob", "Grep", "Task", "TaskOutput", "TaskStop",
+                    "WebFetch", "WebSearch", "NotebookEdit", "Skill", "TaskCreate", "TaskGet", "TaskUpdate",
+                    "TaskList", "Monitor", "BashOutput", "KillBash", "SlashCommand", "AskUserQuestion",
+                    "EnterPlanMode", "ExitPlanMode",
+                ],
                 "allowed_bot_ids": [int(profile["bots"]["driver"])],
                 "allowed_user_ids": [int(profile["human_user"])] if "human_user" in profile else [],
                 "allow_all_users": False,
