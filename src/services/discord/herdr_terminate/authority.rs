@@ -106,7 +106,9 @@ pub async fn check_child_clear(
         socket_addr: at.socket_addr.clone(),
         herdr_session: at.named_session.clone(),
     };
-    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
+    let owner = parent_execution(pool, &record.owner, &endpoint, parent)
+        .await?
+        .ok_or("missing parent pane")?;
     if owner.execution_nonce == record.execution_nonce
         || owner.owner.logical_key == record.owner.logical_key
     {

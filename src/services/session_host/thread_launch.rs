@@ -196,15 +196,21 @@ impl<'a> ThreadLaunchFacts<'a> {
         };
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing
-                if !has_tmux_selector
-                    && (self.query == ThreadLaunchQuery::ChildPlan
-                        || (self.query == ThreadLaunchQuery::Turn
-                            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex))) =>
-            {
-                herdr(endpoint, HerdrLaunchKind::ChildFresh)
-            }
-            HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
+            HostPresence::Present => ThreadLaunch::Tmux,
+            HostPresence::Missing if has_tmux_selector => ThreadLaunch::Tmux,
+            HostPresence::Missing => match self.query {
+                ThreadLaunchQuery::ChildPlan => herdr(endpoint, HerdrLaunchKind::ChildFresh),
+                ThreadLaunchQuery::Turn => match provider {
+                    ProviderKind::Claude | ProviderKind::Codex => {
+                        herdr(endpoint, HerdrLaunchKind::ChildFresh)
+                    }
+                    ProviderKind::Antigravity => ThreadLaunch::Tmux,
+                    ProviderKind::Unsupported(_) => hold("unsupported thread provider"),
+                },
+                ThreadLaunchQuery::Command
+                | ThreadLaunchQuery::Input
+                | ThreadLaunchQuery::Bootstrap => ThreadLaunch::Tmux,
+            },
         }
     }
 

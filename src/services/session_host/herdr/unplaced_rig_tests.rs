@@ -1251,6 +1251,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         let identity = parent_identity(&rig, &parent);
         let workspace_id = host
             .parent_workspace(&endpoint, &identity, &witness)
+            .unwrap()
             .unwrap();
         let (nonce, context) = other_execution(&rig);
         let marker = workspace_marker(KEY, &nonce);
@@ -1318,6 +1319,15 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unplaced_child_without_a_created_tab_retires_pg() {
+    unplaced_child(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unplaced_child_adopts_its_independent_workspace_pg() {
+    unplaced_child(true).await;
+}
+
+async fn unplaced_child(created: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, install_pending_pg, test_support,
     };
@@ -1343,7 +1353,7 @@ async fn unplaced_child_without_a_created_tab_retires_pg() {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
     let parent_pane = rig.state().workspace("parent");
-    let (nonce, _) = fresh_execution(&rig, Some(parent));
+    let (nonce, context) = fresh_execution(&rig, Some(parent));
     let HostedLookup::Found(row) = herdr_turn::load(&rig.pool, &rig.owner).await else {
         panic!("missing child session");
     };
@@ -1352,10 +1362,17 @@ async fn unplaced_child_without_a_created_tab_retires_pg() {
         install_pending_pg(&rig.pool, &row, pending).await.unwrap(),
         HostedCasOutcome::Written
     );
-    assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Retired);
-    let record = rig.record().await;
-    assert_eq!(record.execution_nonce, nonce);
-    assert_eq!(record.state, HostedState::Retired);
+    if created {
+        let pane = rig.state().workspace(&workspace_marker(KEY, &nonce));
+        rig.state().run(&pane, &context);
+        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Adopted);
+        assert_eq!(rig.record().await.location.unwrap().pane_id, pane);
+    } else {
+        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Retired);
+        let record = rig.record().await;
+        assert_eq!(record.execution_nonce, nonce);
+        assert_eq!(record.state, HostedState::Retired);
+    }
     assert!(rig.state().shells.contains_key(&parent_pane));
     rig.end().await;
 }
@@ -1576,6 +1593,7 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
     let identity = parent_identity(&rig, &parent);
     let workspace_id = host
         .parent_workspace(&endpoint, &identity, &witness)
+        .unwrap()
         .unwrap();
     let (_, replacement) = other_execution(&rig);
     {

@@ -364,7 +364,7 @@ async fn set_up_launch_execution(
 }
 
 #[tokio::test]
-async fn codex_fresh_thread_uses_tmux_and_own_pending_stays_on_herdr_pg() {
+async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     use super::super::test_support::InjectedPresenceGuard;
     use super::super::thread_launch::HerdrLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::{

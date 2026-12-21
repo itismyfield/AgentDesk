@@ -775,11 +775,19 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         launch: &HerdrLaunchEndpoint,
         parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         witness: &ServerWitness,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
         snapshot.checked_tabs()?;
+        if !snapshot
+            .panes
+            .iter()
+            .any(|pane| pane.pane_id == parent.pane)
+        {
+            return Ok(None);
+        }
         self.resolve_parent(transport.as_ref(), &snapshot, parent, witness)
+            .map(Some)
     }
 
     fn child_panes(

@@ -129,7 +129,7 @@ impl HerdrLaunchHost for Boot<'_> {
         endpoint: &HerdrLaunchEndpoint,
         parent_pane_id: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         witness: &crate::services::session_host::ServerWitness,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         self.0.parent_workspace(endpoint, parent_pane_id, witness)
     }
     fn child_panes(
@@ -254,8 +254,7 @@ mod attached {
     use super::{Arc, HerdrTarget, PathBuf};
 
     pub trait ChildExecution: Send + Sync {
-        fn admit(&self) -> Result<(), String>;
-        fn reserve(&self, attached: &Attached) -> Result<(), String>;
+        fn check_pending(&self, attached: &Attached, publish: bool) -> Result<(), String>;
         fn is_child(&self) -> bool;
         fn can_bind(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool;
         fn seed(&self);
