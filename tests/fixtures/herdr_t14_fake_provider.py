@@ -482,11 +482,18 @@ try:
                 {"type": "system", "subtype": "stop_hook_summary", "hookCount": 1, "hasOutput": True},
                 {"type": "system", "subtype": "turn_duration"},
             ]:
+                if scripted and step.get("usage") and record["type"] == "assistant":
+                    record["message"]["usage"] = {"input_tokens": 17, "cache_read_input_tokens": 5,
+                                                   "cache_creation_input_tokens": 3, "output_tokens": 9}
                 record.update({"timestamp": stamp(), "sessionId": session})
                 append(source, record)
         else:
             append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
                 "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]}})
+            if scripted and step.get("usage"):
+                usage = {"input_tokens": 25, "cached_input_tokens": 5, "output_tokens": 9}
+                append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {
+                    "type": "token_count", "info": {"last_token_usage": usage}}})
             complete = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}}
             if scripted:
                 complete["timestamp"] = stamp()

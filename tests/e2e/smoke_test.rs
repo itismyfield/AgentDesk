@@ -1514,7 +1514,7 @@ mod fake_discord {
         let t = Scenario::start_for(
             provider,
             "clear",
-            json!({"native9901":{"stream":"working","wait_dialog":true,"answer":"delivered9901"}}),
+            json!({"native9901":{"stream":"working","wait_dialog":true,"answer":"delivered9901","usage":true}}),
         )
         .await;
         let event = t.send("native9901");
@@ -1564,9 +1564,13 @@ mod fake_discord {
                 .filter(|row| row["provider"] == provider && row["channel_id"] == channel)
                 .collect::<Vec<_>>();
             assert_eq!(rows.len(), 1, "{body}");
-            (rows[0]["id"].as_i64().unwrap(), rows[0]["status"].clone())
+            (
+                rows[0]["id"].as_i64().unwrap(),
+                rows[0]["status"].clone(),
+                rows[0]["tokens"].clone(),
+            )
         };
-        let (row_id, active) = session().await;
+        let (row_id, active, _) = session().await;
         assert_eq!(active, "turn_active");
         t.release();
         t.visible("delivered9901").await;
@@ -1583,10 +1587,10 @@ mod fake_discord {
         .await;
         adk_test_support::test_support::wait::poll_within(
             async || {
-                let (id, status) = session().await;
+                let (id, status, tokens) = session().await;
                 assert_eq!(id, row_id);
-                (status == "idle").then_some(()).ok_or_else(|| {
-                    format!("{provider} session {id} status={status}, expected idle")
+                (status == "idle" && tokens == 25).then_some(()).ok_or_else(|| {
+                    format!("{provider} session {id} status={status} tokens={tokens}, expected idle and 25")
                 })
             },
             crate::scenario::FAKE_E2E_WAIT_CAP,

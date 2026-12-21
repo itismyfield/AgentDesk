@@ -1104,6 +1104,10 @@ pub fn execution_context(row: &InflightTurnState) -> serde_json::Value {
         "session_key": row.session_key,
         "channel_name": row.channel_name,
         "logical_channel_id": row.logical_channel_id,
+        "thread_id": row.thread_id,
+        "thread_title": row.thread_title,
+        "worktree_path": row.worktree_path,
+        "followup_reply_context": row.followup_reply_context,
         "started_at": row.started_at,
         "turn_start_offset": row.turn_start_offset,
         "user_text": row.user_text,
@@ -1158,6 +1162,10 @@ fn completion_context(
     }
     row.session_key = field(context, "session_key")?;
     row.logical_channel_id = field(context, "logical_channel_id")?;
+    row.thread_id = field(context, "thread_id")?;
+    row.thread_title = field(context, "thread_title")?;
+    row.worktree_path = field(context, "worktree_path")?;
+    row.followup_reply_context = field(context, "followup_reply_context")?;
     row.started_at = field(context, "started_at")?;
     row.turn_start_offset = field(context, "turn_start_offset")?;
     row.input_origin_ids = field(context, "input_origin_ids")?;
