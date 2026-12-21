@@ -30,6 +30,7 @@ pub(super) enum ExecutionCleanup {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::services::discord) struct ClearReport {
+    pub(super) channel_id: u64,
     pub(super) execution: Option<ExecutionCleanup>,
     /// The durable next-launch fence was stored, independently of the old process cleanup.
     pub(super) conversation_reset: bool,
@@ -72,6 +73,10 @@ impl ClearReport {
 
     pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
         self.turn_removed && !self.stop_unconfirmed
+    }
+
+    pub(in crate::services::discord) fn failed_writes(&self) -> Vec<String> {
+        self.failed.iter().map(|what| what.to_string()).collect()
     }
 
     pub(in crate::services::discord) fn discarded_count(&self) -> Option<usize> {
@@ -274,7 +279,7 @@ impl ClearReport {
 
     /// A write the clear skipped or could not land; logged under `what`.
     pub(super) fn fail(&mut self, what: &'static str, error: &str) {
-        tracing::error!(what, %error, "clear write not landed; a restart may restore discarded state");
+        tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed; a restart may restore discarded state");
         self.failed.push(what);
     }
 
