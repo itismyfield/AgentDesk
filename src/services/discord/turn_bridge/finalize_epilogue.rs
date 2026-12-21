@@ -588,6 +588,10 @@ mod tests {
                 );
 
                 drop(transition_guard);
+                assert!(
+                    shared.session_transition_locks.lock(channel_id).try_lock_owned().is_ok(),
+                    "the gateway must be able to dispatch immediately after transition release"
+                );
                 finalize_and_drain_queued_turns(
                     shared.clone(),
                     true,
