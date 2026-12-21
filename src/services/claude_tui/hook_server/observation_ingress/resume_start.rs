@@ -1,22 +1,20 @@
-//! A Herdr resume's own SessionStart is logged under its execution before the hook is answered,
-//! so a restart between that record and the attach still attaches the Pending row.
-
 use super::NotDurableReason;
 use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use crate::services::tui_prompt_dedupe::binding_events::{
-    CauseSource, Committed, HookSignal, Proposal, herdr_resume_launch, logged_by, record_source,
+    CauseSource, Committed, HookSignal, Proposal, herdr_launch, logged_by, record_source,
 };
 
-/// Only the resumed start its own launch context names is logged; every other hook passes as is.
 pub(super) fn record(
     payload_session: &str,
     hook: &HookSignal,
     envelope: Option<&HookBindingEnvelope>,
 ) -> Result<(), NotDurableReason> {
-    if hook.event != "session_start" || hook.source.as_deref() != Some("resume") {
-        return Ok(());
-    }
+    let mode = match (hook.event.as_str(), hook.source.as_deref()) {
+        ("session_start", Some("resume")) => "resume",
+        ("session_start", Some("startup")) => "fresh",
+        _ => return Ok(()),
+    };
     let Some(CapturedContext::Captured(context)) = envelope.map(|envelope| &envelope.context)
     else {
         return Ok(());
@@ -26,9 +24,9 @@ pub(super) fn record(
         return Ok(());
     };
     let own = context.provider == "claude"
-        && context.launch_mode == "resume"
+        && context.launch_mode == mode
         && context.expected_native_session_id.as_deref() == Some(payload_session)
-        && herdr_resume_launch(&context.tmux_session).as_deref()
+        && herdr_launch(&context.tmux_session, mode).as_deref()
             == Some(context.execution_nonce.as_str());
     if !own {
         return Ok(());

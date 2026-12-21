@@ -22,7 +22,7 @@ use crate::services::claude_tui::source_verify::{
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
 use herdr_resume::resumes_under_new_execution;
-pub(crate) use herdr_resume::{herdr_resume_launch, logged_by};
+pub(crate) use herdr_resume::{herdr_launch, herdr_resume_launch, logged_by};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
 use claude_fold::Waiting;
