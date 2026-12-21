@@ -8,6 +8,9 @@ use crate::domain::memory::ResolvedMemorySettings;
 use response_sanitizer::PromptSection;
 use runtime_guide::render_section;
 
+pub const RESTORE_END: &str =
+    "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
+
 pub mod audit;
 mod channel_recent_context;
 mod channel_vm;

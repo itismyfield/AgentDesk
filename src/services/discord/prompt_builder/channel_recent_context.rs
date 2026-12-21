@@ -1,7 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::DispatchProfile;
+use super::{DispatchProfile, RESTORE_END};
 use crate::db::session_transcripts::{
     ChannelTranscriptPair, PreviousProviderSession, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context,
@@ -60,14 +60,13 @@ impl ChannelRecentContextManifestInput {
                 previous.as_ref(),
             ));
         }
-        let mut previous = previous?;
+        let previous = previous?;
+        if self.rendered_context.is_empty() {
+            return Some(render_recent_context(&[], "resume_failed", Some(&previous)));
+        }
         let budget =
             CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
-        let mut reference = render_previous_session(&previous);
-        if reference.chars().count() > budget {
-            previous.path = None;
-            reference = render_previous_session(&previous);
-        }
+        let reference = render_previous_session(&previous, budget);
         if reference.chars().count() > budget {
             return None;
         }
@@ -255,7 +254,10 @@ fn render_bounded_context(
     reason: &str,
     previous: Option<&PreviousProviderSession>,
 ) -> ChannelRecentContextManifestInput {
-    let previous_text = previous.map(render_previous_session).unwrap_or_default();
+    let budget = CHANNEL_RECENT_CONTEXT_MAX_CHARS - RESTORE_END.chars().count();
+    let mut previous_text = previous
+        .map(|p| render_previous_session(p, budget))
+        .unwrap_or_default();
     let mut pair_text = render_block(&rendered_pairs);
     let pair_budget =
         CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(previous_text.chars().count());
@@ -264,6 +266,9 @@ fn render_bounded_context(
         pair_text = render_block(&rendered_pairs);
     }
     let pair_count = rendered_pairs.len();
+    if pair_count == 0 && previous.is_some() {
+        previous_text.push_str(RESTORE_END);
+    }
     let pair_context_offset = previous_text.len();
     ChannelRecentContextManifestInput {
         rendered_context: previous_text + &pair_text,
@@ -278,7 +283,7 @@ fn render_bounded_context(
     }
 }
 
-fn render_previous_session(previous: &PreviousProviderSession) -> String {
+fn render_previous_session(previous: &PreviousProviderSession, budget: usize) -> String {
     let id = previous.session_id.escape_debug();
     if let Some(path) = previous.path.as_ref().filter(|path| {
         path.is_file()
@@ -291,7 +296,7 @@ fn render_previous_session(previous: &PreviousProviderSession) -> String {
             "[직전 세션 provider={} session_id={id} path={path:?}]\n필요하면 grep·tail로 이 파일의 필요한 부분만 읽으세요.\n\n",
             previous.provider.escape_debug(),
         );
-        if reference.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS {
+        if reference.chars().count() <= budget {
             return reference;
         }
     }
@@ -329,6 +334,8 @@ fn render_block(pairs: &[(String, String)]) -> String {
             assistant_message
         ));
     }
+    block.push_str("\n\n");
+    block.push_str(RESTORE_END);
     block
 }
 

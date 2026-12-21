@@ -3,7 +3,7 @@ use std::sync::Arc;
 #[path = "recovery_text/replay.rs"]
 pub mod replay;
 
-use crate::services::discord::SharedData;
+use crate::services::discord::{SharedData, prompt_builder::RESTORE_END};
 use crate::services::observability::recovery_audit::{
     RecoveryAuditDraft, RecoveryAuditRecord, insert_recovery_audit_record,
     mark_recovery_audit_consumed,
@@ -307,6 +307,9 @@ mod tests {
         ])
         .expect("non-empty context");
 
+        assert!(super::retry_content("VERIFY9284TH").ends_with(
+            "\n\n[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]\n\nVERIFY9284TH"
+        ));
         assert_eq!(built.1, 2);
         assert_eq!(built.0, format!("alice: hello\nbob: {}", "x".repeat(300)));
     }
@@ -482,6 +485,12 @@ pub fn retry_pending_contains(channel_id: ChannelId) -> bool {
     RETRY_PENDING.contains(&channel_id.get())
 }
 
+fn retry_content(user_text: &str) -> String {
+    format!(
+        "[이전 대화 복원 — 세션이 만료되어 최근 대화를 컨텍스트로 제공합니다]\n\n{RESTORE_END}\n\n{user_text}"
+    )
+}
+
 /// Auto-retry a failed resume by fetching recent Discord history,
 /// storing it in kv_meta for the router to inject into the LLM prompt,
 /// and queueing the original message as an internal intervention.
@@ -618,17 +627,12 @@ pub async fn auto_retry_with_history(
         .await;
     }
 
-    // Discord message: short notice only — history stays LLM-side
-    let retry_content = format!(
-        "[이전 대화 복원 — 세션이 만료되어 최근 대화를 컨텍스트로 제공합니다]\n\n{}",
-        user_text
-    );
     let outcome = super::super::enqueue_internal_followup(
         shared,
         provider,
         channel_id,
         user_message_id,
-        retry_content,
+        retry_content(user_text),
         "auto-retry with history",
     )
     .await;
