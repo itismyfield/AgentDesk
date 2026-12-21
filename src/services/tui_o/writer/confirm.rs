@@ -107,6 +107,19 @@ async fn scan<P: DiscordPort>(
     ))
 }
 
+pub(crate) async fn scan_once<P: DiscordPort>(
+    port: &P,
+    channel: u64,
+    anchor: u64,
+    payload: &str,
+    earlier: bool,
+) -> Option<Verdict> {
+    match bounded(scan(port, channel, anchor, payload, &|_| false)).await {
+        Ok(seen) => judge(&seen.exact, earlier),
+        Err(reason) => Some(Verdict::Unresolved(reason)),
+    }
+}
+
 /// The last look found no exact candidate. An empty listing is also what Discord returns without
 /// history permission, so it counts as absence only after one of `proof_ids` reads back by id.
 async fn absent<P: DiscordPort>(port: &P, channel: u64, seen: &Seen, proof_ids: &[u64]) -> Verdict {

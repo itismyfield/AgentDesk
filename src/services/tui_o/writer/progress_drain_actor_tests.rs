@@ -112,6 +112,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
             payload: "excluded".into(),
             anchor_id: store.ledger().anchor(),
             epoch: 1,
+            nonce: None,
             local_retry: Some(LocalRetryMark::Budget),
         },
         LedgerEntry::NotFound { serial: 0 },

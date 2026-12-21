@@ -121,6 +121,7 @@ fn attempt(ledger: &mut LedgerState, key: &UnitKey, msg_id: Option<u64>) -> u64 
         payload: format!("caption {serial}"),
         anchor_id: ledger.anchor(),
         epoch: 1,
+        nonce: None,
         local_retry: None,
         notice_origin: None,
     };

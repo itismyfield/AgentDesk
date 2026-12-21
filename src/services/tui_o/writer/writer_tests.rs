@@ -158,6 +158,7 @@ fn interrupted_posts(earlier: &str, current: &str) -> Harness {
             tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: None,
             serial,
             unit_key,

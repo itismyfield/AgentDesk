@@ -96,6 +96,7 @@ async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_resto
             tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: None,
             serial,
             unit_key: open.unit_key.clone(),
