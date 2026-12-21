@@ -493,7 +493,46 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
+        async fn wait_writer_ledger_settled(&self) {
+            use adk_runtime::services::tui_o::store::{OStore, StoreError, ledger};
+            let path = self
+                .root
+                .path()
+                .join(format!("o_store/{}/ledger.jsonl", self.channel));
+            if matches!(path.try_exists(), Ok(false)) {
+                return;
+            }
+            let snapshot = tempfile::NamedTempFile::new().unwrap();
+            let probe = || -> Result<bool, StoreError> {
+                let missing = || std::io::Error::other("writer ledger has no store or init");
+                let store = OStore::existing(self.root.path()).ok_or_else(missing)?;
+                let init = store.read_init(self.channel)?.ok_or_else(missing)?;
+                let copied = fs::copy(&path, snapshot.path())?;
+                let state = ledger::recover(snapshot.path(), init.initial_anchor)?;
+                assert_eq!(state.violation(), None, "{}", path.display());
+                Ok(snapshot.path().metadata()?.len() == copied && state.unresolved().is_none())
+            };
+            let mut last_error = None;
+            self.until(
+                "writer ledger has no partial line or unresolved Prepared",
+                || {
+                    probe().unwrap_or_else(|error| {
+                        let reason = format!("{error:?}");
+                        if last_error.as_ref() != Some(&reason) {
+                            eprintln!("{}: {reason}", path.display());
+                            last_error = Some(reason);
+                        }
+                        false
+                    })
+                },
+            )
+            .await;
+        }
+
         async fn restart_with(&mut self, binary: PathBuf) {
+            if self.server.is_some() {
+                self.wait_writer_ledger_settled().await;
+            }
             self.server.take();
             let before = self.mock.ready.load(Ordering::SeqCst);
             let mut server = self.spawn_server(binary);
@@ -1559,6 +1598,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let first = test.send("before9804");
             test.visible("old-worktree9804").await;
             test.completed(&first).await;
+            test.until("warm completion", || test.summaries() == 1)
+                .await;
             let moved = test.evidence.join("moved.json");
             test.until("same provider changed working directory", || {
                 moved.is_file()
