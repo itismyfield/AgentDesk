@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::MessageId;
 
 use super::ChannelMailboxState;
 use crate::services::provider::CancelToken;

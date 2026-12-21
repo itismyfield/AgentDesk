@@ -407,22 +407,9 @@ fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
         .attribution
         .as_mut()
         .unwrap();
-    attr.live = Some(Box::new(phase::LiveRegistration {
-        ticket: crate::domain::human_input::native_source::Ticket {
-            key: serde_json::to_value(&attr.key).unwrap(),
-            channel_id: CHANNEL,
-            source: None,
-            owning_episode: None,
-            extra: Default::default(),
-        },
-        exact_frame_hash: String::new(),
-        frame_class_hash: String::new(),
-        receipts: Vec::new(),
-        absorbed_membership: Some((20, 21)),
-        queue_refusal: None,
-        source_grant: None,
-        planned_epoch: EPOCH,
-    }));
+    attr.channel = Some(CHANNEL);
+    attr.absorbed_membership = Some((20, 21));
+    attr.planned_epoch = EPOCH;
     durable(&mut settlement, close(3)).unwrap();
     assert_eq!(
         settlement.provenance(&source(3), ReceiptKind::User, 20),
@@ -434,10 +421,7 @@ fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
         .attribution
         .as_ref()
         .unwrap();
-    assert_eq!(
-        kept.live.as_ref().unwrap().absorbed_membership,
-        Some((20, 21))
-    );
+    assert_eq!(kept.absorbed_membership, Some((20, 21)));
     plan(&mut settlement, "successor", 2, 4).unwrap();
 }
 
