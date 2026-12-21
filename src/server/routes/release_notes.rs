@@ -59,7 +59,7 @@ pub struct ReleaseNote {
 
 fn database(error: sqlx::Error) -> AppError {
     tracing::error!(%error, "release notes database operation failed");
-    AppError::internal("release notes database operation failed").with_code(ErrorCode::Database)
+    AppError::database("release notes database operation failed")
 }
 
 fn parse_date(field: &str, value: &str) -> AppResult<NaiveDate> {

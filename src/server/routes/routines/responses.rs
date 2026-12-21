@@ -131,5 +131,5 @@ pub(super) fn store_error(error: anyhow::Error) -> AppError {
     if is_resume_routine_requires_next_due_at(&error) {
         return AppError::conflict(error.to_string());
     }
-    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
+    AppError::database(error.to_string())
 }

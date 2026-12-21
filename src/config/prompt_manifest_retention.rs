@@ -43,10 +43,6 @@ impl Default for PromptManifestRetentionConfig {
 }
 
 impl PromptManifestRetentionConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
     /// missing cap means "no truncation for this visibility".
     pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {

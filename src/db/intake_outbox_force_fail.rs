@@ -1,6 +1,6 @@
 //! Operator force-fail and retry-as-new transition for intake outbox rows.
 
-use super::intake_outbox::{IntakeOutboxRow, pending};
+use super::intake_outbox::{INSERT_PENDING_SQL, IntakeOutboxRow};
 use super::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
 use sqlx::PgPool;
 
@@ -116,7 +116,7 @@ pub async fn force_fail_and_retry_as_new(
     .await?;
     let next_attempt = next_attempt.unwrap_or(0) + 1;
 
-    let new_id: i64 = sqlx::query_scalar(pending::INSERT_SQL)
+    let new_id: i64 = sqlx::query_scalar(INSERT_PENDING_SQL)
         .bind(&row.target_instance_id)
         .bind(&row.forwarded_by_instance_id)
         .bind(&row.required_labels)

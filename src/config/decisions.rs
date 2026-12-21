@@ -10,9 +10,3 @@ pub struct DecisionsConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub forums_by_category: BTreeMap<String, String>,
 }
-
-impl DecisionsConfig {
-    pub(crate) fn is_default(&self) -> bool {
-        self.forums_by_category.is_empty()
-    }
-}

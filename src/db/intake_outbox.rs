@@ -11,17 +11,12 @@
 //! global state — so they can be unit-tested with PG fixtures and reused
 //! by leader and worker code paths without coupling.
 
-#[cfg(test)]
-use super::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use super::intake_outbox_status::IntakeOutboxStatus;
 use serde_json::Value;
-#[cfg(test)]
-use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod owner_fence_pg_tests;
-pub(super) mod pending;
 
 /// Owned snapshot of an `intake_outbox` row. The `Phase 3` worker poll
 /// claims a row, deserializes the payload columns into this struct, then
@@ -103,6 +98,27 @@ pub struct InsertPendingPayload {
     pub provider: String,
 }
 
+pub(in crate::db) const INSERT_PENDING_SQL: &str = r#"
+        INSERT INTO intake_outbox (
+            target_instance_id, forwarded_by_instance_id, required_labels,
+            channel_id, user_msg_id, request_owner_id, request_owner_name,
+            user_text, reply_context, has_reply_boundary, dm_hint, turn_kind,
+            merge_consecutive, reply_to_user_message, defer_watcher_resume,
+            wait_for_completion, preserve_on_cancel, agent_id, provider,
+            status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
+            replay_source_message_ids
+        ) VALUES (
+            $1, $2, $3,
+            $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, $21, $22, $23, $24,
+            $25
+        )
+        RETURNING id
+        "#;
+
 /// INSERT a fresh `pending` row into `intake_outbox` for the given
 /// payload. Caller computes `attempt_no` as the family maximum + 1
 /// (round-3 P0 #1) and passes `parent_outbox_id = Some(parent.id)` when
@@ -121,7 +137,7 @@ pub async fn insert_pending(
     attempt_no: i32,
     parent_outbox_id: Option<i64>,
 ) -> Result<i64, sqlx::Error> {
-    let id: i64 = sqlx::query_scalar(pending::INSERT_SQL)
+    let id: i64 = sqlx::query_scalar(INSERT_PENDING_SQL)
         .bind(&payload.target_instance_id)
         .bind(&payload.forwarded_by_instance_id)
         .bind(&payload.required_labels)
@@ -187,25 +203,6 @@ pub(crate) fn classify_insert_pending_error(error: &sqlx::Error) -> Option<Intak
         }
         _ => None,
     }
-}
-
-/// Compute `MAX(attempt_no)` for a `(channel_id, user_msg_id)` family,
-/// or 0 if no row exists yet. Only the pg-integration tests call it.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn family_max_attempt(
-    pool: &PgPool,
-    channel_id: &str,
-    user_msg_id: &str,
-) -> Result<i32, sqlx::Error> {
-    let max_attempt: Option<i32> = sqlx::query_scalar(
-        "SELECT MAX(attempt_no) FROM intake_outbox
-         WHERE channel_id = $1 AND user_msg_id = $2",
-    )
-    .bind(channel_id)
-    .bind(user_msg_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(max_attempt.unwrap_or(0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,46 +274,6 @@ pub async fn list_recent_rows(
         .await
     }
 }
-/// Whether the channel still has an intake row in an open status; that row owes Legacy execution.
-#[cfg(test)]
-pub(crate) async fn channel_has_open_row(
-    pool: &PgPool,
-    channel_id: &str,
-) -> Result<bool, sqlx::Error> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM intake_outbox
-                         WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL}))"
-    );
-    sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(channel_id)
-        .fetch_one(pool)
-        .await
-}
-
-/// Leader sweep that returns rows currently in `accepted` longer than
-/// `sla_secs` without reaching `spawned`. Round-3 P1 #3: the operator
-/// alert IS the recovery signal — auto-retry forbidden post-accept.
-/// Returns `(id, accepted_at)` tuples for each row exceeding the SLA.
-// reason: SLA-alert maintenance helper exercised by the pg-integration test
-// suite; production alert path wired on the leader sweep. See #3034.
-#[allow(dead_code)]
-pub(crate) async fn list_accepted_unspawned_sla(
-    pool: &PgPool,
-    sla_secs: i64,
-) -> Result<Vec<(i64, chrono::DateTime<chrono::Utc>)>, sqlx::Error> {
-    let rows: Vec<(i64, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT id, accepted_at FROM intake_outbox
-         WHERE status = 'accepted'
-           AND accepted_at IS NOT NULL
-           AND accepted_at < NOW() - ($1::BIGINT * INTERVAL '1 second')
-         ORDER BY accepted_at ASC",
-    )
-    .bind(sla_secs.max(1))
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
 #[cfg(test)]
 mod migration_pg_tests {
     use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
@@ -636,32 +593,6 @@ mod migration_pg_tests {
             .await
             .expect("fresh OPEN row after parent terminal");
 
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn e1_channel_open_row_probe_sees_only_open_statuses_of_that_channel() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        assert!(!super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
-        insert_minimal_row(&pool, "ch-e1", "msg-A", 1, "pending")
-            .await
-            .expect("open row");
-        assert!(super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
-        assert!(
-            !super::channel_has_open_row(&pool, "ch-e1-other")
-                .await
-                .unwrap()
-        );
-        sqlx::query(
-            "UPDATE intake_outbox SET status='done', completed_at=NOW()
-             WHERE channel_id='ch-e1' AND user_msg_id='msg-A'",
-        )
-        .execute(&pool)
-        .await
-        .expect("transition to done");
-        assert!(!super::channel_has_open_row(&pool, "ch-e1").await.unwrap());
         pool.close().await;
         pg_db.drop().await;
     }

@@ -144,43 +144,6 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
     pg_db.drop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn family_max_attempt_tracks_highest_attempt_in_family() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    assert_eq!(
-        family_max_attempt(&pool, "ch-fam", "msg-fam")
-            .await
-            .expect("empty family"),
-        0
-    );
-
-    // Drive first attempt to terminal so we can stack a second.
-    let id1 = insert_pending(&pool, &payload("ch-fam", "msg-fam"), 1, None)
-        .await
-        .expect("seed attempt 1");
-    sqlx::query("UPDATE intake_outbox SET status='failed_pre_accept' WHERE id=$1")
-        .bind(id1)
-        .execute(&pool)
-        .await
-        .expect("terminate attempt 1");
-
-    let id2 = insert_pending(&pool, &payload("ch-fam", "msg-fam"), 2, Some(id1))
-        .await
-        .expect("seed attempt 2");
-    assert!(id2 > id1);
-
-    let max = family_max_attempt(&pool, "ch-fam", "msg-fam")
-        .await
-        .expect("read max");
-    assert_eq!(max, 2);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// Parameter types of each claim candidate statement the server prepared on the connection.
 async fn prepared_claim_parameters(pool: &PgPool) -> Vec<Vec<String>> {
     let mut prepared: Vec<Vec<String>> = sqlx::query_scalar(
@@ -1014,51 +977,6 @@ async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
         .await
         .expect("read fresh");
     assert_eq!(fresh_status, "claimed", "fresh claim must not reset");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_accepted_unspawned_sla_returns_only_overdue_rows() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    // Stale: accepted long ago, never spawned.
-    insert_pending(&pool, &payload("ch-sla1", "msg-sla1"), 1, None)
-        .await
-        .expect("insert sla1");
-    let row1 = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row1");
-    mark_accepted(&pool, row1.id, "owner-1")
-        .await
-        .expect("accept");
-    sqlx::query(
-        "UPDATE intake_outbox SET accepted_at = NOW() - INTERVAL '600 seconds' WHERE id = $1",
-    )
-    .bind(row1.id)
-    .execute(&pool)
-    .await
-    .expect("backdate accepted_at");
-
-    // Fresh accepted row — should NOT be flagged.
-    insert_pending(&pool, &payload("ch-sla2", "msg-sla2"), 1, None)
-        .await
-        .expect("insert sla2");
-    let row2 = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row2");
-    mark_accepted(&pool, row2.id, "owner-1")
-        .await
-        .expect("accept");
-
-    let stale = list_accepted_unspawned_sla(&pool, 60).await.expect("list");
-    assert_eq!(stale.len(), 1);
-    assert_eq!(stale[0].0, row1.id);
 
     pool.close().await;
     pg_db.drop().await;

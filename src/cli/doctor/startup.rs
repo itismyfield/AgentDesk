@@ -5,9 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use super::contract::LATEST_STARTUP_DOCTOR_ENDPOINT;
 use crate::runtime_layout::boot_id::current_boot_id_at;
-
-pub(crate) const LATEST_STARTUP_DOCTOR_ENDPOINT: &str = "/api/doctor/startup/latest";
 
 pub(crate) fn startup_artifact_root() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("runtime").join("doctor").join("startup"))

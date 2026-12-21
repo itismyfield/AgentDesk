@@ -1,9 +1,10 @@
 use anyhow::{Result, anyhow};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::model::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
-use super::redaction::{apply_byte_cap, normalized_opt, usize_to_i64};
+use super::redaction::{apply_byte_cap, usize_to_i64};
 use super::retention::current_retention_config;
+use crate::db::normalized_opt;
 
 pub async fn save_prompt_manifest(
     pg_pool: Option<&PgPool>,
@@ -175,7 +176,7 @@ async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option
         return Ok(None);
     }
 
-    let manifest = sqlx::query(
+    let manifest = sqlx::query_as::<_, PromptManifest>(
         "SELECT
             id,
             created_at,
@@ -195,31 +196,20 @@ async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option
     .fetch_optional(pool)
     .await?;
 
-    let Some(row) = manifest else {
+    let Some(mut manifest) = manifest else {
         return Ok(None);
     };
-    let manifest_id: i64 = row.try_get("id")?;
-    let layers = fetch_prompt_manifest_layers_pg(pool, manifest_id).await?;
-
-    Ok(Some(PromptManifest {
-        id: Some(manifest_id),
-        created_at: row.try_get("created_at")?,
-        turn_id: row.try_get("turn_id")?,
-        channel_id: row.try_get("channel_id")?,
-        dispatch_id: row.try_get("dispatch_id")?,
-        profile: row.try_get("profile")?,
-        total_input_bytes: row.try_get("total_input_bytes")?,
-        total_input_tokens_est: row.try_get("total_input_tokens_est")?,
-        layer_count: row.try_get("layer_count")?,
-        layers,
-    }))
+    if let Some(manifest_id) = manifest.id {
+        manifest.layers = fetch_prompt_manifest_layers_pg(pool, manifest_id).await?;
+    }
+    Ok(Some(manifest))
 }
 
 async fn fetch_prompt_manifest_layers_pg(
     pool: &PgPool,
     manifest_id: i64,
 ) -> Result<Vec<PromptManifestLayer>> {
-    let rows = sqlx::query(
+    Ok(sqlx::query_as(
         "SELECT
             id,
             manifest_id,
@@ -241,27 +231,5 @@ async fn fetch_prompt_manifest_layers_pg(
     )
     .bind(manifest_id)
     .fetch_all(pool)
-    .await?;
-
-    rows.into_iter()
-        .map(|row| {
-            let visibility_raw: String = row.try_get("content_visibility")?;
-            Ok(PromptManifestLayer {
-                id: Some(row.try_get("id")?),
-                manifest_id: Some(row.try_get("manifest_id")?),
-                layer_name: row.try_get("layer_name")?,
-                enabled: row.try_get("enabled")?,
-                source: row.try_get("source")?,
-                reason: row.try_get("reason")?,
-                chars: row.try_get("chars")?,
-                tokens_est: row.try_get("tokens_est")?,
-                content_sha256: row.try_get("content_sha256")?,
-                content_visibility: PromptContentVisibility::try_from(visibility_raw.as_str())?,
-                full_content: row.try_get("full_content")?,
-                redacted_preview: row.try_get("redacted_preview")?,
-                is_truncated: row.try_get("is_truncated")?,
-                original_bytes: row.try_get("original_bytes")?,
-            })
-        })
-        .collect()
+    .await?)
 }

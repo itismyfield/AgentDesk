@@ -25,10 +25,7 @@ pub struct DiscordConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub owner_id: Option<u64>,
-    #[serde(
-        default,
-        skip_serializing_if = "decisions::DecisionsConfig::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
     /// Channel IDs that receive secretary delegation guidance in their prompts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -95,7 +92,7 @@ pub struct BotConfig {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "DiscordBotAuthConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "super::is_default")]
     pub auth: DiscordBotAuthConfig,
 }
 
@@ -141,15 +138,4 @@ pub struct DiscordBotAuthConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_bot_ids: Option<Vec<u64>>,
-}
-
-impl DiscordBotAuthConfig {
-    pub fn is_empty(&self) -> bool {
-        self.allowed_channel_ids.is_none()
-            && self.require_mention_channel_ids.is_none()
-            && self.allowed_user_ids.is_none()
-            && self.allowed_tools.is_none()
-            && self.allow_all_users.is_none()
-            && self.allowed_bot_ids.is_none()
-    }
 }

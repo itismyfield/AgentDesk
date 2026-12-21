@@ -1428,37 +1428,37 @@ async fn a_handback_onto_a_full_queue_records_its_one_overflow_pg() {
     pane.set("go", "");
     let outcome = request.await.expect("delivery");
     let kind = crate::db::relay_dead_letter::KIND_QUEUE_OVERFLOW;
-    let claim = crate::db::relay_dead_letter::claim_pending_redeliveries;
+    let recorded_ids = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT message_id FROM relay_dead_letter WHERE kind = $1 ORDER BY id",
+        )
+        .bind(kind)
+        .fetch_all(&pool)
+    };
     let recorded = async {
         loop {
-            let rows = claim(&pool, kind, 0, 3_600, 10)
-                .await
-                .expect("dead letters");
+            let rows = recorded_ids().await.expect("dead letters");
             if !rows.is_empty() {
                 break rows;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     };
-    let rows = tokio::time::timeout(std::time::Duration::from_secs(10), recorded)
+    tokio::time::timeout(std::time::Duration::from_secs(10), recorded)
         .await
         .expect("the overflow was dead-lettered");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let more = claim(&pool, kind, 0, 3_600, 10)
-        .await
-        .expect("dead letters");
-    let evicted: Vec<_> = rows.iter().map(|row| row.message_id.clone()).collect();
+    let evicted = recorded_ids().await.expect("dead letters");
     let queue = queue_texts(&shared, ch).await;
     assert_eq!(
         format!(
-            "{outcome} evicted={evicted:?} more={} len={} first={} last={}",
-            more.len(),
+            "{outcome} evicted={evicted:?} len={} first={} last={}",
             queue.len(),
             queue[0],
             queue[queue.len() - 1]
         ),
         format!(
-            "queued handed_back veto=modal evicted=[Some(\"{}\")] more=0 len={cap} first=status? last=sent {}",
+            "queued handed_back veto=modal evicted=[Some(\"{}\")] len={cap} first=status? last=sent {}",
             ch + 100 + cap,
             cap - 1
         )

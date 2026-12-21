@@ -1278,7 +1278,6 @@ mod stall_recovery_tests {
             RuntimeHandoffKind::ClaudeTui
         );
         assert!(loaded[0].input_fifo_path.is_none());
-        assert!(!loaded[0].runtime_kind_for_recovery().requires_input_fifo());
     }
 
     /// #2235: legacy v7 rows have NO `runtime_kind` field on disk at all.

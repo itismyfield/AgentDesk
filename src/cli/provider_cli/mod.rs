@@ -1,15 +1,16 @@
+use std::path::{Path, PathBuf};
+
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::services::provider_cli::io::{
-    load_migration_state, load_registry, save_migration_state, save_registry, save_smoke_result,
-};
 use crate::services::provider_cli::orchestration::{
     PromoteMigrationError, PromotePolicy, apply_canary_override, clear_canary_override,
     configured_provider_agents, promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::{
     MigrationState, PROVIDER_UPDATE_STRATEGIES, ProviderCliChannel, ProviderCliMigrationState,
+    ProviderCliRegistry, load_migration_state, load_registry, save_migration_state, save_registry,
+    save_smoke_result,
 };
 use crate::services::provider_cli::smoke::run_smoke;
 use crate::services::provider_cli::snapshot::snapshot_current_channel;
@@ -124,7 +125,7 @@ pub enum ProviderCliAction {
     },
 }
 
-fn runtime_root() -> Result<std::path::PathBuf, String> {
+fn runtime_root() -> Result<PathBuf, String> {
     crate::config::runtime_root().ok_or_else(|| "AGENTDESK_ROOT_DIR not configured".to_string())
 }
 
@@ -144,87 +145,90 @@ fn normalize_provider_arg(provider: &str) -> Result<String, String> {
     }
 }
 
+fn load_registry_or_default(root: &Path) -> Result<ProviderCliRegistry, String> {
+    Ok(load_registry(root)
+        .map_err(|e| format!("load registry: {e}"))?
+        .unwrap_or_default())
+}
+
+fn load_state(root: &Path, provider: &str) -> Result<Option<ProviderCliMigrationState>, String> {
+    load_migration_state(root, provider).map_err(|e| e.to_string())
+}
+
+fn require_state(root: &Path, provider: &str) -> Result<ProviderCliMigrationState, String> {
+    load_state(root, provider)?
+        .ok_or_else(|| format!("no migration state for provider: {provider}. Run `agentdesk provider-cli run {provider}` first."))
+}
+
+fn save_state(root: &Path, state: &ProviderCliMigrationState) -> Result<(), String> {
+    save_migration_state(root, state).map_err(|e| e.to_string())
+}
+
 pub fn cmd_provider_cli(args: ProviderCliArgs) -> Result<(), String> {
-    match args.action {
-        ProviderCliAction::Status { provider, json } => {
-            let provider = provider
-                .as_deref()
-                .map(normalize_provider_arg)
-                .transpose()?;
-            // --json explicit flag, or non-TTY stdout (piped/scripted) → JSON output.
-            let json_output = json || !std::io::IsTerminal::is_terminal(&std::io::stdout());
-            cmd_status(provider.as_deref(), json_output)
-        }
-        ProviderCliAction::Plan { provider } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_plan(&provider)
-        }
-        ProviderCliAction::Upgrade {
+    use ProviderCliAction as A;
+    let mut action = args.action;
+    let provider = match &mut action {
+        A::Status { provider, .. } => provider.as_mut(),
+        A::Plan { provider }
+        | A::Upgrade { provider, .. }
+        | A::Smoke { provider, .. }
+        | A::Canary { provider, .. }
+        | A::Promote { provider, .. }
+        | A::Rollback { provider, .. }
+        | A::Cleanup { provider }
+        | A::Run { provider, .. }
+        | A::Resume { provider, .. } => Some(provider),
+    };
+    if let Some(provider) = provider {
+        *provider = normalize_provider_arg(provider)?;
+    }
+    match action {
+        // --json explicit flag, or non-TTY stdout (piped/scripted) → JSON output.
+        A::Status { provider, json } => cmd_status(
+            provider.as_deref(),
+            json || !std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        ),
+        A::Plan { provider } => cmd_plan(&provider),
+        A::Upgrade {
             provider,
             skip_previous_preservation,
             candidate_path,
-        } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_upgrade(
-                &provider,
-                skip_previous_preservation,
-                candidate_path.as_deref(),
-            )
-        }
-        ProviderCliAction::Smoke { provider, channel } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_smoke(&provider, &channel)
-        }
-        ProviderCliAction::Canary {
+        } => cmd_upgrade(
+            &provider,
+            skip_previous_preservation,
+            candidate_path.as_deref(),
+        ),
+        A::Smoke { provider, channel } => cmd_smoke(&provider, &channel),
+        A::Canary {
             provider,
             canary_agent,
-        } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_canary(&provider, canary_agent.as_deref())
-        }
-        ProviderCliAction::Promote { provider, evidence } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_promote(&provider, evidence.as_deref())
-        }
-        ProviderCliAction::Rollback { provider, evidence } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_rollback(&provider, evidence.as_deref())
-        }
-        ProviderCliAction::Cleanup { provider } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_cleanup(&provider)
-        }
-        ProviderCliAction::Run {
+        } => cmd_canary(&provider, canary_agent.as_deref()),
+        A::Promote { provider, evidence } => cmd_promote(&provider, evidence.as_deref()),
+        A::Rollback { provider, evidence } => cmd_rollback(&provider, evidence.as_deref()),
+        A::Cleanup { provider } => cmd_cleanup(&provider),
+        A::Run {
             provider,
             candidate_path,
             canary_agent,
             skip_upgrade,
             skip_confirm,
-        } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_run(
-                &provider,
-                candidate_path.as_deref(),
-                canary_agent.as_deref(),
-                skip_upgrade,
-                skip_confirm,
-            )
-        }
-        ProviderCliAction::Resume {
+        } => cmd_run(
+            &provider,
+            candidate_path.as_deref(),
+            canary_agent.as_deref(),
+            skip_upgrade,
+            skip_confirm,
+        ),
+        A::Resume {
             provider,
             skip_confirm,
-        } => {
-            let provider = normalize_provider_arg(&provider)?;
-            cmd_resume(&provider, skip_confirm)
-        }
+        } => cmd_resume(&provider, skip_confirm),
     }
 }
 
 fn cmd_status(provider: Option<&str>, json_output: bool) -> Result<(), String> {
     let root = runtime_root()?;
-    let registry = load_registry(&root)
-        .map_err(|e| format!("load registry: {e}"))?
-        .unwrap_or_default();
+    let registry = load_registry_or_default(&root)?;
 
     let filter: Vec<&str> = if let Some(p) = provider {
         vec![p]
@@ -359,103 +363,75 @@ fn cmd_upgrade(
 
     eprintln!("Current {provider} version: {}", current.version);
 
-    if let Some(path) = candidate_path {
+    let (candidate, output) = if let Some(path) = candidate_path {
         let candidate = build_manual_candidate_channel(provider, path);
-
-        let mut state = load_migration_state(&root, provider)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_else(|| new_migration_state(provider, current.clone()));
-        state.candidate_channel = Some(candidate.clone());
-        save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-
-        let candidate_path = candidate.canonical_path.clone();
-        persist_upgrade_candidate(&root, provider, &current, candidate)?;
-
-        print_json(&json!({
+        let output = json!({
             "provider": provider,
-            "candidate_path": candidate_path,
+            "candidate_path": candidate.canonical_path,
             "note": "manual candidate override — upgrade command was skipped",
-        }));
-        return Ok(());
-    }
-
-    let prev_path = root
-        .join("runtime")
-        .join(format!("{provider}-previous-binary"));
-    let result = run_upgrade(
-        provider,
-        &current,
-        Some(prev_path.as_path()),
-        skip_previous_preservation,
-    )
-    .map_err(|e| format!("upgrade failed: {e}"))?;
-
-    eprintln!(
-        "Upgraded {provider}: {} -> {}",
-        result.pre_version, result.post_version
-    );
-
-    // Persist candidate in migration state.
-    let mut state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
+        });
+        (candidate, output)
+    } else {
+        let prev_path = previous_binary_path(&root, provider);
+        let result = run_upgrade(
+            provider,
+            &current,
+            Some(prev_path.as_path()),
+            skip_previous_preservation,
+        )
+        .map_err(|e| format!("upgrade failed: {e}"))?;
+        eprintln!(
+            "Upgraded {provider}: {} -> {}",
+            result.pre_version, result.post_version
+        );
+        let output = json!({
+            "provider": provider,
+            "pre_version": result.pre_version,
+            "post_version": result.post_version,
+            "candidate_path": result.candidate_channel.canonical_path,
+        });
+        (result.candidate_channel, output)
+    };
+    let mut state = load_state(&root, provider)?
         .unwrap_or_else(|| new_migration_state(provider, current.clone()));
-    state.candidate_channel = Some(result.candidate_channel.clone());
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-
-    persist_upgrade_candidate(&root, provider, &current, result.candidate_channel.clone())?;
-
-    print_json(&json!({
-        "provider": provider,
-        "pre_version": result.pre_version,
-        "post_version": result.post_version,
-        "candidate_path": result.candidate_channel.canonical_path,
-    }));
+    state.candidate_channel = Some(candidate.clone());
+    save_state(&root, &state)?;
+    let mut registry = load_registry_or_default(&root)?;
+    let channels = registry.providers.entry(provider.to_string()).or_default();
+    channels.current.get_or_insert(current);
+    channels.candidate = Some(candidate);
+    save_registry(&root, &registry).map_err(|e| e.to_string())?;
+    print_json(&output);
     Ok(())
+}
+
+fn previous_binary_path(root: &Path, provider: &str) -> PathBuf {
+    root.join("runtime")
+        .join(format!("{provider}-previous-binary"))
 }
 
 fn build_manual_candidate_channel(provider: &str, path: &str) -> ProviderCliChannel {
-    let canonical = std::fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| path.to_string());
-    snapshot_current_channel(provider)
-        .map(|mut ch| {
-            ch.path = path.to_string();
-            ch.canonical_path = canonical.clone();
-            ch.source = "manual_override".to_string();
-            ch
-        })
-        .unwrap_or_else(|| ProviderCliChannel {
-            path: path.to_string(),
-            canonical_path: canonical,
+    let channel = snapshot_current_channel(provider);
+    ProviderCliChannel {
+        path: path.to_string(),
+        canonical_path: std::fs::canonicalize(path)
+            .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().to_string()),
+        source: "manual_override".to_string(),
+        ..channel.unwrap_or_else(|| ProviderCliChannel {
+            path: String::new(),
+            canonical_path: String::new(),
             version: "unknown".to_string(),
             version_output: None,
-            source: "manual_override".to_string(),
+            source: String::new(),
             checked_at: chrono::Utc::now(),
             evidence: Default::default(),
         })
-}
-
-fn persist_upgrade_candidate(
-    root: &std::path::Path,
-    provider: &str,
-    current: &ProviderCliChannel,
-    candidate: ProviderCliChannel,
-) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let channels = registry.providers.entry(provider.to_string()).or_default();
-    channels.current.get_or_insert_with(|| current.clone());
-    channels.candidate = Some(candidate);
-    save_registry(root, &registry).map_err(|e| e.to_string())?;
-    Ok(())
+    }
 }
 
 fn cmd_smoke(provider: &str, channel: &str) -> Result<(), String> {
     let root = runtime_root()?;
-    let registry = load_registry(&root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
+    let registry = load_registry_or_default(&root)?;
 
     let ch_info = registry
         .providers
@@ -490,9 +466,7 @@ fn cmd_smoke(provider: &str, channel: &str) -> Result<(), String> {
 fn cmd_canary(provider: &str, canary_agent: Option<&str>) -> Result<(), String> {
     let root = runtime_root()?;
 
-    let mut state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no migration state for provider: {provider}"))?;
+    let mut state = require_state(&root, provider)?;
 
     if !canary_override_allowed(&state.state) {
         return Err(format!(
@@ -501,25 +475,19 @@ fn cmd_canary(provider: &str, canary_agent: Option<&str>) -> Result<(), String> 
         ));
     }
 
-    // In a CLI context we don't have live session info; set the agent id directly.
-    let agent_id = canary_agent
-        .filter(|agent| !agent.trim().is_empty())
+    let agent_id = [canary_agent, state.selected_agent_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|agent| !agent.trim().is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            state
-                .selected_agent_id
-                .as_deref()
-                .filter(|agent| !agent.trim().is_empty())
-                .map(str::to_string)
-        })
-        .ok_or_else(|| "no canary agent specified (use --agent <agent-id>)".to_string())?;
+        .ok_or("no canary agent specified (use --agent <agent-id>)")?;
 
     state.selected_agent_id = Some(agent_id.clone());
     if state.state == MigrationState::SmokeCandidatePassed {
         transition(&mut state, MigrationState::CanarySelected, None)
             .map_err(|e| format!("transition error: {e}"))?;
     }
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
     apply_canary_override(&root, provider, &agent_id)?;
 
     print_json(&json!({
@@ -538,9 +506,7 @@ fn canary_override_allowed(state: &MigrationState) -> bool {
 
 fn cmd_promote(provider: &str, evidence: Option<&str>) -> Result<(), String> {
     let root = runtime_root()?;
-    let mut state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no migration state for provider: {provider}"))?;
+    let mut state = require_state(&root, provider)?;
 
     promote_provider_migration(
         &root,
@@ -580,9 +546,7 @@ fn cmd_promote(provider: &str, evidence: Option<&str>) -> Result<(), String> {
 
 fn cmd_rollback(provider: &str, evidence: Option<&str>) -> Result<(), String> {
     let root = runtime_root()?;
-    let mut state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no migration state for provider: {provider}"))?;
+    let mut state = require_state(&root, provider)?;
 
     transition(
         &mut state,
@@ -596,7 +560,7 @@ fn cmd_rollback(provider: &str, evidence: Option<&str>) -> Result<(), String> {
         rollback_registry_previous(&root, provider)?;
     }
 
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
 
     print_json(&json!({
         "provider": provider,
@@ -607,9 +571,7 @@ fn cmd_rollback(provider: &str, evidence: Option<&str>) -> Result<(), String> {
 
 fn cmd_cleanup(provider: &str) -> Result<(), String> {
     let root = runtime_root()?;
-    let registry = load_registry(&root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
+    let registry = load_registry_or_default(&root)?;
 
     let migration_states: Vec<_> = SUPPORTED_PROVIDERS
         .iter()
@@ -641,10 +603,8 @@ fn resolve_canary_agent_id(
     requested_agent: Option<&str>,
     existing_agent: Option<&str>,
 ) -> Result<String, String> {
-    if let Some(agent) = requested_agent.filter(|agent| !agent.trim().is_empty()) {
-        return Ok(agent.to_string());
-    }
-    if let Some(agent) = existing_agent.filter(|agent| !agent.trim().is_empty()) {
+    let chosen = [requested_agent, existing_agent].into_iter().flatten();
+    if let Some(agent) = chosen.into_iter().find(|agent| !agent.trim().is_empty()) {
         return Ok(agent.to_string());
     }
     let agents = configured_provider_agents(provider);
@@ -698,13 +658,12 @@ fn cmd_run(
     eprintln!("[1/7] Current {provider} version: {}", current.version);
 
     // Initialize or reload migration state.
-    let mut state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
+    let mut state = load_state(&root, provider)?
         .filter(should_reuse_migration_state)
         .unwrap_or_else(|| new_migration_state(provider, current.clone()));
 
     advance_to(&mut state, MigrationState::CurrentSnapshotted, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
 
     // Step 2: smoke current.
     let smoke_cur = run_smoke(provider, "current", &current.path, &current.canonical_path);
@@ -713,56 +672,46 @@ fn cmd_run(
         return Err(format!("smoke check failed on current {provider} binary"));
     }
     advance_to(&mut state, MigrationState::SmokeCurrentPassed, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
     eprintln!("[2/7] Smoke check on current binary passed");
 
     // Step 3: preserve previous + upgrade (unless skip_upgrade or candidate_path provided).
     let mut registry_current = current.clone();
     let mut registry_previous = current.clone();
+    let skipped = match (candidate_path, skip_upgrade) {
+        (Some(_), _) => Some("skipped: candidate_path provided"),
+        (None, true) => Some("skipped: --skip-upgrade"),
+        (None, false) => None,
+    };
+    advance_to(
+        &mut state,
+        MigrationState::PreviousPreserved,
+        skipped.map(str::to_string),
+    )?;
+    advance_to(&mut state, MigrationState::UpgradePlanned, None)?;
     let candidate = if let Some(path) = candidate_path {
-        advance_to(
-            &mut state,
-            MigrationState::PreviousPreserved,
-            Some("skipped: candidate_path provided".to_string()),
-        )?;
-        advance_to(&mut state, MigrationState::UpgradePlanned, None)?;
-        advance_to(&mut state, MigrationState::UpgradeSucceeded, None)?;
         build_manual_candidate_channel(provider, path)
     } else if skip_upgrade {
-        advance_to(
-            &mut state,
-            MigrationState::PreviousPreserved,
-            Some("skipped: --skip-upgrade".to_string()),
-        )?;
-        advance_to(&mut state, MigrationState::UpgradePlanned, None)?;
-        advance_to(&mut state, MigrationState::UpgradeSucceeded, None)?;
         current.clone()
     } else {
-        advance_to(&mut state, MigrationState::PreviousPreserved, None)?;
-        let prev_path = root
-            .join("runtime")
-            .join(format!("{provider}-previous-binary"));
-        advance_to(&mut state, MigrationState::UpgradePlanned, None)?;
+        let prev_path = previous_binary_path(&root, provider);
         let result = run_upgrade(provider, &current, Some(prev_path.as_path()), false)
             .map_err(|e| format!("upgrade: {e}"))?;
         eprintln!(
             "[3/7] Upgraded: {} -> {}",
             result.pre_version, result.post_version
         );
-        advance_to(&mut state, MigrationState::UpgradeSucceeded, None)?;
-        let preserved = preserved_previous_channel(&current, &prev_path);
-        registry_current = preserved.clone();
-        registry_previous = preserved;
+        registry_current = preserved_previous_channel(&current, &prev_path);
+        registry_previous = registry_current.clone();
         result.candidate_channel
     };
+    advance_to(&mut state, MigrationState::UpgradeSucceeded, None)?;
 
     state.candidate_channel = Some(candidate.clone());
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
 
     // Update registry.
-    let mut registry = load_registry(&root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
+    let mut registry = load_registry_or_default(&root)?;
     {
         let channels = registry.providers.entry(provider.to_string()).or_default();
         channels.previous = Some(registry_previous);
@@ -772,7 +721,7 @@ fn cmd_run(
     save_registry(&root, &registry).map_err(|e| e.to_string())?;
 
     advance_to(&mut state, MigrationState::CandidateDiscovered, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
 
     // Step 4: smoke candidate.
     let smoke_cand = run_smoke(
@@ -786,7 +735,7 @@ fn cmd_run(
         return Err(format!("smoke check failed on candidate {provider} binary"));
     }
     advance_to(&mut state, MigrationState::SmokeCandidatePassed, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
     eprintln!("[4/7] Smoke check on candidate binary passed");
 
     // Step 5: canary selection and scoped candidate override.
@@ -795,7 +744,7 @@ fn cmd_run(
     state.selected_agent_id = Some(selected_agent_id.clone());
     apply_canary_override(&root, provider, &selected_agent_id)?;
     advance_to(&mut state, MigrationState::CanarySelected, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
     eprintln!(
         "[5/7] Canary agent: {}",
         state.selected_agent_id.as_deref().unwrap_or("(none set)")
@@ -817,15 +766,12 @@ fn cmd_run(
             Some(canary_guard.evidence_json()),
         )?;
         let clear_result = clear_canary_override(&root, provider, &selected_agent_id);
-        save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-        if let Err(error) = clear_result {
-            return Err(format!(
-                "safe session guard blocked canary recreate: {}; additionally failed to clear canary override: {error}",
-                canary_guard.blockers.join("; ")
-            ));
-        }
+        save_state(&root, &state)?;
+        let suffix = clear_result.err().map_or(String::new(), |error| {
+            format!("; additionally failed to clear canary override: {error}")
+        });
         return Err(format!(
-            "safe session guard blocked canary recreate: {}",
+            "safe session guard blocked canary recreate: {}{suffix}",
             canary_guard.blockers.join("; ")
         ));
     }
@@ -840,7 +786,7 @@ fn cmd_run(
         Some(canary_guard.evidence_json()),
     )?;
     advance_to(&mut state, MigrationState::CanaryActive, None)?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    save_state(&root, &state)?;
     eprintln!("[6/7] Canary override active — run one canary turn before promotion");
 
     // Step 7: auto-promote if requested.
@@ -848,11 +794,10 @@ fn cmd_run(
         return Err(format!(
             "--skip-confirm requires a recorded candidate canary launch artifact; run a canary turn, then `agentdesk provider-cli resume {provider} --skip-confirm`"
         ));
-    } else {
-        eprintln!(
-            "[7/7] Stopped at CanaryActive — run a canary turn, then `agentdesk provider-cli promote {provider} --evidence <note>`"
-        );
     }
+    eprintln!(
+        "[7/7] Stopped at CanaryActive — run a canary turn, then `agentdesk provider-cli promote {provider} --evidence <note>`"
+    );
 
     print_json(&json!({
         "provider": provider,
@@ -865,9 +810,7 @@ fn cmd_run(
 /// Resume migration from the current persisted state.
 fn cmd_resume(provider: &str, skip_confirm: bool) -> Result<(), String> {
     let root = runtime_root()?;
-    let state = load_migration_state(&root, provider)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no migration state for provider: {provider}. Run `agentdesk provider-cli run {provider}` first."))?;
+    let state = require_state(&root, provider)?;
 
     eprintln!(
         "Resuming {provider} migration from state: {:?}",
@@ -914,10 +857,7 @@ fn cmd_resume(provider: &str, skip_confirm: bool) -> Result<(), String> {
         other => {
             let skip_upgrade = migration_state_rank(&other)
                 .zip(migration_state_rank(&MigrationState::UpgradeSucceeded))
-                .map(|(current_rank, upgrade_succeeded_rank)| {
-                    current_rank >= upgrade_succeeded_rank
-                })
-                .unwrap_or(false);
+                .is_some_and(|(current, upgraded)| current >= upgraded);
             eprintln!(
                 "State {:?} is mid-migration; re-running orchestration from scratch (skip_upgrade={}).",
                 other, skip_upgrade

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{AppState, respond::pool_unavailable_error};
+use super::{AppState, respond::require_config_pool};
 use crate::error::{AppError, AppResult};
 
 // ── Body types ───────────────────────────────────────────────
@@ -26,7 +26,7 @@ pub struct SkillUsageBody {
 pub async fn reset_status(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     match reset_status_pg(pool).await {
         Ok(updated) => Ok((
             StatusCode::OK,
@@ -41,7 +41,7 @@ pub async fn skill_usage(
     State(state): State<AppState>,
     Json(body): Json<SkillUsageBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     match skill_usage_pg(pool, &body).await {
         Ok(id) => Ok((StatusCode::OK, Json(json!({"ok": true, "id": id})))),
         Err(error) => Err(AppError::internal(error.to_string())),
@@ -53,7 +53,7 @@ pub async fn disconnect_session(
     State(state): State<AppState>,
     Path(session_key): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     match disconnect_session_pg(pool, &session_key).await {
         Ok(false) => Err(AppError::not_found("session not found")),
         Ok(true) => Ok((

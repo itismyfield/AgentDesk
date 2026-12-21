@@ -1,4 +1,4 @@
-use super::super::health::measurement::FieldIssue;
+use super::super::health::FieldIssue;
 use super::*;
 
 pub(super) fn unmeasured_check(id: &'static str, issue: &FieldIssue) -> Check {

@@ -97,12 +97,6 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
         assert_eq!(attempt_no, expected_attempt);
         current = new_id;
     }
-    assert_eq!(
-        intake_outbox::family_max_attempt(&pool, "retry-delivery", "retry-message")
-            .await
-            .unwrap(),
-        3
-    );
     let claimed =
         intake_outbox::claim_pending_for_target(&pool, "worker-a", "claude", "worker-a:claude")
             .await

@@ -93,16 +93,12 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
         super::super::channel::saved_onboarding_bot_token().as_deref(),
         Some("file-provider-token")
     );
-    super::super::write_agentdesk_discord_config(
-        root.path(),
-        "guild-1",
-        "rotated-provider-token",
-        "codex",
-        None,
-        None,
-        None,
-    )
-    .expect("write completion discord config");
+    let rotated = CompleteBody {
+        token: "rotated-provider-token".into(),
+        ..body.clone()
+    };
+    super::super::write_agentdesk_config(root.path(), &rotated, "codex", &[])
+        .expect("write completion discord config");
     assert_eq!(
         super::super::channel::saved_onboarding_bot_token().as_deref(),
         Some("rotated-provider-token"),
@@ -116,16 +112,12 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
 #[test]
 fn new_onboarding_writes_provider_bot_keys() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    super::super::write_agentdesk_discord_config(
-        root.path(),
-        "guild-1",
-        "first-demo",
-        "codex",
-        Some("second-demo"),
-        Some("claude"),
-        None,
-    )
+    let body: CompleteBody = serde_json::from_value(serde_json::json!({
+        "token": "first-demo", "guild_id": "guild-1", "channels": [],
+        "provider_token_2": "second-demo", "provider_provider_2": "claude"
+    }))
     .unwrap();
+    super::super::write_agentdesk_config(root.path(), &body, "codex", &[]).unwrap();
     let raw: serde_yaml::Value = serde_yaml::from_slice(
         &std::fs::read(super::super::onboarding_config_path(root.path())).unwrap(),
     )
