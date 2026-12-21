@@ -127,6 +127,10 @@ pub trait DiscordPort: Send + Sync + 'static {
             "writer port has no card editing".into(),
         ))
     }
+    fn enforces_nonce(&self) -> bool {
+        false
+    }
+
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
         (FIRST_LOOK, LAST_LOOK)
     }
@@ -174,6 +178,7 @@ pub trait DiscordPort: Send + Sync + 'static {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
+        _nonce: Option<String>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
         self.post_origin(channel, content, origin)

@@ -272,7 +272,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
                 return self
-                    .settle_open_at(settled_coord.map(|coord| (serial, coord)))
+                    .settle_open_at(settled_coord.map(|coord| (serial, coord)), false)
                     .await
                     .map_or_else(|step| step, |()| Step::Done);
             }

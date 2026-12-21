@@ -189,6 +189,7 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         tool_card_members: Vec::new(),
         reply_to: None,
         notice_origin: None,
+        nonce: None,
         local_retry: None,
         serial: 1,
         unit_key: UnitKey {

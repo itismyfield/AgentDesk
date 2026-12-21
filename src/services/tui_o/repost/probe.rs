@@ -98,6 +98,13 @@ pub struct ProbeSession {
 }
 
 impl ProbeSession {
+    pub(crate) fn update_proof_ids(&mut self, ids: &[u64]) {
+        if !ids.is_empty() && self.proof_ids != ids {
+            self.proof_ids.clear();
+            self.proof_ids.extend_from_slice(ids);
+        }
+    }
+
     pub fn new(scope: EvidenceScope, proof_ids: Vec<u64>, settled_at: Instant) -> Self {
         Self {
             scope,

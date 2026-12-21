@@ -145,6 +145,7 @@ async fn restart_replay_verified_waits_for_origin_before_settling_and_refilters_
             payload: "open exact".into(),
             anchor_id,
             epoch: 1,
+            nonce: None,
             local_retry: None,
         })
         .unwrap();
