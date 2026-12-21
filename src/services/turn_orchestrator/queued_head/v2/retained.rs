@@ -1,7 +1,5 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
-#[cfg(unix)]
-use poise::serenity_prelude::MessageId;
 
 #[derive(PartialEq, Eq)]
 enum HeldWait {
