@@ -781,6 +781,50 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             pool.close().await;
         }
 
+        pub(crate) async fn recover_pending_thread() {
+            let mut t = Self::start(
+                "new-thread",
+                json!({
+                    "parent8118":{"answer":"warm-ok8118"},
+                    "held8118":{"answer":"recovered-ok8118"},
+                    "next8118":{"answer":"next-ok8118"}
+                }),
+            )
+            .await;
+            t.channel = CHANNEL_ID;
+            let parent = t.send("parent8118");
+            t.visible("warm-ok8118").await;
+            t.completed(&parent).await;
+            t.assert_bound_session().await;
+            let parent_pane = t.receipts("starts")[0]["pane"].clone();
+            t.channel = THREAD_ID;
+            fs::write(t.evidence.join("hold-session-start"), "").unwrap();
+            let first = t.send("held8118");
+            t.until("replacement child after missing SessionStart", || {
+                t.receipts("starts").len() >= 3
+            })
+            .await;
+            assert_eq!(t.receipts("inputs").len(), 1);
+            t.release();
+            t.visible("recovered-ok8118").await;
+            t.completed(&first).await;
+            t.assert_bound_session().await;
+            let next = t.send("next8118");
+            t.visible("next-ok8118").await;
+            t.completed(&next).await;
+            t.assert_inputs(&["parent8118", "held8118", "next8118"]);
+            assert_eq!(t.count("recovered-ok8118"), 1);
+            assert_eq!(t.count("next-ok8118"), 1);
+            assert!(
+                t.snapshot()["panes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|pane| pane["pane_id"] == parent_pane)
+            );
+            t.assert_no_tmux();
+        }
+
         pub(crate) async fn herdr_thread(provider: &'static str, warm: bool) {
             let mut t = Self::start_for(
                 provider,

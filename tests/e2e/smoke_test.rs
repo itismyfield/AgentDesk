@@ -1468,6 +1468,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_pending_child_recovers_inputs_pg() {
+        await_within(Scenario::recover_pending_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_claude_pg() {
         await_within(Scenario::herdr_thread("claude", false), WAIT_CAP).await;
     }
