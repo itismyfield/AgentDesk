@@ -127,6 +127,50 @@ pub(crate) fn api_child(test: &str) -> bool {
     false
 }
 
+pub(crate) async fn start_writer_session(
+    shared: &crate::services::discord::SharedData,
+    row: &crate::services::discord::inflight::InflightTurnState,
+) -> String {
+    use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let api = crate::krx_session_host_tests::herdr_terminate_real_tests::serve_api(
+        Arc::new(HealthRegistry::new()),
+        pool.clone(),
+    )
+    .await;
+    internal_api::init(api.port(), Some(pool.clone()));
+    let key = row.session_key.clone().unwrap();
+    adk_session::record_turn_start_origin(
+        shared,
+        Some(&key),
+        &shared.provider,
+        ChannelId::new(row.channel_id),
+        row.turn_nonce.as_deref(),
+        false,
+    )
+    .await;
+    let active: (String, Option<String>) =
+        sqlx::query_as("SELECT status, active_turn_nonce FROM sessions WHERE session_key = $1")
+            .bind(&key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        active,
+        ("turn_active".into(), Some(row.turn_nonce.clone().unwrap()))
+    );
+    key
+}
+
+pub(crate) async fn assert_writer_idle(pool: &sqlx::PgPool, key: &str) {
+    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "idle");
+}
+
 async fn session_id(shared: &crate::services::discord::SharedData, channel: ChannelId) -> bool {
     let core = shared.core.lock().await;
     core.sessions[&channel].session_id.is_some()

@@ -95,7 +95,7 @@ pub(super) fn pending_delivery_outcome(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_turn_quality_event(
+pub(in super::super) fn emit_turn_quality_event(
     provider: &ProviderKind,
     channel_id: ChannelId,
     dispatch_id: Option<&str>,
@@ -126,7 +126,7 @@ pub(super) fn emit_turn_quality_event(
     );
 }
 
-pub(super) fn turn_duration_ms(started_at: std::time::Instant) -> i64 {
+pub(in super::super) fn turn_duration_ms(started_at: std::time::Instant) -> i64 {
     i64::try_from(started_at.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
