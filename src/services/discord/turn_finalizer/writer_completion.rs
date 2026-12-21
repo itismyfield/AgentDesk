@@ -24,7 +24,47 @@ use crate::services::discord::{
 };
 use crate::services::memory::{CaptureRequest, TokenUsage, resolve_memory_role_id};
 
-pub(super) async fn record(
+fn context_tokens(usage: TurnTokenUsage) -> Option<u64> {
+    persisted_context_tokens(
+        usage.input_tokens,
+        usage.cache_create_tokens,
+        usage.cache_read_tokens,
+        usage.output_tokens,
+    )
+}
+
+pub async fn post_terminal_idle(
+    shared: &SharedData,
+    row: &InflightTurnState,
+    usage: TurnTokenUsage,
+) {
+    let Some(nonce) = row.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty()) else {
+        return;
+    };
+    let channel = ChannelId::new(row.channel_id);
+    let name = row.channel_name.as_deref();
+    let binding = settings::resolve_role_binding(channel, name);
+    adk_session::post_adk_turn_terminal_status(adk_session::TurnTerminalStatus {
+        session_key: row.session_key.as_deref(),
+        name,
+        model: None,
+        status: IDLE,
+        provider: &shared.provider,
+        session_info: None,
+        tokens: context_tokens(usage),
+        cwd: None,
+        dispatch_id: row.dispatch_id.as_deref(),
+        thread_channel_id: row
+            .thread_id
+            .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
+        channel_id: Some(channel),
+        agent_id: binding.as_ref().map(|role| role.role_id.as_str()),
+        turn_nonce: Some(nonce),
+    })
+    .await;
+}
+
+pub(super) async fn record_metadata(
     shared: &SharedData,
     row: &InflightTurnState,
     session: Option<&str>,
@@ -33,46 +73,18 @@ pub(super) async fn record(
     events: &[SessionTranscriptEvent],
     live: bool,
 ) {
-    let Some(nonce) = row.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty()) else {
+    if !live || row.turn_nonce.as_deref().is_none_or(str::is_empty) {
         return;
-    };
+    }
     let channel = ChannelId::new(row.channel_id);
     let provider = &shared.provider;
     let key = row.session_key.as_deref();
     let name = row.channel_name.as_deref();
     let dispatch = row.dispatch_id.as_deref();
     let binding = settings::resolve_role_binding(channel, name);
-    let agent = binding.as_ref().map(|role| role.role_id.as_str());
-    let tokens = persisted_context_tokens(
-        usage.input_tokens,
-        usage.cache_create_tokens,
-        usage.cache_read_tokens,
-        usage.output_tokens,
-    );
-    let start = if live {
-        shared.turn_start_times.remove(&channel)
-    } else {
-        None
+    let Some((_, start)) = shared.turn_start_times.remove(&channel) else {
+        return;
     };
-    adk_session::post_adk_turn_terminal_status(adk_session::TurnTerminalStatus {
-        session_key: key,
-        name,
-        model: None,
-        status: IDLE,
-        provider,
-        session_info: None,
-        tokens,
-        cwd: None,
-        dispatch_id: dispatch,
-        thread_channel_id: row
-            .thread_id
-            .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
-        channel_id: Some(channel),
-        agent_id: agent,
-        turn_nonce: Some(nonce),
-    })
-    .await;
-    let Some((_, start)) = start else { return };
     let duration = turn_duration_ms(start);
     let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
     let pool = shared.pg_pool.as_ref();
@@ -132,7 +144,7 @@ pub(super) async fn record(
         timestamp: chrono::Local::now().to_rfc3339(),
         duration_secs: duration as f64 / 1000.0,
         model: None,
-        input_tokens: tokens,
+        input_tokens: context_tokens(usage),
         output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
         memory_input_tokens,
         memory_output_tokens,

@@ -12,7 +12,7 @@ use tracing::Instrument;
 
 use super::native_control::capture_effect_row;
 use super::terminal_handler::native_supply::native_completion::{
-    CompletionPayload, classifier_refusal,
+    CompletionPayload, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
@@ -581,7 +581,7 @@ impl<'a> NativeEffectPorts<'a> {
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                if let Some(proof) = transcript {
+                let usage = if let Some(proof) = transcript {
                     let CapturedProof {
                         evidence,
                         transcript_digest,
@@ -605,6 +605,12 @@ impl<'a> NativeEffectPorts<'a> {
                             &session,
                         )
                         .await?;
+                    transcript.usage
+                } else {
+                    Default::default()
+                };
+                if native || claim.outcome().disposition != Disposition::OperatorReleased {
+                    post_terminal_idle(self.shared, &row, usage).await;
                 }
                 Ok(Confirm::Done)
             }
@@ -636,7 +642,7 @@ impl<'a> NativeEffectPorts<'a> {
                     && let Some(pool) = &self.shared.pg_pool
                     && let Some(session) = super::operator_release::release_session_key(
                         &self.shared.token_hash,
-                        &ProviderKind::Claude,
+                        &self.shared.provider,
                         Some(&row),
                         row.tmux_session_name.as_deref(),
                     )
@@ -645,7 +651,7 @@ impl<'a> NativeEffectPorts<'a> {
                     crate::db::dispatched_sessions::idle_released_turn_pg(
                         pool,
                         &session,
-                        "claude",
+                        self.shared.provider.as_str(),
                         &episode.turn_nonce,
                     )
                     .await

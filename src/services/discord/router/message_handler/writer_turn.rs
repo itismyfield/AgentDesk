@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::inflight::InflightTurnState;
+#[cfg(unix)]
+use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
 
 pub(super) fn owns(provider: &ProviderKind, channel: ChannelId) -> bool {
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
@@ -37,6 +39,7 @@ impl WriterTurn {
             launched,
         } = self;
         let channel_id = ChannelId::new(inflight_state.channel_id);
+        let started = shared.turn_start_times.get(&channel_id).map(|entry| *entry);
         tokio::spawn(async move {
             let submitted = producer.await.unwrap_or(false);
             let mut selector = None;
@@ -79,6 +82,8 @@ impl WriterTurn {
                 }
             }
             drop(rx);
+            let unwind = !submitted
+                && (!primary || !cancel_token.native_stop.receipt_sink().may_have_written());
             if submitted && !primary {
                 use crate::services::discord::mailbox_finish::{
                     MailboxLookup, mailbox_finish_judged_turn,
@@ -94,7 +99,6 @@ impl WriterTurn {
                     && Arc::ptr_eq(&current, &cancel_token)
                     && !crate::services::provider::cancel_requested(Some(&cancel_token))
                 {
-                    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
                     native_completion::finish_unowned(
                         &shared,
                         &inflight_state,
@@ -128,15 +132,20 @@ impl WriterTurn {
                         );
                     }
                 }
-            } else if !submitted
-                && (!primary || !cancel_token.native_stop.receipt_sink().may_have_written())
-            {
+            } else if unwind {
                 crate::services::discord::mailbox_finish::unwind_unstarted_turn(
                     &shared,
                     channel_id,
                     &cancel_token,
                 )
                 .await;
+            }
+            if (submitted && !primary) || unwind {
+                shared
+                    .turn_start_times
+                    .remove_if(&channel_id, |_, current| Some(*current) == started);
+                #[cfg(unix)]
+                native_completion::post_terminal_idle(&shared, &inflight_state, usage).await;
             }
             if !submitted {
                 return Err("provider submission failed".to_string());

@@ -35,6 +35,7 @@ use super::native_terminal::stamp as capture_stamp;
 
 #[path = "writer_completion.rs"]
 mod writer_completion;
+pub use writer_completion::post_terminal_idle;
 
 /// Records an executed primary's completion once its result is durable and before its row CAS.
 /// A missing or replaced row, or an unreadable run, ends the step without records.
@@ -366,7 +367,7 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     #[serde(skip)]
     verified: bool,
     #[serde(skip)]
-    usage: TurnTokenUsage,
+    pub(in crate::services::discord::turn_finalizer) usage: TurnTokenUsage,
 }
 
 impl CompletionPayload {
@@ -599,7 +600,7 @@ async fn complete_metadata(
     let current = record_selector(shared, row, session, None, started).await;
     drop(store);
     if current {
-        writer_completion::record(
+        writer_completion::record_metadata(
             shared,
             row,
             Some(session),
@@ -626,7 +627,7 @@ pub async fn finish_unowned(
     {
         return;
     }
-    writer_completion::record(
+    writer_completion::record_metadata(
         shared,
         row,
         selector,
