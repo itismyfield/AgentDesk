@@ -266,8 +266,11 @@ where
             .as_ref()
             .map(|_| actor.writer.store().ledger().next_serial());
         let now = actor.utc_now();
-        if boot_backlog.is_none() && actor.delivery_allowed() {
-            actor.writer.retry_local(now).await;
+        if actor.delivery_allowed() {
+            actor
+                .writer
+                .retry_local_with_boot_hold(now, boot_backlog.is_some())
+                .await;
             actor.refilter_after_open();
         }
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;

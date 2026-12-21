@@ -5,11 +5,7 @@ use crate::services::tui_o::shadow::UnitKind;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {
     let mut piece = piece.clone();
-    if piece.unit_key.kind == UnitKind::Tool
-        && piece
-            .unit_key
-            .native_key
-            .ends_with(super::super::turn_summary::TURN_SUMMARY_SUFFIX)
+    if piece.unit_key.is_turn_summary()
         && let Some((first_line, _)) = piece.payload.split_once("\n-# ")
         && !usage_footer::enabled(pool, piece.unit_key.channel_id).await
     {
@@ -117,6 +113,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
                 posted_payload_nonblank: false,
+                posted_payload_thinking: false,
                 anchor_id,
                 epoch: 0,
                 prepared_at: chrono::Utc::now(),
