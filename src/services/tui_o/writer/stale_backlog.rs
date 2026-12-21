@@ -7,7 +7,7 @@ use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
 use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
 use super::suspension::Suspension;
-use super::turn_summary::TURN_SUMMARY_SUFFIX;
+use super::turn_summary::{TURN_SUMMARY_SUFFIX, claude_resume_chrome_row};
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
@@ -37,22 +37,24 @@ impl BacklogScan {
             return;
         };
         if provider == ShadowProvider::Claude {
+            let expected = (!source.session_id.is_empty()).then_some(source.session_id.as_str());
             if claude_sidechain_record(value)
-                || value["sessionId"]
-                    .as_str()
-                    .is_some_and(|session| session != source.session_id)
+                || expected
+                    .zip(value["sessionId"].as_str())
+                    .is_some_and(|(a, b)| a != b)
             {
                 return;
             }
             if let Some((_, Some(id))) = &self.open
-                && TuiTurnState::claude_classifier_target(value, Some(&source.session_id))
-                    == Some(id.as_str())
+                && TuiTurnState::claude_classifier_target(value, expected) == Some(id.as_str())
             {
                 return self.close(record.end, None);
             }
         }
         for fact in facts {
             match fact {
+                RecordFact::Assistant
+                    if provider == ShadowProvider::Claude && claude_resume_chrome_row(value) => {}
                 RecordFact::Prompt(true, _) | RecordFact::Assistant if self.open.is_none() => {
                     self.first = None;
                     self.open = Some((record.start, row_key(value)));

@@ -217,9 +217,7 @@ impl TurnSummaryRun {
             return;
         }
         if self.open.is_none() {
-            if value.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
-                && value.get("isApiErrorMessage") != Some(&Value::Bool(true))
-            {
+            if claude_resume_chrome_row(value) {
                 return;
             }
             self.open(value, None, None);
@@ -492,4 +490,9 @@ impl TurnSummaryRun {
 
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value.get("timestamp")?.as_str()?.parse().ok()
+}
+
+pub(super) fn claude_resume_chrome_row(value: &Value) -> bool {
+    value.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+        && value.get("isApiErrorMessage") != Some(&Value::Bool(true))
 }

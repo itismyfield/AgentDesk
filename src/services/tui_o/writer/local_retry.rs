@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
+use super::turn_summary::TURN_SUMMARY_SUFFIX;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
+use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
 
@@ -150,6 +152,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub(crate) async fn retry_local(&mut self, now: DateTime<Utc>) -> Step {
+        self.retry_local_with_boot_hold(now, false).await
+    }
+
+    pub(crate) async fn retry_local_with_boot_hold(
+        &mut self,
+        now: DateTime<Utc>,
+        hold_progress: bool,
+    ) -> Step {
         if self.is_stopped() {
             return Step::Stopped;
         }
@@ -186,7 +196,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             {
                 return self.record_stale_piece(&root.piece, None);
             }
-            if now < root.due {
+            if now < root.due
+                || (hold_progress
+                    && !notice
+                    && is_boot_progress_root(self.store().ledger(), &root.piece))
+            {
                 if notice {
                     continue;
                 }
@@ -205,4 +219,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         Step::Done
     }
+}
+
+fn is_boot_progress_root(ledger: &LedgerState, piece: &PieceWork) -> bool {
+    let key = &piece.unit_key;
+    key.card_last_member().is_some()
+        || (key.kind == UnitKind::Tool && key.native_key.ends_with(TURN_SUMMARY_SUFFIX))
+        || (key.kind == UnitKind::Body
+            && ledger
+                .latest_piece(key, 0)
+                .is_some_and(|(_, record)| record.payload.starts_with(THINKING_LABEL)))
 }
