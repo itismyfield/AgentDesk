@@ -165,10 +165,6 @@ impl MementoBackend {
 
     async fn initialize_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
         // #2049 Finding 12: do *not* include `accessKey` in the JSON-RPC body.
-        // Authentication is already carried by the `Authorization: Bearer`
-        // any reverse-proxy / access-log / error echo that captures the body
-        // leaks the credential into tracing logs and (via warnings) into
-        // user-facing turn results. Keep the body free of long-lived secrets.
         let response = self
             .mcp_request(config)
             .json(&json!({
@@ -516,6 +512,9 @@ fn render_rpc_error(error: &Value) -> String {
 
 /// #2049 Finding 12: replace any occurrence of the live memento access key
 /// with a fixed placeholder before the value lands in error logs / user-facing
+/// warnings. We never want a bearer token to be inlined into tracing output or
+/// Discord messages. Short access keys (<12 chars, which would over-match) are
+/// passed through unchanged.
 fn redact_memento_secret(body: &str, access_key: &str) -> String {
     let key = access_key.trim();
     if key.len() < 12 {

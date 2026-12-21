@@ -462,7 +462,6 @@ mod runtime_hook_registry_config_tests {
         assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
     }
 
-    // #5071 T3-A0: an operator who never writes the key must land on `Legacy`,
     #[test]
     fn execution_identity_mode_defaults_legacy_and_round_trips() {
         let default = RuntimeSettingsConfig::default();

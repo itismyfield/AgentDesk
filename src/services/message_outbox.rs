@@ -613,7 +613,6 @@ pub async fn enqueue_outbox_pg_with_ttl(
 }
 
 /// Prune terminal outbox history and expired worker-invisible staging rows.
-///
 pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
     let held = sqlx::query(
         "DELETE FROM message_outbox

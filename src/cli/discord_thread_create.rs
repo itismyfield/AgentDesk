@@ -1190,6 +1190,8 @@ mod tests {
         };
         let name = name.to_string_lossy();
         // Keep the runtime alive until after the guard drops. This mirrors the
+        // one-shot CLI and catches a Windows mutex acquired on a Tokio
+        // blocking worker but incorrectly released from the caller thread.
         let runtime = std::env::var_os("ADK_THREAD_LOCK_USE_ASYNC")
             .map(|_| tokio::runtime::Runtime::new().expect("child Tokio runtime"));
         let lock = match runtime.as_ref() {
@@ -1228,6 +1230,58 @@ mod tests {
                 "parent did not let helper runtime exit"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "helper subprocess for Windows async lock cancellation"]
+    fn thread_create_lock_cancel_child_process() {
+        let name = std::env::var("ADK_THREAD_LOCK_CHILD_NAME").expect("child lock name");
+        let runtime = tokio::runtime::Runtime::new().expect("child Tokio runtime");
+        let task = runtime.block_on(async {
+            let lock = acquire_thread_create_lock_async(
+                serenity::ChannelId::new(PARENT_ID),
+                name.to_string(),
+            )
+            .await
+            .expect("child asynchronously acquires OS file lock");
+            tokio::spawn(async move {
+                let _lock = lock;
+                std::future::pending::<()>().await;
+            })
+        });
+        fs::write(
+            std::env::var_os("ADK_THREAD_LOCK_ACQUIRED").expect("acquired marker path"),
+            b"acquired",
+        )
+        .unwrap();
+        fs::write(
+            std::env::var_os("ADK_THREAD_LOCK_READY").expect("ready marker path"),
+            b"ready",
+        )
+        .unwrap();
+
+        let cancel =
+            PathBuf::from(std::env::var_os("ADK_THREAD_LOCK_CANCEL").expect("cancel marker path"));
+        wait_for_path(&cancel, Duration::from_secs(10));
+        task.abort();
+        let cancelled = runtime
+            .block_on(task)
+            .expect_err("lock holder task must be cancelled");
+        assert!(cancelled.is_cancelled());
+        fs::write(
+            std::env::var_os("ADK_THREAD_LOCK_CANCELLED").expect("cancelled marker path"),
+            b"cancelled",
+        )
+        .unwrap();
+
+        // Keep the runtime (and, in the old broken implementation, its mutex-
+        // owning blocking worker) alive until the parent has observed whether
+        // cancellation really released the named mutex.
+        let exit = PathBuf::from(
+            std::env::var_os("ADK_THREAD_LOCK_EXIT").expect("runtime exit marker path"),
+        );
+        wait_for_path(&exit, Duration::from_secs(10));
     }
 
     fn wait_for_path(path: &std::path::Path, timeout: Duration) {
@@ -1342,6 +1396,134 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_async_waiter_recovers_abandoned_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("first-ready");
+        let never_release = temp.path().join("never-release");
+        let first_acquired = temp.path().join("first-acquired");
+        let second_acquired = temp.path().join("second-acquired");
+        let second_wait_started = temp.path().join("second-wait-started");
+        let unique_name = format!(
+            "windows-abandoned-child-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let executable = std::env::current_exe().unwrap();
+        let helper = "cli::discord_thread_create::tests::thread_create_lock_child_process";
+        let mut first = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", helper])
+            .env("ADK_THREAD_LOCK_USE_ASYNC", "1")
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &first_acquired)
+            .env("ADK_THREAD_LOCK_READY", &ready)
+            .env("ADK_THREAD_LOCK_RELEASE", &never_release)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for_path(&ready, Duration::from_secs(10));
+
+        let second = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", helper])
+            .env("ADK_THREAD_LOCK_USE_ASYNC", "1")
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &second_acquired)
+            .env("ADK_THREAD_LOCK_WAIT_STARTED", &second_wait_started)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for_path(&second_wait_started, Duration::from_secs(10));
+        assert!(
+            !path_appears(&second_acquired, Duration::from_millis(100)),
+            "second process must wait before the owner is abandoned"
+        );
+        assert!(
+            !second_acquired.exists(),
+            "second process must wait before the owner is abandoned"
+        );
+
+        first.kill().expect("terminate first lock owner");
+        let status = first.wait().expect("reap abandoned lock owner");
+        assert!(
+            !status.success(),
+            "terminated lock owner unexpectedly succeeded"
+        );
+        wait_for_path(&second_acquired, Duration::from_secs(10));
+        wait_for_child(second);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cancelled_async_holder_releases_before_runtime_exit() {
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("first-ready");
+        let cancel = temp.path().join("cancel-first");
+        let cancelled = temp.path().join("first-cancelled");
+        let exit = temp.path().join("exit-first-runtime");
+        let first_acquired = temp.path().join("first-acquired");
+        let second_acquired = temp.path().join("second-acquired");
+        let second_wait_started = temp.path().join("second-wait-started");
+        let unique_name = format!(
+            "windows-cancelled-child-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let executable = std::env::current_exe().unwrap();
+        let cancel_helper =
+            "cli::discord_thread_create::tests::thread_create_lock_cancel_child_process";
+        let helper = "cli::discord_thread_create::tests::thread_create_lock_child_process";
+        let first = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", cancel_helper])
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &first_acquired)
+            .env("ADK_THREAD_LOCK_READY", &ready)
+            .env("ADK_THREAD_LOCK_CANCEL", &cancel)
+            .env("ADK_THREAD_LOCK_CANCELLED", &cancelled)
+            .env("ADK_THREAD_LOCK_EXIT", &exit)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for_path(&ready, Duration::from_secs(10));
+
+        let second = std::process::Command::new(&executable)
+            .args(["--ignored", "--exact", helper])
+            .env("ADK_THREAD_LOCK_USE_ASYNC", "1")
+            .env("ADK_THREAD_LOCK_CHILD_NAME", &unique_name)
+            .env("ADK_THREAD_LOCK_ACQUIRED", &second_acquired)
+            .env("ADK_THREAD_LOCK_WAIT_STARTED", &second_wait_started)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for_path(&second_wait_started, Duration::from_secs(10));
+        assert!(!second_acquired.exists());
+
+        fs::write(&cancel, b"cancel").unwrap();
+        wait_for_path(&cancelled, Duration::from_secs(10));
+        let acquired_while_first_runtime_alive =
+            path_appears(&second_acquired, Duration::from_secs(2));
+        fs::write(&exit, b"exit").unwrap();
+        wait_for_child(first);
+        if !acquired_while_first_runtime_alive {
+            wait_for_path(&second_acquired, Duration::from_secs(10));
+        }
+        wait_for_child(second);
+        assert!(
+            acquired_while_first_runtime_alive,
+            "task cancellation released the mutex only when the Tokio runtime exited"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_lock_directory_and_file_reject_symlinks_and_weak_permissions() {
@@ -1381,6 +1563,22 @@ mod tests {
         assert!(metadata.is_file());
         assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
         assert_eq!(metadata.mode() & 0o777, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_uses_global_current_sid_named_mutex() {
+        let normalized = format!("windows-lock-{}", std::process::id());
+        let lock_key = format!("{}\0{normalized}", PARENT_ID);
+        let lock_hash = blake3::hash(lock_key.as_bytes()).to_hex().to_string();
+        let name =
+            super::super::discord_thread_create_lock::windows::current_mutex_name(&lock_hash)
+                .expect("current-user SID mutex name");
+        assert!(name.starts_with("Global\\AgentDesk.ThreadCreate.S-"));
+        assert!(name.ends_with(&lock_hash));
+
+        let _guard = acquire_thread_create_lock(serenity::ChannelId::new(PARENT_ID), &normalized)
+            .expect("Windows SID-scoped named mutex");
     }
 
     #[tokio::test]

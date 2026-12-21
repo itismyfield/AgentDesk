@@ -40,7 +40,6 @@ fn version_check(provider: &str, binary: &str, canonical_path: &str) -> SmokeChe
 }
 
 /// Run smoke checks against `binary_path` for `provider`/`channel`.
-///
 pub fn run_smoke(
     provider: &str,
     channel: &str,

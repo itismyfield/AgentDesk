@@ -668,10 +668,6 @@ mod yaml_write_back_secret_tests {
     /// the dial's own shape rather than inferring it from the top-level case.
     ///
     /// The fixture MUST carry a modelled `runtime` key beside the unknown one.
-    /// so a `runtime` section holding only the unknown key parses to all-defaults,
-    /// is omitted from `typed_document`, and reaches the write-back as an UNMATCHED
-    /// top-level key — preserved by the same branch as `unmodelled_section` above,
-    /// which would make this test a duplicate of it rather than the nested case.
     #[test]
     fn bot_settings_write_back_preserves_unknown_keys_inside_modelled_sections() {
         let dir = tempfile::tempdir().expect("tempdir");
