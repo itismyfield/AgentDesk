@@ -7,12 +7,13 @@ pub(crate) use crate::services::claude_tui::host_input::{
     InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
 };
 use crate::services::claude_tui::host_input::{
-    PASTE_STEP, PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute,
+    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, writer,
 };
 use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{AuthorizedHostTarget, HostKey, SubmitPayload, TmuxHost};
+use crate::services::tui_input::plan::execute;
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -54,12 +55,12 @@ macro_rules! observe {
 }
 
 impl PlanAction for TuiInputAction {
-    fn step(&self) -> (Step<'_>, &'static str) {
+    fn step(&self) -> Step<'_> {
         match self {
-            Self::Literal(text) => (Step::Literal(text), "literal"),
-            Self::PasteBuffer(text) => (Step::Paste(text), PASTE_STEP),
-            Self::Enter => (Step::Key(HostKey::Enter), "enter"),
-            Self::Escape => (Step::Key(HostKey::Escape), "escape"),
+            Self::Literal(text) => Step::Literal(text),
+            Self::PasteBuffer(text) => Step::Paste(text),
+            Self::Enter => Step::Key(HostKey::Enter),
+            Self::Escape => Step::Key(HostKey::Escape),
         }
     }
 }
@@ -75,12 +76,14 @@ pub(crate) fn run_plan(
 ) -> PlanRun {
     match target.tmux_session() {
         Ok(session) => execute(
-            session,
-            gate,
-            legacy_target(session, protocol),
+            writer(
+                session,
+                gate,
+                legacy_target(session, protocol),
+                cancel_token,
+                protocol,
+            ),
             actions,
-            cancel_token,
-            protocol,
             |_, _, _| Ok(()),
         ),
         Err(refusal) => PlanRun::untouched(InputRun::Refused(refusal)),
@@ -95,12 +98,14 @@ pub(crate) fn run_herdr(
     cancel_token: Option<&CancelToken>,
 ) -> PlanRun {
     execute(
-        target.pane_id(),
-        target,
-        AuthorizedHostTarget::herdr(target),
+        writer(
+            target.pane_id(),
+            target,
+            AuthorizedHostTarget::herdr(target),
+            cancel_token,
+            Protocol::Codex,
+        ),
         actions,
-        cancel_token,
-        Protocol::Codex,
         |_, _, _| Ok(()),
     )
 }
@@ -770,12 +775,14 @@ pub(super) mod tests {
                 ..SpyState::default()
             });
             let plan = execute(
-                "hook-boundary",
-                &LegacyTmuxGate,
-                AuthorizedHostTarget::recording(spy::submit),
+                writer(
+                    "hook-boundary",
+                    &LegacyTmuxGate,
+                    AuthorizedHostTarget::recording(spy::submit),
+                    None,
+                    Protocol::GuardedCodex,
+                ),
                 &actions,
-                None,
-                Protocol::GuardedCodex,
                 |action, next, confirmed| {
                     assert!(!fail_send);
                     assert_eq!(action, &actions[0]);

@@ -27,6 +27,8 @@ pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_input::literal_chunks::split_literal_chunks;
 
+pub(crate) const PASTE_STEP: &str = "paste-buffer";
+
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize =

@@ -8,7 +8,7 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PROMPT_READY_CANCELLED_ERROR,
+    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PROMPT_READY_CANCELLED_ERROR,
     PromptReadinessKind, TuiInputAction, literal_action_needs_post_settle,
     prompt_marker_confirms_prompt_ready, prompt_readiness_snapshot_from_capture,
 };
@@ -24,6 +24,7 @@ use crate::services::session_host::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_endpoints};
 use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
+use crate::services::tui_input::plan::{PlanStep, execute};
 use std::process::Output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +84,6 @@ pub(crate) enum Protocol {
     GuardedCodex,
 }
 
-pub(crate) const PASTE_STEP: &str = "paste-buffer";
-
 pub(crate) enum Step<'a> {
     Literal(&'a str),
     Paste(&'a str),
@@ -92,8 +91,23 @@ pub(crate) enum Step<'a> {
     Backspace(usize),
 }
 
+impl Step<'_> {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Literal(_) => "literal",
+            Self::Paste(_) => PASTE_STEP,
+            Self::Key(HostKey::Enter) => "enter",
+            Self::Key(HostKey::Escape) => "escape",
+            Self::Key(HostKey::CtrlU) => "ctrl-u",
+            Self::Key(HostKey::Left | HostKey::Right) => "horizontal",
+            Self::Key(_) => "key",
+            Self::Backspace(_) => "backspace",
+        }
+    }
+}
+
 pub(crate) trait PlanAction {
-    fn step(&self) -> (Step<'_>, &'static str);
+    fn step(&self) -> Step<'_>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,16 +127,14 @@ impl PlanRun {
     }
 }
 
-pub(crate) fn execute<A: PlanAction>(
-    session: &str,
-    gate: &dyn MutationGate,
-    authority: AuthorizedHostTarget<'_>,
-    actions: &[A],
-    cancel_token: Option<&CancelToken>,
+pub(crate) fn writer<'a>(
+    session: &'a str,
+    gate: &'a dyn MutationGate,
+    authority: AuthorizedHostTarget<'a>,
+    cancel_token: Option<&'a CancelToken>,
     protocol: Protocol,
-    after: impl Fn(&A, Option<&A>, usize) -> Result<(), InputRun>,
-) -> PlanRun {
-    let mut plan = Plan {
+) -> Plan<'a> {
+    Plan {
         session,
         gate,
         authority,
@@ -131,17 +143,7 @@ pub(crate) fn execute<A: PlanAction>(
         confirmed: 0,
         written: 0,
         outcome: PlanRun::untouched(InputRun::Applied),
-    };
-    for (index, action) in actions.iter().enumerate() {
-        if let Err(stopped) = plan
-            .step(action)
-            .and_then(|()| after(action, actions.get(index + 1), plan.confirmed))
-        {
-            plan.outcome.run = stopped;
-            break;
-        }
     }
-    plan.outcome
 }
 
 pub(crate) fn check_cancel(
@@ -155,7 +157,7 @@ pub(crate) fn check_cancel(
     }
 }
 
-struct Plan<'a> {
+pub(crate) struct Plan<'a> {
     session: &'a str,
     gate: &'a dyn MutationGate,
     authority: AuthorizedHostTarget<'a>,
@@ -166,10 +168,30 @@ struct Plan<'a> {
     outcome: PlanRun,
 }
 
+impl<A: PlanAction> PlanStep<A> for Plan<'_> {
+    type Stop = InputRun;
+    type Outcome = PlanRun;
+
+    fn step(&mut self, action: &A) -> Result<(), InputRun> {
+        self.apply(action.step())
+    }
+
+    fn confirmed(&self) -> usize {
+        self.confirmed
+    }
+
+    fn finish(mut self, stop: Option<InputRun>) -> PlanRun {
+        if let Some(run) = stop {
+            self.outcome.run = run;
+        }
+        self.outcome
+    }
+}
+
 impl Plan<'_> {
-    fn step(&mut self, action: &impl PlanAction) -> Result<(), InputRun> {
+    fn apply(&mut self, step: Step<'_>) -> Result<(), InputRun> {
         self.check_cancel()?;
-        let (step, name) = action.step();
+        let name = step.label();
         match step {
             Step::Literal(text) => self.write(name, None, SubmitPayload::Literal(text))?,
             Step::Paste(text) => {
@@ -501,15 +523,12 @@ pub fn run_plan(
         InputTarget::Herdr(herdr) => (herdr.pane_id(), AuthorizedHostTarget::herdr(herdr)),
         InputTarget::Refused(refusal) => return InputRun::Refused(*refusal),
     };
+    let protocol = Protocol::Claude {
+        post_paste_settle: POST_PASTE_BUFFER_SETTLE,
+    };
     execute(
-        session,
-        gate,
-        authority,
+        writer(session, gate, authority, cancel_token, protocol),
         actions,
-        cancel_token,
-        Protocol::Claude {
-            post_paste_settle: POST_PASTE_BUFFER_SETTLE,
-        },
         |action, next, confirmed| {
             if literal_action_needs_post_settle(action, next) {
                 check_cancel(cancel_token, confirmed)?;
@@ -524,16 +543,16 @@ pub fn run_plan(
 }
 
 impl PlanAction for TuiInputAction {
-    fn step(&self) -> (Step<'_>, &'static str) {
+    fn step(&self) -> Step<'_> {
         match self {
-            Self::Literal(text) => (Step::Literal(text), "literal"),
-            Self::PasteBuffer(text) => (Step::Paste(text), PASTE_STEP),
-            Self::Enter => (Step::Key(HostKey::Enter), "enter"),
-            Self::Escape => (Step::Key(HostKey::Escape), "escape"),
-            Self::CtrlU => (Step::Key(HostKey::CtrlU), "ctrl-u"),
-            Self::Left => (Step::Key(HostKey::Left), "horizontal"),
-            Self::Right => (Step::Key(HostKey::Right), "horizontal"),
-            Self::Backspace(count) => (Step::Backspace(*count), "backspace"),
+            Self::Literal(text) => Step::Literal(text),
+            Self::PasteBuffer(text) => Step::Paste(text),
+            Self::Enter => Step::Key(HostKey::Enter),
+            Self::Escape => Step::Key(HostKey::Escape),
+            Self::CtrlU => Step::Key(HostKey::CtrlU),
+            Self::Left => Step::Key(HostKey::Left),
+            Self::Right => Step::Key(HostKey::Right),
+            Self::Backspace(count) => Step::Backspace(*count),
         }
     }
 }

@@ -59,7 +59,7 @@
         "src/cli/dcserver.rs": 1,
         "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude/session_handoff/pinned_tmux.rs": 1,
-        "src/services/claude_tui/host_input.rs": 1,
+        "src/services/claude_tui/input.rs": 1,
         "src/services/claude_tui/tui_relay.rs": 3,
         "src/services/tui_input/submission_tmux.rs": 3,
         "src/services/tui_input/submission_tmux/guarded.rs": 4
