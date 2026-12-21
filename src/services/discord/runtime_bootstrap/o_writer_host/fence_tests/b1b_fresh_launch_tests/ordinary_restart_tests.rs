@@ -169,6 +169,7 @@ async fn restart_with_binding(
         payload: PAYLOAD.into(),
         anchor_id,
         epoch: 1,
+        nonce: None,
         local_retry,
     };
     let blocked_serial = channel.ledger().next_serial();

@@ -124,6 +124,7 @@ async fn boot_wait(ending: Ending) {
             payload: "unresolved work must remain held".into(),
             anchor_id: channel.ledger().anchor(),
             epoch: 1,
+            nonce: None,
             local_retry: None,
         })
         .unwrap();

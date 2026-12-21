@@ -64,7 +64,7 @@ pub fn classify(
     record: &PieceRecord,
     provenance: &super::provenance::Provenance,
 ) -> Candidate {
-    if record.uses_local_retry() {
+    if record.local_retry.is_some() {
         return Candidate::Settled;
     }
     match record.outcome {

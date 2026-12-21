@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::repost::{identity::marker, send::RepostIds};
 
 use crate::services::discord::runtime_store::usage_footer;
 use crate::services::tui_o::shadow::UnitKind;
@@ -112,6 +111,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             let record = PieceRecord {
                 tool_card_members: Vec::new(),
                 notice_origin: piece.notice_origin.clone(),
+                nonce: None,
                 local_retry: None,
                 outcome_at: None,
                 unit_key: piece.unit_key.clone(),
@@ -140,21 +140,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
             }
         }
-        let local_retry = match retry_owner {
-            OriginalGate::SendPgManaged
-                if piece.unit_key.kind == UnitKind::Body && self.port.enforces_nonce() =>
-            {
-                PieceKey::new(piece.unit_key.clone(), piece.index)
-                    .and_then(|key| RepostIds::for_piece(&marker(&key)))
-                    .map(|ids| LocalRetryMark::PgNonce {
-                        nonce: ids.nonce().to_owned(),
-                    })
-            }
-            OriginalGate::SendLocal if approved.is_none() && admission.is_none() => {
-                Some(LocalRetryMark::Budget)
-            }
-            _ => None,
-        };
+        let local_retry =
+            (approved.is_none() && admission.is_none() && retry_owner == OriginalGate::SendLocal)
+                .then_some(LocalRetryMark::Budget);
         self.send_piece(&piece, admission, local_retry, approved, settled_coord)
             .await
     }

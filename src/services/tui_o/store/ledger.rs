@@ -45,7 +45,6 @@ const POST_ORDER_SKEW_MS: u64 = 30_000;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalRetryMark {
     Budget,
-    PgNonce { nonce: String },
     Attempt { root_serial: u64 },
 }
 
@@ -91,6 +90,8 @@ pub enum LedgerEntry {
         payload: String,
         anchor_id: u64,
         epoch: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         local_retry: Option<LocalRetryMark>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -596,6 +597,7 @@ impl LedgerState {
                 payload,
                 anchor_id,
                 epoch,
+                nonce,
                 local_retry,
                 notice_origin,
                 reply_to,
@@ -655,6 +657,7 @@ impl LedgerState {
                     epoch,
                     prepared_at: at,
                     outcome: None,
+                    nonce,
                     local_retry,
                     notice_origin,
                     outcome_at: None,
@@ -998,6 +1001,7 @@ mod tests {
         LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            nonce: None,
             local_retry: None,
             notice_origin: None,
             serial,

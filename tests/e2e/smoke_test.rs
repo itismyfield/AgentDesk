@@ -1376,6 +1376,7 @@ mod fake_discord {
                 let next = t.send("next9997");
                 t.visible("next-body9997").await;
                 let delay = start.elapsed();
+                eprintln!("midpost next reply {delay:?}");
                 t.completed(&next).await;
                 t.until("reply summary", || t.summaries() > 0).await;
                 t.assert_inputs(&["warm9997", "next9997"]);
