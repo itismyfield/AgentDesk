@@ -228,7 +228,8 @@ async fn thread_launch_decision_table_pg() {
         let turn = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
             .with_observation(Some(&key), &row);
         let turn_want = match entry {
-            "NewThread" | "FreshAfterKill" | "RetiredNative" => &ChildFresh,
+            "NewThread" | "FreshAfterKill" | "RetiredNative" | "LiveTmuxNoSel" | "ResumeTmux"
+            | "RetiredReturned" | "ProbeFailed" => &ChildFresh,
             _ => &want,
         };
         assert_eq!(&classify(turn.judge(&provider)), turn_want, "{entry}");
@@ -430,7 +431,13 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     );
     sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id) VALUES ($1,'codex','idle','discord_channel',$2,$3,'saved-codex-id')")
         .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).execute(&pool).await.unwrap();
-    assert_eq!(decide().await, ThreadLaunch::Tmux);
+    assert!(matches!(
+        decide().await,
+        ThreadLaunch::Herdr {
+            kind: HerdrLaunchKind::ChildFresh,
+            ..
+        }
+    ));
     let pending = test_support::pending(&owner, "pending-child");
     sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
         .bind(key)

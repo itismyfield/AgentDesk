@@ -138,6 +138,10 @@ mod scenario {
             );
             if std::thread::panicking() {
                 eprintln!("evidence {}", self.evidence.display());
+                eprintln!(
+                    "visible replies {:?}",
+                    self.mock.visible_texts(self.channel)
+                );
                 for file in [
                     "dcserver.stderr.log",
                     "dcserver.stdout.log",
@@ -301,6 +305,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
+            }
+            if name == "new-thread" && kind != "antigravity" {
+                config["runtime"]["herdr_cancel_enabled"] = json!(true);
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
             if name == "clear" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
@@ -744,7 +752,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 json!({
                     "parent8118":{"answer":"warm-ok8118"},
                     "thread9379":{"answer":"thread-ok9379"},
-                    "again8118":{"answer":"follow-ok8118"}
+                    "again8118":{"answer":"follow-ok8118"},
+                    "halt8118":{"interrupt":true,"answer":"halt-ok8118"},
+                    "fresh8118":{"answer":"fresh-ok8118"}
                 }),
             )
             .await;
@@ -789,8 +799,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 assert_ne!(pane(0)["tab_id"], child["tab_id"]);
             } else {
                 assert!(spaces.iter().all(|w| w["workspace_id"] != workspace));
-                t.restart().await;
             }
+            t.restart().await;
             let follow = t.send("again8118");
             t.visible("follow-ok8118").await;
             t.completed(&follow).await;
@@ -799,6 +809,27 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count("thread-ok9379"), 1);
             assert_eq!(t.count("follow-ok8118"), 1);
             assert_eq!(t.receipts("starts").len(), starts.len());
+            t.assert_no_tmux();
+            t.send("halt8118");
+            t.blocked().await;
+            t.send("!stop");
+            t.until("provider received Escape", || {
+                t.evidence.join("interrupted.json").is_file()
+            })
+            .await;
+            t.visible("halt-ok8118").await;
+            t.send("!clear");
+            t.visible("세션을 초기화했어요.").await;
+            let fresh = t.send("fresh8118");
+            t.visible("fresh-ok8118").await;
+            t.completed(&fresh).await;
+            inputs.extend(["halt8118", "fresh8118"]);
+            t.assert_inputs(&inputs);
+            let turns = t.receipts("inputs");
+            let last = turns.len() - 1;
+            assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
+            assert_eq!(t.count("fresh-ok8118"), 1);
+            assert_eq!(t.receipts("starts").len(), starts.len() + 1);
             t.assert_no_tmux();
         }
 

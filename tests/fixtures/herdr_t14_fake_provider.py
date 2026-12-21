@@ -400,6 +400,11 @@ try:
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
             if "exit" in step:
                 raise SystemExit(step["exit"])
+            if step.get("interrupt"):
+                ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)")
+                atomic(CASE / "blocked.json", {"turn": turn})
+                assert os.read(0, 1) == b"\x1b"
+                atomic(CASE / "interrupted.json", {"turn": turn})
             if step.get("silent"):
                 wait_file(CASE / "release")
             if step.get("tool"):
