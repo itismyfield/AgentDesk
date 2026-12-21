@@ -86,7 +86,7 @@ jobs:
             env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_E2E_AGENTDESK="$bin/agentdesk" \
             ADK_TEST_HERDR_BIN="$ADK_TEST_HERDR_BIN" FAKE_E2E_EVIDENCE="$evidence" \
             POSTGRES_TEST_DATABASE_URL_BASE="$POSTGRES_TEST_DATABASE_URL_BASE" \
-            "$bin/e2e" smoke_test::fake_discord:: --test-threads=1 --nocapture 2>&1 | tee "$evidence/suite.log"
+            "$bin/e2e" smoke_test::fake_discord:: --test-threads=4 --nocapture 2>&1 | tee "$evidence/suite.log"
           grep -Eq '^test result: ok\. [1-9]' "$evidence/suite.log"
       - if: always()
         run: ./scripts/ci/postgres-service.sh stop

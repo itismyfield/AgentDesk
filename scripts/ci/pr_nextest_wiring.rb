@@ -144,7 +144,7 @@ module PrNextestWiring
     jobs = workflow.fetch("jobs")
     expected = {
       "build" => "7816b362ae389285e6f5cad7e2d10fdbcb975d6f123e1d7a7959c27c8532e329",
-      "test" => "dc1380a7adfd5b0a321c927dfeaf2acfb8b22909ae6523a3250a8adff21273b4",
+      "test" => "892f85513bf66c69e2838723475e023f2a4cb76b83ddca1ea25aef53410ae5df",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
