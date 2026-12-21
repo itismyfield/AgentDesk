@@ -88,12 +88,11 @@ pub async fn check_child_clear(
         .and_then(crate::domain::session_identity::SessionIdentity::parse)
         .ok_or("missing child key")?;
     if record.expected.is_none()
-        || record.state == HostedState::Pending
         || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
         || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
         || identity.tmux_name != record.owner.logical_key
     {
-        return Err("child execution lacks exact bound evidence".into());
+        return Err("child execution lacks exact launch evidence".into());
     }
     current(pool, row).await?;
     if record.state == HostedState::Retired {
