@@ -190,6 +190,22 @@ fn secretary_channel_replaces_peer_directory() {
         assert!(prompt.contains(
             "<adk:secretary-delegation>\n[Secretary Delegation]\nDelegate as triage.\n</adk:secretary-delegation>"
         ));
+        std::fs::write(
+            config.join("secretary-delegation.md"),
+            "[Secretary Delegation]\n{{unknown}}",
+        )
+        .unwrap();
+        let invalid = build(secretary, PromptProfiles::foreground(DispatchProfile::Full));
+        assert!(!invalid.system_prompt.contains("[Secretary Delegation]"));
+        assert!(!invalid.system_prompt.contains("[Peer Agent Directory]"));
+        assert!(
+            invalid
+                .manifest
+                .unwrap()
+                .layers
+                .iter()
+                .all(|layer| layer.layer_name != "peer_agent_directory")
+        );
     });
 }
 
