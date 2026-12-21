@@ -43,7 +43,7 @@ def jobs_of(name):
         return own
     build_gate = ["rust_build", *[term for term in n_gate if term != "rust_tests"]]
     return {"rust_build": build_gate, "test_evidence": build_gate,
-            "base_compare": n_gate, "rust_tests": n_gate, "test_non_lib": n_gate, **own}
+            "base_compare": n_gate, "rust_tests": n_gate, **own}
 
 
 def off(outputs, terms):
@@ -143,7 +143,7 @@ class RequiredGate(unittest.TestCase):
             self.assertEqual(nci.main(["required-gate", "--needs-json", "{", "--summary-out", ""]), 1)
 
     def test_reuse_only_waives_the_jobs_covered_by_its_proof(self):
-        partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence"), "skipped")
+        partial = dict.fromkeys(("rust_tests", "test_evidence"), "skipped")
         full = {**dict.fromkeys(ALL_JOBS, "skipped"), "fake_e2e": "success"}
         cases = (
             ("sweep", partial, "success", 0),

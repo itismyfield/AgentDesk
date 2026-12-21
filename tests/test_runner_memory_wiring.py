@@ -21,14 +21,13 @@ BUILD = "Archive, list, compare and plan"
 PHASES = {
     "rust_build": [BUILD],
     "base_compare": ["Compare tests with the comparison base"],
-    "test_non_lib": ["Non-lib tests and doctests"],
     "pg15_owner_proof": ["PostgreSQL 15 exact owner proof"],
     "lint": ["just lint"],
     "scripts": ["Run script checks"],
     "relay_authority_mutations": ["Require relay-authority mutations to be killed"],
 }
 NIGHTLY_RELAY = "relay_authority_mutations_full"
-TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts", "test_non_lib"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
+TARGETS = {"ci-pr.yml": set(PHASES), "ci-main.yml": {"rust_build", "lint", "scripts"}, "ci-nightly.yml": {"rust_build", NIGHTLY_RELAY}}
 PHASES[NIGHTLY_RELAY] = PHASES["relay_authority_mutations"]
 NAMES = ["Start runner memory sampler", "Begin runner memory step", "End runner memory step", "Summarize runner memory", "Upload runner memory"]
 COMMANDS = dict(zip(NAMES[:4], ["start", 'begin "$MEMORY_STEP"', "end", "finish"]))
@@ -54,7 +53,7 @@ class RunnerMemoryWiring(unittest.TestCase):
         steps = job["steps"]
         names = [s.get("name") for s in steps]
         self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
-        if workflow == "ci-main.yml" or (workflow == "ci-pr.yml" and job_id == "test_non_lib"):
+        if workflow == "ci-main.yml":
             self.assertEqual(names[1:3], ["Retry checkout", NAMES[0]])
         else:
             self.assertEqual(names[1], NAMES[0])

@@ -673,7 +673,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         }
         for (rust_tests, outcome), expected_red in red.items():
             n_result = "success" if rust_tests == "true" else "skipped"
-            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
+            needs = {job: {"result": n_result} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
             needs.update(changes={"result": "success", "outputs": {"rust_build": rust_tests, "rust_tests": rust_tests}},
                          pg15_owner_proof={"result": outcome})
             with self.subTest(rust_tests=rust_tests, outcome=outcome):
@@ -1101,13 +1101,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "sccache --show-stats || true",
             ],
         )
-        test_job = main_jobs["test_non_lib"]
-        self.assertEqual(test_job["needs"], "reuse_pr_sweep")
-        non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
+        build_job = main_jobs["rust_build"]
+        self.assertEqual(build_job["needs"], "reuse_pr_sweep")
+        non_lib_step, = [step for step in build_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
         self.assertEqual(non_lib_step, {
             "name": "Non-lib tests and doctests",
             "shell": "bash",
-            "env": {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
+            "env": {"BASH_ENV": "/dev/null"},
             "run": "\n".join(non_lib) + "\n",
         })
 
@@ -1478,7 +1478,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for cross_os_rust in ("true", "false"):
             for check in outcomes:
                 for targets in outcomes:
-                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")}
+                    needs = {job: {"result": "success"} for job in ("rust_build", "base_compare", "rust_tests", "test_evidence")}
                     needs.update(changes={"result": "success", "outputs": {"rust_build": "true", "rust_tests": "true", "cross_os_rust": cross_os_rust}},
                                  check_fast_cross_os={"result": check}, check_fast_cross_os_targets={"result": targets})
                     with self.subTest(cross_os_rust=cross_os_rust, check=check, targets=targets):
@@ -1515,7 +1515,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF,
             **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
-            "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
             "rust_tests": (uncached_build + " && (needs.rust_scope.result == 'success' || "
                            "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"),
@@ -1545,7 +1544,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             with self.subTest(workers=workers, scope_result=scope_result):
                 self.assertEqual(eval_step_if(jobs["rust_scope"]["if"], case), workers != "[]")
                 self.assertEqual(eval_step_if(jobs["rust_tests"]["if"], case), sweep)
-        for job_id in ("base_compare", "test_non_lib"):
+        for job_id in ("base_compare",):
             job = job_block(workflow, job_id)
             marker = f"    name: {jobs[job_id]['name']}\n"
             self.assertIn(marker, job)
@@ -1897,15 +1896,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_hardening_enforces_main_non_lib_runner_and_independence(self) -> None:
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
-        job = job_block(main, "test_non_lib")
+        job = job_block(main, "rust_build")
         for changed, message in (
-            (job.replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, adk-wsl-lint]\n"),
-             "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
             (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
-             "job test_non_lib must run when no PR sweep was reused"),
+             "main rust_build must keep needs"),
             (job.replace("      - name: Non-lib tests and doctests\n",
                          "      - name: Non-lib tests and doctests\n        continue-on-error: true\n"),
-             "job test_non_lib step \"Non-lib tests and doctests\" must not set continue-on-error"),
+             "job rust_build must retain the exact non-lib tests and doctests step"),
         ):
             with self.subTest(expected=message):
                 self.assertNotEqual(changed, job)
@@ -2106,8 +2103,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
         jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        pr_steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test_non_lib"]["steps"]
-        self.assertEqual(pr_steps, jobs["test_non_lib"]["steps"])
         retry_name = "Retry checkout"
         retry_if = "steps.checkout.outcome != 'success'"
         checkout_error = "must retain the exact bounded checkout and fail-closed retry"
@@ -2133,7 +2128,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertFalse(eval_step_if(inner_setup["if"], disabled))
         self.assertTrue(eval_step_if(clear["if"], disabled))
         self.assert_hosted_sccache_reset(clear["run"])
-        for job_id in ("rust_build", "lint", "test_non_lib", "scripts"):
+        for job_id in ("rust_build", "lint", "scripts"):
             name = "Setup sccache for lib inventory" if job_id == "scripts" else "Setup sccache"
             steps = jobs[job_id]["steps"]
             index = next(i for i, step in enumerate(steps) if step.get("name") == name)
@@ -2154,10 +2149,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("reuse_pr_sweep", None, "        timeout-minutes: 2\n", "", "main must retain the exact PR sweep verifier"),
             ("rust_tests", "Install ripgrep", "        timeout-minutes: 2\n", "", "main rust_tests must retain the full sweep job"),
         ))
-        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
-            ("test_non_lib", "Build uncached after setup timeout", None, "", "must retain exactly one"),
-        ))
-        for path, job_id, minutes in ((MAIN_WORKFLOW, "scripts_guards", 3), (PR_WORKFLOW, "test_non_lib", 2)):
+        for path, job_id, minutes in ((MAIN_WORKFLOW, "scripts_guards", 3),):
             self.assert_hardening_workflow_edits_rejected(path, (
                 (job_id, None, f"        timeout-minutes: {minutes}\n", "", checkout_error),
                 (job_id, retry_name, "        timeout-minutes: 3\n",
@@ -2596,13 +2588,10 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
 
     def test_hardening_rejection_catalog_main_lint(self) -> None:
         main_lint = "Main lint and non-lib tests"
-        test_non_lib = "test_non_lib"
         cases = (
             (None, None, "ci-main-${{ github.ref }}-${{ github.sha }}", "ci-main-${{ github.ref }}", "main must retain its per-SHA concurrency"),
             (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-SHA concurrency"),
-            (test_non_lib, None, None, "", "job test_non_lib is missing"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
-            (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
             ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
@@ -2617,12 +2606,11 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
 
     def test_hardening_rejection_catalog_main_and_nightly_tests(self) -> None:
-        test_non_lib = "test_non_lib"
         cases = (
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
-            (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
-            (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
+            ("rust_build", "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job rust_build must retain the exact non-lib tests and doctests step"),
+            ("rust_build", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job rust_build must cap concurrent Cargo builds at two"),
+            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in rust_build"),
             ("rust_tests", None, None, "", "job rust_tests must exist in both workflows"),
             ("rust_tests", None, "    needs: rust_build\n", "    needs: [rust_build]\n", "main rust_tests must keep needs"),
             ("rust_build", None, "--retry-mode all-once", "--retry-mode policy", "main rust_build must retain the full sweep job"),

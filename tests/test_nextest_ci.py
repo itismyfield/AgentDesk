@@ -246,7 +246,7 @@ class SweepReuse(Fixture):
                     "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
-                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
+                 "Lint runner", "CI required", "Script checks runner",
                  *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
@@ -329,7 +329,7 @@ class SweepReuse(Fixture):
         self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
         cases = (
             ("partial script proof", self.bundle(script_checks="partial"), None, None),
-            ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
+            ("lint failed", None, self.jobs[3], {"conclusion": "failure"}),
             ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
             ("rerun", None, self.run, {"run_attempt": 2}),
             ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),

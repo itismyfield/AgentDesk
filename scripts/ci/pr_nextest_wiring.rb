@@ -27,7 +27,6 @@ module PrNextestWiring
   SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
   SWEEP_GATE = cache_gate("${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}", CACHE_MISS)
-  NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
@@ -162,7 +161,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "861b57cdebd231a5e410185a1dd3dd6eeca8dd4f4e36140a85c0886437f079c6",
+    "rust_build" => "e55a76d48e2d57788e5ea5b4f0d2d3950c732e638c8458d6424d1c1a482753f3",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
     "test_evidence" => "f4ee85019b46c8c3b37b925f59a0e146245d6f32697ad121d307f02a25ba1355",
   }.freeze
@@ -182,7 +181,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "693d6bd59a51818c33b862658c81f0e8aabd1eb28ffb316ca6151fc9afcc0344",
+        "job_timeout_minutes" => 100, "job_sha256" => "4850049cabee19155676fccc96dbcdc5f5c9d4102efda7d586a8ce49aef6f4e8",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -219,6 +218,15 @@ module PrNextestWiring
               "ADK_CI_HOSTED_WORKERS" => "${{ vars.ADK_CI_HOSTED_WORKERS }}",
               "ADK_CI_WSL_WORKERS" => "${{ vars.ADK_CI_WSL_WORKERS }}",
             },
+          },
+          "Non-lib tests and doctests" => {
+            "commands" => [
+              "cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres",
+              "cargo test --doc ClaudeBinary",
+            ],
+            "timeout_minutes" => nil,
+            "if_condition" => "needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true'",
+            "env" => {"BASH_ENV" => "/dev/null"},
           },
         },
       },

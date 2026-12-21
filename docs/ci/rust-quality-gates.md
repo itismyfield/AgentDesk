@@ -123,7 +123,7 @@ parallel with the workers. `CI required` needs it as part of N.
 
 The `lint` job runs fmt, clippy, and the policy JS tests. CI Main and CI PR
 run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
-`test_non_lib`. Nightly Windows uses `scripts/ci/nextest-native.sh` to
+`rust_build`. Nightly Windows uses `scripts/ci/nextest-native.sh` to
 compare, plan, preflight, record and audit the non-PG lib tests selected by
 `scripts/ci/pg_test_classifier.py` on one worker. Both the macOS and Windows
 jobs run the non-lib targets with `cargo test` and the non-Postgres skips.
