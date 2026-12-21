@@ -860,6 +860,7 @@ class CellResetTest(unittest.TestCase):
 """, encoding="utf-8")
         self.identities = {"claude": None, "codex": None}
         self.queue_holds_input = {"222": False, "333": False}
+        self.mailbox_overrides = {}
         self.absent_mailboxes = set()
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
@@ -897,7 +898,8 @@ class CellResetTest(unittest.TestCase):
                          "agent_turn_status": "active" if fixture.identities[provider] else "idle",
                          "has_cancel_token": fixture.identities[provider] is not None,
                          "queue_depth": 0,
-                         "queue_holds_input": fixture.queue_holds_input[channel]}
+                         "queue_holds_input": fixture.queue_holds_input[channel],
+                         **fixture.mailbox_overrides.get(channel, {})}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
                     ], "persisted_queues": fixture.persisted_queues})
@@ -1002,6 +1004,37 @@ class CellResetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "active"):
             self.reset()
         self.assertEqual(self.mutations(), [])
+
+    def test_idle_codex_held_input_only_sends_one_clear_and_confirms_ack(self):
+        self.sessions = []
+        self.queue_holds_input["333"] = True
+        self.reset("codex-tui", "333")
+        self.assertEqual(self.mutations(), [("POST", "/api/discord/send", {"channel_id": "333", "content": "!clear"})])
+        self.assertIn("!clear ack confirmed", self.output.getvalue())
+
+    def test_held_input_does_not_override_active_or_unobserved_mailbox(self):
+        self.sessions = []
+        self.queue_holds_input["333"] = True
+        for key, value in (("queue_holds_input", None), ("queue_holds_input", 1), ("queue_holds_input", "false"),
+                           ("has_cancel_token", True), ("agent_turn_status", "turn_active"), ("queue_depth", 1),
+                           ("active_dispatch_present", True), ("recovery_started", True)):
+            with self.subTest(key=key, value=value):
+                self.mailbox_overrides["333"] = {key: value}
+                with self.assertRaisesRegex(ValueError, "!clear refused"):
+                    self.reset("codex-tui", "333")
+                self.assertEqual(self.mutations(), [])
+
+    def test_held_input_does_not_override_nonempty_or_unreadable_placeholders(self):
+        self.sessions = []
+        self.queue_holds_input["333"] = True
+        placeholders = self.root / "discord_queued_placeholders" / "codex" / "fixture" / "333.json"
+        placeholders.parent.mkdir(parents=True)
+        for data, error in (("[1]", ValueError), ("[", driver.HarnessEvidenceError)):
+            with self.subTest(data=data):
+                placeholders.write_text(data, encoding="utf-8")
+                with self.assertRaises(error):
+                    self.reset("codex-tui", "333")
+                self.assertEqual(self.mutations(), [])
 
     def test_idle_cell_preserves_warm_session_without_mutations(self):
         self.identities["claude"] = None

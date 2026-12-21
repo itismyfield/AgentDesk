@@ -510,15 +510,16 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
                and cell_driver._mailbox_provider(box) == provider]
     if len(targets) != 1 or targets[0].get("has_cancel_token") is not False or (
             targets[0].get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
-            or targets[0].get("queue_depth") != 0 or targets[0].get("queue_holds_input") is not False):
+            or targets[0].get("queue_depth") != 0 or type(targets[0].get("queue_holds_input")) is not bool):
         raise ValueError("active or unobserved mailbox; !clear refused")
     if runtime_root is not None:
         reasons = preflight_busy_reasons(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
     else:
         reasons = cell_driver._mailbox_busy_reasons(targets[0])
-    if reasons:
+    clearable = {"inflight_state_present=true", "queue_holds_input=true"}
+    if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
-    if not cell_session_busy_reasons(
+    if not reasons and not cell_session_busy_reasons(
             cell=cell, channel_id=channel_id, sessions_payload=cell_driver._read_api_json(base_url, "/api/sessions")[1]):
         log("reset not needed: preserve warm session")
         return
