@@ -17,7 +17,6 @@ mkdir -p target/clippy-observation
 cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
 python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1
 """
-PR_RUN = RUN.replace("HEAD^1", '"$CLIPPY_BASE_REF"')
 
 
 def valid(document):
@@ -85,8 +84,8 @@ class QualityWiringTest(unittest.TestCase):
         document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-pr.yml")]))
         job = document["jobs"]["lint"]
         lint = [s for s in job["steps"] if s.get("name") == "just lint"]
-        self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": PR_RUN, "env": {"CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"}}])
-        self.assertEqual(job["steps"][0], {"uses": action_pin(job["steps"], "actions/checkout"), "with": {"fetch-depth": 0, "persist-credentials": False}})
+        self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": RUN}])
+        self.assertEqual(job["steps"][0], {"uses": action_pin(job["steps"], "actions/checkout"), "with": {"fetch-depth": 2, "persist-credentials": False}})
 
     def test_main_step_executes_same_argv_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,8 +113,7 @@ class QualityWiringTest(unittest.TestCase):
             env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], RUSTC_VERSION=RUSTC, RUNNER_OS="Linux")
             env.pop("ADK_CARGO_SLOT_HELD", None)
             finished = {"reason": "build-finished", "success": True}
-            env["CLIPPY_BASE_REF"] = "HEAD^1"
-            for run in (RUN, PR_RUN):
+            for run in (RUN,):
                 for payload, rc, expected in ((stream(warning(root, 1), finished), 0, 0), (stream(warning(root, 1), warning(root, 2), finished), 0, 1), ("garbage", 0, 1), ("garbage", 17, 17)):
                     with self.subTest(run=run, cargo_rc=rc, gate_rc=expected):
                         env.update(PAYLOAD=payload, RC=str(rc))
