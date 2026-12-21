@@ -34,6 +34,7 @@ pub mod rotation;
 #[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {
     pub(crate) version: u32,
+    #[serde(flatten, with = "queued_items")]
     pub items: Vec<PendingQueueItem>,
     pub head_injection: Option<InputAttempt>,
     pub retained_inputs: Vec<RetainedInput>,
@@ -42,9 +43,6 @@ pub struct SnapshotV2 {
     /// The fixed deadline of each front readiness held before any attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) readiness_holds: Vec<ReadinessHold>,
-    /// The delay notices of each original held before any key: stage, open request and message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) hold_notices: Vec<HoldNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) native_clear: Option<(uuid::Uuid, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -400,6 +398,8 @@ impl RefusalKey {
 #[derive(Clone, Default)]
 pub(crate) struct QueueEntry {
     pub(crate) binds: Vec<AdmissionBind>,
+    pub(crate) start_failures: u8,
+    pub(crate) notice: Option<Box<HoldNotice>>,
 }
 
 impl SnapshotV2 {
@@ -458,5 +458,46 @@ impl<'de> Deserialize<'de> for SnapshotV2 {
             }
         }
         Ok(snapshot)
+    }
+}
+
+mod queued_items {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(bound(deserialize = "I: Deserialize<'de>, N: Deserialize<'de>"))]
+    struct Records<I, N> {
+        items: I,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hold_notices: Vec<N>,
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        items: &[PendingQueueItem],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Records {
+            items,
+            hold_notices: items
+                .iter()
+                .filter_map(|item| item.entry.notice.as_deref())
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<PendingQueueItem>, D::Error> {
+        let Records {
+            mut items,
+            hold_notices,
+        } = Records::<Vec<PendingQueueItem>, HoldNotice>::deserialize(deserializer)?;
+        for notice in hold_notices {
+            if let Some(item) = items.iter_mut().find(|item| notice.matches_item(item)) {
+                item.entry.notice = Some(Box::new(notice));
+            }
+        }
+        Ok(items)
     }
 }

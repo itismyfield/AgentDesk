@@ -82,7 +82,7 @@ pub struct Owner {
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
-    starts: start_failure::Starts,
+    start_closing: Option<serde_json::Value>,
     /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
     /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
@@ -261,7 +261,7 @@ impl Owner {
             grant_number: 0,
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
-            starts: start_failure::Starts::default(),
+            start_closing: None,
             warm,
             warming: false,
             #[cfg(unix)]
@@ -379,7 +379,7 @@ impl Owner {
         &mut self,
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
-        payload: PreparedPayload,
+        mut payload: PreparedPayload,
     ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
@@ -390,7 +390,11 @@ impl Owner {
             }
             next.unfinished_handoff = None;
         }
-        let original = next.items.first().ok_or("empty queue")?.clone();
+        let mut original = next.items.first().ok_or("empty queue")?.clone();
+        original.entry = QueueEntry::default();
+        for follower in &mut payload.followers {
+            follower.entry = QueueEntry::default();
+        }
         if let Some(hold) = next.readiness_hold(&original) {
             if let Some(cold) = &hold.cold_pane
                 && (cold.attempt.provider != attempt.provider
@@ -427,14 +431,15 @@ impl Owner {
         if !front_holds(&next.items, &head) {
             return Err("unit members differ from the queue front".into());
         }
-        let reset: Vec<_> = head.members().cloned().collect();
+        for item in next.items.iter_mut().take(head.members().count()) {
+            item.entry.start_failures = 0;
+        }
         next.head_injection = Some(head);
         next.bind_reserved();
         // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
         self.native_reservation = None;
-        self.finish_boot_read(&reset[0]);
-        self.reset_start_failures(&reset);
+        Self::finish_boot_read(&mut self.unread_boot_holds, &self.snapshot.items[0]);
         self.revoke_front();
         Ok(key)
     }
@@ -525,7 +530,7 @@ impl Owner {
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
-        } else if self.starts.closing.is_some() {
+        } else if self.start_closing.is_some() {
             Some(DriveBlock::StartClosing)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)

@@ -1,47 +1,43 @@
 use super::*;
-use std::collections::HashMap;
 
-#[derive(Default)]
-pub(super) struct Starts {
-    failures: HashMap<String, u8>,
-    pub(super) closing: Option<serde_json::Value>,
-}
-impl Owner {
-    fn start_key(&self, item: &PendingQueueItem) -> String {
-        let identity = sources::identity(item);
-        let receipt = self
-            .snapshot
-            .items
-            .iter()
-            .position(|i| sources::identity(i) == identity)
-            .and_then(|index| {
-                self.snapshot
-                    .queued_binds(index)
-                    .next()
-                    .map(|b| b.receipt.clone())
-            });
-        receipt
-            .or_else(|| {
-                self.snapshot
-                    .admission_binds
-                    .iter()
-                    .find_map(|b| match &b.at {
-                        BindAt::Attempt { identity: at, .. } if *at == identity => {
-                            Some(b.receipt.clone())
-                        }
-                        _ => None,
-                    })
-            })
-            .unwrap_or_else(|| {
-                serde_json::to_string(&identity).expect("source identity serializes")
-            })
-    }
-    pub(super) fn reset_start_failures(&mut self, members: &[PendingQueueItem]) {
-        for member in members {
-            let key = self.start_key(member);
-            self.starts.failures.remove(&key);
+impl RetainedInput {
+    pub(super) fn unattempted(
+        original: &PendingQueueItem,
+        reason: String,
+        start_failure: Option<StartFailureDetail>,
+        enqueued: bool,
+    ) -> Self {
+        let mut original = original.clone();
+        original.entry = QueueEntry::default();
+        Self {
+            input: InputAttempt {
+                identity: sources::identity(&original),
+                original,
+                phase: HeadPhase::Reserved,
+                attempt: None,
+                payload: None,
+                confirmation_deadline_ms: None,
+                resolved_source: None,
+                payload_window: None,
+                routine_delivery: None,
+                resolved_target: None,
+                preparation_hold: None,
+                legacy_attempt: None,
+            },
+            reason: RetainedReason::Rejected {
+                reason,
+                start_failure,
+            },
+            disposition: Some(RetainedDisposition::KnownNotSent),
+            notice: NoticeIntent {
+                kind: "retained_retry_required".into(),
+                enqueued,
+            },
         }
     }
+}
+
+impl Owner {
     pub(super) fn retry_member(&self, front: &PendingQueueItem, member: &PendingQueueItem) -> bool {
         if self
             .handoff()
@@ -49,8 +45,7 @@ impl Owner {
         {
             return false;
         }
-        !self.starts.failures.contains_key(&self.start_key(front))
-            || self.starts.failures.contains_key(&self.start_key(member))
+        front.entry.start_failures == 0 || member.entry.start_failures > 0
     }
     // The snapshot publish and runtime rights change in one actor turn, before bridge teardown.
     #[cfg(unix)]
@@ -83,16 +78,13 @@ impl Owner {
             let spent = journal.spent(&sources::identity(&front.1));
             spent.saturating_add(1).min(u8::MAX as u32) as u8
         });
-        let counts: Vec<_> = members
-            .iter()
-            .map(|m| {
-                let key = self.start_key(m);
-                let n = self.starts.failures.get(&key).copied().unwrap_or(0);
-                (key, n.saturating_add(1).max(spent))
-            })
-            .collect();
-        let retain = kind != StartFailureKind::Opaque || counts.iter().any(|(_, n)| *n >= 2);
         let mut next = self.snapshot.clone();
+        let mut retain = kind != StartFailureKind::Opaque;
+        for item in &mut next.items[..members.len()] {
+            let count = &mut item.entry.start_failures;
+            *count = count.saturating_add(1).max(spent);
+            retain |= *count >= 2;
+        }
         if retain {
             next.owe_queued(
                 0..members.len(),
@@ -100,34 +92,15 @@ impl Owner {
                 origin::now_ms(),
             );
             for (index, original) in members.iter().enumerate() {
-                next.retained_inputs.push(RetainedInput {
-                    input: InputAttempt {
-                        identity: sources::identity(original),
-                        original: original.clone(),
-                        phase: HeadPhase::Reserved,
-                        attempt: None,
-                        payload: None,
-                        confirmation_deadline_ms: None,
-                        resolved_source: None,
-                        payload_window: None,
-                        routine_delivery: None,
-                        resolved_target: None,
-                        preparation_hold: None,
-                        legacy_attempt: None,
-                    },
-                    reason: RetainedReason::Rejected {
-                        reason: format!("start_rejected: {detail}"),
-                        start_failure: Some(StartFailureDetail {
-                            kind,
-                            failures: counts[index].1,
-                        }),
-                    },
-                    disposition: Some(RetainedDisposition::KnownNotSent),
-                    notice: NoticeIntent {
-                        kind: "retained_retry_required".into(),
-                        enqueued: false,
-                    },
-                });
+                next.retained_inputs.push(RetainedInput::unattempted(
+                    original,
+                    format!("start_rejected: {detail}"),
+                    Some(StartFailureDetail {
+                        kind,
+                        failures: next.items[index].entry.start_failures,
+                    }),
+                    false,
+                ));
             }
             next.retain_unattempted(members.len());
             next.handoff_fronts_left();
@@ -136,25 +109,17 @@ impl Owner {
             super::effort_continue::close_dropped(&mut next, dropped);
         }
         self.commit(next)?;
-        for (key, n) in counts {
-            self.starts.failures.insert(key, n);
-        }
-        self.starts.closing = pin;
+        self.start_closing = pin;
         self.revoke_front();
         self.held = None;
         Ok(Some(retain))
     }
     #[cfg(unix)]
     pub fn start_cleanup_completed(&mut self, pin: &serde_json::Value) -> bool {
-        if !self
-            .starts
-            .closing
-            .as_ref()
-            .is_some_and(|closing| closing == pin)
-        {
+        if self.start_closing.as_ref() != Some(pin) {
             return false;
         }
-        self.starts.closing = None;
+        self.start_closing = None;
         true
     }
     pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {

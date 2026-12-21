@@ -126,7 +126,7 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         if let Some(hold) = self.snapshot.readiness_hold(&front.1).cloned() {
-            self.finish_boot_read(&front.1);
+            Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
             return Ok(hold);
         }
         let mut next = self.snapshot.clone();
@@ -267,7 +267,7 @@ impl Owner {
         let mut next = self.snapshot.clone();
         if next.end_episode(&member) {
             self.commit(next)?;
-            self.finish_boot_read(&front.1);
+            Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
         }
         if (self.granted.as_ref()).is_some_and(|(granted, _)| *granted == member) {
             self.granted = None;
@@ -323,16 +323,15 @@ impl Owner {
     #[cfg(unix)]
     pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
         self.hold_front(front)?;
-        self.finish_boot_read(&front.1);
+        Self::finish_boot_read(&mut self.unread_boot_holds, &front.1);
         Ok(())
     }
 
-    pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
-        if let Some(holds) = self
-            .unread_boot_holds
-            .as_mut()
-            .filter(|holds| !holds.is_empty())
-        {
+    pub(super) fn finish_boot_read(
+        unread: &mut Option<Vec<(RefusedMember, u64)>>,
+        original: &PendingQueueItem,
+    ) {
+        if let Some(holds) = unread.as_mut().filter(|holds| !holds.is_empty()) {
             let member = refused::refused_member(original);
             holds.retain(|(unread, _)| *unread != member);
         }
@@ -453,31 +452,12 @@ impl Owner {
             let member = refused::refused_member(original);
             let receipt_owed = queued_executions(&next, index, &member)
                 .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
-            next.retained_inputs.push(RetainedInput {
-                input: InputAttempt {
-                    identity: member.identity,
-                    original: original.clone(),
-                    phase: HeadPhase::Reserved,
-                    attempt: None,
-                    payload: None,
-                    confirmation_deadline_ms: None,
-                    resolved_source: None,
-                    payload_window: None,
-                    routine_delivery: None,
-                    resolved_target: None,
-                    preparation_hold: None,
-                    legacy_attempt: None,
-                },
-                reason: RetainedReason::Rejected {
-                    reason: format!("readiness_cap: {}", expected.cause),
-                    start_failure: None,
-                },
-                disposition: Some(RetainedDisposition::KnownNotSent),
-                notice: NoticeIntent {
-                    kind: "retained_retry_required".into(),
-                    enqueued: receipt_owed,
-                },
-            });
+            next.retained_inputs.push(RetainedInput::unattempted(
+                original,
+                format!("readiness_cap: {}", expected.cause),
+                None,
+                receipt_owed,
+            ));
         }
         next.retain_unattempted(unit.len());
         let dropped = super::effort_continue::Dropped::Only(&unit);
@@ -616,18 +596,17 @@ impl SnapshotV2 {
     pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
-        let mut unpinned = false;
-        for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
-            if notice.started_at_ms.is_none() || notice.episode_ended {
-                continue;
-            }
-            unpinned = true;
-            match notice.pending {
-                Some(_) => notice.episode_ended = true,
-                None => notice.started_at_ms = None,
-            }
+        let Some(notice) = self.notice_mut(member) else {
+            return false;
+        };
+        if notice.started_at_ms.is_none() || notice.episode_ended {
+            return false;
         }
-        unpinned
+        match notice.pending {
+            Some(_) => notice.episode_ended = true,
+            None => notice.started_at_ms = None,
+        }
+        true
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

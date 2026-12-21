@@ -390,8 +390,9 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
         owner.approve_first_key(&key, &|| 1_201_000).unwrap();
         owner.settle(&key, true, 1_201_001).unwrap();
         let s = &owner.snapshot;
-        let left = (s.items.len(), s.retained_inputs.len(), s.hold_notices.len());
-        assert_eq!(left, (0, 0, 0), "{id}");
+        let left = (s.items.len(), s.retained_inputs.len());
+        assert_eq!(left, (0, 0), "{id}");
+        assert!(owner.json().unwrap().get("hold_notices").is_none());
     }
 }
 
@@ -416,7 +417,10 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     regrant(&mut owner, 0);
     let mut requests = vec![];
     for now in (30_000..=300_000).step_by(10_000) {
-        // Each pass regrants before its claim, the first post included, and again in flight.
+        if now == 60_000 {
+            drop(owner);
+            owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+        }
         regrant(&mut owner, now - 1_000);
         let Some(request) = owner.claim_hold_notice(now).unwrap() else {
             continue;

@@ -187,11 +187,14 @@ impl Owner {
             return Ok(None);
         }
         let mut next = self.snapshot.clone();
-        let at = (next.hold_notices.iter()).position(|n| n.names(&target.member));
-        let mut notice = at.map_or_else(
-            || HoldNotice::new(&target.member),
-            |at| next.hold_notices[at].clone(),
-        );
+        let item = next.items.first_mut().ok_or("notice front missing")?;
+        if refused::refused_member(item) != target.member {
+            return Err("notice front changed".into());
+        }
+        let notice = item
+            .entry
+            .notice
+            .get_or_insert_with(|| Box::new(HoldNotice::new(&target.member)));
         notice.started_at_ms = Some(target.started);
         let stage = match notice.pending {
             Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
@@ -221,10 +224,6 @@ impl Owner {
             cause: target.cause,
             modal: target.modal.map(|wait| (wait.branch, wait.matched_line)),
         };
-        match at {
-            Some(at) => next.hold_notices[at] = notice,
-            None => next.hold_notices.push(notice),
-        }
         self.commit(next)?;
         Ok(Some(request))
     }
@@ -243,7 +242,7 @@ impl Owner {
             return Ok(false);
         }
         let mut next = self.snapshot.clone();
-        let Some(notice) = (next.hold_notices.iter_mut()).find(|n| n.names(&request.member)) else {
+        let Some(notice) = next.notice_mut(&request.member) else {
             return Ok(false);
         };
         if notice.started_at_ms != Some(request.started_at_ms)
@@ -278,7 +277,12 @@ impl HoldNotice {
         }
     }
 
-    pub(super) fn names(&self, member: &RefusedMember) -> bool {
+    pub(crate) fn matches_item(&self, item: &PendingQueueItem) -> bool {
+        self.identity == sources::identity(item)
+            && self.fingerprint == source_admission::original_digest(item)
+    }
+
+    fn names(&self, member: &RefusedMember) -> bool {
         self.identity == member.identity && self.fingerprint == member.fingerprint
     }
 }
@@ -289,20 +293,18 @@ fn execution(bind: &AdmissionBind) -> Option<&serde_json::Value> {
 
 impl SnapshotV2 {
     fn hold_notice(&self, member: &RefusedMember) -> Option<&HoldNotice> {
-        self.hold_notices.iter().find(|notice| notice.names(member))
+        self.items
+            .first()?
+            .entry
+            .notice
+            .as_deref()
+            .filter(|notice| notice.names(member))
     }
 
-    /// Drops the notices of originals the owner no longer queues or attempts.
-    pub(super) fn prune_hold_notices(&mut self) {
-        if self.hold_notices.is_empty() {
-            return;
-        }
-        let head = self.head_injection.iter().flat_map(InputAttempt::members);
-        let live: Vec<RefusedMember> = (self.items.iter())
-            .chain(head)
-            .map(refused::refused_member)
-            .collect();
-        self.hold_notices
-            .retain(|notice| live.iter().any(|member| notice.names(member)));
+    pub(super) fn notice_mut(&mut self, member: &RefusedMember) -> Option<&mut HoldNotice> {
+        self.items
+            .iter_mut()
+            .filter_map(|item| item.entry.notice.as_deref_mut())
+            .find(|notice| notice.names(member))
     }
 }
