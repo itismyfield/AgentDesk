@@ -1431,6 +1431,64 @@ mod fake_discord {
         .await;
     }
 
+    async fn native_delivery_retires_held_input(provider: &'static str) {
+        use crate::discord_mock::CHANNEL_ID;
+        use adk_runtime::utils::discord::discord_token_hash;
+
+        let t = Scenario::start_for(
+            provider,
+            "clear",
+            json!({"native9901":{"stream":"working","wait_dialog":true,"answer":"delivered9901"}}),
+        )
+        .await;
+        let event = t.send("native9901");
+        let id = event["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+        t.blocked().await;
+        let hash = discord_token_hash(&format!("fake-{provider}"));
+        let path = t.root.path().join(format!(
+            "runtime/discord_pending_queue/{provider}/{hash}/{CHANNEL_ID}.json"
+        ));
+        let snapshot =
+            || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+        t.until("native custody before the answer", || {
+            snapshot()["retained_inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry["input"]["identity"]["primary"] == id
+                        && entry["input"]["phase"] == "may_have_sent"
+                        && entry["reason"]["kind"] == "unconfirmed"
+                        && entry["disposition"] == "native_held"
+                })
+        })
+        .await;
+        t.release();
+        t.visible("delivered9901").await;
+        t.completed(&event).await;
+        t.until("native delivery settled the retained original", || {
+            let queue = snapshot();
+            queue["retained_inputs"].as_array().unwrap().is_empty()
+                && queue["terminal_identities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["identity"]["primary"] == id)
+        })
+        .await;
+        assert_eq!(t.count("delivered9901"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_delivery_retires_held_input_pg() {
+        await_within(native_delivery_retires_held_input("claude"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_delivery_retires_held_input_pg() {
+        await_within(native_delivery_retires_held_input("codex"), WAIT_CAP).await;
+    }
+
     async fn completed_agy_turn() -> Scenario {
         let t = Scenario::start_for(
             "antigravity",
