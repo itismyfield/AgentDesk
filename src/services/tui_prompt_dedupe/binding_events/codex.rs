@@ -419,9 +419,14 @@ fn ownership_log(channel: u64) -> io::Result<Arc<CheckedOwnership>> {
     })
 }
 
-fn ownership_record<T>(channel: u64, seq: u64, get: impl FnOnce(&Logged) -> Option<T>) -> io::Result<Option<T>> {
+fn ownership_record<T>(
+    channel: u64,
+    seq: u64,
+    get: impl FnOnce(&Logged) -> Option<T>,
+) -> io::Result<Option<T>> {
     let read = ownership_log(channel)?;
-    Ok(seq.checked_sub(1)
+    Ok(seq
+        .checked_sub(1)
         .and_then(|index| usize::try_from(index).ok())
         .and_then(|index| read.0.records.get(index))
         .and_then(get))

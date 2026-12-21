@@ -1025,16 +1025,34 @@ mod store {
     fn activation_compacts_old_passive_count_and_bytes_without_losing_debt() {
         const NAMESPACE: &str = "codex/passive-fixture";
         for (names, kept) in [
-            ((0..65).map(|i| format!("passive-{i:02}")).collect::<Vec<_>>(), 64),
+            (
+                (0..65)
+                    .map(|i| format!("passive-{i:02}"))
+                    .collect::<Vec<_>>(),
+                64,
+            ),
             (vec!["wide".repeat(36 << 10)], 0),
         ] {
             let (_dir, root, _) = owned_root();
-            let active = super::super::boot::ActivationRoot::activate(&root.0, &root.1, NAMESPACE, || Ok(())).unwrap();
+            let active = super::super::boot::ActivationRoot::activate(
+                &root.0,
+                &root.1,
+                NAMESPACE,
+                || Ok(()),
+            )
+            .unwrap();
             drop(active.open(CHANNEL).unwrap());
-            let file = root.1.join(format!("runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"));
-            let mut envelope: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let file = root.1.join(format!(
+                "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"
+            ));
+            let mut envelope: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
 
-            let budget = Budget { passive: 1024, passive_bytes: 4 << 20, ..Budget::default() };
+            let budget = Budget {
+                passive: 1024,
+                passive_bytes: 4 << 20,
+                ..Budget::default()
+            };
             let mut old = ChannelSettlement::new(CHANNEL, EPOCH, budget);
             durable(&mut old, planned("a", 1)).unwrap();
             run(&mut old, "a", MarkKeyed).unwrap();
@@ -1055,7 +1073,13 @@ mod store {
             std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
 
             let mut store = active.open(CHANNEL).unwrap();
-            assert_eq!(names.iter().filter(|name| phase(&store, name).is_some()).count(), kept);
+            assert_eq!(
+                names
+                    .iter()
+                    .filter(|name| phase(&store, name).is_some())
+                    .count(),
+                kept
+            );
             assert!(std::fs::metadata(&file).unwrap().len() <= 128 << 10);
             assert_eq!(phase(&store, "a"), Some("Keyed"));
             assert_eq!(phase(&store, "unsettled"), Some("Planned"));

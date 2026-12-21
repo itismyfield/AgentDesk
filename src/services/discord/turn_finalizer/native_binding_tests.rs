@@ -25,17 +25,38 @@ fn claude_origin_reuses_the_index_until_binding_file_changes() {
     let channel = 9_054_832;
     let path = p5::log_path(channel).unwrap().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let source = SourceId { session_id: "claude-fixture".into(), path: dir.path().join("transcript.jsonl"), dev: 1, ino: 7 };
+    let source = SourceId {
+        session_id: "claude-fixture".into(),
+        path: dir.path().join("transcript.jsonl"),
+        dev: 1,
+        ino: 7,
+    };
     let origin = NoticeOrigin {
-        record: SourceRange { source: source.clone(), start: 0, end: 1 },
-        logical_session: "fixture-pane".into(), binding_seq: 1, execution_nonce: "fixture-run".into(),
+        record: SourceRange {
+            source: source.clone(),
+            start: 0,
+            end: 1,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "fixture-run".into(),
     };
     let at = chrono::Utc::now();
     let event = p5::BindingEvent {
-        seq: 1, channel_id: channel, provider: "claude".into(),
-        tmux_session: origin.logical_session.clone(), execution_nonce: Some(origin.execution_nonce.clone()),
-        old: None, new: p5::BindingTarget::Source(source.clone()), cause: p5::BindingCause::Startup,
-        parent_hint: None, evidence: p5::BindingEvidence { hook_event: None, received_at: at }, committed_at: at,
+        seq: 1,
+        channel_id: channel,
+        provider: "claude".into(),
+        tmux_session: origin.logical_session.clone(),
+        execution_nonce: Some(origin.execution_nonce.clone()),
+        old: None,
+        new: p5::BindingTarget::Source(source.clone()),
+        cause: p5::BindingCause::Startup,
+        parent_hint: None,
+        evidence: p5::BindingEvidence {
+            hook_event: None,
+            received_at: at,
+        },
+        committed_at: at,
     };
     let line = format!("{}\n", serde_json::to_string(&event).unwrap());
     std::fs::write(&path, &line).unwrap();
@@ -44,22 +65,34 @@ fn claude_origin_reuses_the_index_until_binding_file_changes() {
     let first = bindings.native_bindings(channel).unwrap();
     for _ in 0..3 {
         check().unwrap();
-        assert!(Arc::ptr_eq(&first, &bindings.native_bindings(channel).unwrap()));
+        assert!(Arc::ptr_eq(
+            &first,
+            &bindings.native_bindings(channel).unwrap()
+        ));
     }
     let updated = p5::BindingEvent {
-        seq: 2, old: Some(source.clone()), new: p5::BindingTarget::Source(SourceId { dev: 2, ..source }),
+        seq: 2,
+        old: Some(source.clone()),
+        new: p5::BindingTarget::Source(SourceId { dev: 2, ..source }),
         cause: p5::BindingCause::SameSessionVerified,
-        evidence: p5::BindingEvidence { hook_event: Some("stop".into()), received_at: at },
+        evidence: p5::BindingEvidence {
+            hook_event: Some("stop".into()),
+            received_at: at,
+        },
         ..event
     };
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
     writeln!(file, "{}", serde_json::to_string(&updated).unwrap()).unwrap();
     drop(file);
     assert!(check().is_err());
 
     let appended = std::fs::read_to_string(&path).unwrap();
     let rewritten = appended.replace("\"dev\":2", "\"dev\":1");
-    let modified = filetime::FileTime::from_last_modification_time(&std::fs::metadata(&path).unwrap());
+    let modified =
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&path).unwrap());
     assert_ne!(rewritten, appended);
     std::fs::write(&path, rewritten).unwrap();
     filetime::set_file_mtime(&path, modified).unwrap();

@@ -298,9 +298,16 @@ impl BindingProjection {
         {
             return Ok(index.clone());
         }
-        let events = rows().enumerate().map(|(position, (event, reclaims))| {
-            judged_from_p5(event, reclaims, allowed.get(position).copied().unwrap_or(!self.codex))
-        }).collect::<Result<_, _>>()?;
+        let events = rows()
+            .enumerate()
+            .map(|(position, (event, reclaims))| {
+                judged_from_p5(
+                    event,
+                    reclaims,
+                    allowed.get(position).copied().unwrap_or(!self.codex),
+                )
+            })
+            .collect::<Result<_, _>>()?;
         static REVISION: AtomicU64 = AtomicU64::new(0);
         let version = REVISION.fetch_add(1, Ordering::Relaxed);
         let index = Arc::new(NativeBindings::new(channel, events, Some(version)));
@@ -344,22 +351,36 @@ impl ChannelBindingLog {
     }
 
     fn foreign<'a>(&self, events: &'a [BindingEvent]) -> Option<&'a BindingEvent> {
-        events.iter().find(|event| event.channel_id != self.channel || event.provider != self.provider)
+        events
+            .iter()
+            .find(|event| event.channel_id != self.channel || event.provider != self.provider)
     }
 }
 
 impl BindingEvents for ChannelBindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(channel, || BindingLog.binding_events_since(channel, after), |events| self.foreign(events))
+        self.own(
+            channel,
+            || BindingLog.binding_events_since(channel, after),
+            |events| self.foreign(events),
+        )
     }
 
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(channel, || BindingLog.binding_history(channel), |events| self.foreign(events))
+        self.own(
+            channel,
+            || BindingLog.binding_history(channel),
+            |events| self.foreign(events),
+        )
     }
 
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        self.own(channel, || BindingLog.binding_events_snapshot(channel), |index| index.foreign(self.provider))
+        self.own(
+            channel,
+            || BindingLog.binding_events_snapshot(channel),
+            |index| index.foreign(self.provider),
+        )
     }
 
     #[cfg(unix)]
@@ -505,7 +526,11 @@ pub struct NativeBindings {
 #[cfg(unix)]
 impl NativeBindings {
     fn validate(&self) -> Result<(), String> {
-        if let Some(event) = self.events.first().and_then(|first| self.foreign(first.provider)) {
+        if let Some(event) = self
+            .events
+            .first()
+            .and_then(|first| self.foreign(first.provider))
+        {
             return Err(format!("foreign native binding event {}", event.seq));
         }
         if self.at.len() != self.events.len() {
@@ -538,7 +563,10 @@ impl NativeBindings {
             (HashMap::<String, HashMap<FileKey, Refreshes>>::new(), None);
         let mut foreign = [None; 2];
         for (index, event) in events.iter().enumerate() {
-            for (found, provider) in foreign.iter_mut().zip([ShadowProvider::Claude, ShadowProvider::Codex]) {
+            for (found, provider) in foreign
+                .iter_mut()
+                .zip([ShadowProvider::Claude, ShadowProvider::Codex])
+            {
                 if !own(event) || event.provider != provider {
                     found.get_or_insert(index);
                 }
