@@ -49,7 +49,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             let mut names = session_host::TmuxHost.list_session_names()?;
             names.retain(|name| {
                 crate::services::provider::session_source::tmux_session_provider(name).as_ref()
-                    == Some(&owner)
+                    == Some(&owner) && crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(&owner,name).is_none()
             });
             Ok::<_, String>(names)
         }),
@@ -127,20 +127,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             }
         }
 
-        for (session_name, channel) in &agent_sessions {
-            if name_to_channel.contains_key(*session_name) {
-                continue;
-            }
-            if let Some(id) =
-                crate::services::discord::adk_session::parse_thread_channel_id_from_name(channel)
-            {
-                name_to_channel.insert(
-                    session_name.to_string(),
-                    (ChannelId::new(id), channel.clone()),
-                );
-            }
-        }
-
         // agentdesk.yaml-backed settings are the final source of truth, so
         // consult them only for sessions all earlier paths left unresolved.
         let config_unresolved: Vec<&str> = agent_sessions
@@ -187,25 +173,18 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         // #148: Do NOT register in owned_sessions yet — QUARANTINE check below may
         // skip this session. Registering early blocks new session creation for the channel.
         let destination = channel_id.to_channel(http.as_ref()).await;
-        if let Ok(serenity::Channel::Guild(thread)) = &destination {
-            crate::services::tui_o::cutover::claude_thread::record_restored(thread, session_name);
+        if let Ok(serenity::Channel::Guild(channel)) = &destination
+            && session_host::surface_policy::VerifiedSurface::checked_parent(channel).is_some()
+        {
+            continue;
         }
         let is_dm = matches!(destination, Ok(serenity::Channel::Private(_)));
-        // Resolve thread parent so validation uses the same semantics
-        // as normal message routing (router.rs).
-        let (allowlist_channel_id, provider_channel_name) = if let Some((pid, pname)) =
-            super::super::super::resolve_thread_parent(http, *channel_id).await
-        {
-            (pid, pname.unwrap_or_else(|| channel_name.clone()))
-        } else {
-            (*channel_id, channel_name.clone())
-        };
         if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
             &settings,
             &provider,
-            allowlist_channel_id,
+            *channel_id,
             Some(&channel_name),
-            Some(&provider_channel_name),
+            Some(channel_name),
             is_dm,
         ) {
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -687,8 +666,6 @@ struct StartupDeadSessionEffects<'a> {
 
 impl DeadSessionEffects for StartupDeadSessionEffects<'_> {
     async fn report_idle(&self, dc: &DeadSessionCleanup, session_key: &str) {
-        let thread_channel_id =
-            super::super::super::adk_session::parse_thread_channel_id_from_name(&dc.channel_name);
         let agent_id = resolve_role_binding(ChannelId::new(dc.channel_id), Some(&dc.channel_name))
             .map(|binding| binding.role_id);
         super::super::super::adk_session::post_adk_session_status(
@@ -701,7 +678,7 @@ impl DeadSessionEffects for StartupDeadSessionEffects<'_> {
             None,
             None,
             None,
-            thread_channel_id,
+            None,
             Some(ChannelId::new(dc.channel_id)),
             agent_id.as_deref(),
             self.shared.api_port,

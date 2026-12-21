@@ -49,11 +49,7 @@ impl ChildReservation {
 }
 
 impl ChildExecution for ChildReservation {
-    fn admit(&self) -> Result<(), String> {
-        self.parent().map(drop)
-    }
-
-    fn reserve(&self, attached: &Attached) -> Result<(), String> {
+    fn check_pending(&self, attached: &Attached, publish: bool) -> Result<(), String> {
         let parent = self.parent()?;
         let nonce = &attached.nonce;
         not_held(nonce)?;
@@ -108,17 +104,19 @@ impl ChildExecution for ChildReservation {
                     .transcript
                     .to_str()
                     .ok_or("non-UTF8 child transcript")?;
-                events::record_pending(&Proposal {
-                    channel_id: self.channel,
-                    provider: "claude",
-                    tmux_session: logical,
-                    session_id: Some(native),
-                    path,
-                    replaced: None,
-                    cause: CauseSource::Launch,
-                    hook: None,
-                })
-                .map_err(|error| error.to_string())?;
+                if publish {
+                    events::record_pending(&Proposal {
+                        channel_id: self.channel,
+                        provider: "claude",
+                        tmux_session: logical,
+                        session_id: Some(native),
+                        path,
+                        replaced: None,
+                        cause: CauseSource::Launch,
+                        hook: None,
+                    })
+                    .map_err(|error| error.to_string())?;
+                }
                 let log = events::log_path(self.channel)
                     .map_err(|e| e.to_string())?
                     .ok_or("no child binding log")?;

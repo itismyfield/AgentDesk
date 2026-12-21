@@ -429,7 +429,13 @@ async fn begin_judged_stop(
         #[cfg(unix)]
         if reason.is_some()
             && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-            && crate::services::session_host::thread_host::runs_herdr(channel.get())
+            && crate::services::session_host::host_decision::input_runs_herdr(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                provider,
+                channel.get(),
+            )
+            .await
         {
             use super::codex_stop_delivery::{RestartedStop, stop_restarted};
             return match stop_restarted(shared, provider, channel).await {

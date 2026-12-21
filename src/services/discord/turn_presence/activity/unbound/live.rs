@@ -580,10 +580,8 @@ impl Snapshot {
         }
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-            && let Some(endpoint) =
-                session_host::thread_host::execution_for(self.channel.get(), &self.provider)
-                    .endpoint()
-            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &endpoint)
+            && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
+            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &route.endpoint)
                 .is_some()
         {
             return Err("herdr_admitted");

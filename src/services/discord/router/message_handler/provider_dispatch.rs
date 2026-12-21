@@ -80,7 +80,6 @@ pub(super) struct StreamingTurn<'a> {
     pub tmux_session_name: Option<&'a str>,
     /// Host-guard verdict for the turn's tmux teardowns, judged before spawn.
     pub teardown: Option<&'a TeardownClearance>,
-    /// The turn's host, judged before spawn; only `Tmux` reaches a provider driver.
     pub host: &'a TurnHost,
     pub channel_id: u64,
     pub model: Option<&'a str>,
@@ -386,10 +385,35 @@ fn execute_inner(
     drive(turn, sender).map_err(Into::into)
 }
 
-/// The turn's driver, Herdr or tmux, after its start was spent.
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if matches!(
+        turn.host,
+        TurnHost::Herdr(_) | TurnHost::Tmux | TurnHost::StreamJson
+    ) {
+        count_dispatch(turn.channel_id)?;
+        {
+            let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
+            if probe
+                .as_ref()
+                .is_some_and(|(channel, _)| *channel == turn.channel_id)
+            {
+                let (_, capture) = probe.take().unwrap();
+                let _ = capture.send(SubmittedPrompt {
+                    prompt: turn.prompt.to_owned(),
+                    session_id: turn.session_id.map(str::to_owned),
+                });
+            }
+        }
+        if let Some(result) = input_effect_probe(&turn, &sender) {
+            return result;
+        }
+    }
     match turn.host {
-        TurnHost::Tmux => {}
+        TurnHost::StreamJson if *turn.provider != ProviderKind::Antigravity => {
+            return Err("stream-json provider mismatch".into());
+        }
+        TurnHost::Tmux | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
         TurnHost::Herdr(plan) => {
@@ -413,26 +437,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             turn.cancel.turn_nonce(),
             turn.registration_origin,
         )?;
-    #[cfg(any(test, feature = "test-support"))]
-    count_dispatch(turn.channel_id)?;
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
-        if probe
-            .as_ref()
-            .is_some_and(|(channel, _)| *channel == turn.channel_id)
-        {
-            let (_, capture) = probe.take().unwrap();
-            let _ = capture.send(SubmittedPrompt {
-                prompt: turn.prompt.to_owned(),
-                session_id: turn.session_id.map(str::to_owned),
-            });
-        }
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(result) = input_effect_probe(&turn, &sender) {
-        return result;
-    }
     let _execution_guard = crate::services::cluster::execution_capacity::acquire(
         turn.pool,
         turn.provider.as_str(),

@@ -1,7 +1,5 @@
-#[cfg(unix)]
 use crate::config::session_hosts::has_herdr_endpoint;
 use crate::domain::provider::ProviderKind;
-#[cfg(unix)]
 use crate::services::session_host::surface_policy::{Relation, relation};
 
 pub(crate) const HERDR_NOT_ADMITTED: &str = "herdr launch is not admitted";
@@ -13,23 +11,10 @@ pub struct TmuxCreatePermit {
 }
 
 impl TmuxCreatePermit {
-    pub(crate) fn issued(channel: Option<u64>, provider: ProviderKind) -> Self {
-        Self { channel, provider }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn standalone(channel: Option<u64>, provider: ProviderKind) -> Option<Self> {
-        if let Some(id) = channel {
-            if has_herdr_endpoint(id) {
-                return None;
-            }
-            match relation(id) {
-                Relation::NotChild => {}
-                Relation::Child { parent } if !has_herdr_endpoint(parent) => {}
-                Relation::Child { .. } | Relation::Unresolved => return None,
-            }
-        }
-        Some(Self::issued(channel, provider))
+    pub fn standalone(channel: Option<u64>, provider: ProviderKind) -> Option<Self> {
+        channel
+            .is_none_or(|id| relation(id) == Relation::NotChild && !has_herdr_endpoint(id))
+            .then_some(Self { channel, provider })
     }
 
     #[cfg(unix)]

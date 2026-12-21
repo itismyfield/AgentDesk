@@ -2,8 +2,6 @@
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
-use crate::services::session_host::SessionPresence;
-use crate::services::session_host::host_decision::force_presence_for_test;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
 const TMUX: &str = "AgentDesk-claude-s1b-owner";
@@ -45,11 +43,13 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let check =
         || shared.check_settings_owner(&ProviderKind::Claude, serenity::ChannelId::new(thread));
     seed(None).await;
-    force_presence_for_test(TMUX, SessionPresence::Present);
-    check()
-        .await
-        .expect("a live local tmux thread is not the parent's node's");
-
+    assert!(
+        check()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("노드 `other` 소유 채널")
+    );
     let mut owner =
         crate::db::dispatched_sessions::hosted_execution::test_support::owner(&thread.to_string());
     owner.discord_token_hash = shared.token_hash.clone();
@@ -71,13 +71,6 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
         "{unavailable}"
     );
 
-    seed(None).await;
-    force_presence_for_test(TMUX, SessionPresence::ProbeFailed);
-    let held = check().await.unwrap_err().to_string();
-    assert!(
-        held.starts_with("실행 호스트를 확인하지 못해 설정 변경을 거절합니다("),
-        "{held}"
-    );
     pool.close().await;
     db.drop().await;
 }

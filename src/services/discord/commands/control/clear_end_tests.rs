@@ -2,7 +2,6 @@
 //! forgets the stored provider session, so the next input launches fresh.
 #![cfg(unix)]
 
-use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -742,9 +741,6 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
             _ => None,
         };
         if n == 3 {
-            use crate::services::session_host::SessionPresence;
-            let probe = session_host::host_decision::force_presence_for_test;
-            probe(&managed.tmux, SessionPresence::ProbeFailed);
             managed.fake.fail_probes();
         }
         sqlx::query(
@@ -785,7 +781,12 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
 
         let reply = clear(&shared, &provider, thread).await;
 
-        assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
+        if n == 3 {
+            assert_eq!(reply, cleared(0));
+            assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+        } else {
+            assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
+        }
         assert!(
             managed.untouched(),
             "{n}: no guessed process end or tmux kill"

@@ -357,6 +357,13 @@ async fn settle(
             }
             _ => return Err("native clear selector read unconfirmed".into()),
         };
+        if host.as_ref().is_some_and(|target| {
+            target.execution.state
+                != crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
+        }) && !crate::services::session_host::operation_policy::terminate_enabled()
+        {
+            return Err("native clear requires Herdr termination permission".into());
+        }
         let (queue, settled) = {
             let live: Vec<_> = state
                 .settlement()

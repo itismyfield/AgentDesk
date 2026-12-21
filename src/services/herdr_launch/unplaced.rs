@@ -327,20 +327,29 @@ async fn resolve(
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
-            let panes = if child.is_some() {
+            let mut panes = host.channel_panes(&endpoint, &key, &witness)?;
+            let mut tab = None;
+            if let Some(parent) = child {
                 let marker = super::workspace_marker(&key, &owned);
-                let panes = host.child_panes(&endpoint, &marker, &witness)?;
-                if !panes.is_empty() && !matches!(panes.as_slice(), [pane] if pane.label == marker)
+                if !panes.is_empty()
+                    && !matches!(panes.as_slice(), [pane] if pane.label == marker || (pane.label == key && pane.token.as_deref() == Some(owned.as_str())))
                 {
-                    return Err("child tab identity ambiguous".into());
+                    return Err("child workspace identity ambiguous".into());
                 }
-                panes
-            } else {
-                host.channel_panes(&endpoint, &key, &witness)?
-            };
-            Ok::<_, String>((witness, panes))
+                let tabs = host.child_panes(&endpoint, &marker, &witness)?;
+                if !tabs.is_empty() {
+                    if !panes.is_empty()
+                        || !matches!(tabs.as_slice(), [pane] if pane.label == marker)
+                    {
+                        return Err("child tab identity ambiguous".into());
+                    }
+                    panes = tabs;
+                    tab = Some(parent);
+                }
+            }
+            Ok::<_, String>((witness, panes, tab))
         });
-        let (witness, panes) = match read.await {
+        let (witness, panes, tab) = match read.await {
             Some(Ok(read)) => read,
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
@@ -349,7 +358,8 @@ async fn resolve(
         {
             return Resolution::Held("child endpoint changed during recovery".into());
         }
-        if let (Some(parent), [pane]) = (child, panes.as_slice()) {
+        let mut parent_pane_id = None;
+        if let (Some(parent), [pane]) = (tab, panes.as_slice()) {
             match super::checked(
                 target.pool,
                 owner,
@@ -360,8 +370,13 @@ async fn resolve(
             )
             .await
             {
-                Ok((super::HerdrPlacement::ParentTab { workspace_id, .. }, _))
-                    if workspace_id == pane.workspace_id => {}
+                Ok((
+                    super::HerdrPlacement::ParentTab {
+                        workspace_id,
+                        parent,
+                    },
+                    _,
+                )) if workspace_id == pane.workspace_id => parent_pane_id = Some(parent.pane),
                 _ => return Resolution::Held("child workspace unverified".into()),
             }
         }
@@ -391,20 +406,6 @@ async fn resolve(
                 label,
                 root,
             } => {
-                let parent_pane_id = match child {
-                    None => None,
-                    Some(parent) => {
-                        match super::parent_execution(target.pool, owner, target.endpoint, parent)
-                            .await
-                        {
-                            Ok(record) => match record.location {
-                                Some(at) => Some(at.pane_id),
-                                None => return Resolution::Held("parent pane missing".into()),
-                            },
-                            Err(why) => return Resolution::Held(why),
-                        }
-                    }
-                };
                 let residue = Residue {
                     parent_pane_id,
                     pane_id,

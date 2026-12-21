@@ -15,9 +15,14 @@ pub(super) async fn for_turn(
     session_key: Option<&str>,
     tmux_name: Option<&str>,
 ) -> Option<TeardownClearance> {
-    use crate::services::session_host::thread_launch::turn_tmux_create_permit;
+    use crate::services::herdr_launch::TmuxCreatePermit;
     let tmux_name = tmux_name?;
-    let permit = turn_tmux_create_permit(pool, provider, channel_id, session_key).await;
+    let permit = match provider {
+        ProviderKind::Claude | ProviderKind::Codex => {
+            TmuxCreatePermit::standalone(Some(channel_id), provider.clone())
+        }
+        _ => None,
+    };
     let Some(session_key) = session_key else {
         tracing::warn!(
             tmux_name,

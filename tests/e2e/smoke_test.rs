@@ -942,13 +942,13 @@ mod fake_discord {
                 let mut test = Scenario::start_with(
                     "claude",
                     name,
-                    json!({"steps":{"before-upgrade":{"answer":"upgrade-finished","events":["user",{"hook":"UserPromptSubmit"},{"stream":"upgrade-started"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]}}}),
+                    json!({"steps":{"before-upgrade":{"answer":"upgrade-finished","events":["user",{"hook":"UserPromptSubmit"},{"stream":"upgrade-started"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},"after-upgrade":{"answer":"after-ok8118"}}}),
                     executable().with_file_name("previous").join("agentdesk"),
                 )
                 .await;
                 let event = test.send("before-upgrade");
                 test.visible("upgrade-started").await;
-                let before = test.drain_and_upgrade().await;
+                test.drain_and_upgrade().await;
                 test.release();
                 test.visible("upgrade-finished").await;
                 test.until("turn summary", || test.summaries() > 0).await;
@@ -956,7 +956,14 @@ mod fake_discord {
                 assert_eq!(test.count("upgrade-started"), 1);
                 assert_eq!(test.count("upgrade-finished"), 1);
                 assert_eq!(test.summaries(), 1);
-                test.upgrade_completed(&event, &before).await;
+                test.upgrade_completed(&event).await;
+                if name == "upgrade-thread" {
+                    let next = test.send("after-upgrade");
+                    test.visible("after-ok8118").await;
+                    test.completed(&next).await;
+                    test.assert_inputs(&["before-upgrade", "after-upgrade"]);
+                    assert_eq!(test.count("after-ok8118"), 1);
+                }
             },
             WAIT_CAP,
         )
@@ -976,7 +983,7 @@ mod fake_discord {
                 t.visible("working8705").await;
                 assert!(!t.inflight_path().try_exists().unwrap());
                 let pid = t.receipts("inputs")[0]["pid"].clone();
-                let before = t.drain().await;
+                t.drain().await;
                 t.restart().await;
                 let stream: Value = serde_json::from_slice(
                     &std::fs::read(t.evidence.join("streaming.json")).unwrap(),
@@ -996,7 +1003,7 @@ mod fake_discord {
                 assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
-                t.upgrade_completed(&first, &before).await;
+                t.upgrade_completed(&first).await;
                 t.completed(&user).await;
                 t.assert_inputs(&["first8705", "user8705"]);
                 assert_eq!(t.count("finished8705"), 1);
@@ -1461,8 +1468,18 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_pending_child_recovers_inputs_pg() {
+        await_within(Scenario::recover_pending_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_claude_pg() {
-        await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+        await_within(Scenario::herdr_thread("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_bound_parent_thread_claude_pg() {
+        await_within(Scenario::herdr_thread("claude", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1495,7 +1512,12 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_codex_pg() {
-        await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
+        await_within(Scenario::herdr_thread("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_bound_parent_thread_codex_pg() {
+        await_within(Scenario::herdr_thread("codex", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

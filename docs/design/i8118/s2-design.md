@@ -29,9 +29,9 @@
 
 | 항목 | 코드 확인 | 처리 | 조각 |
 |---|---|---|---|
-| rowless + live tmux + selector 없음 | **확인(결함).** 행이 없으면 probe 전에 `Observed::Nothing`(`host_decision.rs:253-255`). 활성화 뒤에는 Herdr로 간다 | S2a 공통 관측은 행이 없어도 정규 tmux 이름(provider·채널에서 도출)으로 probe한다. T-S2-3b: rowless + live tmux → Tmux, Herdr create 0 | S2a-2 |
+| rowless + live tmux + selector 없음 | 부모 정책으로 판정 | Herdr 부모 아래 ChildFresh, tmux 생성 0 | S2 |
 | alias 키로만 남은 행 | 미확인 | T-S2-3c: alias 행 + live tmux → Tmux. alias 행 + tmux 없음 + selector 없음 → Herdr fresh | S2a-2 |
-| probe 실패 | 확인(`host_decision.rs:288` → Unknown) | T-S2-3d: probe 실패 → Hold, 키·create 0 | S2a-2 |
+| DB 읽기 실패 | `thread_launch.rs:92` | Hold, 키·생성 0 | S2 |
 | 정상 fresh dispatch의 O 소유권·수락·checkpoint 실성립 | 미확인 | T-S2-5에 실제 fresh dispatch 스레드의 `o_writer_ready` 성립을 생산 경계로 확인 | S2c |
 | I11 legacy 이력 재큐의 generation·ticket | 미확인. I11은 원래 message ID로 별도 internal follow-up을 enqueue한다(`turn_bridge/recovery_text.rs::auto_retry_with_history`) | Q12의 owner attempt 증명을 I11에 그대로 쓰지 않는다. T-S2-13에 I11을 따로 넣어 원본 payload ≤ 1 | S2c |
 | I20 외부 소비 | 이 SHA에서 dormant API(`src/lib.rs`의 `decision_input`, #8211에서 배선되며 삭제) | 공통 headless 관계·판정 시험에 포함(w1 U4 유지) | S2c |
@@ -539,7 +539,7 @@ tab 배치만 먼저 착지시키지 않는다. S2a·S2b는 기존 생산 소비
 | ID | 확정 계약 | 코드 대응 |
 |---|---|---|
 | C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs, turn_host.rs:157–187, host_decision.rs:183–205 |
-| C2 | Legacy의 live tmux 또는 selector가 있으면 Tmux 유지. FreshSubstitution으로 호스트를 바꾸지 않는다. | host_decision.rs:263–290, prepared.rs:119–151 |
+| C2 | 스레드는 기존 tmux 세션이나 selector가 있어도 tmux를 기동하지 않는다. | `thread_launch.rs:92` |
 | C3 | ChildFresh는 기존 tmux 종료·native resume·handoff journal 신규 개시를 하지 않는다. | 두 claude_handoff 경로, Q2 좌표 — [w2-P1-2] 공통 `first_input` write의 예약 강제로 exact retry도 같은 경계를 지난다. |
 | C4 | 신규 자식 owner는 자식이며 배치는 검증된 부모 workspace의 tab이다. | herdr_launch.rs:224–235,548–603, launch_host.rs:594–655 |
 | C5 | Pending commit 전에 create하지 않는다. create 결과 불명에서 재전송하지 않는다. | herdr_launch.rs:548–624, unplaced.rs:229–311 |
@@ -578,7 +578,7 @@ E1~E31 — 판정·입력·생성
 | E8 | turn_host.rs:200–252 | 바꿈. Q1 상태표와 Pending 보류 |
 | E9 | turn_host.rs:282–318 | 바꿈. 사전 eligibility·typed wait, first 소비 없음 |
 | E10 | turn_host.rs:412–463 | 바꿈. child plan·late first permit·복구 입장 구분 |
-| E11 | host_decision.rs:75–290 | 바꿈. 확인된 Nothing에서만 다음 호스트; probe 생략 제거 — [w2] rowless도 정규 tmux 이름으로 probe(`host_decision.rs:253-255`의 probe 전 Nothing 제거). |
+| E11 | `host_decision.rs:187` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
 | E12 | discord/host_defer_gate.rs:109,298,309 | 남김. 공통 판정을 소비 |
 | E13 | intake_turn/host_refusal.rs:19 | 바꿈(공통). 새 자식 사전 허용·보류 |
 | E14 | intake_turn.rs:1643 | 바꿈(공통). 최종 child 판정. giant에 새 본체 없음 |
@@ -646,7 +646,7 @@ E65~E93 — 정리·복구·출력·배치
 | E66 | session_locator.rs:185 | 바꿈(공통). fresh child에서 old tmux 관측 생략 |
 | E67 | tmux_watcher/host_gate.rs:153 | 남김. Herdr/Hold kill 금지 |
 | E68 | watchers/lifecycle/watch_host.rs:30–77 | 남김. 행·marker 기준 |
-| E69 | watchers/lifecycle/restore.rs:829 | 남김. keyed startup teardown |
+| E69 | watchers/lifecycle/restore.rs:692 | 남김. keyed startup teardown |
 | E70 | `tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 남김. keyed 보호 |
 | E71 | session_resume.rs:406–413 | 남김. 기존 selector Tmux 보존, Herdr/Hold 차단 |
 | E72 | herdr_reader.rs:184–218 | 바꿈. 복구 후 최신 행, seed·주기 idle 진행 — [w2-P1-5] 소비자 앞 exact retire·owner 단위 Hold. |
