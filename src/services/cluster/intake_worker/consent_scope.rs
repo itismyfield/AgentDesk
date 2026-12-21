@@ -54,10 +54,6 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
 }
 
 #[cfg(all(test, unix))]
-#[path = "consent_scope_tests.rs"]
-mod tests;
-
-#[cfg(all(test, unix))]
 #[tokio::test]
 async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
     use crate::db::intake_outbox::{

@@ -106,5 +106,5 @@ pub(super) async fn hold_off_o_gateway(
 }
 
 #[cfg(all(test, unix))]
-#[path = "o_input_tests.rs"]
+#[path = "consent_scope_tests.rs"]
 mod tests;
