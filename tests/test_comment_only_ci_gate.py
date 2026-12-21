@@ -369,6 +369,7 @@ class GateProcessTests(unittest.TestCase):
             "prompts/channel-role-binding.md",
             "prompts/longterm-memory.md",
             "prompts/queued-turn-rules.md",
+            "prompts/secretary-delegation.md",
         ]
         self.write(tool, "Tool guidance\n")
         self.write(guide, "# Guide\n")
