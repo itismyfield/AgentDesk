@@ -454,7 +454,6 @@ def run(events):
             else:
                 hook(event["hook"], fields)
         elif kind == "user":
-            state["turn"] = str(uuid.uuid4())
             for row in user_rows(state["prompt"], state["turn"]):
                 append(source, stamped(row))
         elif kind == "absorbed":
@@ -534,6 +533,8 @@ try:
         raw.clear()
         events, state["answer"] = plan(steps, current, TURN)
         state["prompt"] = prompt
+        if events[:1] != ["absorbed"]:
+            state["turn"] = str(uuid.uuid4())
         run(events)
     while True:
         extra = os.read(0, 1)

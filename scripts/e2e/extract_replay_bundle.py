@@ -27,25 +27,39 @@ SECRETS = [re.compile(pattern) for pattern in (
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.",
     r"(?i)(?:token|secret|password|api[_-]?key)[\"']?\s*[:=]\s*[\"']?[^\s\"',]{8,}",
 )]
+PERSONAL = [re.compile(r"/(?:Users|home)/[^/\s\"']+"), re.compile(r"[A-Za-z]:\\Users\\[^\\\s\"']+")]
 RECORD_KEYS = {"type", "subtype", "uuid", "apiBlockIndex", "isSidechain", "isMeta", "hookCount", "hasOutput",
                "message", "attachment"}
 MESSAGE_KEYS = {"id", "role", "type", "content", "stop_reason"}
 ATTACHMENT_KEYS = {"type", "hookName", "hookEvent", "exitCode"}
 
 
-def leaks(value, key=None, path="$"):
+def scan(value, key=None, path="$", tool=False):
     found = []
     if isinstance(value, dict):
         for name, item in value.items():
             found += [f"{path}: secret-shaped key" for pattern in SECRETS if pattern.search(name)]
-            found += leaks(item, name, f"{path}.{name}")
+            found += [f"{path}: personal path in key" for pattern in PERSONAL if pattern.search(name)]
+            inside = tool or (value.get("type") == "tool_use" and name == "input")
+            found += scan(item, name, f"{path}.{name}", inside)
     elif isinstance(value, list):
         for index, item in enumerate(value):
-            found += leaks(item, key, f"{path}[{index}]")
+            found += scan(item, key, f"{path}[{index}]", tool)
     elif isinstance(value, str):
         found += [f"{path}: secret-shaped value" for pattern in SECRETS if pattern.search(value)]
-        if key in TEXT_KEYS and not MARK.fullmatch(value):
+        found += [f"{path}: personal path" for pattern in PERSONAL if pattern.search(value)]
+        if (tool or key in TEXT_KEYS) and not MARK.fullmatch(value):
             found.append(f"{path}: conversation text is not a marker")
+    return found
+
+
+def leaks(bundle):
+    found = scan(bundle)
+    found += [f"$.steps.{marker}: step key is not a marker" for marker in (bundle.get("steps") or {})
+              if not MARK.fullmatch(marker)]
+    source = bundle.get("source") or {}
+    found += [f"$.source.{field}: required metadata missing" for field in ("provider", "cli_version")
+              if not isinstance(source.get(field), str) or not source[field]]
     return found
 
 
@@ -133,7 +147,8 @@ def bundle(args):
                          "provider-initiated turns are not replayable")
     versions = sorted({row["version"] for row in transcript if row.get("version")})
     first_turn = prompts[0] if prompts else until
-    opening = [(moment, {"hook": name, "detached": True}) for moment, name in hooks if moment < first_turn]
+    opening = [(moment, {"hook": name, "detached": True}) for moment, name in hooks
+               if moment < first_turn and name == "SessionStart"]
     early = [row for row in transcript if instant(row["timestamp"]) < first_turn]
     texts = iter(range(1, 1 << 30))
     created = [moment for moment in appeared if moment < first_turn] or [instant(row["timestamp"]) for row in early]
@@ -149,21 +164,24 @@ def bundle(args):
         rows = [row for row in transcript if began < instant(row["timestamp"]) < ended and not prompt_row(row)]
         final = max((at for at, row in enumerate(rows) if row.get("type") == "assistant"
                      and any(block.get("type") == "text" for block in row["message"].get("content", []))), default=-1)
+        opened = min(inputs[index], began)
+        closed = min(inputs[index + 1], ended) if index + 1 < len(prompts) else ended
+        owned = [(moment, name) for moment, name in hooks if opened <= moment < closed and name != "SessionStart"]
         timed = [(began, "user")]
-        timed += [(moment, {"hook": name}) for moment, name in hooks if began <= moment < ended and name != "Stop"]
-        if not any(name == "UserPromptSubmit" for moment, name in hooks if began <= moment < ended):
+        timed += [(moment, {"hook": name}) for moment, name in owned if name != "Stop"]
+        if not any(name == "UserPromptSubmit" for _, name in owned):
             timed.append((began, {"hook": "UserPromptSubmit", "synthesized": True}))
         for at, row in enumerate(rows):
             label = answer if at == final else None
             timed.append((instant(row["timestamp"]), {"record": redact(
                 row, lambda _, label=label: label or f"note{next(texts)}-{args.tag}")}))
         last = max(moment for moment, _ in timed)
-        recorded_stop = [moment for moment, name in hooks if began <= moment < ended and name == "Stop"]
+        recorded_stop = [moment for moment, name in owned if name == "Stop"]
         stop = recorded_stop[0] if recorded_stop else last
         timed.append((stop, {"hook": "Stop"} if recorded_stop else {"hook": "Stop", "synthesized": True}))
         timed.append((max(stop, last), "ready"))
         stops.append(stop)
-        steps[marker] = {"answer": answer, "events": paced(timed, began)}
+        steps[marker] = {"answer": answer, "events": paced(timed, min(moment for moment, _ in timed))}
         if index and inputs[index] >= stops[index - 1]:
             gap = millis(inputs[index], stops[index - 1])
             schedule.append({"after_text": f"out{index}-{args.tag}", "at_ms": min(gap, IDLE_CAP_MS),

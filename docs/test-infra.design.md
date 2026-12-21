@@ -603,13 +603,14 @@ python3 scripts/e2e/extract_replay_bundle.py --channel <채널 ID> \
 ```
 
 추출기는 구간 안 훅 발행 시각(`published_at`)과 transcript 줄 시각으로 사건 순서를 정한다.
-첫 사용자 입력 전 사건은 `startup`이고 각 사용자 입력부터 다음 입력 전까지가 한 단계다.
+첫 사용자 입력 전 SessionStart 훅과 transcript 생성은 `startup`이고 각 사용자 입력부터 다음 입력 전까지가 한 단계다.
+UserPromptSubmit·Stop 훅은 그 턴의 Discord 입력 시각과 transcript 사용자 줄 중 이른 쪽부터 다음 턴의 같은 시각 전까지에 속한다. 그래서 사용자 줄보다 먼저 발행된 UserPromptSubmit도 자기 턴에서 `user` 앞에 재생된다. 가짜 프로바이더는 `absorbed`로 시작하지 않는 단계에 들어설 때 턴 ID를 먼저 정한다.
 transcript 생성 시각은 startup 구간 `resolved` 행의 기록 시각이고, 그런 행이 없으면 첫 transcript 줄 시각이다.
 Discord 입력은 dcserver 로그에서 그 채널 `msg_id`의 snowflake 생성 시각으로 잡는다.
 2초 넘는 간격은 2초로 줄인다. 기록에 Stop 훅이 없으면 마지막 줄 뒤에 `synthesized`로 넣는다.
 입력 본문은 `in<n>-<tag>`, 마지막 답은 `out<n>-<tag>`, 나머지 글은 `note<n>-<tag>` 표식으로 바꾼다.
 도구 입력은 비우고 도구 결과와 다른 사용자 글은 `⟦redacted:…⟧`로 바꾼다. cwd·세션·경로 필드는 버린다.
-결과에 토큰 모양 문자열이나 표식이 아닌 대화 글이 남으면 쓰지 않고 실패한다. 그 뒤
+결과에 토큰 모양 문자열, `/home/<이름>`·`/Users/<이름>`·`C:\Users\<이름>` 개인 경로, 표식이 아닌 대화 글이나 도구 입력 글, 표식이 아닌 단계 키가 있거나 `source.provider`·`source.cli_version`이 없으면 쓰지 않고 실패한다. 그 뒤
 `tests/e2e/smoke_test.rs`에 `Scenario::replay_bundle`로 묶음을 돌리고 결과를 단언하는 시험 하나를 더한다.
 Discord 입력 없이 provider가 스스로 연 턴은 아직 재생하지 못해 추출이 실패한다.
 

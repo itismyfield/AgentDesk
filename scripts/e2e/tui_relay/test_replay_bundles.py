@@ -27,7 +27,7 @@ def snowflake(moment: str) -> int:
     return (round(created.timestamp() * 1000) - extractor.DISCORD_EPOCH_MS) << 22
 
 
-def incident_sources(directory: Path) -> list[str]:
+def incident_sources(directory: Path, early_prompt_hook: bool = False) -> list[str]:
     source = {"session_id": "sess-a", "path": "/redacted/sess-a.jsonl", "dev": 1, "ino": 1880563881}
     previous = dict(source, session_id="sess-prev", ino=1880560000)
 
@@ -50,6 +50,9 @@ def incident_sources(directory: Path) -> list[str]:
         row(98, "2026-12-20T14:46:53.274683Z", {"source": source}, "same_session_verified",
             "user_prompt_submit", source, published="2026-12-20T14:46:53.206982Z"),
     ]
+    if early_prompt_hook:
+        binding.append(row(99, "2026-12-20T14:52:10.330000Z", {"source": source}, "same_session_verified",
+                           "user_prompt_submit", source, published="2026-12-20T14:52:10.250000Z"))
 
     def message(moment, role, content, stop=None):
         body = {"role": role, "content": content}
@@ -115,7 +118,44 @@ class ReplayBundleLeakContract(unittest.TestCase):
         self.assertTrue(any("conversation text" in found for found in extractor.leaks(spoken)))
 
 
+    def test_scan_rejects_personal_paths_in_keys_and_values(self):
+        bundle = json.loads(INCIDENT.read_text())
+        valued = copy.deepcopy(bundle)
+        valued["steps"]["in1-9969"]["events"].append({"record": {"type": "system", "cwd": "/home/alice/work"}})
+        keyed = copy.deepcopy(bundle)
+        keyed["source"]["C:\\Users\\alice\\notes"] = "kept"
+        self.assertTrue(any("personal path" in found for found in extractor.leaks(valued)))
+        self.assertTrue(any("personal path" in found for found in extractor.leaks(keyed)))
+
+    def test_scan_rejects_free_text_inside_tool_use_input(self):
+        bundle = json.loads(INCIDENT.read_text())
+        tool = {"type": "tool_use", "id": "toolu_fixture", "name": "Bash", "input": {"command": "cat notes.txt"}}
+        bundle["steps"]["in1-9969"]["events"].append(
+            {"record": {"type": "assistant", "message": {"role": "assistant", "content": [tool]}}})
+        self.assertTrue(any(".input.command: conversation text" in found for found in extractor.leaks(bundle)))
+
+    def test_scan_requires_source_metadata_and_marker_step_keys(self):
+        bundle = json.loads(INCIDENT.read_text())
+        bundle["source"].pop("cli_version")
+        bundle["steps"]["please check the relay"] = bundle["steps"].pop("in2-9969")
+        found = extractor.leaks(bundle)
+        self.assertIn("$.source.cli_version: required metadata missing", found)
+        self.assertIn("$.steps.please check the relay: step key is not a marker", found)
+
+
 class ReplayBundleExtractorContract(unittest.TestCase):
+    def test_prompt_hook_published_before_its_user_row_stays_in_its_turn(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "bundle.json"
+            self.assertEqual(extractor.main(incident_sources(Path(scratch), True) + ["--out", str(out)]), 0)
+            bundle = json.loads(out.read_text())
+        hooks = [[event.get("hook") for event in step["events"] if isinstance(event, dict) and "hook" in event]
+                 for step in bundle["steps"].values()]
+        self.assertEqual(hooks, [["UserPromptSubmit", "Stop"], ["UserPromptSubmit", "Stop"]])
+        self.assertEqual(bundle["steps"]["in2-9969"]["events"][:2], [{"hook": "UserPromptSubmit", "at_ms": 0}, "user"])
+        self.assertEqual([event["hook"] for event in bundle["startup"] if "hook" in event], ["SessionStart"])
+
+
     def test_one_command_rebuilds_the_incident_bundle_without_conversation_text(self):
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch) / "bundle.json"
