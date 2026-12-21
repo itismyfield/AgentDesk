@@ -874,6 +874,8 @@ export function TurnTraceViewsSection({
       colDuration: tr("소요", "DURATION"),
       colTokens: tr("토큰", "TOKENS"),
       colRun: tr("실행", "RUN"),
+      colActions: tr("작업", "Actions"),
+      tableAria: tr("도구 호출 목록", "Tool calls"),
       status: {
         running: tr("실행 중", "Running"),
         done: tr("완료", "Done"),
