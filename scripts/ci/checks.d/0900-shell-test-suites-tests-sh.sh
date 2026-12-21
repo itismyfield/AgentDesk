@@ -6,6 +6,11 @@ if run_check contracts3 "Shell test suites (tests/*.sh)"; then
 # while every required check stayed green. Run them here, in the job that already
 # owns script-level gates.
 SHELL_TESTS_FAILED=0
+shell_test_jobs="${SHELL_TEST_JOBS:-${SCRIPT_CHECK_INNER_JOBS:-4}}"
+if [[ ! "$shell_test_jobs" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: invalid shell test concurrency '$shell_test_jobs' (expected positive integer)" >&2
+  exit 1
+fi
 required_shell_suites=(
   tests/test_cluster_deploy_peer_transfer_7242.sh
   tests/test_cluster_deploy_peer_host_paths_6162.sh
@@ -44,7 +49,7 @@ for shell_test in tests/*.sh; do
   case "$shell_test" in
     tests/test_doc_path_refs.sh|tests/test_prompt_api_routes.sh) continue ;;
   esac
-  while [ "$shell_test_running" -ge 4 ]; do reap_shell_test; done
+  while [ "$shell_test_running" -ge "$shell_test_jobs" ]; do reap_shell_test; done
   shell_test_idx=$((shell_test_idx + 1))
   printf '%s' "$shell_test" > "$shell_test_dir/$shell_test_idx.name"
   (
