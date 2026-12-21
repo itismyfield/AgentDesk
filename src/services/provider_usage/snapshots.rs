@@ -3,7 +3,6 @@ use super::pressure::{
     ProviderPressureSnapshot, evaluate_provider_pressure, pressure_snapshot_from_payloads,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 static PROVIDER_PRESSURE: OnceLock<RwLock<HashMap<String, ProviderPressureSnapshot>>> =
@@ -18,10 +17,6 @@ pub(super) fn pressure_map() -> &'static RwLock<HashMap<String, ProviderPressure
 pub(super) fn agent_provider_map() -> &'static RwLock<HashMap<String, String>> {
     AGENT_PROVIDER.get_or_init(|| RwLock::new(HashMap::new()))
 }
-
-static LAST_SNAPSHOT_REFRESH_AT: AtomicU64 = AtomicU64::new(0);
-
-pub const SNAPSHOT_REFRESH_MIN_INTERVAL_SEC: i64 = 120;
 
 pub fn set_provider_pressure_snapshot(snapshot: HashMap<String, ProviderPressureSnapshot>) {
     let lock = pressure_map();
@@ -66,10 +61,9 @@ pub async fn refresh_provider_pressure_from_db(pg_pool: &sqlx::PgPool) {
     set_provider_pressure_snapshot(pressure);
 }
 
-pub async fn refresh_snapshots_from_db(pg_pool: &sqlx::PgPool, now: i64) {
+pub async fn refresh_snapshots_from_db(pg_pool: &sqlx::PgPool) {
     refresh_provider_pressure_from_db(pg_pool).await;
     refresh_agent_provider_snapshot_from_db(pg_pool).await;
-    mark_snapshots_refreshed(now);
 }
 
 pub async fn refresh_agent_provider_snapshot_from_db(pg_pool: &sqlx::PgPool) {
@@ -90,21 +84,5 @@ pub async fn refresh_agent_provider_snapshot_from_db(pg_pool: &sqlx::PgPool) {
                 "[dispatch-gate] failed to refresh agent->provider snapshot; cleared stale mapping to fail open: {error}"
             );
         }
-    }
-}
-
-pub async fn refresh_snapshots_if_stale(pg_pool: &sqlx::PgPool, now: i64) -> bool {
-    let last = LAST_SNAPSHOT_REFRESH_AT.load(Ordering::Relaxed) as i64;
-    if last != 0 && now.saturating_sub(last) < SNAPSHOT_REFRESH_MIN_INTERVAL_SEC {
-        refresh_agent_provider_snapshot_from_db(pg_pool).await;
-        return false;
-    }
-    refresh_snapshots_from_db(pg_pool, now).await;
-    true
-}
-
-pub fn mark_snapshots_refreshed(now: i64) {
-    if now > 0 {
-        LAST_SNAPSHOT_REFRESH_AT.store(now as u64, Ordering::Relaxed);
     }
 }

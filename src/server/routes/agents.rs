@@ -1,4 +1,4 @@
-use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
+use adk_runtime::services::transcript_view::list_transcripts_pg;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},

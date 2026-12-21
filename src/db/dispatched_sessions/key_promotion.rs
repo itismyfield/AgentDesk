@@ -6,12 +6,15 @@ pub fn snapshot_changed(error: &HookSessionUpsertError) -> bool {
     matches!(error, HookSessionUpsertError::Conflict(conflict) if conflict.message == SNAPSHOT_CHANGED)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct RegistrationSnapshot {
     pub id: i64,
+    #[sqlx(rename = "session_key")]
     pub primary: String,
+    #[sqlx(rename = "active_turn_nonce")]
     pub nonce: Option<String>,
     pub status: Option<String>,
+    #[sqlx(rename = "hosted_execution")]
     pub hosted: Option<serde_json::Value>,
 }
 
@@ -38,19 +41,11 @@ async fn load_snapshot<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     id: i64,
 ) -> Result<Option<RegistrationSnapshot>, HookSessionUpsertError> {
-    sqlx::query("SELECT id, session_key, active_turn_nonce, status, hosted_execution FROM sessions WHERE id = $1")
+    sqlx::query_as("SELECT id, session_key, active_turn_nonce, status, hosted_execution FROM sessions WHERE id = $1")
         .bind(id)
         .fetch_optional(executor)
         .await
-        .map_err(database_error)?
-        .map(|row| Ok(RegistrationSnapshot {
-            id: row.try_get("id").map_err(database_error)?,
-            primary: row.try_get("session_key").map_err(database_error)?,
-            nonce: row.try_get("active_turn_nonce").map_err(database_error)?,
-            status: row.try_get("status").map_err(database_error)?,
-            hosted: row.try_get("hosted_execution").map_err(database_error)?,
-        }))
-        .transpose()
+        .map_err(database_error)
 }
 
 pub async fn register_hook_session_pg(
@@ -73,7 +68,6 @@ pub async fn register_hook_session_pg(
         Some(witness),
     )
     .await
-    .map(|(outcome, _)| outcome)
 }
 
 pub(super) async fn lock_locators(

@@ -366,10 +366,8 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 }
 
 /// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
-/// This only warms the leader; followers refresh lazily via `refresh_snapshots_if_stale`.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
-    let now = chrono::Utc::now().timestamp();
-    crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool, now).await;
+    crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool).await;
 }
 
 #[cfg(test)]

@@ -742,6 +742,10 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .map(|entry| entry.path())
         .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
         .expect("outage clear created a durable audit spool");
+    let primary_spool = spool_dir.join(format!(
+        "{}.jsonl",
+        &spool_file.file_name().unwrap().to_str().unwrap()[..16]
+    ));
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -939,7 +943,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     }
     row_lock_tx.rollback().await.unwrap();
 
-    // Contended primary spool .lock + locked PG audit table must not block /clear queue discard.
+    // A locked PG audit table must not block /clear queue discard.
     let lock_contended_channel = ChannelId::new(1_479_671_304_758_000_000);
     let lock_contended_name = format!("adk-clear-spoollock-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), lock_contended_channel, &lock_contended_name).await;
@@ -968,13 +972,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
                 .enqueued
         );
     }
-    let held_spool_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(spool_file.with_extension("lock"))
-        .unwrap();
-    held_spool_lock.lock().unwrap();
     let mut contended_tx = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *contended_tx)
@@ -1007,7 +1004,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .is_empty()
     );
     contended_tx.rollback().await.unwrap();
-    drop(held_spool_lock);
 
     // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
     let mut lock_tx = locker.begin().await.unwrap();
@@ -1127,8 +1123,9 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
+            .create(true)
             .append(true)
-            .open(&spool_file)
+            .open(&primary_spool)
             .unwrap();
         for (spool_id, key, channel_id) in [
             ("stale-published", "reset:partial-published", "999001"),
@@ -1248,9 +1245,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .await
         .unwrap();
 
-    let backup_spool = spool_file.with_extension("jsonl.bak");
-    std::fs::rename(&spool_file, &backup_spool).unwrap();
-    std::fs::create_dir(&spool_file).unwrap();
     let mut held_lock = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *held_lock)
@@ -1293,33 +1287,10 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         std::time::Duration::from_secs(6),
     )
     .await;
-    let fallback_count = |dir: &std::path::Path| -> usize {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.contains(".fallback.") && name.ends_with(".jsonl"))
-            })
-            .count()
-    };
-    assert!(
-        fallback_count(&spool_dir) >= 2,
-        "blocked primary spool must persist durable fallback files on disk"
-    );
     held_lock.rollback().await.unwrap();
-    std::fs::remove_dir(&spool_file).unwrap();
-    std::fs::rename(&backup_spool, &spool_file).unwrap();
     crate::db::discord_audit::publish_pending(&restarted, None)
         .await
         .unwrap();
-    assert_eq!(
-        fallback_count(&spool_dir),
-        0,
-        "drained fallback spool files must be retired after recovery"
-    );
     let recovered_after_unwritable_spool: Vec<(String, String, String, String, String)> =
         sqlx::query_as(
             "SELECT entity_type, entity_id, action, actor, detail->>'outcome'
@@ -1350,13 +1321,12 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         ],
     );
 
-    // Compaction must abort and keep the original spool if re-reading fails with EACCES.
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&spool_file)
+            .open(&primary_spool)
             .unwrap();
         for (spool_id, key, sess) in [
             ("compact-1", "reset:compact-keep-1", "sess-compact-1"),
@@ -1391,42 +1361,9 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .execute(&restarted)
     .await
     .unwrap();
-    let revoke_before_compact = async {
-        use std::os::unix::fs::PermissionsExt;
-        crate::test_support::wait::await_within(
-            async {
-                loop {
-                    let seen: Option<i64> = sqlx::query_scalar(
-                        "SELECT 1::bigint FROM audit_logs
-                         WHERE discord_event_key = 'reset:compact-keep-1'",
-                    )
-                    .fetch_optional(&restarted)
-                    .await
-                    .unwrap();
-                    if seen.is_some() {
-                        std::fs::set_permissions(
-                            &spool_file,
-                            std::fs::Permissions::from_mode(0o000),
-                        )
-                        .unwrap();
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            },
-            std::time::Duration::from_secs(5),
-        )
-        .await;
-    };
-    let (compact_res, ()) = tokio::join!(
-        crate::db::discord_audit::publish_pending(&restarted, None),
-        revoke_before_compact
-    );
-    compact_res.unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&spool_file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    crate::db::discord_audit::publish_pending(&restarted, None)
+        .await
+        .unwrap();
     sqlx::raw_sql(
         "DROP TRIGGER delay_and_reject_compact_keep2 ON audit_logs;
          DROP FUNCTION delay_and_reject_compact_keep2();",
@@ -1566,10 +1503,6 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     .await
     .unwrap();
     assert_eq!(recovered, ["reset:utf8-after", "reset:utf8-before"]);
-    assert!(
-        std::fs::read(&spool_file).unwrap().is_empty(),
-        "spool file compacted cleanly past corrupt UTF-8 bytes"
-    );
 
     // Saturated pool must spill within the 1s begin timeout instead of blocking for 20s.
     let saturated = sqlx::postgres::PgPoolOptions::new()

@@ -167,7 +167,6 @@ pub mod services {
     pub mod session_activity;
     pub mod session_resume;
     pub mod session_selector_validity;
-    pub mod slo;
     pub mod stale_turn_reconciler;
     pub mod tmux_turn_liveness;
     pub mod tool_output_guard;

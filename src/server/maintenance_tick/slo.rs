@@ -24,14 +24,6 @@ pub(in crate::server) async fn run_slo_api_friction_aggregation_tick(
             "[policy-tick] api-friction aggregation failed: {error}"
         );
     }
-
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let aggregates = crate::services::slo::run_aggregation_tick(pool, now_ms).await;
-    tracing::debug!(target: LOG_TARGET,
-        reason,
-        aggregate_count = aggregates.len(),
-        "[policy-tick] SLO aggregation completed"
-    );
 }
 
 pub(super) async fn run_leader_epoch_slo_api_friction_kickstart(pool: Option<&PgPool>) -> bool {

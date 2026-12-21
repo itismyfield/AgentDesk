@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/idempotency.rs -->
 <!-- doc-path-refs: removed phase_gate.rs policies/auto-queue.js policies/kanban-rules.js policies/lib/auto-queue-phase-gate.js policies/review-automation.js src/db/dispatches/outbox/claim.rs -->
 <!-- doc-path-refs: removed src/dispatch/completion_hooks.rs src/dispatch/dispatch_cancel.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs src/dispatch/dispatch_status/review_skip.rs -->
 <!-- doc-path-refs: removed src/engine/transition_executor_pg.rs src/kanban/hooks.rs src/kanban/terminal_cleanup.rs src/kanban/transition_core.rs src/server/routes/kanban.rs src/server/routes/resume.rs -->

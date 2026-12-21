@@ -30,7 +30,7 @@ pub async fn mark_session_tool_use_pg(
           WHERE session_key = $1
             AND status NOT IN ($3, $4)
             AND NOT ",
-        crate::db::dispatched_session_canonical_identity::retired_status_fence::retired_inactive_row!()
+        crate::db::dispatched_session_canonical_identity::retired_inactive_row!()
     ))
     .bind(session_key)
     .bind(TURN_ACTIVE)

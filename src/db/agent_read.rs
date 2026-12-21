@@ -38,25 +38,18 @@ macro_rules! agent_rows_query {
                    AND s.status IN ('turn_active', 'awaiting_bg', 'working')
                  ORDER BY s.last_heartbeat DESC NULLS LAST, s.id DESC
                  LIMIT 1) AS current_thread_channel_id,
-               (SELECT s.status
-                  FROM sessions s
-                 WHERE s.agent_id = a.id
-                 ORDER BY CASE WHEN s.status IN ('turn_active', 'awaiting_bg', 'working') THEN 0 ELSE 1 END,
-                          s.last_heartbeat DESC NULLS LAST, s.created_at DESC NULLS LAST, s.id DESC
-                 LIMIT 1) AS current_session_status,
-               (SELECT s.last_tool_at
-                  FROM sessions s
-                 WHERE s.agent_id = a.id
-                 ORDER BY CASE WHEN s.status IN ('turn_active', 'awaiting_bg', 'working') THEN 0 ELSE 1 END,
-                          s.last_heartbeat DESC NULLS LAST, s.created_at DESC NULLS LAST, s.id DESC
-                 LIMIT 1) AS current_last_tool_at,
-               (SELECT COALESCE(s.active_children, 0)
-                  FROM sessions s
-                 WHERE s.agent_id = a.id
-                 ORDER BY CASE WHEN s.status IN ('turn_active', 'awaiting_bg', 'working') THEN 0 ELSE 1 END,
-                          s.last_heartbeat DESC NULLS LAST, s.created_at DESC NULLS LAST, s.id DESC
-                 LIMIT 1) AS current_active_children
+               cur.status AS current_session_status,
+               cur.last_tool_at AS current_last_tool_at,
+               cur.active_children AS current_active_children
           FROM agents a
+          LEFT JOIN LATERAL (
+                SELECT s.status, s.last_tool_at, COALESCE(s.active_children, 0) AS active_children
+                  FROM sessions s
+                 WHERE s.agent_id = a.id
+                 ORDER BY CASE WHEN s.status IN ('turn_active', 'awaiting_bg', 'working') THEN 0 ELSE 1 END,
+                          s.last_heartbeat DESC NULLS LAST, s.created_at DESC NULLS LAST, s.id DESC
+                 LIMIT 1
+          ) cur ON TRUE
          ",
             $clause
         )
