@@ -282,6 +282,7 @@ tui_o:
 
 agy_acp:
   enabled: false
+  thinking_translate_endpoint: null
 
 # Prompt-manifest retention policy + per-layer max full-content size (#1699).
 # - full_content_days: keep `full_content` for rows newer than this many days;
