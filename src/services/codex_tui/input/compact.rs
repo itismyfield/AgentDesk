@@ -4,7 +4,7 @@ use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
 use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 
-use super::{TuiInputAction, composer_content, composer_status, strip_ansi_escape_sequences};
+use super::{TuiInputAction, composer_content::Composer, strip_ansi_escape_sequences};
 
 const COMMAND: &str = "/compact";
 const UNREADY: &str = "현재 Codex에 /compact를 전달할 수 없습니다";
@@ -60,14 +60,6 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
 
 fn controls_clear(screen: &str, entered: bool) -> bool {
     let plain = strip_ansi_escape_sequences(screen);
-    let overlay = if entered {
-        composer_status::non_completion_overlay(&plain)
-    } else {
-        composer_status::owned_overlay(&plain)
-    };
-    !overlay
-        && !crate::services::codex_tui::busy_inject::screen::read(screen).queued
-        && !composer_status::pane_has_interactive_modal(&plain)
-        && composer_content::submission(&plain).ready
-        && !composer_status::pane_has_dismissible_action_banner(&plain)
+    Composer::parse(&plain).compact_ready(entered)
+        && !crate::services::codex_tui::busy_inject::screen::queued(screen)
 }

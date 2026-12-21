@@ -1,4 +1,3 @@
-use std::process::Output;
 use std::time::Duration;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -234,27 +233,6 @@ fn check_prompt_cancel(cancel_token: Option<&CancelToken>) -> Result<(), String>
         Err(PROMPT_READY_CANCELLED_ERROR.to_string())
     } else {
         Ok(())
-    }
-}
-
-pub(super) fn ensure_tmux_success(output: Output, action: &TuiInputAction) -> Result<(), String> {
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let action_name = match action {
-        TuiInputAction::Literal(_) => "literal",
-        TuiInputAction::PasteBuffer(_) => "paste-buffer",
-        TuiInputAction::Enter => "enter",
-        TuiInputAction::Escape => "escape",
-        TuiInputAction::CtrlU => "ctrl-u",
-        TuiInputAction::Backspace(_) => "backspace",
-        TuiInputAction::Left | TuiInputAction::Right => "horizontal",
-    };
-    if stderr.is_empty() {
-        Err(format!("tmux send {action_name} failed: {}", output.status))
-    } else {
-        Err(format!("tmux send {action_name} failed: {stderr}"))
     }
 }
 

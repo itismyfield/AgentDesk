@@ -9,7 +9,7 @@ pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
     POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PROMPT_READY_CANCELLED_ERROR,
-    PromptReadinessKind, TuiInputAction, ensure_tmux_success, literal_action_needs_post_settle,
+    PromptReadinessKind, TuiInputAction, literal_action_needs_post_settle,
     prompt_marker_confirms_prompt_ready, prompt_readiness_snapshot_from_capture,
 };
 use super::startup_dialog::detect_claude_startup_dialog;
@@ -26,22 +26,11 @@ use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_end
 use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
 use std::process::Output;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InputTarget {
-    /// A confirmed tmux session.
-    Tmux(String),
-    /// A recorded Herdr pane; it takes keys only through its own gate.
-    Herdr(HerdrTarget),
-    Refused(InputRefusal),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRefusal {
     Unsupported(HostKind),
     Unknown,
-    /// The readiness budget ended on an idle source that proves no boundary; no look clears it.
     Unproven(super::readiness::Unproven),
-    /// The readiness budget ended on a wait a later look may clear, and why.
     Waits(super::readiness::WaitCause),
     Conflict,
     IdentityMismatch,
@@ -49,116 +38,20 @@ pub enum InputRefusal {
     Herdr(HerdrGateRefusal),
 }
 
-impl InputTarget {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn legacy_tmux_for_test(session_name: &str) -> Self {
-        Self::legacy_tmux(session_name)
-    }
-
-    /// A legacy tmux caller already confirmed the session's host.
-    pub(crate) fn legacy_tmux(session_name: &str) -> Self {
-        Self::Tmux(session_name.to_string())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_hosted_target_for_test(
-        target: &ResolvedSessionTarget,
-        stored: &HostedExecution,
-    ) -> Self {
-        Self::from_host(&target.host, Some(stored))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn from_host(host: &TargetHost, stored: Option<&HostedExecution>) -> Self {
-        match host {
-            TargetHost::Known {
-                kind: HostKind::Tmux,
-                name,
-                ..
-            } => Self::Tmux(name.clone()),
-            TargetHost::Known {
-                kind: HostKind::Herdr,
-                name,
-                ..
-            } => match stored.and_then(|record| herdr_endpoints().target(record)) {
-                Some(herdr) if herdr.pane_id() == name.as_str() => Self::Herdr(herdr),
-                Some(_) => Self::Refused(InputRefusal::Conflict),
-                None => Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
-            },
-            TargetHost::Known { kind, .. } => Self::Refused(InputRefusal::Unsupported(*kind)),
-            TargetHost::Unknown(_) => Self::Refused(InputRefusal::Unknown),
-            TargetHost::Conflict { .. } => Self::Refused(InputRefusal::Conflict),
-        }
-    }
-
-    /// The session a tmux-only path may drive; a Herdr pane is not one.
-    pub(crate) fn tmux_session(&self) -> Result<&str, InputRefusal> {
-        match self {
-            Self::Tmux(session) => Ok(session),
-            Self::Herdr(_) => Err(InputRefusal::Unsupported(HostKind::Herdr)),
-            Self::Refused(refusal) => Err(*refusal),
-        }
-    }
-}
-
-/// Checked before every pane mutation; the execution validator implements it.
 pub trait MutationGate {
     fn admit(&self, session: &str) -> Result<(), InputRefusal>;
-    /// A cancel key only stops work; a gate may admit it where it admits no other input.
     fn admit_cancel(&self, session: &str) -> Result<(), InputRefusal> {
         self.admit(session)
     }
-    /// The whole judgment again for a retried Enter; it stands only if `writes`, the gate's
-    /// write count the plan's last write made, is still the latest write and went to that server.
     fn readmit(&self, session: &str, _writes: u64) -> Result<(), InputRefusal> {
         self.admit(session)
     }
-    /// How many writes this gate has sent; read under an admission, before its send.
     fn writes(&self) -> u64 {
         0
     }
-    /// Drops an admission no send will use.
     fn discard(&self) {}
 }
 
-/// Herdr's gate judges each write and pins the judgment for the send right after it.
-impl MutationGate for HerdrTarget {
-    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
-        self.admit_as(session, HerdrMutation::Input)
-    }
-
-    fn admit_cancel(&self, session: &str) -> Result<(), InputRefusal> {
-        self.admit_as(session, HerdrMutation::Cancel)
-    }
-
-    fn readmit(&self, session: &str, writes: u64) -> Result<(), InputRefusal> {
-        if session != self.pane_id() {
-            self.discard_pin();
-            return Err(InputRefusal::Conflict);
-        }
-        self.pin_after_write(writes).map_err(InputRefusal::Herdr)
-    }
-
-    fn writes(&self) -> u64 {
-        self.writes_sent()
-    }
-
-    fn discard(&self) {
-        self.discard_pin();
-    }
-}
-
-impl HerdrTarget {
-    fn admit_as(&self, session: &str, mutation: HerdrMutation) -> Result<(), InputRefusal> {
-        if session != self.pane_id() {
-            self.discard_pin();
-            return Err(InputRefusal::Conflict);
-        }
-        self.pin(mutation).map_err(InputRefusal::Herdr)
-    }
-}
-
-/// Legacy tmux keeps no stored execution evidence to re-check, so it admits.
 pub struct LegacyTmuxGate;
 
 impl MutationGate for LegacyTmuxGate {
@@ -167,37 +60,12 @@ impl MutationGate for LegacyTmuxGate {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static INJECTED: std::cell::RefCell<Option<spy::Spy>> = const { std::cell::RefCell::new(None) };
-}
-
-fn legacy_target(session: &str) -> AuthorizedHostTarget<'_> {
-    #[cfg(any(test, feature = "test-support"))]
-    if INJECTED.with(|slot| slot.borrow().is_some()) {
-        return AuthorizedHostTarget::recording(spy::submit);
-    }
-    AuthorizedHostTarget::platform(session)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn prepare_for_test(target: &HerdrTarget, buffer: &str, text: &str) -> Result<Output, String> {
-    AuthorizedHostTarget::herdr(target).submit_plan(SubmitPayload::LoadText { buffer, text })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputRun {
     Applied,
-    /// Nothing reached the pane.
     Refused(InputRefusal),
-    Cancelled {
-        confirmed: usize,
-    },
-    /// The submit fence was crossed or a send may have landed; no retry or cleanup follows.
-    Indeterminate {
-        confirmed: usize,
-        cause: StopCause,
-    },
+    Cancelled { confirmed: usize },
+    Indeterminate { confirmed: usize, cause: StopCause },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,79 +74,16 @@ pub enum StopCause {
     Send(String),
 }
 
-impl InputRun {
-    /// No byte reached the pane: refused before any write, or a first Herdr write never sent.
-    pub fn unsent(&self) -> bool {
-        match self {
-            Self::Refused(_) => true,
-            Self::Indeterminate {
-                confirmed: 0,
-                cause: StopCause::Send(error),
-            } => error.starts_with(HERDR_UNSENT),
-            _ => false,
-        }
-    }
-
-    /// The `Result` legacy tmux callers return, with their original error text.
-    pub fn into_legacy(self) -> Result<(), String> {
-        match self {
-            Self::Applied => Ok(()),
-            Self::Cancelled { .. } => Err(PROMPT_READY_CANCELLED_ERROR.to_string()),
-            Self::Indeterminate {
-                cause: StopCause::Send(error),
-                ..
-            } => Err(error),
-            Self::Refused(refusal)
-            | Self::Indeterminate {
-                cause: StopCause::Refused(refusal),
-                ..
-            } => Err(refused_message(refusal)),
-        }
-    }
-}
-
-fn refused_message(refusal: InputRefusal) -> String {
-    format!("claude tui input refused before mutation: {refusal:?}")
-}
-
-/// Runs `actions` on `target`, admitting every pane mutation through `gate`.
-pub fn run_plan(
-    target: &InputTarget,
-    gate: &dyn MutationGate,
-    actions: &[TuiInputAction],
-    cancel_token: Option<&CancelToken>,
-) -> InputRun {
-    let (session, authority) = match target {
-        InputTarget::Tmux(session) => (session.as_str(), legacy_target(session)),
-        InputTarget::Herdr(herdr) => (herdr.pane_id(), AuthorizedHostTarget::herdr(herdr)),
-        InputTarget::Refused(refusal) => return InputRun::Refused(*refusal),
-    };
-    execute(
-        session,
-        gate,
-        authority,
-        actions,
-        cancel_token,
-        Protocol::Claude,
-        |action, next, confirmed| {
-            if literal_action_needs_post_settle(action, next) {
-                check_cancel(cancel_token, confirmed)?;
-                std::thread::sleep(POST_LITERAL_SETTLE);
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            spy::after_action(target, action);
-            Ok(())
-        },
-    )
-    .run
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protocol {
-    Claude,
+    Claude {
+        post_paste_settle: std::time::Duration,
+    },
     Codex,
     GuardedCodex,
 }
+
+pub(crate) const PASTE_STEP: &str = "paste-buffer";
 
 pub(crate) enum Step<'a> {
     Literal(&'a str),
@@ -288,27 +93,7 @@ pub(crate) enum Step<'a> {
 }
 
 pub(crate) trait PlanAction {
-    fn step(&self) -> Step<'_>;
-    fn success(&self, output: Output) -> Result<(), String>;
-}
-
-impl PlanAction for TuiInputAction {
-    fn step(&self) -> Step<'_> {
-        match self {
-            Self::Literal(text) => Step::Literal(text),
-            Self::PasteBuffer(text) => Step::Paste(text),
-            Self::Enter => Step::Key(HostKey::Enter),
-            Self::Escape => Step::Key(HostKey::Escape),
-            Self::CtrlU => Step::Key(HostKey::CtrlU),
-            Self::Left => Step::Key(HostKey::Left),
-            Self::Right => Step::Key(HostKey::Right),
-            Self::Backspace(count) => Step::Backspace(*count),
-        }
-    }
-
-    fn success(&self, output: Output) -> Result<(), String> {
-        ensure_tmux_success(output, self)
-    }
+    fn step(&self) -> (Step<'_>, &'static str);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,7 +144,10 @@ pub(crate) fn execute<A: PlanAction>(
     plan.outcome
 }
 
-fn check_cancel(cancel_token: Option<&CancelToken>, confirmed: usize) -> Result<(), InputRun> {
+pub(crate) fn check_cancel(
+    cancel_token: Option<&CancelToken>,
+    confirmed: usize,
+) -> Result<(), InputRun> {
     if cancel_requested(cancel_token) {
         Err(InputRun::Cancelled { confirmed })
     } else {
@@ -381,10 +169,11 @@ struct Plan<'a> {
 impl Plan<'_> {
     fn step(&mut self, action: &impl PlanAction) -> Result<(), InputRun> {
         self.check_cancel()?;
-        match action.step() {
-            Step::Literal(text) => self.write(action, None, SubmitPayload::Literal(text))?,
+        let (step, name) = action.step();
+        match step {
+            Step::Literal(text) => self.write(name, None, SubmitPayload::Literal(text))?,
             Step::Paste(text) => {
-                let prefix = if self.protocol == Protocol::Claude {
+                let prefix = if matches!(self.protocol, Protocol::Claude { .. }) {
                     "agentdesk-tui-input"
                 } else {
                     "agentdesk-codex-tui-input"
@@ -392,16 +181,16 @@ impl Plan<'_> {
                 let buffer = format!("{prefix}-{}", uuid::Uuid::new_v4());
                 admit_after(self.gate, self.session, self.confirmed, false)?;
                 self.send(
-                    action,
+                    name,
                     SubmitPayload::LoadText {
                         buffer: &buffer,
                         text,
                     },
                 )?;
                 self.check_cancel()?;
-                self.write(action, None, self.authority.plan_paste(&buffer, text))?;
-                if self.protocol == Protocol::Claude {
-                    std::thread::sleep(POST_PASTE_BUFFER_SETTLE);
+                self.write(name, None, self.authority.plan_paste(&buffer, text))?;
+                if let Protocol::Claude { post_paste_settle } = self.protocol {
+                    std::thread::sleep(post_paste_settle);
                     self.check_cancel()?;
                 }
             }
@@ -410,7 +199,7 @@ impl Plan<'_> {
                     std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
                     self.check_cancel()?;
                 }
-                self.write(action, Some(key), SubmitPayload::Keys(&[key]))?;
+                self.write(name, Some(key), SubmitPayload::Keys(&[key]))?;
             }
             Step::Backspace(mut remaining) => {
                 while remaining > 0 {
@@ -418,7 +207,7 @@ impl Plan<'_> {
                     let count = remaining.min(batch.len());
                     remaining -= count;
                     self.write(
-                        action,
+                        name,
                         Some(HostKey::Backspace),
                         SubmitPayload::Keys(&batch[..count]),
                     )?;
@@ -432,14 +221,10 @@ impl Plan<'_> {
         check_cancel(self.cancel_token, self.confirmed)
     }
 
-    fn send(
-        &mut self,
-        action: &impl PlanAction,
-        payload: SubmitPayload<'_>,
-    ) -> Result<(), InputRun> {
+    fn send(&mut self, name: &str, payload: SubmitPayload<'_>) -> Result<(), InputRun> {
         self.authority
             .submit_plan(payload)
-            .and_then(|output| action.success(output))
+            .and_then(|output| ensure_named_success(output, name))
             .map_err(|error| InputRun::Indeterminate {
                 confirmed: self.confirmed,
                 cause: StopCause::Send(error),
@@ -448,12 +233,12 @@ impl Plan<'_> {
 
     fn write(
         &mut self,
-        action: &impl PlanAction,
+        name: &str,
         key: Option<HostKey>,
         payload: SubmitPayload<'_>,
     ) -> Result<(), InputRun> {
         let enter = key == Some(HostKey::Enter);
-        let claude = self.protocol == Protocol::Claude;
+        let claude = matches!(self.protocol, Protocol::Claude { .. });
         if claude && enter {
             if let Err(refusal) = self.gate.admit(self.session) {
                 self.readmit_enter(refusal)?;
@@ -471,14 +256,12 @@ impl Plan<'_> {
         if claude {
             self.written = self.gate.writes() + 1;
         }
-        self.send(action, payload)?;
+        self.send(name, payload)?;
         self.outcome.composer_mutated |= key.is_none();
         self.confirmed += 1;
         Ok(())
     }
 
-    /// After a write, an Enter refused on a transient pane gap is judged whole again a few
-    /// times within a short budget; every earlier attempt was refused unsent.
     fn readmit_enter(&self, first: InputRefusal) -> Result<(), InputRun> {
         let started = std::time::Instant::now();
         let (mut refusal, mut attempts) = (first, 0);
@@ -495,7 +278,6 @@ impl Plan<'_> {
                 refusal = next;
                 continue;
             }
-            // A judgment that came back past the budget is not used, however it ended.
             if started.elapsed() > ENTER_READMIT_BUDGET {
                 self.gate.discard();
                 break;
@@ -517,7 +299,6 @@ impl Plan<'_> {
 pub(crate) const PROMPT_INPUT_BEFORE_ENTER_SETTLE: std::time::Duration =
     std::time::Duration::from_millis(200);
 
-/// Enter re-admission: attempts, the pause before each, and the bound from the first refusal.
 const ENTER_READMITS: usize = 3;
 const ENTER_READMIT_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 const ENTER_READMIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
@@ -553,7 +334,7 @@ fn refused_after(refusal: InputRefusal, confirmed: usize) -> InputRun {
     }
 }
 
-pub(crate) fn ensure_named_success(output: Output, name: &str) -> Result<(), String> {
+fn ensure_named_success(output: Output, name: &str) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
@@ -562,6 +343,198 @@ pub(crate) fn ensure_named_success(output: Output, name: &str) -> Result<(), Str
         Err(format!("tmux send {name} failed: {}", output.status))
     } else {
         Err(format!("tmux send {name} failed: {stderr}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputTarget {
+    Tmux(String),
+    Herdr(HerdrTarget),
+    Refused(InputRefusal),
+}
+
+impl InputTarget {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn legacy_tmux_for_test(session_name: &str) -> Self {
+        Self::legacy_tmux(session_name)
+    }
+
+    pub(crate) fn legacy_tmux(session_name: &str) -> Self {
+        Self::Tmux(session_name.to_string())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_hosted_target_for_test(
+        target: &ResolvedSessionTarget,
+        stored: &HostedExecution,
+    ) -> Self {
+        Self::from_host(&target.host, Some(stored))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn from_host(host: &TargetHost, stored: Option<&HostedExecution>) -> Self {
+        match host {
+            TargetHost::Known {
+                kind: HostKind::Tmux,
+                name,
+                ..
+            } => Self::Tmux(name.clone()),
+            TargetHost::Known {
+                kind: HostKind::Herdr,
+                name,
+                ..
+            } => match stored.and_then(|record| herdr_endpoints().target(record)) {
+                Some(herdr) if herdr.pane_id() == name.as_str() => Self::Herdr(herdr),
+                Some(_) => Self::Refused(InputRefusal::Conflict),
+                None => Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
+            },
+            TargetHost::Known { kind, .. } => Self::Refused(InputRefusal::Unsupported(*kind)),
+            TargetHost::Unknown(_) => Self::Refused(InputRefusal::Unknown),
+            TargetHost::Conflict { .. } => Self::Refused(InputRefusal::Conflict),
+        }
+    }
+
+    pub(crate) fn tmux_session(&self) -> Result<&str, InputRefusal> {
+        match self {
+            Self::Tmux(session) => Ok(session),
+            Self::Herdr(_) => Err(InputRefusal::Unsupported(HostKind::Herdr)),
+            Self::Refused(refusal) => Err(*refusal),
+        }
+    }
+}
+
+impl MutationGate for HerdrTarget {
+    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
+        self.admit_as(session, HerdrMutation::Input)
+    }
+
+    fn admit_cancel(&self, session: &str) -> Result<(), InputRefusal> {
+        self.admit_as(session, HerdrMutation::Cancel)
+    }
+
+    fn readmit(&self, session: &str, writes: u64) -> Result<(), InputRefusal> {
+        if session != self.pane_id() {
+            self.discard_pin();
+            return Err(InputRefusal::Conflict);
+        }
+        self.pin_after_write(writes).map_err(InputRefusal::Herdr)
+    }
+
+    fn writes(&self) -> u64 {
+        self.writes_sent()
+    }
+
+    fn discard(&self) {
+        self.discard_pin();
+    }
+}
+
+impl HerdrTarget {
+    fn admit_as(&self, session: &str, mutation: HerdrMutation) -> Result<(), InputRefusal> {
+        if session != self.pane_id() {
+            self.discard_pin();
+            return Err(InputRefusal::Conflict);
+        }
+        self.pin(mutation).map_err(InputRefusal::Herdr)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static INJECTED: std::cell::RefCell<Option<spy::Spy>> = const { std::cell::RefCell::new(None) };
+}
+
+fn legacy_target(session: &str) -> AuthorizedHostTarget<'_> {
+    #[cfg(any(test, feature = "test-support"))]
+    if INJECTED.with(|slot| slot.borrow().is_some()) {
+        return AuthorizedHostTarget::recording(spy::submit);
+    }
+    AuthorizedHostTarget::platform(session)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn prepare_for_test(target: &HerdrTarget, buffer: &str, text: &str) -> Result<Output, String> {
+    AuthorizedHostTarget::herdr(target).submit_plan(SubmitPayload::LoadText { buffer, text })
+}
+
+impl InputRun {
+    pub fn unsent(&self) -> bool {
+        match self {
+            Self::Refused(_) => true,
+            Self::Indeterminate {
+                confirmed: 0,
+                cause: StopCause::Send(error),
+            } => error.starts_with(HERDR_UNSENT),
+            _ => false,
+        }
+    }
+
+    pub fn into_legacy(self) -> Result<(), String> {
+        match self {
+            Self::Applied => Ok(()),
+            Self::Cancelled { .. } => Err(PROMPT_READY_CANCELLED_ERROR.to_string()),
+            Self::Indeterminate {
+                cause: StopCause::Send(error),
+                ..
+            } => Err(error),
+            Self::Refused(refusal)
+            | Self::Indeterminate {
+                cause: StopCause::Refused(refusal),
+                ..
+            } => Err(refused_message(refusal)),
+        }
+    }
+}
+
+fn refused_message(refusal: InputRefusal) -> String {
+    format!("claude tui input refused before mutation: {refusal:?}")
+}
+
+pub fn run_plan(
+    target: &InputTarget,
+    gate: &dyn MutationGate,
+    actions: &[TuiInputAction],
+    cancel_token: Option<&CancelToken>,
+) -> InputRun {
+    let (session, authority) = match target {
+        InputTarget::Tmux(session) => (session.as_str(), legacy_target(session)),
+        InputTarget::Herdr(herdr) => (herdr.pane_id(), AuthorizedHostTarget::herdr(herdr)),
+        InputTarget::Refused(refusal) => return InputRun::Refused(*refusal),
+    };
+    execute(
+        session,
+        gate,
+        authority,
+        actions,
+        cancel_token,
+        Protocol::Claude {
+            post_paste_settle: POST_PASTE_BUFFER_SETTLE,
+        },
+        |action, next, confirmed| {
+            if literal_action_needs_post_settle(action, next) {
+                check_cancel(cancel_token, confirmed)?;
+                std::thread::sleep(POST_LITERAL_SETTLE);
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            spy::after_action(target, action);
+            Ok(())
+        },
+    )
+    .run
+}
+
+impl PlanAction for TuiInputAction {
+    fn step(&self) -> (Step<'_>, &'static str) {
+        match self {
+            Self::Literal(text) => (Step::Literal(text), "literal"),
+            Self::PasteBuffer(text) => (Step::Paste(text), PASTE_STEP),
+            Self::Enter => (Step::Key(HostKey::Enter), "enter"),
+            Self::Escape => (Step::Key(HostKey::Escape), "escape"),
+            Self::CtrlU => (Step::Key(HostKey::CtrlU), "ctrl-u"),
+            Self::Left => (Step::Key(HostKey::Left), "horizontal"),
+            Self::Right => (Step::Key(HostKey::Right), "horizontal"),
+            Self::Backspace(count) => (Step::Backspace(*count), "backspace"),
+        }
     }
 }
 
