@@ -119,6 +119,18 @@ pub fn saturating_decrement_global_active(shared: &SharedData) -> bool {
     super::saturating_decrement_counter(shared.restart.global_active.as_ref())
 }
 
+pub(in crate::services::discord) fn signal_released_token(
+    shared: &SharedData,
+    token: &crate::services::provider::CancelToken,
+    completion_cleanup: bool,
+) {
+    if completion_cleanup {
+        token.mark_completion_cleanup();
+    }
+    token.cancelled.store(true, Ordering::Relaxed);
+    saturating_decrement_global_active(shared);
+}
+
 /// Single authoritative writer for the INCREMENT side of `global_active`,
 /// mirroring [`saturating_decrement_global_active`] on the decrement side
 /// (#3019, sub-issue of #3016).

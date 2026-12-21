@@ -39,7 +39,7 @@ pub(super) fn set_pending_user_dispatch(
     state: &mut ChannelMailboxState,
     message_id: MessageId,
     source_message_ids: &[MessageId],
-    on_drop: super::clear_fence::Released,
+    on_drop: super::DispatchReleased,
 ) -> Arc<DispatchLease> {
     let sources = source_message_ids
         .iter()

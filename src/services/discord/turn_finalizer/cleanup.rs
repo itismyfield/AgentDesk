@@ -147,20 +147,6 @@ pub fn remove_owned_role_override(
     }
 }
 
-pub(in crate::services::discord) fn signal_released_token(
-    shared: &SharedData,
-    token: &crate::services::provider::CancelToken,
-    completion_cleanup: bool,
-) {
-    if completion_cleanup {
-        token.mark_completion_cleanup();
-    }
-    token
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::services::discord::saturating_decrement_global_active(shared);
-}
-
 pub(super) fn release_channel_routes(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

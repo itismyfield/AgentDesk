@@ -26,6 +26,23 @@ use super::{
     placeholder_controller, placeholder_live_events,
 };
 
+impl placeholder_cleanup::PlaceholderCleanupOwner for SharedData {
+    fn placeholder_cleanup(&self) -> &placeholder_cleanup::PlaceholderCleanupRegistry {
+        &self.ui.placeholder_cleanup
+    }
+
+    fn kick_queue(
+        self: Arc<Self>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        reason: &'static str,
+    ) {
+        super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+            self, provider, channel, reason,
+        );
+    }
+}
+
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
     &'a Arc<SharedData>,

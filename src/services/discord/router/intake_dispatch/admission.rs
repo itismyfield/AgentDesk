@@ -1,6 +1,12 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
 
+#[derive(Clone, Copy)]
+pub(crate) struct OpenRouteWait {
+    pub(super) id: Option<i64>,
+    pub(super) stale_after_secs: Option<u64>,
+}
+
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
         store::ReadError::Rejected(detail) => IntakeBlockedReason::AttachmentUnavailable { detail },
@@ -10,7 +16,7 @@ fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     }
 }
 
-fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
+pub(super) fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
         IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
         reason => IntakeAdmission::Blocked { reason },
@@ -422,7 +428,7 @@ fn admission_for_decision(
                 IntakeAdmission::DeferredOpenRoute {
                     target_instance_id,
                     prepared_uploads: Vec::new(),
-                    wait: super::route_wait::OpenRouteWait {
+                    wait: OpenRouteWait {
                         id: open_route_id,
                         stale_after_secs,
                     },

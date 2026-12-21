@@ -1,21 +1,12 @@
 use std::time::Duration;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
 use sqlx::PgPool;
 
-use super::{IntakeDeps, IntakeSubmission, TransientIntake, boot_custody, replay_admission};
+use super::{admission::OpenRouteWait, replay_admission};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::services::discord::{
-    pg_wakeup, schedule_deferred_idle_queue_kickoff_immediate, task_supervisor,
-};
-use crate::services::provider::ProviderKind;
-
-#[derive(Clone, Copy)]
-pub(crate) struct OpenRouteWait {
-    pub(super) id: Option<i64>,
-    pub(super) stale_after_secs: Option<u64>,
-}
+use crate::services::cluster::intake_router_hook::TransientIntake;
+use crate::services::discord::pg_wakeup;
 
 pub(super) enum ReleaseWait {
     Route(OpenRouteWait),
@@ -23,68 +14,7 @@ pub(super) enum ReleaseWait {
 }
 
 impl ReleaseWait {
-    pub(super) fn replay(submission: &IntakeSubmission) -> Self {
-        let request = &submission.request;
-        Self::Replay(replay_admission::discord_input(
-            submission.provider.as_str(),
-            request.channel_id.get(),
-            request.user_msg_id.get(),
-            request.source_message_ids.iter().map(|id| id.get()),
-            "",
-        ))
-    }
-
-    pub(super) fn watch(
-        self,
-        deps: &IntakeDeps<'_>,
-        provider: ProviderKind,
-        source: (ChannelId, MessageId),
-    ) {
-        let (channel, _) = source;
-        let Some(pool) = deps.shared.pg_pool.clone() else {
-            return;
-        };
-        let channel_key = channel.to_string();
-        let scope = match &self {
-            Self::Route(_) => provider.as_str(),
-            Self::Replay(input) => &input.request_key,
-        };
-        let Some(pulse) = pg_wakeup::watch_route(&pool, &channel_key, scope) else {
-            return;
-        };
-        let shared = std::sync::Arc::downgrade(deps.shared);
-        let http = std::sync::Arc::downgrade(deps.http);
-        task_supervisor::spawn_observed("intake_route_release", async move {
-            let closed = pool.close_event();
-            let result = tokio::select! {
-                _ = closed => return,
-                result = self.wait(&pool, pulse, &channel_key, provider.as_str()) => result,
-            };
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            if let Err(reason) = result {
-                if let Some(http) = http.upgrade() {
-                    boot_custody::watch_source(
-                        (&shared, &http),
-                        provider,
-                        source,
-                        Some(reason),
-                        false,
-                    );
-                }
-                return;
-            }
-            schedule_deferred_idle_queue_kickoff_immediate(
-                shared,
-                provider,
-                channel,
-                "intake_route_released",
-            );
-        });
-    }
-
-    async fn wait(
+    pub(super) async fn wait(
         self,
         pool: &PgPool,
         mut pulse: pg_wakeup::Subscription,
@@ -153,8 +83,11 @@ impl OpenRouteWait {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{IntakeDeps, watch_release};
     use super::*;
     use crate::db::{intake_outbox, test_postgres_db::TestPostgresDb};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::{ChannelId, MessageId};
     use tokio::time::timeout;
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -242,7 +175,8 @@ mod tests {
             stale_after_secs: None,
         };
         for _ in 0..2 {
-            ReleaseWait::Route(held_route).watch(&deps, provider.clone(), (channel, input));
+            let wait = ReleaseWait::Route(held_route);
+            watch_release(wait, &deps, provider.clone(), (channel, input));
         }
 
         assert!(

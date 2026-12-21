@@ -2173,15 +2173,13 @@ mod tests {
             assert_eq!(shared.committed_relay_offset(ch()), END);
             assert!(locals.committed && locals.visible);
             assert_eq!(locals.inflight_offset, 8192);
-            assert!(
-                shared
-                    .ui
-                    .placeholder_cleanup
-                    .terminal_cleanup_retry_pending(
-                        &ProviderKind::Claude,
-                        ch(),
-                        MessageId::new(MSG)
-                    ),
+            assert_eq!(
+                shared.ui.placeholder_cleanup.terminal_cleanup_state(
+                    &ProviderKind::Claude,
+                    ch(),
+                    MessageId::new(MSG)
+                ),
+                Some(false),
                 "delete failure is recorded but does not un-deliver"
             );
         }

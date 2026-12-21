@@ -156,8 +156,8 @@ pub(super) async fn release(
         return false;
     };
 
-    use super::cleanup::{release_channel_routes, signal_released_token};
-    signal_released_token(
+    use super::cleanup::release_channel_routes;
+    crate::services::discord::bot_runtime::signal_released_token(
         shared,
         token,
         residue.allow_completion_cleanup && !residue.terminal_was_cancel,

@@ -2,9 +2,10 @@
 //! role-override cleanup, callable without body or status-panel handling.
 
 #[cfg(unix)]
-use super::{release_channel_routes, signal_released_token, snapshot_role_override};
+use super::{release_channel_routes, snapshot_role_override};
 #[cfg(unix)]
 use crate::services::discord::{
+    bot_runtime::signal_released_token,
     inflight, mailbox_finish_turn_if_matches,
     turn_finalizer::{TurnKey, claim_normal_episode},
 };

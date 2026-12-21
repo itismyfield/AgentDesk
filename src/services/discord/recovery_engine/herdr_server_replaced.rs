@@ -166,7 +166,19 @@ pub(in crate::services::discord) fn observed_success(shared: &SharedData, channe
     failures().remove(&(shared.token_hash.clone(), channel));
 }
 
-pub(super) async fn observed_demanded_row(
+pub fn observe_demanded_rows(
+    provider: &ProviderKind,
+    rows: Vec<(Arc<SharedData>, HostedObservation)>,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    for (shared, row) in rows {
+        runtime.block_on(observed_demanded_row(&shared, provider, &row));
+    }
+}
+
+async fn observed_demanded_row(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     row: &HostedObservation,

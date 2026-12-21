@@ -1,5 +1,6 @@
 //! A late duplicate terminal's own active-state cleanup, and what that cleanup itself removed.
 use super::*;
+use crate::services::discord::bot_runtime::signal_released_token;
 use crate::services::discord::inflight::GuardedClearOutcome;
 use crate::services::discord::turn_finalizer::{FinalizeOutcome, TurnFinalizer};
 

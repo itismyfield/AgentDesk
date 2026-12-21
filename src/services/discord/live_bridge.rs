@@ -334,7 +334,7 @@ pub async fn defer_unstarted_turn(
         state.turn_nonce.clone(), std::time::Instant::now(), Some(cancel.clone()),
     ).await;
     if let Some(removed) = finish.removed_token {
-        super::turn_finalizer::cleanup::signal_released_token(shared, &removed, true);
+        super::bot_runtime::signal_released_token(shared, &removed, true);
     }
     if !requeue {
         tracing::warn!(

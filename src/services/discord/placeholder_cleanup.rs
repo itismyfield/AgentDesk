@@ -113,24 +113,33 @@ impl Drop for StoredPlaceholderCleanupRecord {
 #[derive(Debug, Default)]
 pub struct PlaceholderCleanupRegistry {
     records: dashmap::DashMap<PlaceholderCleanupKey, StoredPlaceholderCleanupRecord>,
-    owner: OnceLock<(Weak<super::SharedData>, tokio::runtime::Handle)>,
+    owner: OnceLock<(Weak<dyn PlaceholderCleanupOwner>, tokio::runtime::Handle)>,
+}
+
+pub trait PlaceholderCleanupOwner: Send + Sync {
+    fn placeholder_cleanup(&self) -> &PlaceholderCleanupRegistry;
+    fn kick_queue(
+        self: Arc<Self>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        reason: &'static str,
+    );
 }
 
 impl PlaceholderCleanupRegistry {
-    pub fn attach(&self, shared: &Arc<super::SharedData>) {
+    pub fn attach<T: PlaceholderCleanupOwner + 'static>(&self, owner: &Arc<T>) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let _ = self.owner.set((Arc::downgrade(shared), runtime));
+            let owner: Weak<dyn PlaceholderCleanupOwner> = Arc::<T>::downgrade(owner);
+            let _ = self.owner.set((owner, runtime));
         }
     }
 
     fn wake(&self, provider: ProviderKind, channel: ChannelId, reason: &'static str) {
         if let Some((owner, runtime)) = self.owner.get()
-            && let Some(shared) = owner.upgrade()
+            && let Some(owner) = owner.upgrade()
         {
             let _runtime = runtime.enter();
-            super::schedule_deferred_idle_queue_kickoff_immediate(
-                shared, provider, channel, reason,
-            );
+            owner.kick_queue(provider, channel, reason);
         }
     }
 
@@ -159,8 +168,8 @@ impl PlaceholderCleanupRegistry {
                 runtime
                     .spawn(async move {
                         tokio::time::sleep_until(recorded_at + PLACEHOLDER_CLEANUP_TTL).await;
-                        if let Some(shared) = owner.upgrade() {
-                            shared.ui.placeholder_cleanup.remove(&expiry_key, |stored| {
+                        if let Some(owner) = owner.upgrade() {
+                            owner.placeholder_cleanup().remove(&expiry_key, |stored| {
                                 stored.recorded_at.elapsed() >= PLACEHOLDER_CLEANUP_TTL
                             });
                         }
@@ -196,17 +205,7 @@ impl PlaceholderCleanupRegistry {
         self.terminal_cleanup_state(provider, channel_id, message_id) == Some(true)
     }
 
-    #[cfg(test)]
-    pub(super) fn terminal_cleanup_retry_pending(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> bool {
-        self.terminal_cleanup_state(provider, channel_id, message_id) == Some(false)
-    }
-
-    fn terminal_cleanup_state(
+    pub(super) fn terminal_cleanup_state(
         &self,
         provider: &ProviderKind,
         channel_id: ChannelId,

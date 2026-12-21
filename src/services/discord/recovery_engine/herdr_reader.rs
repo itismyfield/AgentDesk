@@ -197,21 +197,21 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
 pub fn reconnect_restarted_herdr_with_shared(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
-) {
-    reconnect_pass(shared, provider, &pass_store());
+) -> Vec<(Arc<SharedData>, HostedObservation)> {
+    reconnect_pass(shared, provider, &pass_store())
 }
 
 fn reconnect_pass(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     store: &Mutex<Pass>,
-) {
+) -> Vec<(Arc<SharedData>, HostedObservation)> {
     let codex = *provider == ProviderKind::Codex;
     if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
-        return;
+        return Vec::new();
     }
     if herdr_endpoints().is_empty() {
-        return;
+        return Vec::new();
     }
     #[cfg(any(test, feature = "test-support"))]
     PASSES.with(|passes| passes.set(passes.get() + 1));
@@ -225,7 +225,7 @@ fn reconnect_pass(
         crate::config::session_hosts::local_node(),
         Handle::try_current(),
     ) else {
-        return;
+        return Vec::new();
     };
     let rows = match runtime.block_on(list_local_herdr_rows_pg(
         pool,
@@ -235,7 +235,7 @@ fn reconnect_pass(
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "herdr reconnect: rows unreadable");
-            return;
+            return Vec::new();
         }
     };
     resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
@@ -248,6 +248,7 @@ fn reconnect_pass(
     root_replaced::prune(&rows);
     let before = with_pass(store, |pass| pass.results.clone());
     let mut after = BTreeMap::new();
+    let mut observed = Vec::new();
     let runtimes = shared
         .health_registry()
         .map(|registry| runtime.block_on(registry.all_shared_for_provider(provider)))
@@ -355,9 +356,7 @@ fn reconnect_pass(
             complete(record, actor);
             continue;
         }
-        runtime.block_on(super::herdr_server_replaced::observed_demanded_row(
-            actor, provider, row,
-        ));
+        observed.push((actor.clone(), row.clone()));
         after.insert(row.session_id(), result);
     }
     with_pass(store, |pass| {
@@ -386,6 +385,7 @@ fn reconnect_pass(
             "herdr_root_replaced",
         );
     }
+    observed
 }
 
 /// Resolves this bot's Pending rows of the pass's provider whose launch recorded no pane, each

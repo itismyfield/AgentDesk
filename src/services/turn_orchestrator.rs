@@ -334,6 +334,7 @@ pub fn load_channel_pending_queue_for_tests(
 }
 
 pub use clear_fence::DispatchLease;
+type DispatchReleased = Box<dyn FnOnce(std::sync::Weak<DispatchLease>) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct ChannelMailboxSnapshot {
@@ -1133,7 +1134,7 @@ enum ChannelMailboxMsg {
         wake: Box<dyn FnOnce() + Send + Sync>,
     },
     TakeNextSoft {
-        on_drop: clear_fence::Released,
+        on_drop: DispatchReleased,
         persistence: QueuePersistenceContext,
         primary_message_id: Option<MessageId>,
         head_condition: TakeHeadCondition,

@@ -6,9 +6,9 @@ use tokio::sync::oneshot;
 
 use super::clear_channel::ActivePolicy;
 use super::{
-    ChannelMailboxHandle, ChannelMailboxMsg, ClearChannelResult, HydratePendingQueueResult,
-    Intervention, MailboxUnreachable, QueuePersistenceContext, TakeHeadCondition,
-    TakeNextSoftResult,
+    ChannelMailboxHandle, ChannelMailboxMsg, ClearChannelResult, DispatchReleased,
+    HydratePendingQueueResult, Intervention, MailboxUnreachable, QueuePersistenceContext,
+    TakeHeadCondition, TakeNextSoftResult,
 };
 
 /// Why the actor did not carry out a request.
@@ -60,7 +60,7 @@ impl ChannelMailboxHandle {
         wake: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<TakeNextSoftResult, MailboxRefusal> {
         let sender = self.sender.downgrade();
-        let on_drop: super::clear_fence::Released = Box::new(move |lease| {
+        let on_drop: DispatchReleased = Box::new(move |lease| {
             if let Some(sender) = sender.upgrade() {
                 let _ = sender.send(ChannelMailboxMsg::DispatchDropped {
                     lease,
