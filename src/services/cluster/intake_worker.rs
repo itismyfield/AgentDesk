@@ -34,17 +34,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::Instrument as _;
+mod consent_scope;
 mod host;
 mod o_input;
 #[cfg(unix)]
 pub use crate::intake_consent_authority::BeforeEffects;
+use consent_scope::execute_before_effects as execute_intake_turn_core;
+#[cfg(unix)]
+pub use consent_scope::scope_key::WorkerScopeKey;
 pub use host::{
     CheckpointWaits, ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort,
     IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
 };
-#[cfg(unix)]
-pub use o_input::scope_key::WorkerScopeKey;
-use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
+use o_input::hold_off_o_gateway;
 
 const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
 
