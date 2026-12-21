@@ -304,7 +304,6 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     match rename_locked_row(&path, &archive_path) {
         Ok(()) => {
             sync_moved(root.parent().unwrap_or(root), &path, &archive_path);
-            #[cfg(unix)]
             super::row_removed::removed(&path, Some(InflightEpisodePin::from_state(&state)));
             GuardedClearOutcome::Cleared
         }

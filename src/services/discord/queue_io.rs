@@ -10,18 +10,13 @@ pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::spawn_turn_completion_idle_queue_listener;
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{
-    BackstopSlot as BackstopSlotForTests, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
-    deferred_idle_queue_initial_presleep, emit_idle_queue_backstop_warn,
-    hook_tests as backstop_hooks_for_tests, idle_queue_backstop_backlog_units,
+    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
+    hook_tests as backstop_hooks_for_tests,
 };
 pub use backstop::{
-    DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
-    arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
+    kick_after_transition, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
-
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
@@ -398,40 +393,18 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        // A race-loss recheck is an edge-trigger, not competing transition
-        // authority — so it must not park in the transition lock's waiter queue.
-        //
-        // #5170 B: `tokio::sync::Mutex` hands a released permit straight to the
-        // head of its waiter queue and only returns it to the free-permit
-        // counter once that queue is empty, while `try_lock_owned()` consults
-        // the free-permit counter alone. One blocking waiter parked here
-        // therefore makes every non-blocking acquirer fail for as long as this
-        // task waits — including intake
-        // (`turn_start::try_intake_runtime_transition_after_redirect`) and the
-        // kickoff dequeue gate (`idle_queue_take_next_soft_if_ready`). #4794's
-        // `lock_owned().await` was meant to coalesce this recheck behind the
-        // live transition; instead it starved the very kickoff it was about to
-        // perform, and each starved intake requeued and spawned another waiter
-        // here. Not owning the transition means not owning an edge: defer to
-        // the slow fail-open backstop, the same treatment the finalize epilogue
-        // transition fence already gives a transition-owned channel.
         let Ok(transition_guard) = shared
             .session_transition_locks
             .lock(channel_id)
             .try_lock_owned()
         else {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                "Deferred drain: session transition owns channel; race-loss requeue recheck defers to the slow backstop"
-            );
-            arm_slow_idle_queue_backstop_if_queue_nonempty(
+            kick_after_transition(
                 &shared,
                 &provider,
                 channel_id,
+                channel_id,
                 "race_loss_requeue_transition_busy",
-            )
-            .await;
+            );
             return;
         };
 
@@ -457,18 +430,10 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
         }
 
         drop(transition_guard);
-        let outcome = kick_idle_queue_channel_if_context_available(
+        let _ = kick_idle_queue_channel_if_context_available(
             &shared,
             &provider,
             channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            outcome,
             "race_loss_requeue_idle_recheck",
         )
         .await;
@@ -525,18 +490,10 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            let outcome = kick_idle_queue_channel_if_context_available(
+            let _ = kick_idle_queue_channel_if_context_available(
                 &shared,
                 &provider,
                 channel_id,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
-            arm_event_backstop_after_no_start_if_queue_nonempty(
-                &shared,
-                &provider,
-                channel_id,
-                outcome,
                 "post_enqueue_idle_snapshot",
             )
             .await;
@@ -602,7 +559,7 @@ async fn kick_queue_channel_if_context_available(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
             reason,
-            "Deferred drain: Discord REST credentials unavailable; preserving queued work for the slow backstop"
+            "Deferred drain: Discord REST credentials unavailable; preserving queued work until the transport returns"
         );
         return IdleQueueKickoffChannelOutcome::default();
     };
@@ -613,14 +570,7 @@ async fn kick_queue_channel_if_context_available(
         channel_id
     );
     let deps = transport.intake_deps(shared);
-    let kickoff = async {
-        match lane {
-            KickoffLane::Idle => {
-                super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
-            }
-            lane => kickoff_queue_channel(&deps, provider, channel_id, lane).await,
-        }
-    };
+    let kickoff = kickoff_queue_channel(&deps, provider, channel_id, lane);
     #[cfg(any(test, feature = "test-support"))]
     let kickoff =
         queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);

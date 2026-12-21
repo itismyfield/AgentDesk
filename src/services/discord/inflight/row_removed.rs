@@ -1,15 +1,14 @@
 use super::*;
 #[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     ffi::OsString,
-    os::unix::fs::MetadataExt,
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-#[cfg(unix)]
 struct Observed {
     key: RowKey,
     pin: InflightEpisodePin,
@@ -17,7 +16,6 @@ struct Observed {
     removed: AtomicBool,
     ready: tokio::sync::Notify,
 }
-#[cfg(unix)]
 fn watches() -> &'static Mutex<Vec<Weak<Observed>>> {
     static WATCHES: OnceLock<Mutex<Vec<Weak<Observed>>>> = OnceLock::new();
     WATCHES.get_or_init(Default::default)
@@ -30,9 +28,18 @@ fn row_key(path: &Path) -> Option<RowKey> {
     let dir = fs::metadata(path.parent()?).ok()?;
     Some((dir.dev(), dir.ino(), path.file_name()?.to_owned()))
 }
-#[cfg(unix)]
+#[cfg(not(unix))]
+type RowKey = (PathBuf, OsString);
+
+#[cfg(not(unix))]
+fn row_key(path: &Path) -> Option<RowKey> {
+    Some((
+        path.parent()?.canonicalize().ok()?,
+        path.file_name()?.to_owned(),
+    ))
+}
+
 pub struct Watch(Arc<Observed>);
-#[cfg(unix)]
 impl Watch {
     pub fn key(&self) -> serde_json::Value {
         self.0.identity.clone()
@@ -47,7 +54,6 @@ impl Watch {
     }
 }
 // Registration and capture share the existing row lock, so a deletion cannot slip between them.
-#[cfg(unix)]
 pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, String> {
     if crate::services::tui_o::cutover::owns_output(channel) {
         return Ok(None);
@@ -74,7 +80,6 @@ pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, Str
     Ok(Some(Watch(observed)))
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
     let Some(key) = row_key(path) else { return };
     let Some(pin) = pin else { return };
@@ -133,11 +138,11 @@ pub(super) fn unlink(
     path: &Path,
     remove: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    #[cfg(unix)]
     let pin = {
         let row = fs::read_to_string(path)
             .ok()
             .and_then(|bytes| parse_inflight_state_content(&bytes).ok());
+        #[cfg(unix)]
         if let Some(row) = row.as_ref()
             && claims_native_projection(path, row)?
         {
@@ -148,17 +153,13 @@ pub(super) fn unlink(
         }
         row.as_ref().map(InflightEpisodePin::from_state)
     };
-    #[cfg(not(unix))]
-    let _ = path;
     remove()?;
     #[cfg(unix)]
-    {
-        sync_removed(path);
-        removed(path, pin);
-    }
+    sync_removed(path);
+    removed(path, pin);
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "row_removed_tests.rs"]
 mod tests;

@@ -1,8 +1,10 @@
 use poise::serenity_prelude as serenity;
 
+use super::route_wait::ReleaseWait;
 use super::{
-    IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, admit_text_intake,
-    finish_admitted_local,
+    IntakeAdmission, IntakeBlockedReason, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit,
+    TransientIntake, admission::dependency_refusal, admit_text_intake, finish_admitted_local,
+    replay_wait, watch_release,
 };
 use crate::db::decisions::DecisionProvenance;
 use crate::services::discord::Intervention;
@@ -45,6 +47,7 @@ impl QueuedRestoreOwner {
     async fn restore(
         self,
         deps: &super::super::message_handler::IntakeDeps<'_>,
+        held_channel: Option<serenity::ChannelId>,
     ) -> super::super::IntakeExecution {
         loop {
             let restored = super::super::super::mailbox_restore_dequeued_head(
@@ -66,16 +69,17 @@ impl QueuedRestoreOwner {
             tracing::error!(provider = self.provider.as_str(), channel_id = self.channel_id.get(),
                 refusal_reason = ?restored.refusal_reason, persistence_error = ?restored.persistence_error,
                 "queued busy owner retains payload until authorized durable restore succeeds");
-            tokio::time::sleep(super::super::super::queue_io::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY)
-                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            deps.shared,
-            &self.provider,
-            self.channel_id,
-            "queued transition busy restored",
-        )
-        .await;
+        if let Some(held_channel) = held_channel {
+            super::super::super::queue_io::kick_after_transition(
+                deps.shared,
+                &self.provider,
+                self.channel_id,
+                held_channel,
+                "queued_transition_busy_restored",
+            );
+        }
         super::super::IntakeExecution::Deferred
     }
 }
@@ -90,7 +94,6 @@ pub(crate) async fn admit_queued_intake(
     request_owner_name: String,
     defer_watcher_resume: bool,
     wait_for_completion: bool,
-    backstop_reason: &'static str,
     dispatch_lease: Option<std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>>,
 ) -> QueuedAdmissionDisposition {
     let owner = (request_owner, request_owner_name);
@@ -113,17 +116,21 @@ pub(crate) async fn admit_queued_intake(
     let journaled = approved.as_ref().map(DecisionProvenance::event_id);
     let submission = queued_submission(provider, channel_id, intervention, owner, flags);
     let agy = match unread {
-        true => Err("decision event unread".to_string()),
+        true => Err(IntakeBlockedReason::Transient(TransientIntake::Postgres(
+            "queued decision lookup",
+        ))),
         false => queued_agy_input(deps, &submission, intervention).await,
     };
     let admission = match &agy {
         Ok(_) => admit_text_intake(deps, &submission).await,
         Err(reason) => {
-            tracing::warn!(channel_id = channel_id.get(), user_msg_id = intervention.message_id.get(), %reason,
-                "queued input custody held");
-            IntakeAdmission::ReplayDeferred(
-                super::replay_admission::ReplayDefer::UnknownDisposition,
-            )
+            tracing::warn!(
+                channel_id = channel_id.get(),
+                user_msg_id = intervention.message_id.get(),
+                ?reason,
+                "queued input custody held"
+            );
+            dependency_refusal(reason.clone())
         }
     };
     if matches!(
@@ -165,6 +172,11 @@ pub(crate) async fn admit_queued_intake(
         }
     }
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
+    let route_wait = match &admission {
+        IntakeAdmission::DeferredOpenRoute { wait, .. } => Some(ReleaseWait::Route(*wait)),
+        IntakeAdmission::ReplayDeferred(_) => Some(replay_wait(&submission)),
+        _ => None,
+    };
     let transient = match &admission {
         IntakeAdmission::Transient(reason, _) => Some(*reason),
         _ => None,
@@ -243,13 +255,11 @@ pub(crate) async fn admit_queued_intake(
                 );
                 return QueuedAdmissionDisposition::RejectedRestore;
             }
-            super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                deps.shared,
-                &submission.provider,
-                channel_id,
-                backstop_reason,
-            )
-            .await;
+            if let Some(wait) = route_wait
+                && restored.persistence_error.is_none()
+            {
+                watch_release(wait, deps, submission.provider.clone(), (channel_id, intervention.message_id));
+            }
             if writer_boot && crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) {
                 super::super::super::queue_io::schedule_writer_ready_queue_kick(
                     deps.shared.clone(), submission.provider.clone(), channel_id,
@@ -290,11 +300,17 @@ pub(crate) async fn admit_queued_intake(
     })
 }
 
+fn binding_failed(detail: &str) -> IntakeBlockedReason {
+    IntakeBlockedReason::RoutingDependencyFailed {
+        detail: detail.to_string(),
+    }
+}
+
 async fn queued_agy_input(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     submission: &IntakeSubmission,
     intervention: &Intervention,
-) -> Result<Option<ClaimedInput>, String> {
+) -> Result<Option<ClaimedInput>, IntakeBlockedReason> {
     let request = &submission.request;
     let (channel, message) = (request.channel_id.get(), request.user_msg_id.get());
     let Some(row) = agy_input::bound_row(
@@ -305,20 +321,22 @@ async fn queued_agy_input(
         false,
     )
     .await
-    .map_err(|_| "origin lookup failed")?
+    .map_err(|_| {
+        IntakeBlockedReason::Transient(TransientIntake::Postgres("queued origin lookup"))
+    })?
     else {
         return if intervention
             .source_message_queued_generations
             .iter()
             .any(|source| source.origin.as_deref() == Some(agy_input::QUEUED_ORIGIN))
         {
-            Err("durable agy iMessage queue binding missing".into())
+            Err(binding_failed("durable agy iMessage queue binding missing"))
         } else {
             Ok(None)
         };
     };
     if request.source_message_ids.as_slice() != [request.user_msg_id] {
-        return Err("mixed sources in agy iMessage queue entry".into());
+        return Err(binding_failed("mixed sources in agy iMessage queue entry"));
     }
     agy_input::restore_queued(
         &row,
@@ -329,7 +347,7 @@ async fn queued_agy_input(
         &request.user_text,
     )
     .map(Some)
-    .ok_or_else(|| "agy iMessage queue binding or writer changed".into())
+    .ok_or_else(|| binding_failed("agy iMessage queue binding or writer changed"))
 }
 
 /// Settle a Discord front whose writer cannot start, using the owner's existing claim.
@@ -417,6 +435,24 @@ pub(crate) async fn start_owner_front(
                 .map_err(|error| Failure::from(error.to_string()))
         }
         IntakeAdmission::DeferredWriterBoot(..) => Err(held(Cause::WriterBoot, "writer_boot_held")),
+        IntakeAdmission::DeferredOpenRoute { wait, .. } => {
+            watch_release(
+                ReleaseWait::Route(wait),
+                deps,
+                submission.provider.clone(),
+                (channel_id, intervention.message_id),
+            );
+            Err(held(Cause::CustodyRetry, "intake_open_route_held"))
+        }
+        IntakeAdmission::ReplayDeferred(_) => {
+            watch_release(
+                replay_wait(&submission),
+                deps,
+                submission.provider.clone(),
+                (channel_id, intervention.message_id),
+            );
+            Err(held(Cause::CustodyRetry, "intake_replay_held"))
+        }
         IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
@@ -548,7 +584,7 @@ async fn finish_admitted(
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.
                 owner.original.pending_uploads = handoff.owned_uploads;
-                Ok(owner.restore(deps).await)
+                Ok(owner.restore(deps, handoff.held_channel).await)
             }
             Err(error) => {
                 let error = match error.downcast::<race_loss::RaceLostReturn>() {

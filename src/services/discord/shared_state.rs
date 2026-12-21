@@ -26,6 +26,23 @@ use super::{
     placeholder_controller, placeholder_live_events,
 };
 
+impl placeholder_cleanup::PlaceholderCleanupOwner for SharedData {
+    fn placeholder_cleanup(&self) -> &placeholder_cleanup::PlaceholderCleanupRegistry {
+        &self.ui.placeholder_cleanup
+    }
+
+    fn kick_queue(
+        self: Arc<Self>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        reason: &'static str,
+    ) {
+        super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+            self, provider, channel, reason,
+        );
+    }
+}
+
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
     &'a Arc<SharedData>,
@@ -578,9 +595,11 @@ pub struct RestartLifecycle {
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,
     /// Set to true after startup reconciliation + recovery is complete (#122).
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
-    /// Number of queued deferred idle-queue kickoffs waiting to run.
-    pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
+    pub queue_transition_waiters:
+        std::sync::Mutex<std::collections::HashSet<(ChannelId, ChannelId)>>,
+    #[cfg(unix)]
+    pub hosted_promote_holds: dashmap::DashMap<ChannelId, Arc<()>>,
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
@@ -680,10 +699,11 @@ impl SharedData {
             .is_some()
             && self.mailbox_peek(channel).is_some()
         {
-            super::queue_io::backstop::schedule_recovered_queue_kick(
+            super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
                 self.clone(),
                 self.provider.clone(),
                 channel,
+                "channel_restart_recovered",
             );
         }
     }

@@ -98,7 +98,15 @@ async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
     }
     let shared = shared.clone();
     let provider = provider.clone();
-    tokio::task::spawn_blocking(move||crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(&shared,&provider)).await.is_ok()
+    tokio::task::spawn_blocking(move || {
+        use crate::services::discord::recovery_engine::{herdr_reader, herdr_server_replaced};
+        herdr_server_replaced::observe_demanded_rows(
+            &provider,
+            herdr_reader::reconnect_restarted_herdr_with_shared(&shared, &provider),
+        );
+    })
+    .await
+    .is_ok()
 }
 
 /// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its

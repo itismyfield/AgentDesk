@@ -221,14 +221,12 @@ pub async fn validate_rest_channel_routing_with_parent(
     } else {
         None
     };
-    validate_bot_channel_routing_with_provider_channel(
-        settings,
-        provider,
-        parent.unwrap_or(channel_id),
-        channel_name.as_deref(),
-        parent_name.as_deref().or(channel_name.as_deref()),
+    IntakeRouteFacts {
+        channel_name,
+        parent_name,
         is_dm,
-    )?;
+    }
+    .validate(settings, provider, parent.unwrap_or(channel_id), None)?;
     Ok(parent)
 }
 
@@ -238,10 +236,30 @@ struct IntakeRouteFacts {
     is_dm: bool,
 }
 
+impl IntakeRouteFacts {
+    fn validate(
+        &self,
+        settings: &DiscordBotSettings,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        is_dm_hint: Option<bool>,
+    ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
+        validate_bot_channel_routing_with_provider_channel(
+            settings,
+            provider,
+            channel,
+            self.channel_name.as_deref(),
+            self.parent_name.as_deref().or(self.channel_name.as_deref()),
+            resolve_is_dm_channel(is_dm_hint, self.is_dm),
+        )
+    }
+}
+
 pub struct IntakeChannelObservation {
     channel_id: ChannelId,
     parent: Option<ChannelId>,
     facts: Option<IntakeRouteFacts>,
+    read_error: Option<serenity::Error>,
 }
 
 impl IntakeChannelObservation {
@@ -257,17 +275,9 @@ impl IntakeChannelObservation {
         is_dm_hint: Option<bool>,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
         match &self.facts {
-            Some(facts) => validate_bot_channel_routing_with_provider_channel(
-                settings,
-                provider,
-                self.effective_channel_id(),
-                facts.channel_name.as_deref(),
-                facts
-                    .parent_name
-                    .as_deref()
-                    .or(facts.channel_name.as_deref()),
-                resolve_is_dm_channel(is_dm_hint, facts.is_dm),
-            ),
+            Some(facts) => {
+                facts.validate(settings, provider, self.effective_channel_id(), is_dm_hint)
+            }
             None => validate_rest_channel_routing_with_parent(
                 http,
                 provider,
@@ -290,6 +300,7 @@ pub async fn observe_intake_channel(
         channel_id,
         parent: None,
         facts: None,
+        read_error: None,
     };
     let (channel_name, is_dm, parent_lookup) =
         match timed_channel_read(http, channel_id, "policy_http_target").await {
@@ -310,6 +321,10 @@ pub async fn observe_intake_channel(
                 };
                 (Some(channel.name), false, parent_lookup)
             }
+            Err(error) => {
+                observed.read_error = Some(error);
+                return observed;
+            }
             _ => return observed,
         };
     let parent_name = if let Some((parent_id, guild_id)) = parent_lookup {
@@ -324,6 +339,10 @@ pub async fn observe_intake_channel(
             {
                 Some(parent.name)
             }
+            Err(error) => {
+                observed.read_error = Some(error);
+                return observed;
+            }
             _ => return observed,
         }
     } else {
@@ -335,6 +354,35 @@ pub async fn observe_intake_channel(
         is_dm,
     });
     observed
+}
+
+pub async fn validate_queued_channel_routing(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+) -> Result<Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, serenity::Error> {
+    let observed = scope_intake_reads(false, observe_intake_channel(http, channel_id)).await;
+    let Some(facts) = &observed.facts else {
+        if let Some(error) = observed.read_error.filter(retryable_parent_read) {
+            return Err(error);
+        }
+        return Ok(validate_rest_channel_routing_with_parent(
+            http, provider, settings, channel_id, None,
+        )
+        .await);
+    };
+    if crate::config::remote_agents::blocks_local(
+        channel_id.get(),
+        observed.parent.map(ChannelId::get),
+    ) {
+        return Ok(Err(
+            settings::BotChannelRoutingGuardFailure::ChannelNotAllowed,
+        ));
+    }
+    Ok(facts
+        .validate(settings, provider, observed.effective_channel_id(), None)
+        .map(|_| observed.parent))
 }
 
 pub async fn validate_live_channel_routing(
@@ -590,6 +638,13 @@ pub async fn checked_thread_parent(
         remember_thread_parent(channel_id, parent);
     }
     Ok(parent)
+}
+
+fn retryable_parent_read(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(http)
+        if http.status_code().is_some_and(|status| status.is_server_error())
+            || matches!(http, serenity::http::HttpError::Request(request)
+                if request.is_connect() || request.is_timeout()))
 }
 
 #[cfg(test)]

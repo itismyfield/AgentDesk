@@ -143,7 +143,11 @@ fn block_queue_path(
 #[tokio::test(flavor = "current_thread")]
 async fn released_mailbox_does_not_reinject_a_ledger_settled_row_but_delivers_a_same_body_new_id() {
     let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .promote_readiness_blocked = |_, _, _| Box::pin(async { false });
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(6_288_100);
     let handoff = MessageId::new(6_288_102);

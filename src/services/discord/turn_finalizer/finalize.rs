@@ -126,7 +126,10 @@ pub(super) async fn do_finalize_with_probe(
     // clear can erase it. Watcher submitters provide the pre-clear snapshot;
     // other paths may still have the matching row on disk here.
     let terminal_turn_nonce = submit_snapshot
-        .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id)
+        .filter(|snapshot| {
+            snapshot.user_msg_id == key.user_msg_id
+                && key.matches_episode_nonce(snapshot.turn_nonce.as_deref())
+        })
         .and_then(|snapshot| snapshot.turn_nonce.clone())
         .or_else(|| {
             crate::services::discord::inflight::load_inflight_state(&provider, channel_id.get())
@@ -253,9 +256,8 @@ pub(super) async fn do_finalize_with_probe(
             shared.turn_finalizer.guarded_finish_residues().insert(
                 channel_id,
                 GuardedFinishResidue {
-                    expected_user_msg_id: key.user_msg_id,
+                    turn_key: key,
                     active_user_msg_id,
-                    generation: key.generation,
                     provider: provider.clone(),
                     terminal_turn_nonce: terminal_turn_nonce.clone(),
                     active_turn_nonce: active_snapshot.active_turn_nonce.clone(),
@@ -268,28 +270,26 @@ pub(super) async fn do_finalize_with_probe(
         } else {
             false
         };
-        if ctx.is_backstop_reconcile_path() {
-            tracing::debug!(
-                provider = %provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = key.user_msg_id,
-                active_user_message_id = active_user_message_id.unwrap_or(0),
-                generation = key.generation,
-                residue_recorded,
-                expected_idempotent = true,
-                "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
-            );
+        let expected_idempotent = ctx.is_backstop_reconcile_path();
+        macro_rules! log_guarded_miss {
+            ($level:expr) => {
+                tracing::event!(
+                    $level,
+                    provider = %provider.as_str(),
+                    channel_id = channel_id.get(),
+                    expected_user_msg_id = key.user_msg_id,
+                    active_user_message_id = active_user_message_id.unwrap_or(0),
+                    generation = key.generation,
+                    residue_recorded,
+                    expected_idempotent,
+                    "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
+                );
+            };
+        }
+        if expected_idempotent {
+            log_guarded_miss!(tracing::Level::DEBUG);
         } else {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = key.user_msg_id,
-                active_user_message_id = active_user_message_id.unwrap_or(0),
-                generation = key.generation,
-                residue_recorded,
-                expected_idempotent = false,
-                "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
-            );
+            log_guarded_miss!(tracing::Level::WARN);
         }
     }
 
@@ -310,27 +310,13 @@ pub(super) async fn do_finalize_with_probe(
         // (D) trailing terminal side-effects that today follow
         //     `mailbox_finish_turn` inline at the bridge/watcher call-sites.
         //     Moved here so they cannot diverge between the routed paths.
-        super::cleanup::kick_thread_parents_after_turn_release(shared, &provider, channel_id).await;
-
-        if !finish.has_pending {
-            super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
-        }
-
-        // (E) Queue kickoff is owned by the #4048 completion-event listener. The
-        // actor publishes QueueEligible only after the declared terminal barriers
-        // settle. Independently arm the channel-coalesced slow backstop whenever
-        // mailbox release leaves backlog, so a lost or late admission edge cannot
-        // strand work. The backstop snapshots again before dispatch and therefore
-        // never bypasses a newer active turn or directly double-dequeues.
-        super::cleanup::rearm_queue_backstop_after_mailbox_release(
+        super::cleanup::release_channel_routes(
             shared,
             &provider,
             channel_id,
             finish.has_pending,
-            "turn_finalizer_mailbox_release",
+            owned_role_override,
         )
-        .await;
-        finish.has_pending
     };
 
     // (F) relay-miss observability — emitted from inside the finalizer so the
@@ -599,7 +585,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
+                    shared.restart.deferred_hook_channels.len(),
                     if submitted == active { 1 } else { 0 },
                     "parent kickoff for submit {submitted} and active {active}",
                 );

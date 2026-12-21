@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::MessageId;
 
 use super::{
-    ActiveTurnKind, ChannelMailboxState, PENDING_USER_DISPATCH_MAX_YIELDS,
-    clear_pending_user_dispatch, pending_dispatch_lease_is_orphaned,
-    record_valve_cleared_pending_dispatch,
+    ActiveTurnKind, ChannelMailboxState, clear_pending_user_dispatch,
+    pending_dispatch_lease_is_orphaned, record_valve_cleared_pending_dispatch,
 };
 
 /// How long the drain may fail to advance, counting only time the slot stood
@@ -78,34 +77,13 @@ pub(super) fn claim_yields(
     if super::injected_inputs::owns(state, provider, user_message_id) {
         return true;
     }
-    let background = background_defers_claim(state, turn_kind);
+    let background = turn_kind.is_background()
+        && (!state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some());
     let order = inbound_order_defers_claim(state, user_message_id, admission_order);
     // An injection reservation is held outside the fail-open and dequeued-head exceptions above.
     let behind = admission_order == TurnAdmissionOrder::BehindQueue;
     let injection = behind && super::injected_inputs::holds_order(state);
     background || order || injection
-}
-
-/// #3167 BLOCKER-2 — a background cycle that wins the freed slot ahead of the
-/// deferred kickoff starves the queued user turn, so `Background` yields to a
-/// queued backlog and to the reservation `TakeNextSoft` holds across the
-/// dequeue→claim window. Only that reservation-only window can deadlock, if
-/// the dequeued user turn is lost, so after `PENDING_USER_DISPATCH_MAX_YIELDS`
-/// such refusals the stale reservation is force-cleared; backlog refusals are
-/// a normal lost race and are never counted.
-fn background_defers_claim(state: &mut ChannelMailboxState, turn_kind: ActiveTurnKind) -> bool {
-    let queue_non_empty = !state.intervention_queue.is_empty();
-    let reservation_held = state.pending_user_dispatch.is_some();
-    let yields = turn_kind.is_background() && (queue_non_empty || reservation_held);
-    if yields && !queue_non_empty && reservation_held {
-        state.pending_user_dispatch_yield_count += 1;
-        if state.pending_user_dispatch_yield_count >= PENDING_USER_DISPATCH_MAX_YIELDS
-            && pending_dispatch_lease_is_orphaned(state)
-        {
-            retire_stalled_pending_dispatch(state);
-        }
-    }
-    yields
 }
 
 /// Give up a reservation whose holder is not coming back. Leaving it standing

@@ -1076,7 +1076,7 @@ pub(super) mod tests {
                 "AlreadyFinalized cleanup must drop the finalized thread's parent mapping"
             );
             assert_eq!(
-                shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
+                shared.restart.deferred_hook_channels.len(),
                 1,
                 "dropping the parent mapping must schedule the parent queue kick"
             );

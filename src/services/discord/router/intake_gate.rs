@@ -124,6 +124,25 @@ pub(in crate::services::discord) async fn handle_event(
         intake_stage::mark(new_message.id.get(), "gate_enter", None);
     }
     match event {
+        serenity::FullEvent::Resume { .. } => {
+            let (ctx, shared, token, provider) =
+                (ctx.clone(), data.shared.clone(), data.token.clone(), data.provider.clone());
+            super::super::task_supervisor::spawn_observed("gateway_resume_queue_reconcile", async move {
+                super::super::kickoff_idle_queues(&ctx, &shared, &token, &provider).await;
+            });
+            Ok(())
+        }
+        serenity::FullEvent::ThreadUpdate { new: thread, .. }
+        | serenity::FullEvent::ThreadCreate { thread } => {
+            if let Some(mailbox) = data.shared.mailbox_peek(thread.id)
+                && !mailbox.snapshot().await.intervention_queue.is_empty()
+            {
+                super::super::schedule_deferred_idle_queue_kickoff_immediate(
+                    data.shared.clone(), data.provider.clone(), thread.id, "discord_thread_available",
+                );
+            }
+            Ok(())
+        }
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(component) = interaction
                 .as_message_component()

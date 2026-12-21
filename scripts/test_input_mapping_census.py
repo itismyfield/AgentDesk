@@ -147,9 +147,12 @@ RELEASES = {
         "turn_finalizer/policy_commit.rs": 1,
     },
     "kick_thread_parents_after_turn_release": {
+        "health/recovery.rs": 1,
+        "turn_finalizer/cleanup.rs": 1,
+    },
+    "release_channel_routes": {
         "turn_finalizer/finalize.rs": 1,
         "turn_finalizer/cleanup/terminal_release.rs": 1,
-        "health/recovery.rs": 1,
         "turn_finalizer/guarded_finish_residue.rs": 1,
         "turn_finalizer/cleanup/already_finalized.rs": 1,
     },

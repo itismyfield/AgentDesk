@@ -1,18 +1,41 @@
 //! Exact inputs discarded by a clear stay refused across actor reincarnations.
 use std::sync::Arc;
 
-use super::{ChannelMailboxState, Intervention, remint_fence::FenceCell};
+use super::{ChannelMailboxState, DispatchReleased, Intervention, remint_fence::FenceCell};
 use poise::serenity_prelude::MessageId;
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DispatchLease {
     fence: Option<FenceCell>,
     sources: Vec<MessageId>,
+    released: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+impl std::fmt::Debug for DispatchLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DispatchLease")
+            .field("sources", &self.sources)
+            .finish_non_exhaustive()
+    }
+}
+impl Drop for DispatchLease {
+    fn drop(&mut self) {
+        if let Some(released) = self.released.take() {
+            released();
+        }
+    }
 }
 
 impl DispatchLease {
-    pub(super) fn new(fence: FenceCell, sources: Vec<MessageId>) -> Arc<Self> {
-        Arc::new(Self {
+    pub(super) fn new(
+        fence: FenceCell,
+        sources: Vec<MessageId>,
+        on_drop: DispatchReleased,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|lease: &std::sync::Weak<Self>| Self {
+            released: Some(Box::new({
+                let lease = lease.clone();
+                move || on_drop(lease)
+            })),
             fence: Some(fence),
             sources,
         })

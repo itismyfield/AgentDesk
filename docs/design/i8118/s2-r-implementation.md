@@ -47,6 +47,6 @@
 | `router/intake_dispatch/policy_channel.rs:199/235`, `router/intake_gate.rs:415` | 라우팅 대상의 부모 바인딩 확인 |
 | `router/message_handler/intake_turn.rs:176/311/334/504`, `router/message_handler/intake_turn/dispatch_runtime.rs:26` | 메타데이터, 스레드 이름·보관 또는 dispatch 대상 확인 |
 | `session_runtime.rs:173`, `watchers/lifecycle/restore.rs:195` | 기존 세션·watcher 복원의 부모 바인딩 확인 |
-| `queue_io/auto_queue_eligibility.rs:71` | 자동 대기열 진입 조건에서 checked 조회 사용 |
+| `queue_io/auto_queue_eligibility.rs` `run_queued_lane` | 자동 대기열 진입 조건에서 checked 조회 사용 |
 
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/headless_turn/routine_result_process.rs -->

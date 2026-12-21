@@ -49,7 +49,7 @@ services::discord::runtime_bootstrap::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]
 services::discord::router::message_handler::intake_turn::race_loss::
-=services::discord::queue_io::presleep_tests::race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170
+=services::discord::queue_io::presleep_tests::transition_lock_release_kicks_immediately_without_backstop
 services::discord::queue_io::
 
 [High-risk recovery: Codex resume ownership regressions]

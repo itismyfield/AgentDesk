@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::ChannelId;
 
@@ -113,58 +114,119 @@ pub async fn release_zombie_foreground_turn(
     channel_id: ChannelId,
     surface: &str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_zombie_foreground_turn_guarded(shared, provider, channel_id, surface, |_| true).await
+    release_with_evidence(shared, provider, channel_id, surface, None, |_| true).await
 }
 
-pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    surface: &str,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
-) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(
-        shared,
-        provider,
-        channel_id,
-        surface,
-        |snapshot| collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref()),
-        before_finish,
-    )
-    .await
+impl super::turn_context::TurnBridgeContext {
+    pub(super) fn cancel_lifetime(
+        &self,
+        shared: &Arc<SharedData>,
+        token: &Arc<CancelToken>,
+    ) -> CancelledBridgeRelease {
+        CancelledBridgeRelease::register(shared, token, &self.provider, self.channel_id)
+    }
 }
 
-#[cfg(unix)]
-pub async fn release_cancelled_herdr_turn(
+pub struct CancelledBridgeRelease {
+    guard: Option<Arc<()>>,
+    owner: std::sync::Weak<SharedData>,
+    token: std::sync::Weak<CancelToken>,
+    provider: ProviderKind,
+    channel: ChannelId,
+}
+
+impl CancelledBridgeRelease {
+    pub fn register(
+        shared: &Arc<SharedData>,
+        token: &Arc<CancelToken>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> Self {
+        Self {
+            guard: Some(token.native_stop.register_bridge()),
+            owner: Arc::downgrade(shared),
+            token: Arc::downgrade(token),
+            provider: provider.clone(),
+            channel,
+        }
+    }
+}
+
+impl Drop for CancelledBridgeRelease {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let (Some(shared), Some(token)) = (self.owner.upgrade(), self.token.upgrade()) else {
+            return;
+        };
+        if token.cancelled.load(Ordering::Acquire)
+            && !token.is_completion_cleanup()
+            && !token.native_stop.has_live_bridge()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let (provider, channel) = (self.provider.clone(), self.channel);
+            super::task_supervisor::spawn_observed("cancelled_bridge_released", async move {
+                release_cancelled_after_source(&shared, &provider, channel, &token).await;
+            });
+        }
+    }
+}
+
+async fn release_cancelled_after_source(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
-    use std::sync::atomic::Ordering;
-    if super::host_liveness::herdr_turn_end::confirmed(shared, provider, channel.get(), expected)
-        .await
-        .is_none()
-    {
-        return;
-    }
     release_with_evidence(
         shared,
         provider,
         channel,
-        "/stop",
-        |snapshot| ZombieForegroundEvidence {
-            mailbox_holds_active_turn: snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, expected)),
-            active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
-            bridge_live: expected.native_stop.has_live_bridge(),
-            tui_structurally_idle: Some(true),
-        },
-        |_| !expected.native_stop.has_live_bridge(),
+        "cancelled_source_release",
+        Some(expected),
+        |_| true,
     )
     .await;
+}
+
+#[cfg(unix)]
+pub async fn watch_cancelled_herdr_release(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: &Arc<CancelToken>,
+) {
+    if !expected.cancelled.load(Ordering::Acquire) || expected.herdr_interrupt_state().is_none() {
+        return;
+    }
+    if let Some(nonce) = expected.turn_nonce()
+        && let Ok(Some(watch)) = super::inflight::row_removed::watch(provider, channel.get())
+        && watch.key()["nonce"].as_str() == Some(nonce)
+    {
+        let (owner, token, provider) = (
+            Arc::downgrade(shared),
+            Arc::downgrade(expected),
+            provider.clone(),
+        );
+        super::task_supervisor::spawn_observed("cancelled_inflight_removed", async move {
+            watch.removed().await;
+            if let (Some(shared), Some(token)) = (owner.upgrade(), token.upgrade()) {
+                release_cancelled_after_source(&shared, &provider, channel, &token).await;
+            }
+        });
+    }
+    release_cancelled_after_source(shared, provider, channel, expected).await;
+}
+
+pub async fn release_cancelled_after_turn_signal(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    if let Some(mailbox) = shared.mailbox_peek(channel)
+        && let Ok(Some(token)) = mailbox.cancel_token().await
+    {
+        release_cancelled_after_source(shared, provider, channel, &token).await;
+    }
 }
 
 async fn release_with_evidence(
@@ -172,15 +234,65 @@ async fn release_with_evidence(
     provider: &ProviderKind,
     channel_id: ChannelId,
     surface: &str,
-    collect: impl FnOnce(&ChannelMailboxSnapshot) -> ZombieForegroundEvidence + Send,
+    expected: Option<&Arc<CancelToken>>,
     before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
     };
     let snapshot = handle.snapshot().await;
-    let evidence = collect(&snapshot);
+    let owns_cancelled_anchor = |token: &Arc<CancelToken>| {
+        !snapshot.active_turn_kind.is_background()
+            && snapshot
+                .cancel_token
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, token))
+            && token.cancelled.load(Ordering::Acquire)
+            && !token.is_completion_cleanup()
+            && !shared
+                .turn_finalizer
+                .guarded_finish_residues()
+                .get(&channel_id)
+                .is_some_and(|residue| residue.matches_observed_owner(&snapshot))
+    };
+    if expected.is_some_and(|token| !owns_cancelled_anchor(token)) {
+        return ZombieForegroundReleaseOutcome::default();
+    }
+    #[cfg(not(unix))]
+    let evidence = None;
+    #[cfg(unix)]
+    let mut evidence = None;
+    #[cfg(unix)]
+    if let Some(token) = expected
+        && token.herdr_interrupt_state().is_some()
+    {
+        if super::host_liveness::herdr_turn_end::confirmed(
+            shared,
+            provider,
+            channel_id.get(),
+            token,
+        )
+        .await
+        .is_none()
+        {
+            return ZombieForegroundReleaseOutcome::default();
+        }
+        evidence = Some(ZombieForegroundEvidence {
+            mailbox_holds_active_turn: true,
+            active_turn_cancelled: true,
+            bridge_live: token.native_stop.has_live_bridge(),
+            tui_structurally_idle: Some(true),
+        });
+    }
+    let evidence = evidence.unwrap_or_else(|| {
+        collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref())
+    });
     let verdict = classify_zombie_foreground(evidence);
+    let held = ZombieForegroundReleaseOutcome {
+        verdict: Some(verdict),
+        queue_depth_after: snapshot.queue_depth(),
+        ..ZombieForegroundReleaseOutcome::default()
+    };
 
     if !verdict.is_release() {
         tracing::debug!(
@@ -194,28 +306,22 @@ async fn release_with_evidence(
             tui_structurally_idle = ?evidence.tui_structurally_idle,
             "[zombie-foreground] mailbox foreground ownership held"
         );
-        return ZombieForegroundReleaseOutcome {
-            verdict: Some(verdict),
-            released: false,
-            queue_depth_after: snapshot.queue_depth(),
-            queue_kickoff_scheduled: false,
-        };
+        return held;
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::pause_after_evidence(channel_id).await;
-    if !before_finish(&snapshot) {
+    if !before_finish(&snapshot)
+        || expected.is_some_and(|token| {
+            !owns_cancelled_anchor(token) || token.native_stop.has_live_bridge()
+        })
+    {
         tracing::debug!(
             channel_id = channel_id.get(),
             surface,
             "zombie release authority changed before finish"
         );
-        return ZombieForegroundReleaseOutcome {
-            verdict: Some(verdict),
-            released: false,
-            queue_depth_after: snapshot.queue_depth(),
-            queue_kickoff_scheduled: false,
-        };
+        return held;
     }
     let finish = super::mailbox_finish::mailbox_finish_judged_turn(
         shared,
@@ -227,16 +333,13 @@ async fn release_with_evidence(
     .await;
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::record_finish(channel_id, &finish);
-    let finish_status = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(_) => "finished",
-        crate::services::turn_orchestrator::TokenFinish::NoActiveTurn(_) => "no_active_turn",
-        crate::services::turn_orchestrator::TokenFinish::TokenMismatch { .. } => "token_mismatch",
-        crate::services::turn_orchestrator::TokenFinish::Unavailable => "unavailable",
-        crate::services::turn_orchestrator::TokenFinish::NoMailbox => "no_mailbox",
-    };
-    let finished = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(result) => Some(result),
-        _ => None,
+    use crate::services::turn_orchestrator::TokenFinish;
+    let (finished, finish_status) = match &finish {
+        TokenFinish::Finished(result) => (Some(result), "finished"),
+        TokenFinish::NoActiveTurn(_) => (None, "no_active_turn"),
+        TokenFinish::TokenMismatch { .. } => (None, "token_mismatch"),
+        TokenFinish::Unavailable => (None, "unavailable"),
+        TokenFinish::NoMailbox => (None, "no_mailbox"),
     };
     let released = finished.is_some();
     if released {
@@ -249,7 +352,7 @@ async fn release_with_evidence(
     let queue_kickoff_scheduled =
         finished.is_some_and(|result| result.mailbox_online && result.has_pending);
     if queue_kickoff_scheduled {
-        super::schedule_deferred_idle_queue_kickoff(
+        super::schedule_deferred_idle_queue_kickoff_immediate(
             shared.clone(),
             provider.clone(),
             channel_id,

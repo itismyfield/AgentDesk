@@ -328,10 +328,7 @@ mod tests {
         assert!(outcome.requeued);
         assert!(!outcome.retry_capped);
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "requeue alone must not expose the successor before terminal projection settles"
         );
@@ -366,10 +363,7 @@ mod tests {
             "the settled token must remain unavailable while the final projection is pending"
         );
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "neither direct nor listener kickoff may run before the edit completes"
         );
@@ -394,10 +388,7 @@ mod tests {
             "retry scheduling must not fabricate queue admission"
         );
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+            shared.restart.deferred_hook_channels.len(),
             1,
             "the delivery completion edge arms exactly one successor kickoff"
         );
@@ -578,10 +569,7 @@ mod tests {
         assert_eq!(snapshot.intervention_queue.len(), 1);
         assert_eq!(snapshot.intervention_queue[0].message_id, message_id);
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "the cap-reaching call itself must not schedule an automatic kickoff"
         );

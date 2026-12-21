@@ -1,6 +1,12 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenRouteWait {
+    pub(super) id: Option<i64>,
+    pub(super) stale_after_secs: Option<u64>,
+}
+
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
         store::ReadError::Rejected(detail) => IntakeBlockedReason::AttachmentUnavailable { detail },
@@ -10,7 +16,7 @@ fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     }
 }
 
-fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
+pub(super) fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
         IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
         reason => IntakeAdmission::Blocked { reason },
@@ -131,16 +137,10 @@ pub(super) async fn admit_after_remote_check(
                 };
             }
             Err(error) => {
-                if crate::db::retryable_pg_read(&error) {
-                    tracing::warn!(%error, "intake Postgres observation unavailable");
-                    return IntakeAdmission::Transient(
-                        TransientIntake::Postgres("routed source lookup"),
-                        Vec::new(),
-                    );
-                }
-                tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
-                return IntakeAdmission::ReplayDeferred(
-                    replay_admission::ReplayDefer::LookupFailed,
+                tracing::warn!(%error, "routed source lookup unavailable");
+                return IntakeAdmission::Transient(
+                    TransientIntake::Postgres("routed source lookup"),
+                    Vec::new(),
                 );
             }
             Ok(None) => {}
@@ -340,35 +340,22 @@ pub(super) async fn admit_after_remote_check(
                 Ok(retired) => retired,
                 Err(error) => {
                     tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
-                    false
+                    return IntakeAdmission::Transient(
+                        TransientIntake::Postgres("stale route retirement"),
+                        prepared_uploads,
+                    );
                 }
             }
         }
         _ => true,
     };
-    let mut admission = if !stale_recovery {
-        match decision {
-            IntakeRouterDecision::DeferredOpenRoute {
-                target_instance_id, ..
-            } => IntakeAdmission::DeferredOpenRoute {
-                target_instance_id,
-                prepared_uploads: Vec::new(),
-            },
-            other => admission_for_decision(
-                authority_channel_opt_in,
-                effective_config.forward_pre_claim_timeout_secs,
-                other,
-                submission,
-            ),
-        }
-    } else {
-        admission_for_decision(
-            authority_channel_opt_in,
-            effective_config.forward_pre_claim_timeout_secs,
-            decision,
-            submission,
-        )
-    };
+    let mut admission = admission_for_decision(
+        authority_channel_opt_in,
+        effective_config.forward_pre_claim_timeout_secs,
+        decision,
+        submission,
+        stale_recovery,
+    );
 
     match &mut admission {
         IntakeAdmission::Local(permit) => permit.prepared_uploads = prepared_uploads,
@@ -382,11 +369,12 @@ pub(super) async fn admit_after_remote_check(
     admission
 }
 
-pub(super) fn admission_for_decision(
+fn admission_for_decision(
     authority_channel_opt_in: OwnerAuthorityChannelOptIn,
     forward_pre_claim_timeout_secs: u64,
     decision: IntakeRouterDecision,
     submission: &IntakeSubmission,
+    stale_recovery: bool,
 ) -> IntakeAdmission {
     match decision {
         IntakeRouterDecision::Blocked {
@@ -417,31 +405,36 @@ pub(super) fn admission_for_decision(
         // predicate and PostgreSQL row lock, not advisory-lock coverage.
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
+            open_route_id,
             open_route_status,
             open_route_age_secs,
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-            ..
-        } if open_route_status == Some(IntakeOutboxStatus::Pending)
-            && open_route_age_secs.is_some_and(|age| age >= forward_pre_claim_timeout_secs)
-            && matches!(
-                authority_channel_opt_in,
-                OwnerAuthorityChannelOptIn::NotOptedIn
-            ) =>
-        {
-            tracing::warn!(
-                %target_instance_id,
-                ?open_route_status,
-                authority_channel_opt_in = authority_channel_opt_in.as_str(),
-                "[intake_dispatch] admitted local live owner despite pending open route; stale-route recovery exception"
-            );
-            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+            resolved_owner,
+        } => {
+            let stale_after_secs = (open_route_id.is_some()
+                && open_route_status == Some(IntakeOutboxStatus::Pending)
+                && matches!(resolved_owner, ResolvedSessionOwner::LiveLocal)
+                && matches!(
+                    authority_channel_opt_in,
+                    OwnerAuthorityChannelOptIn::NotOptedIn
+                ))
+            .then_some(forward_pre_claim_timeout_secs);
+            if stale_recovery
+                && stale_after_secs
+                    .zip(open_route_age_secs)
+                    .is_some_and(|(limit, age)| age >= limit)
+            {
+                IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+            } else {
+                IntakeAdmission::DeferredOpenRoute {
+                    target_instance_id,
+                    prepared_uploads: Vec::new(),
+                    wait: OpenRouteWait {
+                        id: open_route_id,
+                        stale_after_secs,
+                    },
+                }
+            }
         }
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id, ..
-        } => IntakeAdmission::DeferredOpenRoute {
-            target_instance_id,
-            prepared_uploads: Vec::new(),
-        },
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     }
 }

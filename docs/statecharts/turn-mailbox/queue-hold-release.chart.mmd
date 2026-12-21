@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> Scheduled: persisted head M1, one or two holds
+    Scheduled --> Waiting: gate still closed
+    Waiting --> Waiting: Before / source clears without wake
+    Waiting --> Scheduled: After / source clears and posts coalesced wake
+    Scheduled --> Scheduled: contender acquires transition lock once
+    Scheduled --> Next: holds empty / dispatch M1
+    Next --> Waiting: M2 still held
+    Next --> Drained: holds empty / dispatch M2
+    Drained --> [*]

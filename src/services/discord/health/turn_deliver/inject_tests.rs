@@ -67,6 +67,10 @@ if-shell)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 send-keys|paste-buffer)
@@ -87,6 +91,10 @@ send-keys|paste-buffer)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 esac
@@ -827,9 +835,10 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let enqueue = crate::services::discord::mailbox_enqueue_intervention;
     let head = queued(channels[1] + 10);
     assert!(enqueue(&shared, &provider, channel, head).await.enqueued);
-    let take = crate::services::discord::idle_queue_take_next_soft_if_ready;
-    let taken = take(&shared, &provider, channel).await.into_intervention();
-    let (_head, _, _lease) = taken.expect("dequeued head");
+    let context = crate::services::discord::queue_persistence_context;
+    let persistence = context(&shared, &provider, channel);
+    let taken = shared.mailbox(channel).take_next_soft(persistence).await;
+    assert!(taken.intervention.is_some(), "dequeued head");
     let after_dequeue = deliver(&registry, channels[1]).await;
 
     let _held = claim(&shared, channels[2]).await;

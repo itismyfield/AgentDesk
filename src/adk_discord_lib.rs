@@ -430,7 +430,7 @@ pub mod services {
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
-        use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
+        use queue_dispatch::kickoff::kickoff_idle_queues_with_deps;
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,
@@ -448,8 +448,7 @@ pub mod services {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         pub(in crate::services::discord) use queue_io::{
-            arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-            schedule_deferred_idle_queue_kickoff_immediate,
+            schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;

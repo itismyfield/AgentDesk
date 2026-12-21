@@ -41,7 +41,18 @@ impl Signal {
     }
 }
 
-type IntakeKey = (String, String);
+#[derive(Hash, PartialEq, Eq)]
+enum IntakeKey {
+    Worker(String, String),
+    Route(String, String),
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum IntakeNotice {
+    Worker((String, String)),
+    Route { route: String },
+}
 
 pub(crate) struct Hub {
     options: Arc<PgConnectOptions>,
@@ -55,25 +66,34 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
-    fn intake_signal(&self, target: &str, provider: &str) -> Arc<Signal> {
+    fn intake_signal(&self, key: IntakeKey) -> (Arc<Signal>, bool) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
         signals.retain(|_, signal| signal.strong_count() != 0);
-        let key = (target.to_owned(), provider.to_owned());
         if let Some(signal) = signals.get(&key).and_then(Weak::upgrade) {
-            return signal;
+            return (signal, false);
         }
         let signal = Arc::new(Signal::default());
         signals.insert(key, Arc::downgrade(&signal));
-        signal
+        (signal, true)
     }
 
-    fn wake_intake(&self, key: Option<&IntakeKey>) {
+    fn wake_intake(&self, topic: Option<IntakeNotice>) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
-        signals.retain(|candidate, signal| {
+        signals.retain(|key, signal| {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
-            if key.is_none_or(|key| key == candidate) {
+            let matches = match (&topic, key) {
+                (None, _) => true,
+                (Some(IntakeNotice::Worker((target, provider))), IntakeKey::Worker(t, p)) => {
+                    target == t && provider == p
+                }
+                (Some(IntakeNotice::Route { route }), IntakeKey::Route(channel, _)) => {
+                    route == channel
+                }
+                _ => false,
+            };
+            if matches {
                 signal.pulse();
             }
             true
@@ -173,8 +193,14 @@ pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
 
 pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
-    let signal = hub.intake_signal(target, provider);
+    let (signal, _) = hub.intake_signal(IntakeKey::Worker(target.into(), provider.into()));
     Subscription::new(hub, SubscriptionSource::Intake(signal))
+}
+
+pub fn watch_route(pool: &PgPool, channel: &str, scope: &str) -> Option<Subscription> {
+    let hub = hub(pool);
+    let (signal, created) = hub.intake_signal(IntakeKey::Route(channel.into(), scope.into()));
+    created.then(|| Subscription::new(hub, SubscriptionSource::Intake(signal)))
 }
 
 fn hub(pool: &PgPool) -> Arc<Hub> {
@@ -270,12 +296,11 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 DELEGATION_RESULT => connected.delegation_result.pulse(),
                 OWNER_CONTROL => connected.owner_control.pulse(),
                 PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
-                INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
-                INTAKE => {
-                    if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
-                        connected.wake_intake(Some(&key));
-                    }
-                }
+                INTAKE => match serde_json::from_str::<IntakeNotice>(notice.payload()) {
+                    Ok(topic) => connected.wake_intake(Some(topic)),
+                    Err(_) if notice.payload().is_empty() => connected.wake_intake(None),
+                    Err(_) => {}
+                },
                 _ => {}
             }
         } else {

@@ -1,5 +1,6 @@
 //! A late duplicate terminal's own active-state cleanup, and what that cleanup itself removed.
 use super::*;
+use crate::services::discord::bot_runtime::signal_released_token;
 use crate::services::discord::inflight::GuardedClearOutcome;
 use crate::services::discord::turn_finalizer::{FinalizeOutcome, TurnFinalizer};
 
@@ -70,26 +71,19 @@ pub(in crate::services::discord::turn_finalizer) async fn already_finalized_acti
     shared
         .turn_finalizer
         .note_mailbox_released(key, shared.clone());
-    rearm_queue_backstop_after_mailbox_release(
+
+    signal_released_token(
+        shared,
+        token,
+        ctx.allow_completion_cleanup && !matches!(event, TerminalEvent::Cancel),
+    );
+    release_channel_routes(
         shared,
         provider,
         key.channel_id,
         finish.has_pending,
-        "already_finalized_mailbox_release",
-    )
-    .await;
-
-    if ctx.allow_completion_cleanup && !matches!(event, TerminalEvent::Cancel) {
-        token.mark_completion_cleanup();
-    }
-    token
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    super::super::super::saturating_decrement_global_active(shared);
-    kick_thread_parents_after_turn_release(shared, provider, key.channel_id).await;
-    if !finish.has_pending {
-        remove_owned_role_override(shared, key.channel_id, owned_role_override);
-    }
+        owned_role_override,
+    );
     DuplicateCleanup {
         row_cleared,
         token_released: true,

@@ -92,9 +92,7 @@ pub(super) fn run_bot_build_shared_data(
     let mut prepared_bot_state = None;
     let engine_runtime =
         EngineRuntime::new(provider.clone(), api_port, pg_pool, initial_skills, || {
-            let core = Mutex::new(CoreState {
-                sessions: HashMap::new(),
-            });
+            let core = Mutex::new(CoreState::default());
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
             let api_timestamps = dashmap::DashMap::new();
@@ -109,7 +107,7 @@ pub(super) fn run_bot_build_shared_data(
         Arc::clone(&engine_runtime.watcher_registry),
         Arc::clone(&tmux_relay_coords),
     );
-    Arc::new(SharedData {
+    let shared = Arc::new(SharedData {
         engine: engine_runtime,
         prior_selector_cwds: Default::default(),
         settings,
@@ -175,7 +173,10 @@ pub(super) fn run_bot_build_shared_data(
             restoring_inputs:Default::default(),
  restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
+
+            queue_transition_waiters: Default::default(),
+            #[cfg(unix)]
+            hosted_promote_holds: Default::default(),
             deferred_hook_channels: dashmap::DashMap::new(),
             recovery_started_at: std::time::Instant::now(),
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
@@ -268,7 +269,9 @@ pub(super) fn run_bot_build_shared_data(
             crate::services::discord::readopted_mailbox_ledger::ReadoptedMailboxLedger::default(),
         router_ports: crate::services::discord::router::ROUTER_PORTS,
         runtime_ports: RUNTIME_PORTS,
-    })
+    });
+    shared.ui.placeholder_cleanup.attach(&shared);
+    shared
 }
 
 #[cfg(test)]

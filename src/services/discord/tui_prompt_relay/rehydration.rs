@@ -294,10 +294,7 @@ pub(super) fn rehydrate_existing_claude_tui_bindings(shared: &Arc<SharedData>) {
         }
     }
     // Herdr panes are not tmux sessions; their rows name them. No local endpoint reads nothing.
-    super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(
-        shared,
-        &ProviderKind::Claude,
-    );
+    reconnect_restarted_herdr(shared, &ProviderKind::Claude);
 }
 
 /// One pane of the rehydrate pass; a durable Pending is restored before the binding judgment.
@@ -697,15 +694,21 @@ fn rehydrate_claude_tui_pane_inner(
     }
 }
 
+#[cfg(unix)]
+fn reconnect_restarted_herdr(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    use super::super::recovery_engine::{herdr_reader, herdr_server_replaced};
+    herdr_server_replaced::observe_demanded_rows(
+        provider,
+        herdr_reader::reconnect_restarted_herdr_with_shared(shared, provider),
+    );
+}
+
 /// One Codex discovery pass: Herdr reconnect, then owner repair and binding of live tmux panes.
 #[cfg(unix)]
 pub(super) fn rehydrate_existing_codex_tui_bindings(shared: &Arc<SharedData>) {
     let mut hosts = evict_dead_orphaned_codex_tui_mirrors(shared);
     // Codex Herdr rows, read whether or not tmux answers; off Herdr this reads nothing.
-    super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(
-        shared,
-        &ProviderKind::Codex,
-    );
+    reconnect_restarted_herdr(shared, &ProviderKind::Codex);
     let mut sessions = match codex_pass_tmux_session_names() {
         Ok(sessions) => sessions,
         Err(error) => {

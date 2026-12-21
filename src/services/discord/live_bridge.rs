@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-#[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -17,12 +17,15 @@ use poise::serenity_prelude::ChannelId;
 type Key = (PathBuf, String, u64);
 static SLOTS: LazyLock<Mutex<HashMap<Key, Weak<Slot>>>> = LazyLock::new(Mutex::default);
 pub const START_WAIT: Duration = Duration::from_secs(5);
+const RECOVERY_RELEASE: u8 = 1;
+const FOREIGN_ROW_RELEASE: u8 = 2;
 
 pub struct Slot {
     identity: (String, u64),
     deferred: Mutex<Option<DriftState>>,
     pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
+    queue_waiting: AtomicU8,
 }
 
 impl Slot {
@@ -126,6 +129,7 @@ pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
         deferred: Mutex::default(),
         gate: Arc::new(RwLock::new(())),
         originals: Mutex::default(),
+        queue_waiting: AtomicU8::new(0),
     });
     *slot = Arc::downgrade(&new);
     new
@@ -206,16 +210,7 @@ pub async fn register_or_requeue(
     register_for_turn(shared, provider, state, cancel, true).await
 }
 
-pub async fn register_without_requeue(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    state: &InflightTurnState,
-    cancel: &Arc<CancelToken>,
-) -> Result<Option<Arc<OriginalRegistration>>, bool> {
-    register_for_turn(shared, provider, state, cancel, false).await
-}
-
-async fn register_for_turn(
+pub async fn register_for_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -241,20 +236,83 @@ async fn register_for_turn(
     };
     match registration {
         Ok(registration) => Ok(registration),
-        Err(()) => Err(defer_unstarted_turn(
-            shared,
-            provider,
-            state,
-            cancel,
-            requeue_on_deferral,
-            "original_bridge_start_deferred",
-        )
-        .await),
+        Err(()) => {
+            let reason = "original_bridge_start_deferred";
+            let queued =
+                defer_unstarted_turn(shared, provider, state, cancel, requeue_on_deferral, reason)
+                    .await;
+            if queued {
+                let channel = ChannelId::new(state.channel_id);
+                let slot = slot(provider, state.channel_id);
+                let gate = slot.gate.clone();
+                wake_after(
+                    shared,
+                    provider,
+                    channel,
+                    slot,
+                    RECOVERY_RELEASE,
+                    reason,
+                    async move {
+                        drop(gate.read_owned().await);
+                    },
+                );
+            }
+            Err(queued)
+        }
     }
 }
 
-/// Releases an unstarted turn's mailbox claim and, when asked, front-requeues its prompt
-/// behind the slow backstop only; returns whether the prompt is queued for a retry.
+pub fn wake_after_foreign_row(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    match super::inflight::row_removed::watch(provider, channel.get()) {
+        Ok(watch) => {
+            wake_after(
+                shared,
+                provider,
+                channel,
+                slot(provider, channel.get()),
+                FOREIGN_ROW_RELEASE,
+                "foreign_row_start_deferred",
+                async move {
+                    if let Some(watch) = watch {
+                        watch.removed().await;
+                    }
+                },
+            );
+        }
+        Err(error) => {
+            tracing::warn!(channel_id = channel.get(), %error, "foreign inflight row release not observable")
+        }
+    }
+}
+
+fn wake_after(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    slot: Arc<Slot>,
+    source: u8,
+    reason: &'static str,
+    held: impl Future<Output = ()> + Send + 'static,
+) {
+    if slot.queue_waiting.fetch_or(source, Ordering::AcqRel) & source != 0 {
+        return;
+    }
+    let (owner, provider) = (Arc::downgrade(shared), provider.clone());
+    super::task_supervisor::spawn_observed("unstarted_turn_source_release", async move {
+        held.await;
+        slot.queue_waiting.fetch_and(!source, Ordering::AcqRel);
+        if let Some(shared) = owner.upgrade() {
+            super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared, provider, channel, reason,
+            );
+        }
+    });
+}
+
 pub async fn defer_unstarted_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -276,11 +334,7 @@ pub async fn defer_unstarted_turn(
         state.turn_nonce.clone(), std::time::Instant::now(), Some(cancel.clone()),
     ).await;
     if let Some(removed) = finish.removed_token {
-        removed.mark_completion_cleanup();
-        removed
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        super::saturating_decrement_global_active(shared);
+        super::bot_runtime::signal_released_token(shared, &removed, true);
     }
     if !requeue {
         tracing::warn!(
@@ -307,7 +361,7 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = queued.persistence_error.is_none()
+    queued.persistence_error.is_none()
         && (queued.enqueued
             || queued.merged
             || matches!(
@@ -316,12 +370,7 @@ pub async fn defer_unstarted_turn(
                     crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
                         | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
                 )
-            ));
-    if accepted {
-        super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
-            .await;
-    }
-    accepted
+            ))
 }
 
 pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {

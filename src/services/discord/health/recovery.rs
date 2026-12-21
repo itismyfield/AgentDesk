@@ -98,11 +98,9 @@ async fn apply_runtime_hard_stop_cleanup(
         token.cancelled.store(true, Ordering::Relaxed);
         discord::saturating_decrement_global_active(shared);
     }
-
     discord::turn_finalizer::cleanup::kick_thread_parents_after_turn_release(
         shared, provider, channel_id,
-    )
-    .await;
+    );
     shared.restart.recovering_channels.remove(&channel_id);
     shared.turn_start_times.remove(&channel_id);
 

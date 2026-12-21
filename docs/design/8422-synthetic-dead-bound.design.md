@@ -95,7 +95,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 | C3 | herdr_terminate/retired_wake.rs:46-52 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
 | C4 | turn_presence/supervisor.rs:691-701, 873-877 | owned 채널의 busy→idle(`turned_idle`) → WakeOwner | herdr 죽은 Bound는 idle 전환이 없다 |
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
-| C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs:428, 834 | idle kickoff·writer ready·backstop | 같은 판정 반복 |
+| C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; queue_io/backstop.rs `schedule_deferred_idle_queue_kickoff_inner` | idle kickoff·writer ready·backstop | 같은 판정 반복 |
 | C7 | queue_io/input_owner/claude_handoff.rs:470-478 | handoff journal 만기 | 해당 없음 |
 | C8 | queue_io/input_owner/routine.rs:399; restart_gate.rs:133; start_failure.rs:349 | 루틴·restart gate·start 실패 정산 | 해당 없음 |
 | C9 | drive.rs:124-170 | owner deadline(`settle_due`) | hold에는 due가 없다 |

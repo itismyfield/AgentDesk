@@ -5,13 +5,18 @@ use crate::services::cluster::intake_router_hook::{
     TransientIntake, try_route_intake,
 };
 use crate::services::cluster::intake_routing_config::OwnerAuthorityChannelOptIn;
+use crate::services::discord::{
+    pg_wakeup, schedule_deferred_idle_queue_kickoff_immediate, task_supervisor,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use poise::serenity_prelude as serenity;
+use route_wait::ReleaseWait;
 
 #[derive(Debug)]
 pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
+    pub(in crate::services::discord::router) held_channel: Option<serenity::ChannelId>,
     pub(in crate::services::discord::router) owned_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 }
@@ -28,7 +33,7 @@ mod admission;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
-mod boot_custody;
+pub(super) mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]
@@ -39,6 +44,7 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
+mod route_wait;
 tokio::task_local! {
     pub(super) static QUEUED_START_ORIGINS: Vec<String>;
 }
@@ -150,6 +156,7 @@ pub(crate) enum IntakeAdmission {
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
+        wait: admission::OpenRouteWait,
         prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     },
     Blocked {
@@ -162,6 +169,61 @@ impl IntakeAdmission {
     pub(in crate::services::discord) fn is_local_for_tests(&self) -> bool {
         matches!(self, Self::Local(_))
     }
+}
+
+fn replay_wait(submission: &IntakeSubmission) -> ReleaseWait {
+    let request = &submission.request;
+    ReleaseWait::Replay(replay_admission::discord_input(
+        submission.provider.as_str(),
+        request.channel_id.get(),
+        request.user_msg_id.get(),
+        request.source_message_ids.iter().map(|id| id.get()),
+        "",
+    ))
+}
+
+fn watch_release(
+    wait: ReleaseWait,
+    deps: &IntakeDeps<'_>,
+    provider: ProviderKind,
+    source: (serenity::ChannelId, serenity::MessageId),
+) {
+    let (channel, _) = source;
+    let Some(pool) = deps.shared.pg_pool.clone() else {
+        return;
+    };
+    let channel_key = channel.to_string();
+    let scope = match &wait {
+        ReleaseWait::Route(_) => provider.as_str(),
+        ReleaseWait::Replay(input) => &input.request_key,
+    };
+    let Some(pulse) = pg_wakeup::watch_route(&pool, &channel_key, scope) else {
+        return;
+    };
+    let shared = std::sync::Arc::downgrade(deps.shared);
+    let http = std::sync::Arc::downgrade(deps.http);
+    task_supervisor::spawn_observed("intake_route_release", async move {
+        let closed = pool.close_event();
+        let result = tokio::select! {
+            _ = closed => return,
+            result = wait.wait(&pool, pulse, &channel_key, provider.as_str()) => result,
+        };
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if let Err(reason) = result {
+            if let Some(http) = http.upgrade() {
+                boot_custody::watch_source((&shared, &http), provider, source, Some(reason), false);
+            }
+            return;
+        }
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared,
+            provider,
+            channel,
+            "intake_route_released",
+        );
+    });
 }
 
 /// Common convenience path for producers that do not already own a durable
@@ -321,12 +383,18 @@ async fn finish_admission(
             finish_admitted_local(deps, permit, submission).await?;
         }
         IntakeAdmission::DeferredOpenRoute {
-            prepared_uploads, ..
+            prepared_uploads,
+            wait,
+            ..
         } => {
             submission.preloaded_uploads.extend(prepared_uploads);
             let request = &submission.request;
             let ids = (request.channel_id, request.user_msg_id);
+            let provider = submission.provider.clone();
             if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
+                if live_enqueue_committed(&outcome) {
+                    watch_release(ReleaseWait::Route(wait), deps, provider, ids);
+                }
                 let site = "open_route_deferred";
                 let (http, shared) = (deps.http, deps.shared);
                 let verdict =
@@ -338,15 +406,15 @@ async fn finish_admission(
             }
         }
         IntakeAdmission::ReplayDeferred(defer) => {
-            if defer == replay_admission::ReplayDefer::LookupFailed {
-                let reason = IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
-                        .into(),
-                };
-                notify_blocked_intake(deps, &submission, &reason).await;
-            }
             let why = format!("replay check deferred ({defer:?})");
+            let source = (
+                submission.request.channel_id,
+                submission.request.user_msg_id,
+            );
+            let provider = submission.provider.clone();
+            let wait = replay_wait(&submission);
             hold_in_custody(deps, submission, why).await?;
+            watch_release(wait, deps, provider, source);
         }
         IntakeAdmission::Blocked { ref reason }
             if submission.origin.should_notify_blocked(reason) =>
@@ -435,8 +503,6 @@ fn defer_with_all_sources<'a, 'b: 'a>(
     Box::pin(defer_live_submission(deps, submission, true))
 }
 
-/// Queues a live input behind the slow backstop, with every absorbed source when asked; true once
-/// the queue durably holds it.
 pub(in crate::services::discord::router) async fn defer_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -505,15 +571,6 @@ async fn enqueue_live_submission(
             intervention,
             custody,
         ),
-    )
-    .await;
-    // The in-memory enqueue may still have succeeded when durable persistence
-    // reports an error. Always arm the lost-wakeup net when backlog exists.
-    super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-        deps.shared,
-        &submission.provider,
-        channel_id,
-        "intake_open_route_deferred",
     )
     .await;
     Some(outcome)

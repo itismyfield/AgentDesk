@@ -193,7 +193,7 @@ pub fn spawn_turn_bridge_with_pin(
     use tracing::Instrument;
     #[cfg(any(test, feature = "test-support"))]
     BRIDGE_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let bridge_lifetime = cancel_token.native_stop.register_bridge();
+    let bridge_lifetime = bridge.cancel_lifetime(&shared_owned, &cancel_token);
     let original_registration = super::live_bridge::retain_original(
         &bridge.provider,
         bridge.channel_id.get(),

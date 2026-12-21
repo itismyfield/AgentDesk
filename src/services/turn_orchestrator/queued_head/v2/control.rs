@@ -114,6 +114,7 @@ pub(in crate::services::turn_orchestrator) fn route(
                 persistence_error: Some(HELD.into()),
             });
         }
+        M::DispatchDropped { .. } => return Some(msg),
         M::AbandonPendingDispatch { reply, .. } => {
             let _ = reply.send(false);
         }

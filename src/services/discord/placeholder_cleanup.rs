@@ -1,5 +1,7 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use super::inflight::InflightTurnState;
 use crate::services::provider::ProviderKind;
@@ -91,40 +93,107 @@ pub struct PlaceholderCleanupRecord {
     pub source: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct PlaceholderCleanupKey {
-    provider: String,
-    channel_id: ChannelId,
-    message_id: MessageId,
+type PlaceholderCleanupKey = (ProviderKind, ChannelId, MessageId);
+
+#[derive(Debug)]
+struct StoredPlaceholderCleanupRecord {
+    terminal: Option<bool>,
+    recorded_at: Instant,
+    expiry: Option<tokio::task::AbortHandle>,
 }
 
-#[derive(Debug, Clone)]
-struct StoredPlaceholderCleanupRecord {
-    record: PlaceholderCleanupRecord,
-    recorded_at: Instant,
+impl Drop for StoredPlaceholderCleanupRecord {
+    fn drop(&mut self) {
+        if let Some(expiry) = self.expiry.take() {
+            expiry.abort();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct PlaceholderCleanupRegistry {
     records: dashmap::DashMap<PlaceholderCleanupKey, StoredPlaceholderCleanupRecord>,
+    owner: OnceLock<(Weak<dyn PlaceholderCleanupOwner>, tokio::runtime::Handle)>,
+}
+
+pub trait PlaceholderCleanupOwner: Send + Sync {
+    fn placeholder_cleanup(&self) -> &PlaceholderCleanupRegistry;
+    fn kick_queue(
+        self: Arc<Self>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        reason: &'static str,
+    );
 }
 
 impl PlaceholderCleanupRegistry {
+    pub fn attach<T: PlaceholderCleanupOwner + 'static>(&self, owner: &Arc<T>) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let owner: Weak<dyn PlaceholderCleanupOwner> = Arc::<T>::downgrade(owner);
+            let _ = self.owner.set((owner, runtime));
+        }
+    }
+
+    fn wake(&self, provider: ProviderKind, channel: ChannelId, reason: &'static str) {
+        if let Some((owner, runtime)) = self.owner.get()
+            && let Some(owner) = owner.upgrade()
+        {
+            let _runtime = runtime.enter();
+            owner.kick_queue(provider, channel, reason);
+        }
+    }
+
     pub fn record(&self, record: PlaceholderCleanupRecord) {
-        self.prune_expired();
-        let key = PlaceholderCleanupKey {
-            provider: record.provider.as_str().to_string(),
-            channel_id: record.channel_id,
-            message_id: record.message_id,
-        };
-        self.records.insert(
-            key,
-            StoredPlaceholderCleanupRecord {
-                record,
-                recorded_at: Instant::now(),
-            },
-        );
+        let terminal = matches!(
+            record.operation,
+            PlaceholderCleanupOperation::DeleteTerminal | PlaceholderCleanupOperation::EditTerminal
+        )
+        .then(|| record.outcome.is_committed());
+        let key = (record.provider, record.channel_id, record.message_id);
+        let recorded_at = Instant::now();
+        let mut entry = self
+            .records
+            .entry(key.clone())
+            .insert(StoredPlaceholderCleanupRecord {
+                terminal,
+                recorded_at,
+                expiry: None,
+            });
+        if terminal == Some(false)
+            && let Some((owner, runtime)) = self.owner.get()
+        {
+            let owner = owner.clone();
+            let expiry_key = key.clone();
+            entry.expiry = Some(
+                runtime
+                    .spawn(async move {
+                        tokio::time::sleep_until(recorded_at + PLACEHOLDER_CLEANUP_TTL).await;
+                        if let Some(owner) = owner.upgrade() {
+                            owner.placeholder_cleanup().remove(&expiry_key, |stored| {
+                                stored.recorded_at.elapsed() >= PLACEHOLDER_CLEANUP_TTL
+                            });
+                        }
+                    })
+                    .abort_handle(),
+            );
+        }
+        drop(entry);
+        if terminal == Some(true) {
+            self.wake(key.0, key.1, "placeholder_cleanup_committed");
+        }
         self.prune_capacity();
+    }
+
+    fn remove(
+        &self,
+        key: &PlaceholderCleanupKey,
+        expires: impl FnOnce(&StoredPlaceholderCleanupRecord) -> bool,
+    ) {
+        if let Some((_, stored)) = self.records.remove_if(key, |_, stored| expires(stored))
+            && stored.expiry.is_some()
+        {
+            self.wake(key.0.clone(), key.1, "placeholder_cleanup_hold_released");
+        }
     }
 
     pub(super) fn terminal_cleanup_committed(
@@ -133,77 +202,23 @@ impl PlaceholderCleanupRegistry {
         channel_id: ChannelId,
         message_id: MessageId,
     ) -> bool {
-        self.prune_expired();
-        let key = PlaceholderCleanupKey {
-            provider: provider.as_str().to_string(),
-            channel_id,
-            message_id,
-        };
-        self.records.get(&key).is_some_and(|stored| {
-            matches!(
-                stored.record.operation,
-                PlaceholderCleanupOperation::DeleteTerminal
-                    | PlaceholderCleanupOperation::EditTerminal
-            ) && stored.record.outcome.is_committed()
-        })
+        self.terminal_cleanup_state(provider, channel_id, message_id) == Some(true)
     }
 
-    /// #3607 signal-(c): a committed terminal-cleanup tombstone marks this
-    /// message id as the message a finished turn intentionally retired (deleted
-    /// or edited into its terminal form). Semantic alias over the existing
-    /// [`Self::terminal_cleanup_committed`] tombstone lookup — same
-    /// `DeleteTerminal | EditTerminal & committed` predicate — surfaced under a
-    /// guard-oriented name so the cleanup-protection call sites read clearly.
-    /// The tombstone survives the inflight row being cleared (TTL 1h), so it is
-    /// the durable authority a generic janitor consults before deleting.
-    pub(super) fn is_committed_terminal_anchor(
+    pub(super) fn terminal_cleanup_state(
         &self,
         provider: &ProviderKind,
         channel_id: ChannelId,
         message_id: MessageId,
-    ) -> bool {
-        self.terminal_cleanup_committed(provider, channel_id, message_id)
-    }
-
-    pub(super) fn terminal_cleanup_retry_pending(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> bool {
-        self.prune_expired();
-        self.terminal_cleanup_retry_pending_read_only(provider, channel_id, message_id)
-    }
-
-    pub(super) fn terminal_cleanup_retry_pending_read_only(
-        &self,
-        provider: &ProviderKind,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> bool {
-        let key = PlaceholderCleanupKey {
-            provider: provider.as_str().to_string(),
-            channel_id,
-            message_id,
-        };
-        self.records.get(&key).is_some_and(|stored| {
-            stored.recorded_at.elapsed() <= PLACEHOLDER_CLEANUP_TTL
-                && matches!(
-                    stored.record.operation,
-                    PlaceholderCleanupOperation::DeleteTerminal
-                        | PlaceholderCleanupOperation::EditTerminal
-                )
-                && matches!(
-                    stored.record.outcome,
-                    PlaceholderCleanupOutcome::Failed { .. }
-                )
-        })
-    }
-
-    fn prune_expired(&self) {
-        let now = Instant::now();
-        self.records
-            .retain(|_, stored| now.duration_since(stored.recorded_at) <= PLACEHOLDER_CLEANUP_TTL);
+    ) -> Option<bool> {
+        let stored = self
+            .records
+            .get(&(provider.clone(), channel_id, message_id))?;
+        if stored.recorded_at.elapsed() < PLACEHOLDER_CLEANUP_TTL {
+            stored.terminal
+        } else {
+            None
+        }
     }
 
     fn prune_capacity(&self) {
@@ -221,8 +236,8 @@ impl PlaceholderCleanupRegistry {
             .map(|entry| (entry.key().clone(), entry.value().recorded_at))
             .collect();
         oldest.sort_by_key(|(_, recorded_at)| *recorded_at);
-        for (key, _) in oldest.into_iter().take(excess) {
-            self.records.remove(&key);
+        for (key, recorded_at) in oldest.into_iter().take(excess) {
+            self.remove(&key, |stored| stored.recorded_at == recorded_at);
         }
     }
 }
@@ -334,13 +349,6 @@ pub(super) fn classify_delete_error(detail: &str) -> PlaceholderCleanupOutcome {
 ///     delivery already committed owns that message; deleting it would race the
 ///     turn's own finalization. This is the fast path that needs no registry
 ///     write to have landed yet.
-///   - signal (c) — the durable [`PlaceholderCleanupRegistry`] tombstone
-///     ([`PlaceholderCleanupRegistry::is_committed_terminal_anchor`]). It is
-///     written by the terminal-cleanup commit and survives the inflight row
-///     being cleared (TTL 1h, production-wired in `tmux_watcher.rs`), so it is
-///     the authority for the accident shape this guard exists to stop: the
-///     inflight is already gone but a janitor is about to delete the message the
-///     terminal cleanup just committed.
 ///
 /// Signal (b) (the `delivery_record` panel-message ledger) is deliberately
 /// EXCLUDED: it is #3089 dead code (env OFF, and even the accident record stores
@@ -359,7 +367,7 @@ pub(in crate::services::discord) fn committed_terminal_anchor_protects_delete(
     {
         return true;
     }
-    registry.is_committed_terminal_anchor(provider, channel_id, message_id)
+    registry.terminal_cleanup_committed(provider, channel_id, message_id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,12 +391,11 @@ pub fn terminal_cleanup_protects_delete(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> Option<TerminalCleanupDeleteProtection> {
-    if committed_terminal_anchor_protects_delete(registry, provider, channel_id, message_id, None) {
-        return Some(TerminalCleanupDeleteProtection::CommittedTerminal);
+    match registry.terminal_cleanup_state(provider, channel_id, message_id) {
+        Some(true) => Some(TerminalCleanupDeleteProtection::CommittedTerminal),
+        Some(false) => Some(TerminalCleanupDeleteProtection::RetryPending),
+        None => None,
     }
-    registry
-        .terminal_cleanup_retry_pending(provider, channel_id, message_id)
-        .then_some(TerminalCleanupDeleteProtection::RetryPending)
 }
 
 /// #3607 panel-sweep terminal-anchor guard wrapper. Returns true (and emits the

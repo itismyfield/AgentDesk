@@ -22,7 +22,8 @@ pub use self::channel_routing::{
     resolve_runtime_channel_binding_status, resolve_thread_parent,
     resolve_thread_parent_and_record, scope_intake_reads, synthetic_thread_channel_name,
     validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,
-    validate_rest_channel_routing, validate_rest_channel_routing_with_parent,
+    validate_queued_channel_routing, validate_rest_channel_routing,
+    validate_rest_channel_routing_with_parent,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
@@ -79,25 +80,7 @@ pub async fn rebind_channel_session(
     session_id: &str,
 ) -> (Option<String>, Option<String>) {
     let mut data = shared.core.lock().await;
-    let session = data
-        .sessions
-        .entry(channel_id)
-        .or_insert_with(|| DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            selector_generation: 0,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(channel_id.get()),
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: runtime_store::process_generation(),
-        });
+    let session = data.session_entry(channel_id);
     let previous_path = session.current_path.clone();
     let previous_session_id = session.session_id.clone();
     session.channel_id = Some(channel_id.get());
