@@ -317,7 +317,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
             .await
             .unwrap();
         }
-        super::native_effects::retry_reactions(&shared).await;
+        crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
         assert_eq!(
             observed(),
             if expected == ResultKind::Executed {
