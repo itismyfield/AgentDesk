@@ -465,7 +465,7 @@ pub fn make_shared_data_for_tests_with_ports(
             restoring_inputs: Default::default(),
             restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
+
             queue_transition_waiters: Default::default(),
             #[cfg(unix)]
             hosted_promote_holds: Default::default(),

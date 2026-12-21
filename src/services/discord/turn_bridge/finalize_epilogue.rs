@@ -737,7 +737,7 @@ mod tests {
                     intervention.message_id
                 );
                 assert_eq!(
-                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
+                    shared.restart.deferred_hook_channels.len(),
                     1,
                     "requeue-front after dispatch failure must re-arm the drain"
                 );

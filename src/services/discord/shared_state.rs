@@ -578,8 +578,6 @@ pub struct RestartLifecycle {
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,
     /// Set to true after startup reconciliation + recovery is complete (#122).
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
-    /// Number of queued deferred idle-queue kickoffs waiting to run.
-    pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
     pub queue_transition_waiters:
         std::sync::Mutex<std::collections::HashSet<(ChannelId, ChannelId)>>,

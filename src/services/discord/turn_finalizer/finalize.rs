@@ -126,7 +126,8 @@ pub(super) async fn do_finalize_with_probe(
     // clear can erase it. Watcher submitters provide the pre-clear snapshot;
     // other paths may still have the matching row on disk here.
     let terminal_turn_nonce = submit_snapshot
-        .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id)
+        .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id
+            && key.matches_episode_nonce(snapshot.turn_nonce.as_deref()))
         .and_then(|snapshot| snapshot.turn_nonce.clone())
         .or_else(|| {
             crate::services::discord::inflight::load_inflight_state(&provider, channel_id.get())
@@ -253,9 +254,8 @@ pub(super) async fn do_finalize_with_probe(
             shared.turn_finalizer.guarded_finish_residues().insert(
                 channel_id,
                 GuardedFinishResidue {
-                    expected_user_msg_id: key.user_msg_id,
+                    turn_key: key,
                     active_user_msg_id,
-                    generation: key.generation,
                     provider: provider.clone(),
                     terminal_turn_nonce: terminal_turn_nonce.clone(),
                     active_turn_nonce: active_snapshot.active_turn_nonce.clone(),
@@ -585,7 +585,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
+                    shared.restart.deferred_hook_channels.len(),
                     if submitted == active { 1 } else { 0 },
                     "parent kickoff for submit {submitted} and active {active}",
                 );

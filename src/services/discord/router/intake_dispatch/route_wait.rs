@@ -58,12 +58,7 @@ impl ReleaseWait {
             let closed = pool.close_event();
             let result = tokio::select! {
                 _ = closed => return,
-                result = async {
-                    match self {
-                        Self::Route(wait) => wait.wait(&pool, pulse, &channel_key, provider.as_str()).await,
-                        Self::Replay(input) => replay_released(&pool, pulse, &input).await,
-                    }
-                } => result,
+                result = self.wait(&pool, pulse, &channel_key, provider.as_str()) => result,
             };
             let Some(shared) = shared.upgrade() else {
                 return;
@@ -87,28 +82,7 @@ impl ReleaseWait {
             );
         });
     }
-}
 
-async fn replay_released(
-    pool: &PgPool,
-    mut pulse: pg_wakeup::Subscription,
-    input: &CanonicalInput,
-) -> Result<(), TransientIntake> {
-    use replay_admission::{ReplayDefer, ReplayPreflight};
-    loop {
-        pulse.begin_read();
-        match replay_admission::preflight_source(pool, input).await {
-            ReplayPreflight::Defer(ReplayDefer::Transient(reason)) => return Err(reason),
-            ReplayPreflight::Defer(ReplayDefer::LookupFailed) => {
-                return Err(TransientIntake::Postgres("replay receipt lookup"));
-            }
-            ReplayPreflight::Defer(_) => pulse.changed().await,
-            _ => return Ok(()),
-        }
-    }
-}
-
-impl OpenRouteWait {
     async fn wait(
         self,
         pool: &PgPool,
@@ -116,6 +90,36 @@ impl OpenRouteWait {
         channel: &str,
         provider: &str,
     ) -> Result<(), TransientIntake> {
+        use replay_admission::{ReplayDefer, ReplayPreflight};
+        loop {
+            pulse.begin_read();
+            let deadline = match &self {
+                Self::Route(route) => route.read(pool, channel, provider).await?,
+                Self::Replay(input) => match replay_admission::preflight_source(pool, input).await {
+                    ReplayPreflight::Defer(ReplayDefer::Transient(reason)) => return Err(reason),
+                    ReplayPreflight::Defer(ReplayDefer::LookupFailed) =>
+                        return Err(TransientIntake::Postgres("replay receipt lookup")),
+                    ReplayPreflight::Defer(_) => Some(None),
+                    _ => None,
+                },
+            };
+            match deadline {
+                None => return Ok(()),
+                Some(Some(seconds)) if seconds <= 0.0 => return Ok(()),
+                Some(Some(seconds)) => tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs_f64(seconds)) => {},
+                    () = pulse.changed() => {},
+                },
+                Some(None) => pulse.changed().await,
+            }
+        }
+    }
+}
+
+impl OpenRouteWait {
+    async fn read(
+        self, pool: &PgPool, channel: &str, provider: &str,
+    ) -> Result<Option<Option<f64>>, TransientIntake> {
         let sql = format!(
             "SELECT CASE WHEN id = $3 AND status = 'pending' AND $4::BIGINT IS NOT NULL
                          THEN GREATEST(0, EXTRACT(EPOCH FROM
@@ -127,31 +131,17 @@ impl OpenRouteWait {
                     OR ($3 IS NULL AND provider = $2 AND routing_state = 'held'))
               LIMIT 1"
         );
-        loop {
-            pulse.begin_read();
-            match sqlx::query_scalar::<_, Option<f64>>(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(channel)
-                .bind(provider)
-                .bind(self.id)
-                .bind(self.stale_after_secs.map(|secs| secs.max(1) as i64))
-                .fetch_optional(pool)
-                .await
-            {
-                Ok(None) => return Ok(()),
-                Ok(Some(Some(seconds))) if seconds <= 0.0 => return Ok(()),
-                Ok(Some(Some(seconds))) => {
-                    tokio::select! {
-                        () = tokio::time::sleep(Duration::from_secs_f64(seconds)) => {}
-                        () = pulse.changed() => {}
-                    }
-                }
-                Ok(Some(None)) => pulse.changed().await,
-                Err(error) => {
-                    tracing::warn!(%error, %channel, "held intake route could not be read");
-                    return Err(TransientIntake::Postgres("held intake route lookup"));
-                }
-            }
-        }
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(channel)
+            .bind(provider)
+            .bind(self.id)
+            .bind(self.stale_after_secs.map(|secs| secs.max(1) as i64))
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, %channel, "held intake route could not be read");
+                TransientIntake::Postgres("held intake route lookup")
+            })
     }
 }
 
@@ -190,11 +180,10 @@ mod tests {
             .expect("LISTEN reconciliation");
         assert!(pg_wakeup::watch_route(&pool, channel, "claude").is_none());
 
-        let wait = OpenRouteWait {
+        let wait = ReleaseWait::Route(OpenRouteWait {
             id: Some(id),
             stale_after_secs: None,
-        }
-        .wait(&pool, pulse.clone(), channel, "claude");
+        }).wait(&pool, pulse.clone(), channel, "claude");
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         assert!(
@@ -228,11 +217,10 @@ mod tests {
             pg_wakeup::watch_route(&pool, channel, "recovered").expect("late listener");
         timeout(
             WAIT,
-            OpenRouteWait {
+            ReleaseWait::Route(OpenRouteWait {
                 id: Some(id),
                 stale_after_secs: None,
-            }
-            .wait(&pool, after_settlement, channel, "claude"),
+            }).wait(&pool, after_settlement, channel, "claude"),
         )
         .await
         .expect("committed state is sufficient even without a notification")
@@ -252,11 +240,10 @@ mod tests {
         let pulse = pg_wakeup::watch_route(&pool, channel, "claude").expect("route listener");
         timeout(
             WAIT,
-            OpenRouteWait {
+            ReleaseWait::Route(OpenRouteWait {
                 id: Some(id),
                 stale_after_secs: Some(1),
-            }
-            .wait(&pool, pulse, channel, "claude"),
+            }).wait(&pool, pulse, channel, "claude"),
         )
         .await
         .expect("the pending deadline fires without a terminal notification")

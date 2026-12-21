@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::ChannelId;
 
@@ -134,6 +135,19 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
     .await
 }
 
+
+impl super::turn_context::TurnBridgeContext {
+    pub(super) fn cancel_lifetime(
+        &self,
+        shared: &Arc<SharedData>,
+        token: &Arc<CancelToken>,
+    ) -> CancelledBridgeRelease {
+        CancelledBridgeRelease::register(
+            shared, token, &self.provider, self.channel_id,
+        )
+    }
+}
+
 pub struct CancelledBridgeRelease {
     guard: Option<Arc<()>>,
     owner: std::sync::Weak<SharedData>,
@@ -165,13 +179,12 @@ impl Drop for CancelledBridgeRelease {
         let (Some(shared), Some(token)) = (self.owner.upgrade(), self.token.upgrade()) else {
             return;
         };
-        if token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        if token.cancelled.load(Ordering::Acquire)
             && !token.is_completion_cleanup()
             && !token.native_stop.has_live_bridge()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && tokio::runtime::Handle::try_current().is_ok()
         {
             let (provider, channel) = (self.provider.clone(), self.channel);
-            let _runtime = runtime.enter();
             super::task_supervisor::spawn_observed("cancelled_bridge_released", async move {
                 release_cancelled_after_source(&shared, &provider, channel, &token).await;
             });
@@ -210,25 +223,39 @@ async fn release_cancelled_after_source(
             && !residue_owns_anchor(shared, channel, observed)
     };
     if !same_owner(&observed)
-        || !expected
-            .cancelled
-            .load(std::sync::atomic::Ordering::Acquire)
+        || !expected.cancelled.load(Ordering::Acquire)
+        || expected.is_completion_cleanup()
     {
         return;
     }
     #[cfg(unix)]
-    if expected.herdr_interrupt_state().is_some() {
-        release_cancelled_herdr_turn(shared, provider, channel, expected).await;
+    let herdr = expected.herdr_interrupt_state().is_some();
+    #[cfg(not(unix))]
+    let herdr = false;
+    #[cfg(unix)]
+    if herdr && super::host_liveness::herdr_turn_end::confirmed(shared, provider, channel.get(), expected)
+        .await.is_none()
+    {
         return;
     }
-    release_zombie_foreground_turn_guarded(
-        shared,
-        provider,
-        channel,
-        "cancelled_source_release",
-        same_owner,
-    )
-    .await;
+    release_with_evidence(
+        shared, provider, channel, "cancelled_source_release",
+        |snapshot| if herdr {
+            ZombieForegroundEvidence {
+                mailbox_holds_active_turn: same_owner(snapshot),
+                active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
+                bridge_live: expected.native_stop.has_live_bridge(),
+                tui_structurally_idle: Some(true),
+            }
+        } else {
+            collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref())
+        },
+        |observed| {
+            same_owner(observed)
+                && !expected.is_completion_cleanup()
+                && !expected.native_stop.has_live_bridge()
+        },
+    ).await;
 }
 
 #[cfg(unix)]
@@ -240,7 +267,7 @@ pub async fn watch_cancelled_herdr_release(
 ) {
     if !expected
         .cancelled
-        .load(std::sync::atomic::Ordering::Acquire)
+        .load(Ordering::Acquire)
         || expected.herdr_interrupt_state().is_none()
     {
         return;
@@ -270,47 +297,10 @@ pub async fn release_cancelled_after_turn_signal(
     channel: ChannelId,
 ) {
     if let Some(mailbox) = shared.mailbox_peek(channel)
-        && let Some(token) = mailbox.snapshot().await.cancel_token
-        && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        && let Ok(Some(token)) = mailbox.cancel_token().await
     {
         release_cancelled_after_source(shared, provider, channel, &token).await;
     }
-}
-
-#[cfg(unix)]
-pub async fn release_cancelled_herdr_turn(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    expected: &Arc<CancelToken>,
-) {
-    use std::sync::atomic::Ordering;
-    if super::host_liveness::herdr_turn_end::confirmed(shared, provider, channel.get(), expected)
-        .await
-        .is_none()
-    {
-        return;
-    }
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "/stop",
-        |snapshot| ZombieForegroundEvidence {
-            mailbox_holds_active_turn: snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, expected)),
-            active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
-            bridge_live: expected.native_stop.has_live_bridge(),
-            tui_structurally_idle: Some(true),
-        },
-        |observed| {
-            !expected.native_stop.has_live_bridge()
-                && !residue_owns_anchor(shared, channel, observed)
-        },
-    )
-    .await;
 }
 
 async fn release_with_evidence(
@@ -373,16 +363,13 @@ async fn release_with_evidence(
     .await;
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::record_finish(channel_id, &finish);
-    let finish_status = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(_) => "finished",
-        crate::services::turn_orchestrator::TokenFinish::NoActiveTurn(_) => "no_active_turn",
-        crate::services::turn_orchestrator::TokenFinish::TokenMismatch { .. } => "token_mismatch",
-        crate::services::turn_orchestrator::TokenFinish::Unavailable => "unavailable",
-        crate::services::turn_orchestrator::TokenFinish::NoMailbox => "no_mailbox",
-    };
-    let finished = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(result) => Some(result),
-        _ => None,
+    use crate::services::turn_orchestrator::TokenFinish;
+    let (finished, finish_status) = match &finish {
+        TokenFinish::Finished(result) => (Some(result), "finished"),
+        TokenFinish::NoActiveTurn(_) => (None, "no_active_turn"),
+        TokenFinish::TokenMismatch { .. } => (None, "token_mismatch"),
+        TokenFinish::Unavailable => (None, "unavailable"),
+        TokenFinish::NoMailbox => (None, "no_mailbox"),
     };
     let released = finished.is_some();
     if released {

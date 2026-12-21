@@ -125,6 +125,22 @@ async fn defer_foreign(
 ) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
+        #[cfg(unix)]
+        match crate::services::discord::inflight::row_removed::watch(provider, state.channel_id) {
+            Ok(watch) => {
+                let (shared, provider) = (shared.clone(), provider.clone());
+                let channel = ChannelId::new(state.channel_id);
+                crate::services::discord::task_supervisor::spawn_observed("foreign_start_row_removed", async move {
+                    if let Some(watch) = watch {
+                        watch.removed().await;
+                    }
+                    crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
+                        shared, provider, channel, reason,
+                    );
+                });
+            }
+            Err(error) => tracing::warn!(channel_id = state.channel_id, %error, "foreign inflight row release not observable"),
+        }
         crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(());
     }

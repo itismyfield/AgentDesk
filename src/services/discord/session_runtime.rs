@@ -16,7 +16,7 @@ pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
 };
 pub use self::channel_routing::{
-    RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent,
+    RuntimeChannelBindingStatus, checked_thread_parent, known_thread_parent, retryable_parent_read,
     provider_handles_channel, resolve_channel_category, resolve_channel_name,
     resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,

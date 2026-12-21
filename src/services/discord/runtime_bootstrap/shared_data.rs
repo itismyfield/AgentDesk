@@ -173,7 +173,7 @@ pub(super) fn run_bot_build_shared_data(
             restoring_inputs:Default::default(),
  restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
+
             queue_transition_waiters: Default::default(),
             #[cfg(unix)]
             hosted_promote_holds: Default::default(),
@@ -271,21 +271,6 @@ pub(super) fn run_bot_build_shared_data(
         runtime_ports: RUNTIME_PORTS,
     });
     shared.ui.placeholder_cleanup.attach(&shared);
-    #[cfg(unix)]
-    if shared.provider == ProviderKind::Codex {
-        let owner = Arc::downgrade(&shared);
-        shared
-            .core
-            .try_lock()
-            .expect("new core is unlocked")
-            .on_session_attached(move |channel| {
-                if let Some(shared) = owner.upgrade() {
-                    crate::services::discord::queue_dispatch::canary_workspace::workspace_changed(
-                        shared, channel,
-                    );
-                }
-            });
-    }
     shared
 }
 

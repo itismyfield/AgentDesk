@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serenity::model::id::{ChannelId, MessageId};
 
-use super::SharedData;
+use super::{SharedData, TurnKey};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
@@ -84,9 +84,8 @@ pub async fn handle_idle_queue_guard_skip(
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
 pub struct GuardedFinishResidue {
-    pub expected_user_msg_id: u64,
+    pub turn_key: TurnKey,
     pub active_user_msg_id: u64,
-    pub generation: u64,
     pub provider: ProviderKind,
     pub terminal_turn_nonce: Option<String>,
     pub active_turn_nonce: Option<String>,

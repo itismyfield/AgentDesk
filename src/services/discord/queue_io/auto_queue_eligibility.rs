@@ -30,7 +30,7 @@ fn held(provider: &ProviderKind, channel_id: ChannelId, snapshot: &ChannelMailbo
 /// then asked with the channel's actual parent, over `http` or, for `None`, the runtime's handle.
 pub async fn queued_reach(
     http: Option<&Arc<serenity::Http>>,
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
@@ -41,9 +41,6 @@ pub async fn queued_reach(
     if snapshot.intervention_queue.is_empty() || held(provider, channel_id, snapshot) {
         return QueuedReach::NoCandidate;
     }
-    let mut parent_read_retries = [1, 3, 7]
-        .into_iter()
-        .take(if http.is_none() { 3 } else { 0 });
     let runtime_http;
     let http = match http {
         Some(http) => http,
@@ -56,26 +53,19 @@ pub async fn queued_reach(
         }
     };
     // An unread parent is no parent-less channel: a thread its parent gates would read closed.
-    let parent = loop {
-        match session_runtime::checked_thread_parent(http, channel_id).await {
-            Ok(parent) => break parent,
-            Err(serenity::Error::Http(error))
-                if (error
-                    .status_code()
-                    .is_some_and(|status| status.is_server_error())
-                    || matches!(&error, serenity::http::HttpError::Request(request)
-                        if request.is_connect() || request.is_timeout())) =>
+    let parent = match session_runtime::checked_thread_parent(http, channel_id).await {
+        Ok(parent) => parent,
+        Err(error) => {
+            let queue = &snapshot.intervention_queue;
+            if session_runtime::retryable_parent_read(&error)
+                && let Prefix::Ready { at } = prefix::select(queue, |item| input_class(provider, channel_id, item))
+                && prefix::eligible(&queue[at])
             {
-                let Some(delay) = parent_read_retries.next() else {
-                    tracing::warn!(
-                        channel_id = channel_id.get(),
-                        "queued parent observation retries exhausted"
-                    );
-                    return QueuedReach::Wait;
-                };
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                (shared.router_ports.watch_queued_parent)(
+                    shared, http, provider.clone(), (channel_id, queue[at].message_id),
+                );
             }
-            Err(_) => return QueuedReach::Wait,
+            return QueuedReach::Wait;
         }
     };
     let gate = shared.router_ports.queued_head_inject_covers;

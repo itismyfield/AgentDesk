@@ -592,6 +592,13 @@ pub async fn checked_thread_parent(
     Ok(parent)
 }
 
+pub fn retryable_parent_read(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(http)
+        if http.status_code().is_some_and(|status| status.is_server_error())
+            || matches!(http, serenity::http::HttpError::Request(request)
+                if request.is_connect() || request.is_timeout()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_actual_thread_kind;

@@ -318,11 +318,6 @@ pub(super) async fn admit_after_remote_check(
         authority_channel_opt_in,
         &decision,
     );
-    let wait = route_wait(
-        &decision,
-        authority_channel_opt_in,
-        effective_config.forward_pre_claim_timeout_secs,
-    );
     let stale_recovery = match &decision {
         IntakeRouterDecision::DeferredOpenRoute {
             open_route_id: Some(route_id),
@@ -356,30 +351,13 @@ pub(super) async fn admit_after_remote_check(
         }
         _ => true,
     };
-    let mut admission = if !stale_recovery {
-        match decision {
-            IntakeRouterDecision::DeferredOpenRoute {
-                target_instance_id, ..
-            } => IntakeAdmission::DeferredOpenRoute {
-                target_instance_id,
-                prepared_uploads: Vec::new(),
-                wait,
-            },
-            other => admission_for_decision(
-                authority_channel_opt_in,
-                effective_config.forward_pre_claim_timeout_secs,
-                other,
-                submission,
-            ),
-        }
-    } else {
-        admission_for_decision(
-            authority_channel_opt_in,
-            effective_config.forward_pre_claim_timeout_secs,
-            decision,
-            submission,
-        )
-    };
+    let mut admission = admission_for_decision(
+        authority_channel_opt_in,
+        effective_config.forward_pre_claim_timeout_secs,
+        decision,
+        submission,
+        stale_recovery,
+    );
 
     match &mut admission {
         IntakeAdmission::Local(permit) => permit.prepared_uploads = prepared_uploads,
@@ -393,44 +371,13 @@ pub(super) async fn admit_after_remote_check(
     admission
 }
 
-fn route_wait(
-    decision: &IntakeRouterDecision,
-    authority: OwnerAuthorityChannelOptIn,
-    timeout_secs: u64,
-) -> super::route_wait::OpenRouteWait {
-    let mut wait = super::route_wait::OpenRouteWait {
-        id: None,
-        stale_after_secs: None,
-    };
-    if let IntakeRouterDecision::DeferredOpenRoute {
-        open_route_id,
-        open_route_status,
-        resolved_owner,
-        ..
-    } = decision
-    {
-        wait.id = *open_route_id;
-        if matches!(authority, OwnerAuthorityChannelOptIn::NotOptedIn)
-            && matches!(resolved_owner, ResolvedSessionOwner::LiveLocal)
-            && *open_route_status == Some(IntakeOutboxStatus::Pending)
-        {
-            wait.stale_after_secs = Some(timeout_secs);
-        }
-    }
-    wait
-}
-
-pub(super) fn admission_for_decision(
+fn admission_for_decision(
     authority_channel_opt_in: OwnerAuthorityChannelOptIn,
     forward_pre_claim_timeout_secs: u64,
     decision: IntakeRouterDecision,
     submission: &IntakeSubmission,
+    stale_recovery: bool,
 ) -> IntakeAdmission {
-    let wait = route_wait(
-        &decision,
-        authority_channel_opt_in,
-        forward_pre_claim_timeout_secs,
-    );
     match decision {
         IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::Transient(reason),
@@ -459,33 +406,25 @@ pub(super) fn admission_for_decision(
         // execution begins. The retirement CAS relies on the pending status
         // predicate and PostgreSQL row lock, not advisory-lock coverage.
         IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id,
-            open_route_status,
-            open_route_age_secs,
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-            ..
-        } if open_route_status == Some(IntakeOutboxStatus::Pending)
-            && open_route_age_secs.is_some_and(|age| age >= forward_pre_claim_timeout_secs)
-            && matches!(
-                authority_channel_opt_in,
-                OwnerAuthorityChannelOptIn::NotOptedIn
-            ) =>
-        {
-            tracing::warn!(
-                %target_instance_id,
-                ?open_route_status,
-                authority_channel_opt_in = authority_channel_opt_in.as_str(),
-                "[intake_dispatch] admitted local live owner despite pending open route; stale-route recovery exception"
-            );
-            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+            target_instance_id, open_route_id, open_route_status, open_route_age_secs, resolved_owner,
+        } => {
+            let stale_after_secs = (open_route_id.is_some()
+                && open_route_status == Some(IntakeOutboxStatus::Pending)
+                && matches!(resolved_owner, ResolvedSessionOwner::LiveLocal)
+                && matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn))
+                .then_some(forward_pre_claim_timeout_secs);
+            if stale_recovery
+                && stale_after_secs.zip(open_route_age_secs).is_some_and(|(limit, age)| age >= limit)
+            {
+                IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
+            } else {
+                IntakeAdmission::DeferredOpenRoute {
+                    target_instance_id,
+                    prepared_uploads: Vec::new(),
+                    wait: super::route_wait::OpenRouteWait { id: open_route_id, stale_after_secs },
+                }
+            }
         }
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id, ..
-        } => IntakeAdmission::DeferredOpenRoute {
-            target_instance_id,
-            prepared_uploads: Vec::new(),
-            wait,
-        },
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     }
 }

@@ -261,9 +261,8 @@ async fn matching_residue_keeps_release_priority_over_cancel_source_signal() {
     let snapshot = shared.mailbox(channel).snapshot().await;
     let queue_before = format!("{:?}", snapshot.intervention_queue);
     let residue = GuardedFinishResidue {
-        expected_user_msg_id: channel.get() + 1,
+        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(channel, channel.get() + 1, 0),
         active_user_msg_id: channel.get() + 1,
-        generation: 0,
         provider: ProviderKind::Claude,
         terminal_turn_nonce: snapshot.active_turn_nonce.clone(),
         active_turn_nonce: snapshot.active_turn_nonce.clone(),
@@ -357,9 +356,8 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
             .is_some_and(|active| Arc::ptr_eq(active, &token))
     );
     let residue = GuardedFinishResidue {
-        expected_user_msg_id: channel.get() + 1,
+        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(channel, channel.get() + 1, 0),
         active_user_msg_id: channel.get() + 1,
-        generation: 0,
         provider: ProviderKind::Claude,
         terminal_turn_nonce: observed.active_turn_nonce.clone(),
         active_turn_nonce: observed.active_turn_nonce.clone(),

@@ -21,6 +21,7 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     admit_and_finish_queued,
     start_exact_retry,
     queued_head_inject_covers: super::queued_head_inject_covers,
+    watch_queued_parent: super::intake_dispatch::boot_custody::watch_queued_parent,
     queued_head_ready: InjectOrigin::queued_head_ready,
     inject_queued_head,
     owned_original: super::input_payload::owned_original,

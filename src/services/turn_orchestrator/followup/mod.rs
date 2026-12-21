@@ -330,8 +330,7 @@ mod tests {
         assert_eq!(
             shared
                 .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .deferred_hook_channels.len(),
             0,
             "requeue alone must not expose the successor before terminal projection settles"
         );
@@ -368,8 +367,7 @@ mod tests {
         assert_eq!(
             shared
                 .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .deferred_hook_channels.len(),
             0,
             "neither direct nor listener kickoff may run before the edit completes"
         );
@@ -396,8 +394,7 @@ mod tests {
         assert_eq!(
             shared
                 .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .deferred_hook_channels.len(),
             1,
             "the delivery completion edge arms exactly one successor kickoff"
         );
@@ -580,8 +577,7 @@ mod tests {
         assert_eq!(
             shared
                 .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .deferred_hook_channels.len(),
             0,
             "the cap-reaching call itself must not schedule an automatic kickoff"
         );

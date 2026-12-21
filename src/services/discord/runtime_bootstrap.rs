@@ -351,6 +351,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let confirmed =
         super::tui_direct_pending_start::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
     super::turn_presence::supervisor::register(&provider, &confirmed);
+    #[cfg(unix)]
+    super::queue_dispatch::canary_workspace::watch_settings(&shared).await;
     super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 
     // Presence sends only after the token is set, and only where turn mode is configured.

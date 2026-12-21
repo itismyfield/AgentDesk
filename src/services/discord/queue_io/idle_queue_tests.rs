@@ -102,8 +102,7 @@ async fn deferred_kickoff_coalesces_per_channel_while_task_is_live() {
     assert_eq!(
         shared
             .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
+            .deferred_hook_channels.len(),
         1,
         "duplicate deferred kicks for one channel must share one live task"
     );
@@ -121,7 +120,7 @@ async fn coalesced_immediate_kick_notifies_existing_slow_task() {
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_024_281);
-    let notify = Arc::new(BackstopSlot::new());
+    let notify = Arc::new(BackstopSlot::default());
     shared
         .restart
         .deferred_hook_channels

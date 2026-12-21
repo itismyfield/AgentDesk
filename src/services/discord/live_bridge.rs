@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -23,6 +24,7 @@ pub struct Slot {
     deferred: Mutex<Option<DriftState>>,
     pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
+    queue_waiting: AtomicBool,
 }
 
 impl Slot {
@@ -126,6 +128,7 @@ pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
         deferred: Mutex::default(),
         gate: Arc::new(RwLock::new(())),
         originals: Mutex::default(),
+        queue_waiting: AtomicBool::new(false),
     });
     *slot = Arc::downgrade(&new);
     new
@@ -241,20 +244,26 @@ async fn register_for_turn(
     };
     match registration {
         Ok(registration) => Ok(registration),
-        Err(()) => Err(defer_unstarted_turn(
-            shared,
-            provider,
-            state,
-            cancel,
-            requeue_on_deferral,
-            "original_bridge_start_deferred",
-        )
-        .await),
+        Err(()) => {
+            let reason = "original_bridge_start_deferred";
+            let queued = defer_unstarted_turn(shared, provider, state, cancel, requeue_on_deferral, reason).await;
+            if queued {
+                let channel = ChannelId::new(state.channel_id);
+                let slot = slot(provider, state.channel_id);
+                if !slot.queue_waiting.swap(true, Ordering::AcqRel) {
+                    let (shared, provider) = (shared.clone(), provider.clone());
+                    super::task_supervisor::spawn_observed("original_bridge_recovery_release", async move {
+                        drop(slot.gate.read().await);
+                        slot.queue_waiting.store(false, Ordering::Release);
+                        super::schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+                    });
+                }
+            }
+            Err(queued)
+        }
     }
 }
 
-/// Releases an unstarted turn's mailbox claim and, when asked, front-requeues its prompt
-/// behind the slow backstop only; returns whether the prompt is queued for a retry.
 pub async fn defer_unstarted_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -307,7 +316,7 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = queued.persistence_error.is_none()
+    queued.persistence_error.is_none()
         && (queued.enqueued
             || queued.merged
             || matches!(
@@ -316,16 +325,7 @@ pub async fn defer_unstarted_turn(
                     crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
                         | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
                 )
-            ));
-    if accepted {
-        super::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider.clone(),
-            channel,
-            reason,
-        );
-    }
-    accepted
+            ))
 }
 
 pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {
