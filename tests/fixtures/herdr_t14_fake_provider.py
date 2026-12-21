@@ -60,6 +60,8 @@ def wait_file(path):
 def wait_dialog_release(path):
     while not path.is_file():
         if select.select([0], [], [], 0.025)[0] and not path.is_file():
+            if not os.read(0, 1):
+                raise SystemExit(0)
             append(CASE / "early-inputs.jsonl", {"at": stamp(), "provider": PROVIDER})
             raise RuntimeError("input before release")
 
@@ -563,4 +565,5 @@ try:
             break
         append(CASE / "post-inputs.jsonl", {"raw_bytes": list(extra)})
 finally:
-    termios.tcsetattr(0, termios.TCSANOW, original)
+    if os.isatty(0):
+        termios.tcsetattr(0, termios.TCSANOW, original)
