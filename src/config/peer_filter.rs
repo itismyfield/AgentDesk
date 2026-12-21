@@ -19,13 +19,6 @@ enum_labels!(
     pub fn as_str(self) -> &'static str
 );
 
-impl PeerFilterMode {
-    /// Keeps the default out of saved YAML so a later default change still applies.
-    pub(crate) fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::PeerFilterMode;

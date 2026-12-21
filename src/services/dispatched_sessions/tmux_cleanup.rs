@@ -34,15 +34,19 @@ pub(super) async fn kill_tmux_session_impl(
         return preserved_without_probe(pool, session_key, &tmux_name, "tmux_probe_failed").await;
     }
     let tmux_was_alive = tmux_presence == SessionPresence::Present;
-    let mut idle_decision_last_seen_nanos = None;
+    let idle_decision_last_seen_nanos = if reason_is_idle_cleanup
+        || (tmux_was_alive && minimum_idle_minutes.is_some())
+    {
+        let last_seen = dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key);
+        Some(last_seen.await.unwrap_or(0))
+    } else {
+        None
+    };
+    let last_seen_nanos = idle_decision_last_seen_nanos.unwrap_or(0);
     let mut idle_decision_runtime_activity_nanos = None;
     let mut idle_decision_runtime_activity_age_minutes = None;
 
     if should_skip_idle_cleanup_for_active_dispatch(active_dispatch_id.as_deref(), reason) {
-        let last_seen_nanos =
-            dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key)
-                .await
-                .unwrap_or(0);
         let runtime_activity_nanos = latest_runtime_activity_unix_nanos(&tmux_name);
         let runtime_activity_age_minutes =
             runtime_activity_age_minutes(runtime_activity_nanos, now_unix_nanos());
@@ -85,10 +89,6 @@ pub(super) async fn kill_tmux_session_impl(
     // longer selects it. Forced/explicit reasons are not affected — this guard
     // only fires for the idle-cleanup reason shape and a live tmux.
     if tmux_was_alive && reason_is_idle_cleanup && active_dispatch_id.is_none() {
-        let last_seen_nanos =
-            dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key)
-                .await
-                .unwrap_or(0);
         // Provider output and open turns only; spawn markers and touched mtimes
         // no longer count as activity.
         let evidence = provider_output_evidence(&tmux_name);
@@ -96,7 +96,6 @@ pub(super) async fn kill_tmux_session_impl(
         let now_nanos = now_unix_nanos();
         let runtime_activity_age_minutes =
             runtime_activity_age_minutes(runtime_activity_nanos, now_nanos);
-        idle_decision_last_seen_nanos = Some(last_seen_nanos);
         idle_decision_runtime_activity_nanos = Some(runtime_activity_nanos);
         idle_decision_runtime_activity_age_minutes = runtime_activity_age_minutes;
         if let Some(decision) =
@@ -144,6 +143,13 @@ pub(super) async fn kill_tmux_session_impl(
         }
     }
 
+    let stored_ids = dispatched_sessions_db::load_provider_session_ids_pg(
+        pool,
+        session_key,
+        effective_provider_name,
+    )
+    .await;
+
     // The final decision reads the provider-native transcript and live pane,
     // independently of inflight/relay health. Quiet long turns, approval waits,
     // background children and unknown evidence must all survive idle cleanup.
@@ -157,14 +163,10 @@ pub(super) async fn kill_tmux_session_impl(
         let probe_name = tmux_name.clone();
         let probe_reason = reason.to_string();
         // The stored provider session id can re-prove a Codex rollout after its binding and marker are gone.
-        let stored = match dispatched_sessions_db::load_provider_session_ids_pg(
-            pool,
-            session_key,
-            effective_provider_name,
-        )
-        .await
-        {
-            Ok(ids) => ids.map(|ids| (ids.raw_provider_session_id, ids.cwd)),
+        let stored = match &stored_ids {
+            Ok(ids) => ids
+                .as_ref()
+                .map(|ids| (ids.raw_provider_session_id.clone(), ids.cwd.clone())),
             Err(error) => {
                 tracing::warn!(
                     session_key,
@@ -242,13 +244,7 @@ pub(super) async fn kill_tmux_session_impl(
     // enough: the next launch only resumes when the selected UUID has a
     // transcript under the persisted cwd; otherwise it forces a fresh UUID.
     // Non-Claude providers keep the existing selector-presence contract.
-    let resumable = match dispatched_sessions_db::load_provider_session_ids_pg(
-        pool,
-        session_key,
-        effective_provider_name,
-    )
-    .await
-    {
+    let resumable = match stored_ids {
         Ok(Some(ids)) => {
             let resumable = provider_resume_selector_is_effective(effective_provider_name, &ids);
             record_raw_provider_transcript_len_watermark_if_observed(
@@ -336,13 +332,6 @@ pub(super) async fn kill_tmux_session_impl(
     }
 
     if reason_is_idle_cleanup {
-        if idle_decision_last_seen_nanos.is_none() {
-            idle_decision_last_seen_nanos = Some(
-                dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key)
-                    .await
-                    .unwrap_or(0),
-            );
-        }
         if idle_decision_runtime_activity_nanos.is_none() {
             let runtime_activity_nanos = latest_runtime_activity_unix_nanos(&tmux_name);
             idle_decision_runtime_activity_nanos = Some(runtime_activity_nanos);

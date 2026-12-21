@@ -91,60 +91,27 @@ pub(super) fn record_worker_local_terminal_signal(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(signal);
 
     if expected_shutdown {
-        tracing::info!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            info,
+            spec,
             reason,
             auto_restart,
             restart_attempt,
             "worker-local loop-owned worker future exited after shutdown"
         );
     } else if reason == WorkerLocalTerminalReason::Panicked.as_doc_str() {
-        tracing::error!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            error,
+            spec,
             reason,
             auto_restart,
             restart_attempt,
             "worker-local loop-owned worker future panicked"
         );
     } else {
-        tracing::warn!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
+        worker_event!(
+            warn,
+            spec,
             reason,
             auto_restart,
             restart_attempt,
@@ -161,22 +128,7 @@ pub(super) fn record_leader_only_worker_started(spec: WorkerSpec) {
     }
     LEADER_ONLY_WORKER_LAST_SPAWN_UNIX_MS
         .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
-    tracing::info!(
-        worker = spec.name,
-        target = spec.target,
-        observability_target = spec.target,
-        kind = spec.kind.as_doc_str(),
-        stage = spec.start_stage.as_doc_str(),
-        order = spec.start_order,
-        restart = spec.restart_policy.as_doc_str(),
-        shutdown = spec.shutdown_policy.as_doc_str(),
-        execution_scope = spec.execution_scope.as_doc_str(),
-        owner = spec.owner,
-        health = spec.health_owner,
-        responsibility = spec.responsibility,
-        notes = spec.notes,
-        "leader-only worker epoch started"
-    );
+    worker_event!(info, spec, "leader-only worker epoch started");
 }
 
 pub(super) fn record_leader_only_worker_stopped(spec: WorkerSpec, reason: &str) {
@@ -188,23 +140,7 @@ pub(super) fn record_leader_only_worker_stopped(spec: WorkerSpec, reason: &str) 
     if spec.id == ServerWorkerId::RateLimitSync {
         RATE_LIMIT_SYNC_ACTIVE.store(false, Ordering::Release);
     }
-    tracing::warn!(
-        worker = spec.name,
-        target = spec.target,
-        observability_target = spec.target,
-        kind = spec.kind.as_doc_str(),
-        stage = spec.start_stage.as_doc_str(),
-        order = spec.start_order,
-        restart = spec.restart_policy.as_doc_str(),
-        shutdown = spec.shutdown_policy.as_doc_str(),
-        execution_scope = spec.execution_scope.as_doc_str(),
-        owner = spec.owner,
-        health = spec.health_owner,
-        responsibility = spec.responsibility,
-        notes = spec.notes,
-        reason,
-        "leader-only worker epoch stopped"
-    );
+    worker_event!(warn, spec, reason, "leader-only worker epoch stopped");
 }
 
 pub(super) struct LeaderOnlyWorkerEpoch {

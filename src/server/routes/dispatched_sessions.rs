@@ -83,14 +83,13 @@ pub async fn clear_session_id_by_key(
         .get("session_key")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| AppError::bad_request("session_key required"))?;
-    let db_error = |error: String| AppError::internal(error).with_code(ErrorCode::Database);
     let pool = state
         .pg_pool_ref()
-        .ok_or_else(|| db_error("postgres pool unavailable".into()))?;
+        .ok_or_else(|| AppError::database("postgres pool unavailable"))?;
     let (tx, cleared) =
         crate::db::dispatched_sessions::clear_session_id_by_key_pg(pool, key, false)
             .await
-            .map_err(db_error)?;
+            .map_err(AppError::database)?;
     if let Some(row) = &cleared
         && row.identity_kind.as_deref() == Some(crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel.as_str())
         && row.channel.as_deref().is_some_and(|id| !id.is_empty())
@@ -106,7 +105,7 @@ pub async fn clear_session_id_by_key(
     }
     tx.commit()
         .await
-        .map_err(|error| db_error(error.to_string()))?;
+        .map_err(|error| AppError::database(error.to_string()))?;
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({"cleared": u64::from(cleared.is_some())})),
@@ -254,14 +253,11 @@ pub async fn reconcile_stale_turn(
     let session_key =
         crate::services::dispatched_sessions::current_session_key_pg(pool, &session_key)
             .await
-            .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
+            .map_err(AppError::database)?;
     let outcome =
         crate::services::stale_turn_reconciler::reconcile_stale_turn_by_key_pg(pool, &session_key)
             .await
-            .map_err(|error| {
-                AppError::internal(format!("reconcile stale turn: {error}"))
-                    .with_code(ErrorCode::Database)
-            })?;
+            .map_err(|error| AppError::database(format!("reconcile stale turn: {error}")))?;
 
     match outcome {
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::Reconciled(

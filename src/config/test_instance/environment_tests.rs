@@ -553,7 +553,7 @@ fn review_codex_override_is_never_executed_in_opt_in() {
         let registry = serde_json::json!({"schema_version":1,"updated_at":"2026-11-16T00:00:00Z","providers":{"codex":{"current":{"path":fake,"canonical_path":fake,"version":"1.2.3","source":"env_override","checked_at":"2026-11-16T00:00:00Z"}}}});
         let registry: crate::services::provider_cli::registry::ProviderCliRegistry =
             serde_json::from_value(registry).unwrap();
-        crate::services::provider_cli::io::save_registry(&root, &registry).unwrap();
+        crate::services::provider_cli::registry::save_registry(&root, &registry).unwrap();
         let probe = crate::services::platform::binary_resolver::with_provider_execution_context(
             crate::services::provider_cli::ProviderExecutionContext {
                 provider: "codex".into(),

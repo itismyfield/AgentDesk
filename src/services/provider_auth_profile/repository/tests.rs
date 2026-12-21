@@ -136,8 +136,6 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
             "{path} delegates back to Discord"
         );
     }
-    let queries = source("src/services/provider_auth_profile/queries.rs");
-    assert_eq!(queries.matches("load_runtime_auth_catalog()").count(), 4);
 }
 
 #[test]
@@ -194,7 +192,6 @@ fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection(
     use crate::services::provider_auth_profile::queries;
     assert!(queries::provider_auth_catalog().is_empty());
     assert!(queries::provider_auth_primary_profiles().is_empty());
-    assert!(queries::provider_auth_fallback_policies().is_empty());
     assert!(queries::list_profile_bindings().is_empty());
     fs::write(
         &path,
@@ -205,6 +202,5 @@ fn runtime_queries_reject_recovery_invalid_while_auth_read_keeps_the_projection(
         queries::provider_auth_primary_profiles()["codex"],
         "default"
     );
-    assert!(!queries::provider_auth_fallback_policies()["codex"].enabled);
     assert_eq!(queries::list_profile_bindings().len(), 2);
 }

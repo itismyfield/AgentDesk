@@ -126,7 +126,6 @@ dependencies = [
  "dirs",
  "futures",
  "hex",
- "icu_properties",
  "libc",
  "log",
  "notify",

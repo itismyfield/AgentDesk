@@ -480,19 +480,9 @@ fn claude_user_mcp_config_path(home: &Path) -> PathBuf {
 }
 
 fn claude_global_mcp_config_contains_server(server_name: &str) -> bool {
-    let Some(path) = current_home_dir().map(|home| claude_user_mcp_config_path(&home)) else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    value
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .is_some_and(|servers| servers.contains_key(server_name))
+    current_home_dir().is_some_and(|home| {
+        json_mcp_config_contains_server(&claude_user_mcp_config_path(&home), server_name)
+    })
 }
 
 fn codex_config_contains_server(server_name: &str) -> bool {
@@ -502,9 +492,12 @@ fn codex_config_contains_server(server_name: &str) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
-    raw.lines()
-        .filter_map(parse_codex_mcp_section_name)
-        .any(|candidate| candidate == server_name)
+    raw.parse::<toml_edit::DocumentMut>().is_ok_and(|document| {
+        document
+            .get("mcp_servers")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|servers| servers.contains_key(server_name))
+    })
 }
 
 fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
@@ -518,21 +511,6 @@ fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
         .get("mcpServers")
         .and_then(Value::as_object)
         .is_some_and(|servers| servers.contains_key(server_name))
-}
-
-fn parse_codex_mcp_section_name(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    let prefix = "[mcp_servers.";
-    if !trimmed.starts_with(prefix) || !trimmed.ends_with(']') {
-        return None;
-    }
-
-    let mut section = &trimmed[prefix.len()..trimmed.len() - 1];
-    if section.starts_with('"') && section.ends_with('"') && section.len() >= 2 {
-        section = &section[1..section.len() - 1];
-    }
-
-    Some(section.to_string())
 }
 
 fn run_codex_command(codex_bin: &str, args: [&str; 3]) -> Result<(), String> {

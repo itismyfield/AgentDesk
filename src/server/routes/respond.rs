@@ -3,8 +3,9 @@
 use axum::{Json, http::StatusCode};
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
-use crate::error::{AppError, ErrorCode};
+use crate::error::{AppError, AppResult, ErrorCode};
 
 pub(super) type Reply = (StatusCode, Json<Value>);
 
@@ -35,11 +36,14 @@ pub(super) fn pool_unavailable() -> Reply {
     error(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE)
 }
 
-/// The missing-pool refusal as an `AppError` (`code: config`).
-pub(super) fn pool_unavailable_error() -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Config,
-        POOL_UNAVAILABLE,
-    )
+fn require_pool(pool: Option<&PgPool>, code: ErrorCode) -> AppResult<&PgPool> {
+    pool.ok_or_else(|| AppError::new(StatusCode::SERVICE_UNAVAILABLE, code, POOL_UNAVAILABLE))
+}
+
+pub(super) fn require_db_pool(pool: Option<&PgPool>) -> AppResult<&PgPool> {
+    require_pool(pool, ErrorCode::Database)
+}
+
+pub(super) fn require_config_pool(pool: Option<&PgPool>) -> AppResult<&PgPool> {
+    require_pool(pool, ErrorCode::Config)
 }

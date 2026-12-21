@@ -9,28 +9,13 @@ pub enum ToolActivityDisplay {
     Summary,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PlaceholderConfig {
     pub tool_activity_display: ToolActivityDisplay,
     /// Restart-required rollout gate for the two-message panel model (default OFF).
     #[serde(default)]
     pub two_message_panel_enabled: bool,
-}
-
-impl Default for PlaceholderConfig {
-    fn default() -> Self {
-        Self {
-            tool_activity_display: ToolActivityDisplay::default(),
-            two_message_panel_enabled: false,
-        }
-    }
-}
-
-impl PlaceholderConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 #[cfg(test)]

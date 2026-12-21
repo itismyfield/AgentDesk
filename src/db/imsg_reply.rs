@@ -1,8 +1,6 @@
-//! Origin admission storage; only iMessage origins may claim reply actions.
-
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgExecutor, PgPool, Row};
+use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 #[derive(Debug, FromRow)]
@@ -32,57 +30,6 @@ pub struct Obligation {
     pub discord_mirror_id: Option<String>,
     pub closed_at: Option<DateTime<Utc>>,
     pub closed_reason: Option<String>,
-}
-
-#[derive(Debug, FromRow)]
-pub struct Action {
-    pub id: Uuid,
-    pub origin_id: String,
-    pub purpose: String,
-    pub action_key: String,
-    pub status: String,
-    pub reply_episode_key: Option<String>,
-    pub claimed_at: DateTime<Utc>,
-    pub sent_at: Option<DateTime<Utc>>,
-    pub receipt: Option<Value>,
-}
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Purpose {
-        Progress => "progress",
-        Final => "final",
-        Fallback => "fallback",
-        Expiry => "expiry",
-        Mirror => "mirror",
-    }
-    fn as_str(self) -> &'static str
-);
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum AckOutcome {
-        Sent => "sent",
-        Unknown => "unknown",
-        NotSent => "not_sent",
-    }
-    fn as_str(self) -> &'static str
-);
-
-pub struct ClaimAction<'a> {
-    pub id: Uuid,
-    pub origin_id: &'a str,
-    pub purpose: Purpose,
-    pub action_key: &'a str,
-    pub reply_episode_key: Option<&'a str>,
-}
-
-/// The caller must verify sender authorization and transport evidence before supplying an ACK.
-pub struct ActionAck<'a> {
-    pub origin_id: &'a str,
-    pub id: Uuid,
-    pub outcome: AckOutcome,
-    pub receipt: Option<Value>,
 }
 
 pub struct AdmissionIdentity<'a> {
@@ -132,13 +79,6 @@ pub async fn read_agy_binding(
         return Err(sqlx::Error::Protocol("ambiguous agy input binding".into()));
     }
     Ok(rows.pop())
-}
-
-pub async fn read_action(pool: &PgPool, id: Uuid) -> Result<Option<Action>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM imsg_reply_actions WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
 }
 
 /// Only the inserted GUID owner may perform delivery; duplicates require a fresh read.
@@ -388,170 +328,6 @@ pub async fn hand_back_busy(
     Ok(changed.rows_affected() == 1)
 }
 
-/// When a local turn actually claims queue entry `queued`, its GUIDs join that turn's episode.
-pub async fn bind_consumed(
-    pool: &PgPool,
-    channel_id: &str,
-    queued_message_id: &str,
-    episode: &str,
-) -> Result<u64, sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE imsg_reply_obligations SET episode_key = $3, terminal_seen_at = NULL
-         WHERE channel_id = $1 AND queued_message_id = $2 AND episode_key IS NULL
-           AND admission <> 'refused'",
-    )
-    .bind(channel_id)
-    .bind(queued_message_id)
-    .bind(episode)
-    .execute(pool)
-    .await?;
-    Ok(changed.rows_affected())
-}
-
-const CLAIM_SQL: &str = r#"
-WITH slot AS (
-    UPDATE imsg_reply_obligations AS o SET active_send_action = $2
-    WHERE o.origin_id = $1 AND o.source = 'imessage' AND o.resolution = 'open'
-      AND o.active_send_action IS NULL
-      AND (
-        ($3 = 'final' AND o.admission IN ('admitting', 'admitted'))
-        OR ($3 = 'progress' AND o.admission = 'admitted')
-        OR ($3 = 'fallback' AND o.admission = 'admitted'
-            AND o.episode_key IS NOT NULL AND o.terminal_seen_at IS NOT NULL
-            AND (o.admission_kind <> 'unconfirmed' OR o.delivery_confirmed IS TRUE)
-            AND NOT EXISTS (
-                SELECT 1 FROM imsg_reply_actions p
-                WHERE p.origin_id = o.origin_id AND p.purpose = 'progress'
-                  AND p.status = 'sent' AND p.reply_episode_key = o.episode_key))
-        OR ($3 = 'expiry' AND o.admission = 'admitted' AND o.expires_at <= NOW())
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM imsg_reply_actions a WHERE a.origin_id = o.origin_id
-          AND a.purpose IN ('progress', 'final', 'fallback', 'expiry')
-          AND a.status IN ('claimed', 'unknown'))
-    RETURNING o.origin_id
-)
-INSERT INTO imsg_reply_actions (id, origin_id, purpose, action_key, reply_episode_key)
-SELECT $2, slot.origin_id, $3, $4, $5 FROM slot
-ON CONFLICT DO NOTHING RETURNING id
-"#;
-
-const MIRROR_CLAIM_SQL: &str = r#"
-INSERT INTO imsg_reply_actions (id, origin_id, purpose, action_key, reply_episode_key)
-SELECT $2, origin_id, $3, $4, $5 FROM imsg_reply_obligations
-WHERE origin_id = $1 AND source = 'imessage' AND admission = 'admitted'
-ON CONFLICT DO NOTHING RETURNING id
-"#;
-
-/// Only a committed `Some(id)` grants a new send; `None` never authorizes a retry.
-pub async fn claim_action(
-    pool: &PgPool,
-    claim: &ClaimAction<'_>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let sql = if claim.purpose == Purpose::Mirror {
-        MIRROR_CLAIM_SQL
-    } else {
-        CLAIM_SQL
-    };
-    let id = sqlx::query_scalar(sql)
-        .bind(claim.origin_id)
-        .bind(claim.id)
-        .bind(claim.purpose.as_str())
-        .bind(claim.action_key)
-        .bind(claim.reply_episode_key)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if id.is_some() {
-        tx.commit().await?;
-    } else {
-        tx.rollback().await?;
-    }
-    Ok(id)
-}
-
-/// Updates the action and its obligation atomically; unknown keeps the external send slot.
-pub async fn ack_action(pool: &PgPool, ack: &ActionAck<'_>) -> Result<bool, sqlx::Error> {
-    if ack.outcome == AckOutcome::Sent && ack.receipt.as_ref().is_none_or(Value::is_null) {
-        return Ok(false);
-    }
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query(
-        "SELECT o.resolution, o.active_send_action, a.purpose, a.status,
-                a.reply_episode_key, a.receipt
-         FROM imsg_reply_obligations o JOIN imsg_reply_actions a
-           ON a.origin_id = o.origin_id AND a.id = $2
-         WHERE o.origin_id = $1 FOR UPDATE OF o",
-    )
-    .bind(ack.origin_id)
-    .bind(ack.id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(row) = row else {
-        tx.rollback().await?;
-        return Ok(false);
-    };
-    let status: String = row.try_get("status")?;
-    if status == "sent" || status == "not_sent" {
-        let identical = status == ack.outcome.as_str()
-            && row.try_get::<Option<Value>, _>("receipt")? == ack.receipt;
-        tx.rollback().await?;
-        return Ok(identical);
-    }
-    let purpose: String = row.try_get("purpose")?;
-    let external = purpose != "mirror";
-    if external
-        && (row.try_get::<String, _>("resolution")? != "open"
-            || row.try_get::<Option<Uuid>, _>("active_send_action")? != Some(ack.id))
-    {
-        tx.rollback().await?;
-        return Ok(false);
-    }
-    let changed = sqlx::query(
-        "UPDATE imsg_reply_actions SET status = $3, receipt = $4,
-             sent_at = CASE WHEN $3 = 'sent' THEN NOW() ELSE NULL END
-         WHERE origin_id = $1 AND id = $2 AND status IN ('claimed', 'unknown')",
-    )
-    .bind(ack.origin_id)
-    .bind(ack.id)
-    .bind(ack.outcome.as_str())
-    .bind(&ack.receipt)
-    .execute(&mut *tx)
-    .await?;
-    if changed.rows_affected() != 1 {
-        tx.rollback().await?;
-        return Ok(false);
-    }
-    if external {
-        let episode: Option<String> = row.try_get("reply_episode_key")?;
-        let updated = sqlx::query(
-            "UPDATE imsg_reply_obligations SET
-                 resolution = CASE
-                     WHEN $3 = 'sent' AND $5 = 'final' THEN 'replied'
-                     WHEN $3 = 'sent' AND $5 = 'expiry' THEN 'expired'
-                     ELSE resolution END,
-                 active_send_action = CASE WHEN $3 = 'unknown' THEN active_send_action ELSE NULL END,
-                 last_reply_episode = CASE WHEN $3 = 'sent' AND $5 = 'progress' THEN $4 ELSE last_reply_episode END,
-                 last_reply_at = CASE WHEN $3 = 'sent' AND $5 = 'progress' THEN NOW() ELSE last_reply_at END,
-                 closed_at = CASE WHEN $3 = 'sent' AND $5 IN ('final', 'expiry') THEN NOW() ELSE closed_at END
-             WHERE origin_id = $1 AND active_send_action = $2 AND resolution = 'open'",
-        )
-        .bind(ack.origin_id)
-        .bind(ack.id)
-        .bind(ack.outcome.as_str())
-        .bind(episode)
-        .bind(purpose)
-        .execute(&mut *tx)
-        .await?;
-        if updated.rows_affected() != 1 {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-    }
-    tx.commit().await?;
-    Ok(true)
-}
-
 #[cfg(test)]
 #[path = "imsg_reply_tests.rs"]
 mod tests;
@@ -679,76 +455,6 @@ mod external_admission_tests {
                 .unwrap()
                 .is_none()
         );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn s4h_external_origins_cannot_claim_any_reply_action_pg() {
-        let (db, pool) = old_schema().await;
-        sqlx::raw_sql(SOURCE_MIGRATION)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let cases = [
-            (Purpose::Final, "admitting", "open"),
-            (Purpose::Final, "admitted", "open"),
-            (Purpose::Progress, "admitted", "open"),
-            (Purpose::Fallback, "admitted", "open"),
-            (Purpose::Expiry, "admitted", "open"),
-            (Purpose::Mirror, "admitted", "open"),
-            (Purpose::Mirror, "admitted", "closed"),
-        ];
-        for source in ["external", "imessage"] {
-            for (index, (purpose, admission, resolution)) in cases.into_iter().enumerate() {
-                let origin = format!("{source}-{index}");
-                assert!(reserve(&pool, &origin, source).await.unwrap());
-                if admission != "admitting" {
-                    sqlx::query(
-                        "UPDATE imsg_reply_obligations SET admission=$2, resolution=$3,
-                             admission_kind='started', episode_key='episode', terminal_seen_at=NOW(),
-                             opened_at=NOW()-INTERVAL '25 hours', expires_at=NOW()-INTERVAL '1 hour'
-                         WHERE origin_id=$1",
-                    )
-                    .bind(&origin)
-                    .bind(admission)
-                    .bind(resolution)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                }
-                let claimed = claim_action(
-                    &pool,
-                    &ClaimAction {
-                        id: Uuid::new_v4(),
-                        origin_id: &origin,
-                        purpose,
-                        action_key: "source-authority",
-                        reply_episode_key: Some("episode"),
-                    },
-                )
-                .await
-                .unwrap();
-                assert_eq!(
-                    claimed.is_some(),
-                    source == "imessage",
-                    "{source} {purpose:?} {admission} {resolution}"
-                );
-                if source == "external" {
-                    let row = read_obligation(&pool, &origin).await.unwrap().unwrap();
-                    assert!(row.active_send_action.is_none());
-                }
-            }
-        }
-        let counts: (i64, i64) = sqlx::query_as(
-            "SELECT COUNT(*) FILTER (WHERE o.source='external'),
-                    COUNT(*) FILTER (WHERE o.source='imessage')
-             FROM imsg_reply_actions a JOIN imsg_reply_obligations o USING(origin_id)",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(counts, (0, 7));
         pool.close().await;
         db.drop().await;
     }

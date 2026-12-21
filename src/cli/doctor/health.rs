@@ -1,10 +1,7 @@
-pub(crate) mod measurement;
-pub(crate) use measurement::degraded_reasons;
-
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::contract::{SecurityExposure, Severity};
-use super::startup::LATEST_STARTUP_DOCTOR_ENDPOINT;
+use super::contract::{LATEST_STARTUP_DOCTOR_ENDPOINT, Severity};
 use crate::domain::fix_safety::FixSafety;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -13,12 +10,29 @@ pub(crate) struct ClassifiedReason {
     pub(crate) subsystem: &'static str,
     pub(crate) severity: Severity,
     pub(crate) fix_safety: FixSafety,
-    pub(crate) security_exposure: SecurityExposure,
     pub(crate) summary: String,
     pub(crate) next_step: String,
 }
 
 impl ClassifiedReason {
+    fn new(
+        raw: &str,
+        subsystem: &'static str,
+        severity: Severity,
+        fix_safety: FixSafety,
+        summary: impl Into<String>,
+        next_step: impl Into<String>,
+    ) -> Self {
+        Self {
+            raw: raw.to_string(),
+            subsystem,
+            severity,
+            fix_safety,
+            summary: summary.into(),
+            next_step: next_step.into(),
+        }
+    }
+
     fn evidence(&self) -> Value {
         json!({
             "raw": self.raw,
@@ -57,101 +71,84 @@ fn format_bytes(bytes_str: &str) -> String {
 }
 
 pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
+    use FixSafety::{ExplicitRestartRequired, NotFixable, ReadOnly};
+    use Severity::{Error, Warning};
+    const PROVIDER: &str = "provider_runtime";
+    const WORKER: &str = "worker_recovery";
+    let reason = |subsystem: &'static str,
+                  severity: Severity,
+                  fix_safety: FixSafety,
+                  summary: String,
+                  next_step: String| {
+        ClassifiedReason::new(raw, subsystem, severity, fix_safety, summary, next_step)
+    };
     let parts: Vec<&str> = raw.split(':').collect();
     match parts.as_slice() {
-        ["provider", provider, "pending_queue_depth", depth] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} has pending queue depth {depth}"),
-            next_step: format!("inspect provider {provider} active turn and queue state"),
-        },
-        ["provider", provider, "disconnected"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Error,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} is disconnected"),
-            next_step: format!("check {provider} Discord token, gateway status, and dcserver logs"),
-        },
-        ["provider", provider, "restart_pending"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Error,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} restart is pending"),
-            next_step: "wait for restart completion or run explicit operator restart".to_string(),
-        },
-        ["provider", provider, "reconcile_in_progress"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} reconcile is still in progress"),
-            next_step: "wait for reconcile completion before dispatching new work".to_string(),
-        },
-        // #5449: the same block as `reconcile_in_progress`, escalated — the
-        // reconcile outlived its boot-relative threshold, so waiting is no longer
-        // the next step. `fix_safety` stays read-only: the doctor diagnoses this
-        // state and does not act on it.
-        ["provider", provider, "reconcile_stalled"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Error,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
-                "provider {provider} reconcile has not completed within its threshold"
-            ),
-            next_step: format!(
+        ["provider", provider, "pending_queue_depth", depth] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} has pending queue depth {depth}"),
+            format!("inspect provider {provider} active turn and queue state"),
+        ),
+        ["provider", provider, "disconnected"] => reason(
+            PROVIDER,
+            Error,
+            ExplicitRestartRequired,
+            format!("provider {provider} is disconnected"),
+            format!("check {provider} Discord token, gateway status, and dcserver logs"),
+        ),
+        ["provider", provider, "restart_pending"] => reason(
+            PROVIDER,
+            Error,
+            ExplicitRestartRequired,
+            format!("provider {provider} restart is pending"),
+            "wait for restart completion or run explicit operator restart".to_string(),
+        ),
+        ["provider", provider, "reconcile_in_progress"] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} reconcile is still in progress"),
+            "wait for reconcile completion before dispatching new work".to_string(),
+        ),
+        ["provider", provider, "reconcile_stalled"] => reason(
+            PROVIDER,
+            Error,
+            ReadOnly,
+            format!("provider {provider} reconcile has not completed within its threshold"),
+            format!(
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),
-        },
-        // Standby is an expected cluster state, so the severity matches what the
-        // unclassified fallback already reported for this reason (#5449).
-        ["provider", provider, "gateway_standby"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} runs as standby without a gateway session"),
-            next_step: format!("confirm which node holds the {provider} gateway singleton lease"),
-        },
-        // Same standby family and severity as `gateway_standby`: the writer channels wait for
-        // the gateway node rather than failing.
-        ["provider", provider, "tui_output_requires_gateway"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} leaves its TUI writer channels to the gateway"),
-            next_step: format!("confirm the {provider} gateway node is up to serve those channels"),
-        },
-        ["provider", provider, "deferred_hooks_backlog", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} has deferred hook backlog {count}"),
-            next_step: format!("inspect deferred hook backlog for provider {provider}"),
-        },
-        ["provider", provider, "recovering_channels", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_runtime",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("provider {provider} is recovering {count} channel(s)"),
-            next_step: "wait for recovery or inspect stale recovery markers".to_string(),
-        },
+        ),
+        ["provider", provider, "gateway_standby"] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} runs as standby without a gateway session"),
+            format!("confirm which node holds the {provider} gateway singleton lease"),
+        ),
+        ["provider", provider, "tui_output_requires_gateway"] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} leaves its TUI writer channels to the gateway"),
+            format!("confirm the {provider} gateway node is up to serve those channels"),
+        ),
+        ["provider", provider, "deferred_hooks_backlog", count] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} has deferred hook backlog {count}"),
+            format!("inspect deferred hook backlog for provider {provider}"),
+        ),
+        ["provider", provider, "recovering_channels", count] => reason(
+            PROVIDER,
+            Warning,
+            ReadOnly,
+            format!("provider {provider} is recovering {count} channel(s)"),
+            "wait for recovery or inspect stale recovery markers".to_string(),
+        ),
         [
             "global_active_counter_out_of_bounds",
             raw_val,
@@ -165,110 +162,90 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             let fin_clean = fin_val
                 .strip_prefix("global_finalizing=")
                 .unwrap_or(fin_val);
-            ClassifiedReason {
-                raw: raw.to_string(),
-                subsystem: "health",
-                severity: Severity::Warning,
-                fix_safety: FixSafety::ReadOnly,
-                security_exposure: SecurityExposure::OperationalMetadata,
-                summary: format!(
+            reason(
+                "health",
+                Warning,
+                ReadOnly,
+                format!(
                     "global active counter out of bounds (raw: {raw_clean}, provider: {prov_clean}, finalizing: {fin_clean})"
                 ),
-                next_step: "inspect global active counter tracking in dcserver logs".to_string(),
-            }
+                "inspect global active counter tracking in dcserver logs".to_string(),
+            )
         }
-        ["no_providers_registered"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "provider_registry",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: "no providers are currently registered".to_string(),
-            next_step: "register a provider via the dashboard or check agentdesk.yaml".to_string(),
-        },
-        ["startup_doctor_failed", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "startup_doctor",
-            severity: Severity::Error,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("startup doctor reported {count} failure(s)"),
-            next_step: startup_doctor_report_next_step(),
-        },
-        ["startup_doctor_warned", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "startup_doctor",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("startup doctor reported {count} warning(s)"),
-            next_step: startup_doctor_report_next_step(),
-        },
-        ["disk_low_free_bytes", bytes] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "disk",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("disk has low free bytes: {}", format_bytes(bytes)),
-            next_step: "free up disk space or increase disk capacity".to_string(),
-        },
-        ["db_unavailable"] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "postgres",
-            severity: Severity::Error,
-            fix_safety: FixSafety::NotFixable,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: "database is unavailable".to_string(),
-            next_step: "check Postgres/SQLite availability and server logs".to_string(),
-        },
+        ["no_providers_registered"] => reason(
+            "provider_registry",
+            Warning,
+            ReadOnly,
+            "no providers are currently registered".to_string(),
+            "register a provider via the dashboard or check agentdesk.yaml".to_string(),
+        ),
+        ["startup_doctor_failed", count] => reason(
+            "startup_doctor",
+            Error,
+            ReadOnly,
+            format!("startup doctor reported {count} failure(s)"),
+            startup_doctor_report_next_step(),
+        ),
+        ["startup_doctor_warned", count] => reason(
+            "startup_doctor",
+            Warning,
+            ReadOnly,
+            format!("startup doctor reported {count} warning(s)"),
+            startup_doctor_report_next_step(),
+        ),
+        ["disk_low_free_bytes", bytes] => reason(
+            "disk",
+            Warning,
+            ReadOnly,
+            format!("disk has low free bytes: {}", format_bytes(bytes)),
+            "free up disk space or increase disk capacity".to_string(),
+        ),
+        ["db_unavailable"] => reason(
+            "postgres",
+            Error,
+            NotFixable,
+            "database is unavailable".to_string(),
+            "check Postgres/SQLite availability and server logs".to_string(),
+        ),
         // #4515 PR2: worker-local recovery circuit reasons.
-        ["worker_local_restart_budget_exhausted", worker] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "worker_recovery",
-            severity: Severity::Error,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
+        ["worker_local_restart_budget_exhausted", worker] => reason(
+            WORKER,
+            Error,
+            ExplicitRestartRequired,
+            format!(
                 "worker-local worker {worker} exhausted its restart budget and is permanently stopped"
             ),
-            next_step: format!(
+            format!(
                 "inspect dcserver logs for {worker} crash cause; the process exits for launchd KeepAlive restart unless the cross-process crash-loop guard held it"
             ),
-        },
-        ["worker_local_loop_owned_terminated", worker] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "worker_recovery",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
+        ),
+        ["worker_local_loop_owned_terminated", worker] => reason(
+            WORKER,
+            Warning,
+            ExplicitRestartRequired,
+            format!(
                 "un-migrated LoopOwned worker {worker} terminated unexpectedly and is not auto-restarted"
             ),
-            next_step: format!(
+            format!(
                 "inspect dcserver logs for {worker}; a dcserver restart is required to recover it"
             ),
-        },
-        ["worker_local_restart_flapping", worker, count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "worker_recovery",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!(
+        ),
+        ["worker_local_restart_flapping", worker, count] => reason(
+            WORKER,
+            Warning,
+            ReadOnly,
+            format!(
                 "worker-local worker {worker} restarted {count} time(s) within the budget window"
             ),
-            next_step: format!("inspect dcserver logs for repeated {worker} exits"),
-        },
-        _ => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "health",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: raw.to_string(),
-            next_step: "inspect detailed health payload".to_string(),
-        },
+            format!("inspect dcserver logs for repeated {worker} exits"),
+        ),
+        _ => reason(
+            "health",
+            Warning,
+            ReadOnly,
+            raw.to_string(),
+            "inspect detailed health payload".to_string(),
+        ),
     }
 }
 
@@ -283,6 +260,92 @@ pub(crate) fn reasons_evidence(reasons: &[ClassifiedReason]) -> Value {
 
 pub(crate) fn is_loopback_base_url(base: &str) -> bool {
     crate::utils::loopback_url::is_loopback_url(base, None)
+}
+
+pub(crate) type Measurement<T> = Result<T, FieldIssue>;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct FieldIssue {
+    pub(crate) field: String,
+    pub(crate) code: &'static str,
+    expected: &'static str,
+    actual: &'static str,
+}
+
+impl FieldIssue {
+    pub(crate) fn new(
+        field: impl Into<String>,
+        value: Option<&Value>,
+        expected: &'static str,
+    ) -> Self {
+        let actual = match value {
+            None => "missing",
+            Some(Value::Null) => "null",
+            Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(_)) => "number",
+            Some(Value::String(_)) => "string",
+            Some(Value::Array(_)) => "array",
+            Some(Value::Object(_)) => "object",
+        };
+        Self {
+            field: field.into(),
+            code: match actual {
+                "missing" => "missing",
+                "null" => "null",
+                _ => "wrong_type",
+            },
+            expected,
+            actual,
+        }
+    }
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "unmeasured: {}/{}: expected {}, got {}",
+            self.field, self.code, self.expected, self.actual
+        )
+    }
+}
+
+pub(crate) fn read<'a, T>(
+    body: &'a Value,
+    key: &str,
+    expected: &'static str,
+    parse: impl FnOnce(&'a Value) -> Option<T>,
+) -> Measurement<T> {
+    body.get(key)
+        .and_then(parse)
+        .ok_or_else(|| FieldIssue::new(key, body.get(key), expected))
+}
+
+pub(crate) fn boolean(body: &Value, key: &str) -> Measurement<bool> {
+    read(body, key, "boolean", Value::as_bool)
+}
+
+pub(crate) fn count(body: &Value, key: &str) -> Measurement<usize> {
+    read(body, key, "nonnegative integer fitting usize", |value| {
+        value.as_u64().and_then(|n| usize::try_from(n).ok())
+    })
+}
+
+pub(crate) fn degraded_reasons(body: &Value) -> Measurement<Vec<ClassifiedReason>> {
+    let values = read(
+        body,
+        "degraded_reasons",
+        "array of strings",
+        Value::as_array,
+    )?;
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value.as_str().map(classify_degraded_reason).ok_or_else(|| {
+                let mut issue =
+                    FieldIssue::new(format!("degraded_reasons[{index}]"), Some(value), "string");
+                issue.code = "invalid_element";
+                issue
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

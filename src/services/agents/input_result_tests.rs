@@ -78,7 +78,6 @@ fn an_origin_of_256_bytes_is_carried_and_257_is_refused() {
 
 #[test]
 fn only_a_single_verified_result_record_is_a_final_answer() {
-    use super::terminal::{FinalAnswer, final_answer_in};
     let result = |content: &str| json!({"kind": "result", "content": content, "status": "success"});
     let note = json!({"kind": "assistant", "content": "progress"});
     let read =

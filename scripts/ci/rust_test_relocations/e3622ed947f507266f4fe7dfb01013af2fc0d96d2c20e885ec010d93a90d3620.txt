@@ -1,0 +1,1 @@
+adk-engine src/services/imsg_reply/contract.rs services::imsg_reply::contract::tests::p1_2_d_contract_rendered_exactly_once adk-engine src/services/imsg_reply/mod.rs services::imsg_reply::contract_tests::p1_2_d_contract_rendered_exactly_once

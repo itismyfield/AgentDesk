@@ -157,26 +157,6 @@ fn close_issue_with(
         .map(|_| ())
 }
 
-fn comment_issue_with(
-    adapter: &dyn GitHubAdapter,
-    repo: &str,
-    issue_number: i64,
-    body: &str,
-) -> Result<(), String> {
-    let issue_number = issue_number.to_string();
-    adapter
-        .run(&[
-            "issue",
-            "comment",
-            &issue_number,
-            "--repo",
-            repo,
-            "--body",
-            body,
-        ])
-        .map(|_| ())
-}
-
 fn issue_state_with(
     adapter: &dyn GitHubAdapter,
     repo: &str,
@@ -288,45 +268,6 @@ fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
     Err("gh body temp file: unable to allocate unique path".to_string())
 }
 
-fn parse_issue_locator_from_url(url: &str) -> Result<(String, String), String> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .ok_or_else(|| format!("not a github url: {url}"))?;
-    let slash_pos = rest
-        .find("/issues/")
-        .ok_or_else(|| format!("no /issues/ segment in {url}"))?;
-    let repo = rest[..slash_pos].to_string();
-    let number = rest[slash_pos + "/issues/".len()..].to_string();
-    if number.is_empty() {
-        return Err(format!("missing issue number in {url}"));
-    }
-    Ok((repo, number))
-}
-
-fn reopen_issue_by_url_with<'a>(
-    adapter: &'a dyn GitHubAdapter,
-    url: &'a str,
-) -> GitHubFuture<'a, Result<(), String>> {
-    Box::pin(async move {
-        let (repo, number) = parse_issue_locator_from_url(url)?;
-
-        adapter
-            .run_async(
-                vec![
-                    "issue".to_string(),
-                    "reopen".to_string(),
-                    number.clone(),
-                    "--repo".to_string(),
-                    repo.clone(),
-                ],
-                Duration::from_secs(5),
-                format!("gh issue reopen timed out after 5s: {repo}#{number}"),
-            )
-            .await?;
-        Ok(())
-    })
-}
-
 /// Check whether the `gh` CLI is available on this system.
 pub fn gh_available() -> bool {
     adapter().is_available()
@@ -367,34 +308,12 @@ pub struct IssueListEntry {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct IssueView {
-    pub number: i64,
-    pub state: String,
-    pub title: String,
-    pub body: Option<String>,
-    pub url: String,
-    #[serde(default)]
-    pub labels: Vec<sync::GhLabel>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct IssueComments {
-    #[serde(default)]
-    pub comments: Vec<serde_json::Value>,
-    pub body: Option<String>,
-}
-
 pub fn close_issue(repo: &str, issue_number: i64) -> Result<(), String> {
     close_issue_with(adapter(), repo, issue_number)
 }
 
 pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
     issue_state_with(adapter(), repo, issue_number)
-}
-
-pub fn comment_issue(repo: &str, issue_number: i64, body: &str) -> Result<(), String> {
-    comment_issue_with(adapter(), repo, issue_number, body)
 }
 
 fn viewer_login_with(adapter: &dyn GitHubAdapter) -> Result<String, String> {
@@ -461,50 +380,6 @@ pub fn list_issue_summaries(
     limit: u32,
 ) -> Result<Vec<IssueListEntry>, String> {
     list_issue_summaries_with(adapter(), repo, state, limit)
-}
-
-fn fetch_issue_with(
-    adapter: &dyn GitHubAdapter,
-    repo: &str,
-    issue_number: i64,
-) -> Result<IssueView, String> {
-    let number = issue_number.to_string();
-    let output = adapter.run(&[
-        "issue",
-        "view",
-        &number,
-        "--repo",
-        repo,
-        "--json",
-        "number,state,title,body,labels,url",
-    ])?;
-    serde_json::from_str(&output).map_err(|e| format!("parse gh issue view output: {e}"))
-}
-
-pub fn fetch_issue(repo: &str, issue_number: i64) -> Result<IssueView, String> {
-    fetch_issue_with(adapter(), repo, issue_number)
-}
-
-fn fetch_issue_comments_with(
-    adapter: &dyn GitHubAdapter,
-    repo: &str,
-    issue_number: i64,
-) -> Result<IssueComments, String> {
-    let number = issue_number.to_string();
-    let output = adapter.run(&[
-        "issue",
-        "view",
-        &number,
-        "--repo",
-        repo,
-        "--json",
-        "comments,body",
-    ])?;
-    serde_json::from_str(&output).map_err(|e| format!("parse gh issue comments output: {e}"))
-}
-
-pub fn fetch_issue_comments(repo: &str, issue_number: i64) -> Result<IssueComments, String> {
-    fetch_issue_comments_with(adapter(), repo, issue_number)
 }
 
 /// JSON payload returned by `gh pr view --json` for the fields used by the
@@ -583,11 +458,6 @@ fn fetch_pr_view_with(
 /// prefer the cache rather than invoking this directly.
 pub fn fetch_pr_view(repo: &str, pr_number: i64) -> Result<PrView, String> {
     fetch_pr_view_with(adapter(), repo, pr_number)
-}
-
-/// Reopen a GitHub issue given its full URL (e.g. https://github.com/owner/repo/issues/42).
-pub async fn reopen_issue_by_url(url: &str) -> Result<(), String> {
-    reopen_issue_by_url_with(adapter(), url).await
 }
 
 pub async fn create_issue(repo: &str, title: &str, body: &str) -> Result<CreatedIssue, String> {

@@ -22,7 +22,6 @@ mod services {
         }
     }
     pub mod platform {
-        use std::collections::BTreeSet;
         use std::ffi::{OsStr, OsString};
         use std::path::{Path, PathBuf};
         use std::process::Command;
@@ -50,13 +49,12 @@ mod services {
         fn standard_fallback_dirs() -> Vec<PathBuf> {
             Vec::new()
         }
-        fn extend_split_paths(
-            _: Option<OsString>,
-            _: &mut Vec<PathBuf>,
-            _: &mut BTreeSet<PathBuf>,
-        ) {
+        fn os_value_is_empty(_: &OsStr) -> bool {
+            true
         }
-        fn push_unique_path(_: PathBuf, _: &mut Vec<PathBuf>, _: &mut BTreeSet<PathBuf>) {}
+        fn unique_paths(_: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+            Vec::new()
+        }
         fn join_paths_lossy(_: Vec<PathBuf>) -> Option<OsString> {
             None
         }

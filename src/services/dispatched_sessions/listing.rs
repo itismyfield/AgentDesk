@@ -1,24 +1,78 @@
-use super::{
-    AppError, AppResult, AppState, ErrorCode, Json, Query, State, StatusCode,
-    dispatched_sessions_db,
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
 };
+
+use crate::app_state::AppState;
+use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::{DispatchedSessionSnapshot, SessionListingMode};
 use crate::db::session_agent_resolution::{
     normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::error::{AppError, AppResult};
 use crate::services::session_activity::SessionActivityResolver;
-use serde::Deserialize;
-
-mod dashboard_response;
-pub use dashboard_response::DispatchedSessionListResponse;
-use dashboard_response::{DashboardDispatchedSession, DashboardRecoveryIdentifiers};
+use adk_runtime::services::dashboard_response::SessionOwnerResponse;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDispatchedSessionsQuery {
     #[serde(rename = "includeMerged")]
     pub include_merged: Option<String>,
     pub view: Option<String>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DispatchedSessionListResponse {
+    sessions: Vec<DashboardDispatchedSession>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct DashboardDispatchedSession {
+    active_dispatch_id: Option<String>,
+    agent_id: Option<String>,
+    avatar_emoji: String,
+    connected_at: Option<i64>,
+    cwd: Option<String>,
+    delivery_state: String,
+    dispatch_created_at: Option<String>,
+    dispatch_row_status: Option<String>,
+    dispatch_sent_at: Option<String>,
+    dispatch_thread_id: Option<String>,
+    dispatch_type: Option<String>,
+    id: String,
+    instance_id: Option<String>,
+    last_heartbeat: Option<String>,
+    last_seen_at: Option<String>,
+    linked_agent_id: Option<String>,
+    model: Option<String>,
+    name: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<SessionOwnerResponse>,
+    provider: Option<String>,
+    recovery_identifiers: DashboardRecoveryIdentifiers,
+    resolved_thread_channel_id: Option<String>,
+    session_info: Option<String>,
+    session_info_raw: Option<String>,
+    session_key: Option<String>,
+    sprite_number: Option<i64>,
+    status: String,
+    thread_channel_id: Option<String>,
+    tmux_session: Option<String>,
+    tokens: i64,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct DashboardRecoveryIdentifiers {
+    active_dispatch_id: Option<String>,
+    session_key: Option<String>,
+    thread_channel_id: Option<String>,
+    tmux_session: Option<String>,
 }
 
 /// GET /api/dispatched-sessions
@@ -31,42 +85,37 @@ pub async fn list_dispatched_sessions<R>(
         (_, Some("1")) => SessionListingMode::IncludeMerged,
         _ => SessionListingMode::Dispatched,
     };
-    if let Some(pool) = state.pg_pool_ref() {
-        return match list_dispatched_sessions_with_mode_pg(pool, mode).await {
-            Ok(mut sessions) => {
-                let worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
-                    pool,
-                    state.config.cluster.lease_ttl_secs.max(1),
-                )
-                .await
-                {
-                    Ok(nodes) => nodes,
-                    Err(error) => {
-                        tracing::warn!(
-                            "failed to list worker nodes for dispatched session owner routing: {error}"
-                        );
-                        Vec::new()
-                    }
-                };
-                for session in &mut sessions {
-                    session.owner = Some(
-                        crate::services::cluster::session_routing::session_owner_routing_status(
-                            session.instance_id.as_deref(),
-                            state.cluster_instance_id.as_deref(),
-                            &worker_nodes,
-                        ),
-                    );
-                }
-                Ok((
-                    StatusCode::OK,
-                    Json(DispatchedSessionListResponse { sessions }),
-                ))
-            }
-            Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        };
+    let pool = state.database_pool()?;
+    let mut sessions = list_dispatched_sessions_with_mode_pg(pool, mode)
+        .await
+        .map_err(AppError::database)?;
+    let worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
+        pool,
+        state.config.cluster.lease_ttl_secs.max(1),
+    )
+    .await
+    {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            tracing::warn!(
+                "failed to list worker nodes for dispatched session owner routing: {error}"
+            );
+            Vec::new()
+        }
+    };
+    for session in &mut sessions {
+        session.owner = Some(
+            crate::services::cluster::session_routing::session_owner_routing_status(
+                session.instance_id.as_deref(),
+                state.cluster_instance_id.as_deref(),
+                &worker_nodes,
+            ),
+        );
     }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    Ok((
+        StatusCode::OK,
+        Json(DispatchedSessionListResponse { sessions }),
+    ))
 }
 
 pub async fn list_dispatched_sessions_pg(

@@ -38,7 +38,6 @@ def live_declarations():
                         locations.add((path, node.lineno, node.value))
     for path, name in (
         ("src/services/codex_tui/canary.rs", "CANARY_CHANNEL"),
-        ("src/services/slo/mod.rs", "FALLBACK_ALERT_CHANNEL"),
     ):
         if not (ROOT / path).is_file():
             continue
