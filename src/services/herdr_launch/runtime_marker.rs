@@ -28,7 +28,6 @@ pub async fn clear_retired(record: &HostedExecution) -> Result<bool, String> {
     clear(&record.owner, &record.execution_nonce).await
 }
 
-/// Clears the hint retired execution `nonce` left, Codex's or Claude's; any other is kept.
 pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
@@ -79,7 +78,11 @@ fn clear_owned(
     let mut markers = Vec::new();
     for path in runtime_paths(logical) {
         if let Some(bytes) = read_runtime(&path)? {
-            if std::str::from_utf8(&bytes).map(str::trim) != Ok(runtime) {
+            let legacy = crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper;
+            if !std::str::from_utf8(&bytes)
+                .map(str::trim)
+                .is_ok_and(|hint| hint == runtime || hint == legacy.as_str())
+            {
                 return Err("runtime marker belongs to another runtime".into());
             }
             markers.push((path, bytes));

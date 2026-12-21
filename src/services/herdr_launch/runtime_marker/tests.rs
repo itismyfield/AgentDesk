@@ -134,7 +134,7 @@ async fn i8069_foreign_host_runtime_and_unreadable_marker_are_preserved() {
         assert_eq!(rig.runtime(), "codex_tui");
     }
     rig.write("host_kind", "herdr");
-    for runtime in ["claude_tui", "legacy_tmux_wrapper", "unknown-runtime"] {
+    for runtime in ["claude_tui", "unknown-runtime"] {
         rig.write(tc::TMUX_RUNTIME_KIND_TEMP_EXT, runtime);
         assert!(clear_retired(&rig.retired()).await.is_err());
         assert_eq!(rig.runtime(), runtime);
@@ -153,13 +153,10 @@ async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
-    std::fs::write(&legacy, "legacy_tmux_wrapper").unwrap();
+    std::fs::write(&legacy, "claude_tui").unwrap();
     assert!(clear_retired(&rig.retired()).await.is_err());
     assert_eq!(rig.runtime(), "codex_tui");
-    assert_eq!(
-        std::fs::read_to_string(legacy).unwrap(),
-        "legacy_tmux_wrapper"
-    );
+    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "claude_tui");
 }
 
 fn tmux(args: &[&str]) {
