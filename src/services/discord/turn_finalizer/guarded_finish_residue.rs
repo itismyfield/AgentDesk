@@ -93,9 +93,8 @@ pub async fn handle_idle_queue_guard_skip(
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
 pub struct GuardedFinishResidue {
-    pub expected_user_msg_id: u64,
+    pub turn_key: super::TurnKey,
     pub active_user_msg_id: u64,
-    pub generation: u64,
     pub provider: ProviderKind,
     pub terminal_turn_nonce: Option<String>,
     pub active_turn_nonce: Option<String>,
@@ -151,9 +150,10 @@ pub(super) async fn release(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     residue: &GuardedFinishResidue,
+    managed: bool,
 ) -> bool {
     let owned_role_override = super::cleanup::snapshot_role_override(shared, channel_id);
-    let finish = super::super::mailbox_finish_turn_if_matches_episode_started_before(
+    let finish = super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_without_completion(
         shared,
         &residue.provider,
         channel_id,
@@ -166,6 +166,15 @@ pub(super) async fn release(
         return false;
     };
 
+    use super::super::turn_completion_events::{
+        TurnCompletionEvent, publish_turn_completion_event,
+    };
+    let turn = Some(residue.active_user_msg_id);
+    let event = if managed {
+        TurnCompletionEvent::mailbox_released(channel_id, turn)
+    } else {
+        TurnCompletionEvent::queue_eligible(channel_id, turn)
+    };
     if residue.allow_completion_cleanup && !residue.terminal_was_cancel {
         token.mark_completion_cleanup();
     }
@@ -180,13 +189,6 @@ pub(super) async fn release(
     if !has_pending {
         super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
     }
-    super::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        &residue.provider,
-        channel_id,
-        has_pending,
-        "guarded_finish_residue_release",
-    )
-    .await;
+    publish_turn_completion_event(shared, event);
     true
 }
