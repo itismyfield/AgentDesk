@@ -281,6 +281,26 @@ pub(super) fn claude_followup_transcript(
 }
 
 #[cfg(unix)]
+pub(super) fn claude_followup_busy_state(
+    tmux_session_name: &str,
+    path: &std::path::Path,
+) -> Option<crate::services::tui_turn_state::TuiTurnState> {
+    let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(path);
+    if !state.is_busy()
+        || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
+            && crate::services::tui_turn_state::user_submitted_is_stale_stranded(
+                state,
+                crate::services::tui_turn_state::runtime_activity_age_secs(tmux_session_name),
+                crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name)
+                    .prompt_marker_detected,
+            )
+    {
+        return None;
+    }
+    Some(state)
+}
+
+#[cfg(unix)]
 pub(super) fn tui_busy_followup_diagnostic(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -351,34 +371,9 @@ pub(super) fn tui_busy_followup_diagnostic(
     };
     let transcript_turn_state = match provider {
         ProviderKind::Claude => {
-            let state =
-                claude_followup_transcript(current_path, session_id, Some(tmux_session_name))
-                    .map_or(
-                        crate::services::tui_turn_state::TuiTurnState::Unknown,
-                        |path| {
-                            crate::services::tui_turn_state::TuiTurnStateProbe::observe(
-                                &crate::services::tui_turn_state::JsonlTurnStateProbe::new(
-                                    provider, &path,
-                                ),
-                            )
-                        },
-                    );
-            if !state.is_busy()
-                || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
-                    && crate::services::tui_turn_state::user_submitted_is_stale_stranded(
-                        state,
-                        crate::services::tui_turn_state::runtime_activity_age_secs(
-                            tmux_session_name,
-                        ),
-                        crate::services::claude_tui::input::prompt_readiness_snapshot(
-                            tmux_session_name,
-                        )
-                        .prompt_marker_detected,
-                    )
-            {
-                return None;
-            }
-            state
+            let path =
+                claude_followup_transcript(current_path, session_id, Some(tmux_session_name))?;
+            claude_followup_busy_state(tmux_session_name, &path)?
         }
         _ => match codex_verdict(tmux_session_name, current_path) {
             Some(verdict) => codex_turn_state(&verdict, legacy),
