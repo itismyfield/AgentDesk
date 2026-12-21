@@ -141,6 +141,8 @@ pub(crate) struct Card {
     pub pending: Option<CardWrite>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desired: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_payload: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -264,6 +266,11 @@ impl State {
             && live.cards.len() <= 4096
             && live.cards.iter().all(|card| {
                 positions.insert((card.ordinal, card.piece))
+                    && card.translated_payload.as_ref().is_none_or(|text| {
+                        !text.trim().is_empty()
+                            && text.encode_utf16().count()
+                                <= crate::domain::message_split::DISCORD_MSG_LIMIT
+                    })
                     && card
                         .desired
                         .as_ref()

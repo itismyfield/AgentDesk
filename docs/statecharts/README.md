@@ -16,6 +16,9 @@ One folder per area: `<area>/<Model>.tla`, `.cfg`, `<name>.view.mjs` (labels in 
 plus the committed output `<name>.chart.mmd` and `<name>.report.md`.
 Each report states the code SHA the model was written against.
 
+[agy thought card translation](agy-acp/agy-thinking-translate.report.md) covers
+asynchronous results, durable edits and turn closure.
+
 ## Run
 
 Needs the `statechart` skill (`~/.claude/skills/statechart`, from cursor/plugins pstack), Node 23.6+, Java 11+, and `tla2tools.jar` 1.7.4.

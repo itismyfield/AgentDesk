@@ -35,7 +35,7 @@ EXPECTED_COMMANDS = (
     '"$PYTHON" -m unittest tests.test_destructive_call_site_ratchet',
     '"$PYTHON" scripts/check_config_snapshot_readers.py',
     '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
-    'if run_check cargo "Windows GNU workspace compile"; then',
+    'if run_check windows "Windows GNU workspace compile"; then',
     '"$PYTHON" scripts/ci/windows_cross_check.py',
     '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     '"$PYTHON" -m unittest tests.test_fast_check_ci_wiring',
