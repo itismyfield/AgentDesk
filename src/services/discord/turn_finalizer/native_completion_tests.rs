@@ -390,7 +390,8 @@ mod work_dispatch {
 
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-        for variant in 0..3 {
+        let mut failures = Vec::new();
+        for variant in 0..4 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -398,15 +399,18 @@ mod work_dispatch {
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success()
-                    && stdout.lines().any(|line| line.starts_with(
-                        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
-                    )),
-                "T2 variant={variant}: {}\n{stdout}\n{stderr}",
-                output.status
-            );
+            if !output.status.success()
+                || !stdout.lines().any(|line| {
+                    line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")
+                })
+            {
+                failures.push(format!(
+                    "T2 variant={variant}: {}\n{stdout}\n{stderr}",
+                    output.status
+                ));
+            }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     pub(super) fn queued_t2_clear_child() -> bool {
@@ -419,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 3).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 4).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -430,7 +434,7 @@ mod work_dispatch {
             .build()
             .unwrap()
             .block_on(async {
-                if channel == T2_CHANNEL + 2 {
+                if channel >= T2_CHANNEL + 2 {
                     restarted_unresolved_clear(&rig, channel).await;
                 } else {
                     queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1).await;
@@ -564,9 +568,38 @@ mod work_dispatch {
         let token = shared.token_hash.clone();
         let held = || persisted_holds_input(&ProviderKind::Claude, &token).unwrap();
         assert_eq!(held().get(&channel), Some(&Some(true)));
+        let turn_id = crate::db::turns::discord_turn_id(channel, message);
+        if channel == T2_CHANNEL + 3 {
+            input.born_generation = shared.restart.current_generation;
+            input.turn_nonce = Some(format!("episode-{channel}"));
+            input.hosted_execution_nonce = Some(herdr::EXECUTION.into());
+            crate::services::discord::receipt_settle::record(
+                Some(&fixture.pool),
+                &input,
+                crate::db::turns::TerminalOutcome::Completed,
+                chrono::Utc::now(),
+            )
+            .await;
+            let premature: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
+                .bind(&turn_id).fetch_one(&fixture.pool).await.unwrap();
+            assert!(!premature, "legacy completion preempted native settlement");
+        }
         drop(shared);
         let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
 
+        let stamp = runtime.join(format!(
+            "runtime/native-settlement/claude~{token}/{channel}.active"
+        ));
+        assert!(stamp.is_file());
+        if channel == T2_CHANNEL + 2 {
+            let recovery = shared.clone();
+            crate::services::discord::herdr_terminate::probe_after_capture(Box::new(move || {
+                Box::pin(async move {
+                    let ports = crate::services::discord::commands::control::native::clear_ports();
+                    (ports.resume)(&recovery, ChannelId::new(channel)).await;
+                })
+            }));
+        }
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(
@@ -604,6 +637,14 @@ mod work_dispatch {
                 .phase
                 .unresolved()
         );
+        let outcome: String =
+            sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+                .bind(&turn_id)
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        assert_eq!(outcome, "cancelled");
+        assert!(stamp.is_file());
         assert!(matches!(held().get(&channel), None | Some(Some(false))));
     }
 

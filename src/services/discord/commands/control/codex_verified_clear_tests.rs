@@ -11,7 +11,7 @@ use crate::services::tui_o::{
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Fixture {
     fake: FakeTmux,
@@ -145,9 +145,7 @@ impl Fixture {
     fn assert_ended_and_unpinned(&self) {
         let tmux = &self.context.tmux_session;
         assert!(!self.alive.load(Ordering::SeqCst), "the process ends");
-        let calls = self.fake.take_calls();
-        let killed = format!("kill-session -t ={tmux}:");
-        assert!(calls.contains(&killed), "{calls:?}");
+        assert!(self.fake.missing_flag().exists());
         assert!(
             !dedupe::codex_verified_requires_proof(tmux),
             "the pin is released"
@@ -169,6 +167,7 @@ impl Drop for Fixture {
 #[test]
 fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_output() {
     let fixture = Fixture::new("verified");
+    fixture.fake.become_missing_after_kill();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fixture.root.path())
         .unwrap()
         .unwrap();
@@ -225,30 +224,21 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
             .await
         );
         clear_persist_failure_tests::seed_backlog(&shared, &provider, channel).await;
-        let starts = Arc::new(AtomicUsize::new(0));
-        let count = starts.clone();
-        let _kick = super::super::super::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
-            move |_, _, _, _| {
-                count.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async {
-                    Some(crate::services::discord::IdleQueueKickoffChannelOutcome {
-                        started: false,
-                    })
-                })
-            },
-        ));
         let http = Arc::new(serenity::Http::new(""));
 
         let fenced = clear_channel_session_state_with_session_key(
             &http, &shared, &provider, channel, "/clear", None,
         );
-        fenced
+        let first = fenced
             .await
             .expect("a verified incarnation is cleared like any other");
         let public = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
-        public
+        let second = public
             .await
             .expect("and cleared again from the public entry");
+        let queued = serenity::MessageId::new(channel.get() + 1);
+        assert_eq!(first.discarded, Some([queued].into()));
+        assert_eq!(second.discarded_count(), Some(0));
         assert!(
             token.cancelled.load(Ordering::SeqCst),
             "the running turn stops"
@@ -260,12 +250,6 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         assert_eq!(
             clear_persist_failure_tests::session_state(&shared, channel).await,
             (None, true)
-        );
-        tokio::task::yield_now().await;
-        assert_eq!(
-            starts.load(Ordering::SeqCst),
-            0,
-            "no discarded input is scheduled"
         );
     });
     assert_eq!(fs::read(ledger).unwrap(), owed_before);

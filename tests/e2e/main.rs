@@ -1293,6 +1293,60 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             test
         }
 
+        pub(crate) async fn clear_after_receipt(provider: &'static str, via_api: bool) {
+            let mut test = Self::start_for(
+                provider,
+                "clear",
+                json!({
+                    "held9054":{"stream":"running9054","answer":"old9054"},
+                    "next9054":{"answer":"fresh9054"}
+                }),
+            )
+            .await;
+            test.send("held9054");
+            test.until("streaming", || {
+                test.evidence.join("streaming.json").is_file()
+            })
+            .await;
+            test.restart().await;
+            if via_api {
+                let origin = test.health_url.strip_suffix("/api/health").unwrap();
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .post(format!("{origin}/api/channels/{}/clear", test.channel))
+                    .header(reqwest::header::ORIGIN, origin)
+                    .json(&json!({"provider":provider,"reason":"restart clear regression"}))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body: Value = response.json().await.unwrap();
+                assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+                assert_eq!(body["cleared"], true, "{body}");
+            } else {
+                test.send("!clear");
+            }
+            test.visible("세션을 초기화했어요.").await;
+            assert!(
+                !test
+                    .runtime_log()
+                    .contains("native turn receipt conflicts with stored execution")
+            );
+            test.send("next9054");
+            test.visible("fresh9054").await;
+            test.assert_inputs(&["held9054", "next9054"]);
+            let inputs = test.receipts("inputs");
+            let [prior, fresh] = inputs.as_slice() else {
+                panic!("expected one input per session, got {inputs:?}");
+            };
+            assert_ne!(prior["session_id"], fresh["session_id"]);
+            assert_eq!(fresh["seq"], 1);
+            assert_eq!(test.count("fresh9054"), 1);
+            assert_eq!(test.count("old9054"), 0);
+        }
+
         async fn expect_writer(&self, blocked: bool) {
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let alarm = format!("tui_o:blocked:{}", self.channel);

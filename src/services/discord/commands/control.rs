@@ -622,6 +622,7 @@ async fn clear_channel_session_state_with_audit(
     explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(
         shared,
@@ -659,7 +660,6 @@ async fn clear_channel_session_state_with_audit(
         channel_id: channel_id.get(),
         ..ClearReport::default()
     };
-    let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
     // Clear registration must reopen before completion wakes the next owner input.
