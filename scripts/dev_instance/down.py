@@ -11,8 +11,8 @@ import uuid
 
 from . import host, keeper, lifecycle, resources
 from .files import (
-    AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, credential_alias,
-    instance_root, read_regular_text, recorded_relay_socket,
+    AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, codex_arg0_link, codex_arg0_path,
+    credential_alias, instance_root, read_regular_text, recorded_relay_socket,
 )
 from .lease import LeaseBusy, acquire
 from .manifest import validate
@@ -36,7 +36,9 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
         if metadata.st_uid != os.geteuid():
             raise InstanceError("cleanup entry has a foreign owner")
         token = (metadata.st_dev, metadata.st_ino)
-        if credential_alias(root, relative, descriptor, metadata) or agy_cli_log_link(relative, descriptor, metadata):
+        if (credential_alias(root, relative, descriptor, metadata)
+                or agy_cli_log_link(relative, descriptor, metadata)
+                or codex_arg0_link(root, relative, descriptor, metadata)):
             result[relative] = (token, "alias")
         elif stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
@@ -74,7 +76,8 @@ def _erase(descriptor, entries, prefix=(), root=None):
             raise InstanceError("cleanup tree changed before deletion")
         if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
-            if (relative not in (('config', 'credential'), AGY_CLI_LOG_LINK) or not stat.S_ISLNK(metadata.st_mode)
+            if ((relative not in (('config', 'credential'), AGY_CLI_LOG_LINK) and not codex_arg0_path(relative))
+                    or not stat.S_ISLNK(metadata.st_mode)
                     or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
             os.unlink(name, dir_fd=descriptor)
