@@ -1018,7 +1018,7 @@ if lint.is_a?(Hash)
   errors << "main Clippy observation must retain exact argv and fail-closed compilation" unless lint_steps.select { |step| step["name"] == "just lint" } == [expected_lint]
   expected_upload = {"name" => "Upload Clippy observation", "uses" => upload_action, "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
   errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
-  {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint.merge("run" => expected_lint_run.gsub("HEAD^1", '"$CLIPPY_BASE_REF"'), "env" => {"CLIPPY_BASE_REF" => "${{ github.event.pull_request.base.sha }}"}), 0]}.each do |label, (job, expected, depth)|
+  {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint, 2]}.each do |label, (job, expected, depth)|
     steps = Array(job && job["steps"])
     errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"

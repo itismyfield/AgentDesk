@@ -579,7 +579,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base "$CLIPPY_BASE_REF"',
+                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1',
                 "sccache --show-stats || true",
             ],
         )
@@ -1772,9 +1772,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base '
         variants = (
             (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
-            (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR Clippy diff gate"),
+            (workflow.replace(command + "HEAD^1", 'true', 1), main, "PR Clippy diff gate"),
             (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
-            (workflow.replace(' --diff-base "$CLIPPY_BASE_REF"', "", 1), main, "PR Clippy diff gate"),
+            (workflow.replace(" --diff-base HEAD^1", "", 1), main, "PR Clippy diff gate"),
             (workflow, main.replace(" --diff-base HEAD^1", "", 1), "main Clippy observation"),
         )
         for pr, altered_main, expected in variants:
@@ -2307,11 +2307,13 @@ end
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_lint_node_setup_does_not_enable_implicit_npm_caching(self):
+    def test_lint_does_not_setup_node(self):
         for workflow in (PR_WORKFLOW, MAIN_WORKFLOW):
             lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
-            step = next(step for step in lint["steps"] if pinned_action(step.get("uses"), "actions/setup-node"))
-            self.assertEqual(step["with"], {"node-version-file": ".nvmrc", "package-manager-cache": False})
+            self.assertFalse(
+                any(pinned_action(step.get("uses"), "actions/setup-node") for step in lint["steps"]),
+                workflow,
+            )
 
     def _repin_job_hash(
         self, hardening: str, workflow: str, job_id: str
