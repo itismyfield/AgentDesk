@@ -1,20 +1,26 @@
-use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-
 pub(super) const SCAN_ROWS: usize = 14;
 
 /// Service-tier slot of the status row; current Codex names the default tier `Standard`.
 const SERVICE_TIER_SLOTS: [&str; 3] = ["Fast on", "Fast off", "Standard"];
 
-fn line_is_codex_fast_context_status(line: &str) -> bool {
-    let parts = status_parts(line);
-    if parts.len() == 3 && SERVICE_TIER_SLOTS.contains(&parts[0]) {
-        return !parts[1].is_empty() && context_percent(parts[2]).is_some();
+fn tier_first(parts: &[&str]) -> Option<bool> {
+    match parts {
+        [tier, model, context] if SERVICE_TIER_SLOTS.contains(tier) => Some(!model.is_empty() && context_percent(context).is_some()),
+        _ => None,
     }
-    model_first_status(&parts)
 }
 
-fn line_is_codex_model_first_status(line: &str) -> bool {
-    model_first_status(&status_parts(line))
+pub(super) fn action_status(line: &str) -> bool {
+    if line_is_codex_compact_status_line(line) {
+        return true;
+    }
+    let parts = status_parts(line);
+    tier_first(&parts).unwrap_or_else(|| model_first_status(&parts))
+}
+
+pub(super) fn modal_header_status(line: &str) -> bool {
+    let parts = status_parts(line);
+    model_first_status(&parts) || short_footer(&parts)
 }
 
 fn status_parts(line: &str) -> Vec<&str> {
@@ -44,13 +50,13 @@ fn strip_warning_notice(line: &str) -> &str {
     let notice: Vec<&str> = notice.split_ascii_whitespace().collect();
     let counted = notice
         .first()
-        .is_some_and(|count| !count.is_empty() && count.bytes().all(|ch| ch.is_ascii_digit()))
+        .is_some_and(|count| digits(count))
         && ((notice.len() == 2 && matches!(notice[1], "warning" | "warnings"))
             || (notice.len() == 1 && hint == Some("f2")));
     if counted { status } else { line }
 }
 
-fn without_agent_shortcut(line: &str) -> Option<&str> {
+pub(super) fn without_agent_shortcut(line: &str) -> Option<&str> {
     let without_warning = strip_warning_notice(line);
     let status = without_warning.trim();
     let status = if without_warning != line {
@@ -98,15 +104,8 @@ fn model_first_status(parts: &[&str]) -> bool {
         return false;
     };
     // Model and optional effort are opaque identifiers; the footer structure is the evidence.
-    let model: Vec<&str> = parts[0].split_ascii_whitespace().collect();
-    let head = (1..=2).contains(&model.len())
-        && model.iter().all(|token| identifier(token))
-        && parts[1..fast].iter().all(|part| quota(part));
-    let context = |part: &&str| {
-        context_percent(part)
-            .and_then(|n| n.parse::<u8>().ok())
-            .is_some_and(|n| n <= 100)
-    };
+    let head = model_label(parts[0]) && parts[1..fast].iter().all(|part| quota(part));
+    let context = |part: &&str| context_percent(part).is_some_and(percentage);
     let Some(cut) = cut else {
         return head
             && parts.get(fast + 1).is_some_and(context)
@@ -149,9 +148,22 @@ fn identifier(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || b"-_.:/".contains(&ch))
 }
 
+fn model_label(label: &str) -> bool {
+    let mut words = label.split_ascii_whitespace();
+    words.next().is_some_and(identifier) && words.next().is_none_or(identifier) && words.next().is_none()
+}
+
+fn digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|ch| ch.is_ascii_digit())
+}
+
+fn percentage(value: &str) -> bool {
+    digits(value) && value.parse::<u8>().is_ok_and(|n| n <= 100)
+}
+
 fn context_percent(value: &str) -> Option<&str> {
     let percent = value.strip_prefix("Context ")?.strip_suffix("% left")?;
-    (!percent.is_empty() && percent.bytes().all(|ch| ch.is_ascii_digit())).then_some(percent)
+    digits(percent).then_some(percent)
 }
 
 fn quota(value: &str) -> bool {
@@ -160,9 +172,7 @@ fn quota(value: &str) -> bool {
         && identifier(parts[0])
         && parts[1]
             .strip_suffix('%')
-            .filter(|n| !n.is_empty() && n.bytes().all(|ch| ch.is_ascii_digit()))
-            .and_then(|n| n.parse::<u8>().ok())
-            .is_some_and(|n| n <= 100)
+            .is_some_and(percentage)
         && parts[2] == "left"
 }
 
@@ -182,8 +192,7 @@ fn context_window(value: &str) -> bool {
 }
 
 // A truncated footer corroborates a complete composer without classifying arbitrary prose as status.
-pub(super) fn short_composer_footer(line: &str) -> bool {
-    let parts = status_parts(line);
+fn short_footer(parts: &[&str]) -> bool {
     let Some((cut, head)) = parts.split_last() else {
         return false;
     };
@@ -193,11 +202,7 @@ pub(super) fn short_composer_footer(line: &str) -> bool {
     let Some((model, quotas)) = head.split_first() else {
         return false;
     };
-    let model: Vec<&str> = model.split_ascii_whitespace().collect();
-    if !(1..=2).contains(&model.len())
-        || !model.iter().all(|part| identifier(part))
-        || !quotas.iter().all(|part| quota(part))
-    {
+    if !model_label(model) || !quotas.iter().all(|part| quota(part)) {
         return false;
     }
     if !quotas.is_empty() && SERVICE_TIER_SLOTS.iter().any(|slot| slot.starts_with(cut)) {
@@ -214,18 +219,13 @@ pub(super) fn short_composer_footer(line: &str) -> bool {
         return true;
     };
     let digits = percent.strip_suffix('%').unwrap_or(percent);
-    !digits.is_empty()
-        && digits.bytes().all(|ch| ch.is_ascii_digit())
-        && digits.parse::<u8>().is_ok_and(|value| value <= 100)
+    percentage(digits)
         && (fields.len() == 2 || (percent.ends_with('%') && "left".starts_with(fields[2])))
 }
 
-pub(super) fn recent(pane: &str, rows: usize, trim: fn(&str) -> &str) -> Vec<&str> {
-    let mut shown = pane
-        .lines()
-        .rev()
-        .map(trim)
-        .filter(|line| !line.trim().is_empty())
+pub(super) fn recent<'a>(rows: &[&'a str]) -> impl Iterator<Item = &'a str> {
+    let mut shown = rows
+        .iter().rev().copied().map(str::trim).filter(|line| !line.is_empty())
         .peekable();
     if shown
         .peek()
@@ -233,64 +233,7 @@ pub(super) fn recent(pane: &str, rows: usize, trim: fn(&str) -> &str) -> Vec<&st
     {
         shown.next();
     }
-    shown.take(rows).collect()
-}
-
-pub(super) const CODEX_STARTUP_UPDATE_MODAL_MARKERS: &[&str] = &[
-    "update available",
-    "update now (runs",
-    "skip until next version",
-];
-
-const CODEX_INTERACTIVE_MODAL_MARKERS: &[&str] = &[
-    "approval required",
-    "allow command",
-    "allow this action",
-    "confirm to continue",
-    "do you trust",
-    "trust this folder",
-    "sign in",
-    "log in",
-    "authentication required",
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[0],
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[1],
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[2],
-];
-
-pub(super) fn pane_has_interactive_modal(pane: &str) -> bool {
-    let recent = recent(pane, 6, |line| line.trim());
-    if !recent
-        .iter()
-        .take(3)
-        .any(|line| line_is_codex_model_first_status(line) || short_composer_footer(line))
-    {
-        return false;
-    }
-    let header = recent
-        .iter()
-        .position(|line| line.starts_with('›'))
-        .and_then(|prompt| recent.get(prompt + 1));
-    header.is_some_and(|line| modal_header(line))
-}
-
-const BLOCKING_ACTION_HINTS: &[&str] = &[
-    "Press a number to choose",
-    "Press enter to confirm or esc to cancel",
-];
-
-pub(super) fn action_banner_above(lines: &[&str], at: usize) -> bool {
-    lines[..at]
-        .iter()
-        .rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .take(2)
-        .any(|line| {
-            line.contains("esc to dismiss")
-                || BLOCKING_ACTION_HINTS
-                    .iter()
-                    .any(|hint| line.starts_with(hint))
-        })
+    shown
 }
 
 pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
@@ -298,24 +241,25 @@ pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     trimmed == "›" || trimmed.starts_with("› ")
 }
 
-pub(super) fn is_composer_status(line: &str) -> bool {
-    line_is_codex_compact_status_line(line)
-        || line_is_codex_fast_context_status(line)
-        || line_is_codex_model_first_status(line)
-        || default_context_footer(line).is_some()
-        || short_composer_footer(line)
+#[derive(PartialEq, Eq)]
+pub(super) enum Footer {
+    Complete,
+    Short,
 }
 
-fn default_context_footer(line: &str) -> Option<bool> {
-    let prefix = line.trim().strip_suffix("% context left")?;
-    let (idle, percent) = match prefix.strip_prefix("? for shortcuts  ") {
-        Some(percent) => (true, percent.trim_start_matches(' ')),
-        None => (false, prefix),
-    };
-    (!percent.is_empty()
-        && percent.bytes().all(|b| b.is_ascii_digit())
-        && percent.parse::<u8>().is_ok_and(|value| value <= 100))
-    .then_some(idle)
+impl Footer {
+    pub(super) fn read(line: &str) -> Option<Self> {
+        let parts = status_parts(line);
+        if short_footer(&parts) {
+            return Some(Self::Short);
+        }
+        let default = line.trim().strip_suffix("% context left").is_some_and(|digits| {
+            percentage(digits.strip_prefix("? for shortcuts  ").map_or(digits, |n| n.trim_start_matches(' ')))
+        });
+        let full = default || line_is_codex_compact_status_line(line)
+            || model_first_status(&parts) || tier_first(&parts) == Some(true);
+        full.then_some(Self::Complete)
+    }
 }
 
 fn line_is_codex_compact_status_line(line: &str) -> bool {
@@ -342,263 +286,8 @@ fn line_is_codex_compact_status_line(line: &str) -> bool {
     has_effort && has_path
 }
 
-pub(crate) fn pane_shows_codex_interactive_modal(pane: &str) -> bool {
-    interactive_rows(pane.lines())
-}
-
-fn interactive_rows<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
-    rows.rev()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .take(SCAN_ROWS)
-        .any(|line| modal_label(line, ModalRow::Anywhere))
-}
-
-const DISMISSIBLE_ACTION_BANNER_HINT: &str =
-    "Press a number to choose · esc to dismiss · type to continue";
-
-pub(super) fn pane_has_dismissible_action_banner(pane: &str) -> bool {
-    pane_has_action_hint(pane, &[DISMISSIBLE_ACTION_BANNER_HINT])
-}
-
-fn pane_has_action_hint(pane: &str, hints: &[&str]) -> bool {
-    let recent = recent(pane, 4, |line| line.trim());
-    let [status, composer, hint, ..] = recent[..] else {
-        return false;
-    };
-    let Some(status) = without_agent_shortcut(status) else {
-        return false;
-    };
-    (line_is_codex_compact_status_line(status) || line_is_codex_fast_context_status(status))
-        && line_is_codex_compact_prompt_marker(composer)
-        && hints.iter().any(|expected| {
-            hint == *expected
-                || recent.get(3).is_some_and(|first| {
-                    expected
-                        .strip_prefix(*first)
-                        .and_then(|rest| rest.strip_prefix(' '))
-                        == Some(hint)
-                })
-        })
-}
-
-const MODAL_FOOTERS: &[&str] = &[
-    "q close",
-    "esc browse prompts",
-    "enter select · esc back",
-    "enter submit · esc back",
-];
-pub(in crate::services::codex_tui) fn last_prompt(rows: &[impl AsRef<str>]) -> Option<usize> {
-    rows.iter().rposition(|row| row.as_ref().starts_with('›'))
-}
-
-fn completion_popup(plain: &str) -> bool {
-    let rows: Vec<_> = plain.lines().collect();
-    let Some(composer) = last_prompt(&rows) else {
-        return false;
-    };
-    rows[..composer]
-        .iter()
-        .rev()
-        .skip_while(|row| row.trim().is_empty())
-        .take_while(|row| !row.trim().is_empty())
-        .any(|row| {
-            row.starts_with("› /") || row.trim_start().starts_with("enter/tab insert · esc close")
-        })
-}
-
-pub(in crate::services::codex_tui) fn startup_modal(
-    pane: &str,
-) -> Option<(&'static str, &'static str)> {
-    let plain = strip_ansi_escape_sequences(pane);
-    let lines: Vec<_> = plain
-        .lines()
-        .rev()
-        .take(40)
-        .map(|line| line.trim())
-        .collect();
-    let selected = lines
-        .iter()
-        .find_map(|line| line.strip_prefix(['›', '❯', '>']))?;
-    option(selected)?;
-    startup_menu(&lines)
-}
-
-fn startup_menu(lines: &[&str]) -> Option<(&'static str, &'static str)> {
-    let choices: Vec<_> = lines
-        .iter()
-        .filter_map(|line| option(line))
-        .map(|line| line.to_ascii_lowercase())
-        .collect();
-    if choices.len() < 2 {
-        return None;
-    }
-    let title = |prefix: &str| {
-        lines
-            .iter()
-            .any(|line| line.to_ascii_lowercase().starts_with(prefix))
-    };
-    let choice = |prefix: &str| choices.iter().any(|line| line.starts_with(prefix));
-    if (title("do you trust") || title("trust this folder?"))
-        && (choice("yes, proceed") || choice("trust and continue"))
-        && (choice("no, exit") || choice("quit"))
-    {
-        Some((
-            "folder trust",
-            "Open Codex in this working folder, complete its trust prompt, then retry.",
-        ))
-    } else if choice("sign in with chatgpt")
-        && (choice("use an api key")
-            || choice("sign in with an api key")
-            || choice("use an openai api key")
-            || choice("sign in with api key")
-            || choice("provide your own api key")
-            || choice("sign in with device code"))
-    {
-        Some((
-            "sign-in",
-            "Complete Codex sign-in for this runtime, then retry.",
-        ))
-    } else if title("update available")
-        && choice("update now (runs")
-        && (choice("skip until next version") || choice("skip for now"))
-    {
-        Some((
-            "update",
-            "Complete or dismiss the Codex update menu, then retry.",
-        ))
-    } else {
-        None
-    }
-}
-
-fn option(line: &str) -> Option<&str> {
-    let line = line
-        .strip_prefix(['›', '❯', '>'])
-        .unwrap_or(line)
-        .trim_start();
-    numbered_choice(line, false)
-}
-
-const CONTINUE_HINT: &str = "press enter to continue";
-
-fn modal_legend(lower: &str) -> bool {
-    [
-        "enter to confirm",
-        "esc to cancel",
-        CONTINUE_HINT,
-        "enter continue",
-    ]
-    .iter()
-    .any(|hint| lower.contains(hint))
-}
-
-pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
-    let lines: Vec<_> = pane.lines().map(str::trim).collect();
-    let boundary = match composer {
-        Some(start) if selected_choice(lines[start]) => {
-            let first = lines[..start]
-                .iter()
-                .rposition(|line| line.is_empty())
-                .map_or(0, |at| at + 1);
-            if lines[start + 1..]
-                .iter()
-                .any(|line| modal_legend(&line.to_ascii_lowercase()))
-                || startup_menu(&lines[first..]).is_some()
-            {
-                return true;
-            }
-            start
-        }
-        Some(start) => start,
-        None if pane_has_interactive_modal(pane) => return true,
-        None => match composer_footer(lines.iter().copied().enumerate().rev()) {
-            Some((_, line)) if line.to_ascii_lowercase().ends_with(CONTINUE_HINT) => return true,
-            Some((at, status)) if is_composer_status(status) => at,
-            _ => return false,
-        },
-    };
-    let before = &lines[..boundary];
-    let padded = before.last().is_some_and(|line| line.is_empty());
-    let mut blocks = before.rsplit(|line| line.is_empty());
-    let controls = if composer.is_none() {
-        blocks.find(|block| !block.is_empty())
-    } else {
-        blocks.nth(usize::from(padded))
-    }
-    .unwrap_or_default();
-    let last = controls.last().copied().unwrap_or_default();
-    let choice =
-        |line: &str| selected_choice(line) || (!padded && numbered_choice(line, true).is_some());
-    let has_choice = controls.iter().any(|line| choice(line));
-    (if padded {
-        has_choice
-    } else {
-        choice(last) || modal_label(last, ModalRow::Anywhere)
-    }) || controls.iter().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        modal_legend(&lower)
-            || lower.contains("select an option")
-            || label_lower(&lower, ModalRow::Control { has_choice })
-    })
-}
-
-fn selected_choice(line: &str) -> bool {
-    line.strip_prefix('›')
-        .is_some_and(|entry| numbered_choice(entry.trim_start(), true).is_some())
-}
-
-pub(super) fn owned_overlay(plain: &str) -> bool {
-    non_completion_overlay(plain) || completion_popup(plain)
-}
-
-pub(super) fn non_completion_overlay(plain: &str) -> bool {
-    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS) || overlay(plain.lines())
-}
-
-fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
-    composer_footer(rows.rev().enumerate())
-        .is_some_and(|(_, line)| MODAL_FOOTERS.iter().any(|hint| line.contains(hint)))
-}
-
-pub(in crate::services::codex_tui) fn overlay_or_interactive(rows: &[String]) -> bool {
-    overlay(rows.iter().map(String::as_str)) || interactive_rows(rows.iter().map(String::as_str))
-}
-
-enum ModalRow {
-    Anywhere,
-    Header,
-    Control { has_choice: bool },
-}
-
-fn modal_label(line: &str, kind: ModalRow) -> bool {
-    label_lower(&line.to_ascii_lowercase(), kind)
-}
-
-fn label_lower(line: &str, kind: ModalRow) -> bool {
-    CODEX_INTERACTIVE_MODAL_MARKERS
-        .iter()
-        .any(|marker| match kind {
-            ModalRow::Anywhere => line.contains(marker),
-            ModalRow::Header => line.starts_with(marker),
-            ModalRow::Control { has_choice } => line.strip_prefix(marker).is_some_and(|suffix| {
-                has_choice || suffix.is_empty() || suffix.starts_with(['?', '!'])
-            }),
-        })
-}
-
-fn numbered_choice(line: &str, allow_parenthesis: bool) -> Option<&str> {
-    let (marker, text) = line.split_once(' ')?;
-    let number = if allow_parenthesis {
-        marker.strip_suffix(['.', ')'])
-    } else {
-        marker.strip_suffix('.')
-    }?;
-    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(text)
-}
-
-pub(super) fn modal_header(line: &str) -> bool {
-    modal_label(line, ModalRow::Header)
+pub(super) fn last_prompt(rows: &[&str]) -> Option<usize> {
+    rows.iter().rposition(|row| row.starts_with('›'))
 }
 
 #[cfg(test)]

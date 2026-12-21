@@ -169,13 +169,6 @@ pub fn key(
         .into_key()
 }
 
-pub(crate) fn owned_veto(capture: &str) -> Result<(), Veto> {
-    if capture.trim().is_empty() {
-        return Err(Veto::PaneUnavailable);
-    }
-    screen::delivery_veto(capture).map_or(Ok(()), Err)
-}
-
 fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto> {
     let query = "#{pane_id}|#{pane_pid}|#{pane_width}|#{pane_height}|#{cursor_x}|#{cursor_y}|#{pane_in_mode}";
     let before = TmuxHost
@@ -187,15 +180,8 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
     let after = TmuxHost
         .busy_property(pane, query)
         .ok_or(Veto::PaneUnavailable)?;
-    let shown = screen::read(&capture);
-    if owned {
-        owned_veto(&capture)?;
-    } else {
-        if shown.modal {
-            return Err(Veto::Modal);
-        }
-    }
-    tracing::debug!(native_queue = shown.queued, "Codex composer admission");
+    screen::admit(&capture, owned)?;
+    tracing::debug!(native_queue = screen::queued(&capture), "Codex composer admission");
     let unread = Veto::PaneUnavailable;
     let fields: Vec<_> = after.trim().split('|').collect();
     let [id, pid, width, height, _, _, mode] = fields.as_slice() else {

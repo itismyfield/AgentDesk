@@ -34,7 +34,7 @@ fn startup_update_modal_blocks_readiness_steering_and_submit_without_keys() {
         "Skip until next version",
     ] {
         let pane = format!("{header}\n›\n{STATUS}");
-        assert!(pane_has_codex_interactive_modal_in_pane(&pane));
+        assert!(Composer::parse(&pane).modal().ready_header());
         assert!(!pane_looks_ready_for_codex_prompt(&pane));
         assert!(!pane_looks_ready_for_codex_prompt_with_ansi(&pane));
     }

@@ -57,47 +57,40 @@ pub fn prompt_submission_fits_pane(
     true
 }
 
-pub(super) fn prompt_readiness_snapshot_with_pane(
-    session_name: &str,
-    bounded: bool,
-) -> (PromptReadinessSnapshot, Option<String>) {
-    let (pane_with_escapes, tmux_pane_alive) = if bounded {
-        host_input::observe_prompt_submission(session_name, PROMPT_READY_CAPTURE_SCROLLBACK)
-    } else {
-        host_input::observe_legacy(session_name, PROMPT_READY_CAPTURE_SCROLLBACK)
-    };
-    let (composer_marker_detected, pane_tail) = pane_with_escapes
-        .as_deref()
-        .map(prompt_readiness_from_ansi_pane)
-        .unwrap_or_else(|| (false, "<capture unavailable>".to_string()));
-    (
-        PromptReadinessSnapshot {
-            composer_marker_detected,
-            tmux_pane_alive,
-            capture_available: pane_with_escapes.is_some(),
-            pane_tail,
-        },
-        pane_with_escapes,
-    )
+pub(super) enum SnapshotKind {
+    Readiness,
+    Submission,
+    AfterEnter,
 }
 
-/// Preflight alone uses submission semantics; post-Enter observations retain legacy evidence.
-pub(super) fn submission_snapshot_with_pane(
-    session_name: &str,
+fn read(raw: &str, judge: impl FnOnce(&Composer<'_>) -> bool) -> (bool, String) {
+    let plain = strip_ansi_escape_sequences(raw);
+    (judge(&Composer::parse(&plain)), prompt_ready_debug_tail(&plain))
+}
+
+pub(crate) fn prompt_readiness_from_ansi_pane(pane: &str) -> (bool, String) {
+    read(pane, |screen| screen.prompt_ready())
+}
+
+pub(super) fn snapshot_with_pane(
+    session_name: &str, kind: SnapshotKind,
 ) -> (PromptReadinessSnapshot, Option<String>) {
-    let (mut snapshot, pane) = prompt_readiness_snapshot_with_pane(session_name, true);
-    if let Some(raw) = pane.as_deref() {
-        let (marker, tail) = submission_readiness_from_ansi_pane(raw);
-        snapshot.composer_marker_detected = marker;
-        snapshot.pane_tail = tail;
-    }
-    (snapshot, pane)
+    let observe = match kind {
+        SnapshotKind::Readiness => host_input::observe_legacy,
+        SnapshotKind::Submission | SnapshotKind::AfterEnter => host_input::observe_prompt_submission,
+    };
+    let (raw, tmux_pane_alive) = observe(session_name, PROMPT_READY_CAPTURE_SCROLLBACK);
+    let judge = match kind {
+        SnapshotKind::Submission => submission_readiness_from_ansi_pane,
+        SnapshotKind::Readiness | SnapshotKind::AfterEnter => prompt_readiness_from_ansi_pane,
+    };
+    let (composer_marker_detected, pane_tail) = raw.as_deref().map(judge)
+        .unwrap_or_else(|| (false, "<capture unavailable>".to_string()));
+    (PromptReadinessSnapshot { composer_marker_detected, tmux_pane_alive, capture_available: raw.is_some(), pane_tail }, raw)
 }
 
 pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, String) {
-    let plain = strip_ansi_escape_sequences(pane);
-    let state = super::composer_content::submission(&plain);
-    (state.ready, prompt_ready_debug_tail(&plain))
+    read(pane, |screen| screen.submission_state().ready)
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Prompt submission guards; the caller holds its composer lock across every callback.
 
 use super::actor::pane::MAX_PROMPT_BYTES;
-use crate::services::claude_tui::host_input::{InputRefusal, InputRun, StopCause};
+use crate::services::tui_input::plan::{InputRefusal, InputRun, StopCause};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_o::shadow::ShadowProvider;
 

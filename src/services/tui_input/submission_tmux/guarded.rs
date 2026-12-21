@@ -1,7 +1,7 @@
 //! A pinned pane: one snapshot proves its identity and geometry before each capture.
 
 use super::SubmissionTmux;
-use crate::services::claude_tui::host_input::InputRefusal;
+use crate::services::tui_input::plan::InputRefusal;
 use crate::services::tui_input::submission::Refusal;
 use std::process::Output;
 

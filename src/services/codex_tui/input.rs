@@ -103,8 +103,11 @@ pub mod submission;
 pub use submission::{
     owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
 };
-use submission::{prompt_readiness_snapshot_with_pane, submission_snapshot_with_pane};
-pub(super) mod composer_status;
+use submission::{SnapshotKind, snapshot_with_pane};
+#[cfg(test)]
+pub(crate) use submission::prompt_readiness_from_ansi_pane;
+mod composer_status;
+pub(super) mod modal;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
@@ -112,12 +115,11 @@ pub use composer_content::{
     BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
     submission_modal_in_pane,
 };
-use composer_content::{composer_ready, recent_codex_active_turn_marker};
+use composer_content::Composer;
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
-use composer_status::pane_has_interactive_modal as pane_has_codex_interactive_modal_in_pane;
-pub(crate) use composer_status::pane_shows_codex_interactive_modal;
+pub(crate) use modal::pane_shows_codex_interactive_modal;
 
 const PROMPT_SUBMIT_INITIAL_SETTLE: Duration = Duration::from_millis(150);
 const PROMPT_SUBMIT_RECHECK_SETTLE: Duration = Duration::from_millis(250);
@@ -426,12 +428,7 @@ pub fn is_prompt_ready_cancelled_error(error: &str) -> bool {
 /// is visible. Returned regardless of timing so callers can log the
 /// state at decision points.
 pub fn prompt_readiness_snapshot(session_name: &str) -> PromptReadinessSnapshot {
-    prompt_readiness_snapshot_with_pane(session_name, false).0
-}
-
-pub(crate) fn prompt_readiness_from_ansi_pane(pane_with_escapes: &str) -> (bool, String) {
-    let pane = strip_ansi_escape_sequences(pane_with_escapes);
-    (composer_ready(&pane), prompt_ready_debug_tail(&pane))
+    snapshot_with_pane(session_name, SnapshotKind::Readiness).0
 }
 
 /// Block until the Codex TUI composer is visible or `timeout` elapses.
@@ -879,9 +876,7 @@ fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> b
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && snapshot.composer_marker_detected
-        && !composer_status::CODEX_STARTUP_UPDATE_MODAL_MARKERS
-            .iter()
-            .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
+        && !modal::startup_update_marker_anywhere(&snapshot.pane_tail)
 }
 
 /// Submit one Discord follow-up to an already-live Codex composer.
@@ -902,16 +897,16 @@ pub(crate) fn admit_codex_prompt_under_lock(
             .map_err(|refused| refused.map_or_else(|prompt| prompt, |veto| format!("{veto:?}")));
     }
     // The warm-flow post-wait probe cannot make the send atomic with tmux.
-    let (mut final_snapshot, mut before) = submission_snapshot_with_pane(session_name);
+    let (mut final_snapshot, mut before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
-        && composer_status::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
+        && Composer::parse(&final_snapshot.pane_tail).modal().dismissible_banner()
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
-        (final_snapshot, before) = submission_snapshot_with_pane(session_name);
+        (final_snapshot, before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
     }
     if !snapshot_allows_guarded_submission(&final_snapshot)
-        || composer_status::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
+        || Composer::parse(&final_snapshot.pane_tail).modal().dismissible_banner()
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
     }
@@ -1008,14 +1003,14 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
     if cancel_requested(cancel_token) {
         return CodexFollowupPromptSubmitOutcome::Cancelled;
     }
-    let first = prompt_readiness_snapshot_with_pane(session_name, true).0;
+    let first = snapshot_with_pane(session_name, SnapshotKind::AfterEnter).0;
     let needs_recheck = !first.tmux_pane_alive || !first.capture_available;
     let second = if needs_recheck {
         std::thread::sleep(PROMPT_SUBMIT_RECHECK_SETTLE);
         if cancel_requested(cancel_token) {
             return CodexFollowupPromptSubmitOutcome::Cancelled;
         }
-        prompt_readiness_snapshot_with_pane(session_name, true).0
+        snapshot_with_pane(session_name, SnapshotKind::AfterEnter).0
     } else {
         first.clone()
     };
@@ -1037,7 +1032,7 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
 }
 
 pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
-    composer_ready(pane)
+    Composer::parse(pane).prompt_ready()
 }
 
 const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(90);
@@ -1088,7 +1083,7 @@ impl CodexPaneBusySignalTracker {
         pane: &str,
         observed_at: std::time::Instant,
     ) -> CodexPaneBusySignal {
-        let Some(marker) = recent_codex_active_turn_marker(pane) else {
+        let Some(marker) = Composer::parse(pane).active_marker() else {
             self.last_marker = None;
             self.last_marker_changed_at = None;
             return CodexPaneBusySignal::Idle;

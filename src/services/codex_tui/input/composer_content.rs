@@ -1,49 +1,101 @@
 use super::composer_status::{
-    SCAN_ROWS, action_banner_above, composer_footer, guarded_modal, is_composer_status,
-    last_prompt, line_is_codex_compact_prompt_marker, pane_has_interactive_modal, recent,
-    short_composer_footer,
+    Footer, composer_footer, last_prompt, line_is_codex_compact_prompt_marker, recent,
 };
+use super::modal::ModalJudge;
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
-const ACTIVE_TURN_ROWS: usize = 6;
-const COMPOSER_EDGE_BOTTOM_WINDOW: usize = 6;
-const FOOTER_HINT_BOTTOM_WINDOW: usize = 5;
-const COMPOSER_FOOTER_ADJACENCY_LINES: usize = 3;
-
-fn anchors(recent: &[&str]) -> Option<usize> {
-    let footer = recent
-        .iter()
-        .take(FOOTER_HINT_BOTTOM_WINDOW)
-        .position(|line| line_is_codex_footer_hint(line))?;
-    let edge = recent
-        .iter()
-        .take(COMPOSER_EDGE_BOTTOM_WINDOW)
-        .position(|line| line_is_codex_composer_edge(line))?;
-    (edge.checked_sub(footer)? <= COMPOSER_FOOTER_ADJACENCY_LINES).then_some(edge)
+pub(crate) struct Composer<'a> {
+    rows: Vec<&'a str>,
 }
 
-pub(super) fn composer_ready(pane: &str) -> bool {
-    let rows = recent(pane, SCAN_ROWS, |line| line.trim_end());
-    !rows.is_empty()
-        && active_turn_marker(&rows).is_none()
-        && !pane_has_interactive_modal(pane)
-        && (anchors(&rows).is_some() || submission(pane).ready)
+impl<'a> Composer<'a> {
+    pub(crate) fn parse(plain: &'a str) -> Self {
+        Self { rows: plain.lines().collect() }
+    }
+
+    pub(super) fn modal(&self) -> ModalJudge<'_, 'a> {
+        ModalJudge::new(&self.rows)
+    }
+
+    fn start(&self) -> Option<usize> {
+        let lines = &self.rows;
+        let (last, footer) = composer_footer(lines.iter().copied().enumerate().rev())?;
+        let end = (0..last).rfind(|&at| !lines[at].trim().is_empty())?;
+        if lines[end].trim_start().starts_with('╰') {
+            if !editing_footer(footer) {
+                return None;
+            }
+            return (0..end).rfind(|&at| lines[at].trim_start().starts_with('╭'));
+        }
+        let prompt = last_prompt(&lines[..=end])?;
+        let footer = Footer::read(footer)?;
+        if !line_is_codex_compact_prompt_marker(lines[prompt]) {
+            return None;
+        }
+        let (top, body_end) = prompt.checked_sub(1)
+            .filter(|&at| lines[at] == lines[end] && edge(lines[end]))
+            .map_or((prompt, end + 1), |at| (at, end));
+        (lines.get(prompt + 1..body_end)?.iter().all(|line| line.trim().is_empty() || line.starts_with("  "))
+            && !(footer == Footer::Short && self.modal().action_banner_above(top)))
+            .then_some(top)
+    }
+
+    pub(super) fn active_marker(&self) -> Option<&'a str> {
+        active(&self.rows)
+    }
+
+    fn outside_active(&self, start: Option<usize>) -> bool {
+        active(&self.rows[..start.unwrap_or(self.rows.len())]).is_some()
+    }
+
+    pub(super) fn submission_state(&self) -> Submission {
+        let start = self.start();
+        let modal = self.modal().guarded(start);
+        Submission { ready: start.is_some() && !modal && !self.outside_active(start), modal }
+    }
+
+    pub(super) fn prompt_ready(&self) -> bool {
+        let tail: Vec<_> = recent(&self.rows).take(6).collect();
+        let footer = tail.iter().take(5).position(|line| editing_footer(line) || interrupt_hint(line));
+        let border = tail.iter().position(|line| edge(line));
+        !tail.is_empty() && !tail.iter().any(|line| active_row(line)) && !self.modal().ready_header()
+            && (border.zip(footer).is_some_and(|(edge, footer)| (footer..=footer + 3).contains(&edge))
+                || self.submission_state().ready)
+    }
+
+    pub(in crate::services::codex_tui) fn owned_modal(&self) -> bool {
+        self.modal().guarded(self.start()) || self.modal().owned_overlay(true)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn compact_ready(&self, entered: bool) -> bool {
+        let modal = self.modal();
+        !modal.owned_overlay(!entered) && !modal.ready_header()
+            && self.submission_state().ready && !modal.dismissible_banner()
+    }
 }
 
-fn active_turn_marker<'a>(rows: &[&'a str]) -> Option<&'a str> {
-    rows.iter()
-        .copied()
-        .take(ACTIVE_TURN_ROWS)
-        .find(|line| {
-            let line = line.trim_start();
-            line.starts_with(['•', '◦'])
-                && (line.contains("esc to interrupt") || line.contains("Esc to interrupt"))
-        })
-        .map(|line| line.trim())
+fn interrupt_hint(line: &str) -> bool {
+    line.contains("esc to interrupt") || line.contains("Esc to interrupt")
 }
 
-pub(super) fn recent_codex_active_turn_marker(pane: &str) -> Option<&str> {
-    active_turn_marker(&recent(pane, SCAN_ROWS, |line| line.trim_end()))
+fn active_row(line: &str) -> bool {
+    line.starts_with(['•', '◦']) && interrupt_hint(line)
+}
+
+fn active<'a>(rows: &[&'a str]) -> Option<&'a str> {
+    recent(rows).take(6).find(|line| active_row(line))
+}
+
+fn editing_footer(line: &str) -> bool {
+    ["Ctrl+J newline", "Ctrl+J for newline", "ctrl+j newline", "send ⏎", "⏎ send", "↵ send"]
+        .iter().any(|hint| line.contains(hint))
+}
+
+fn edge(line: &str) -> bool {
+    let line = line.trim();
+    let box_glyphs = line.chars().filter(|&ch| ('\u{2500}'..='\u{257f}').contains(&ch)).count();
+    box_glyphs >= 8 && box_glyphs * 2 >= line.chars().count()
 }
 
 pub struct BoxedComposerEvidence {
@@ -53,96 +105,19 @@ pub struct BoxedComposerEvidence {
     pub ready: bool,
 }
 
-pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
-    let plain = strip_ansi_escape_sequences(pane);
-    let mut tail = plain
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    let shape = (tail.next(), tail.next(), tail.next(), tail.next());
-    let boxed = matches!(
-        shape,
+pub fn boxed_composer_evidence(capture: &str) -> BoxedComposerEvidence {
+    let plain = strip_ansi_escape_sequences(capture);
+    let pane = Composer::parse(&plain);
+    let mut tail = pane.rows.iter().rev().map(|row| row.trim()).filter(|row| !row.is_empty());
+    let boxed = matches!((tail.next(), tail.next(), tail.next(), tail.next()),
         (Some(_), Some(bottom), Some(body), Some(top))
-            if bottom.starts_with('╰') && bottom.ends_with('╯')
-                    && body.starts_with('│') && body.ends_with('│')
-                    && top.starts_with('╭') && top.ends_with('╮')
-    );
-    let active =
-        recent_codex_active_turn_marker(&plain).is_some() || submission_busy_in_pane(&plain);
-    let state = submission(&plain);
-    let modal = state.modal
-        || pane_has_interactive_modal(&plain)
-        || super::composer_status::owned_overlay(&plain);
-    BoxedComposerEvidence {
-        boxed,
-        active,
-        modal,
-        ready: state.ready && !active && !modal,
-    }
-}
-
-fn compact_composer_prompt(lines: &[&str], end: usize, footer: &str) -> Option<usize> {
-    let prompt = last_prompt(&lines[..=end])?;
-    if !line_is_codex_compact_prompt_marker(lines[prompt]) || !is_composer_status(footer) {
-        return None;
-    }
-    let (top, body_end) = prompt
-        .checked_sub(1)
-        .filter(|&at| lines[at] == lines[end] && line_is_codex_composer_edge(lines[end]))
-        .map_or((prompt, end + 1), |at| (at, end));
-    let body = lines.get(prompt + 1..body_end)?;
-    (body
-        .iter()
-        .all(|line| line.trim().is_empty() || line.starts_with("  "))
-        && !(short_composer_footer(footer) && action_banner_above(lines, top)))
-    .then_some(top)
-}
-
-const EDIT_HINTS: &[&str] = &[
-    "Ctrl+J newline",
-    "Ctrl+J for newline",
-    "ctrl+j newline",
-    "send ⏎",
-    "⏎ send",
-    "↵ send",
-];
-
-fn editing_footer(line: &str) -> bool {
-    EDIT_HINTS.iter().any(|hint| line.contains(hint))
-}
-
-fn line_is_codex_footer_hint(line: &str) -> bool {
-    editing_footer(line) || line.contains("Esc to interrupt") || line.contains("esc to interrupt")
-}
-
-const COMPOSER_EDGE_MIN_GLYPHS: usize = 8;
-
-fn line_is_codex_composer_edge(line: &str) -> bool {
-    let trimmed = line.trim();
-    let total = trimmed.chars().count();
-    let box_glyphs = trimmed
-        .chars()
-        .filter(|ch| is_box_drawing_char(*ch))
-        .count();
-    box_glyphs >= COMPOSER_EDGE_MIN_GLYPHS && box_glyphs * 2 >= total
-}
-
-fn is_box_drawing_char(ch: char) -> bool {
-    (0x2500..=0x257F).contains(&(ch as u32))
-}
-
-fn submission_composer_start(pane: &str) -> Option<usize> {
-    let lines: Vec<_> = pane.lines().collect();
-    let (last, footer) = composer_footer(lines.iter().copied().enumerate().rev())?;
-    let end = (0..last).rfind(|&at| !lines[at].trim().is_empty())?;
-    if lines[end].trim_start().starts_with('╰') {
-        if !editing_footer(footer) {
-            return None;
-        }
-        return (0..end).rfind(|&at| lines[at].trim_start().starts_with('╭'));
-    }
-    compact_composer_prompt(&lines, end, footer)
+        if bottom.starts_with('╰') && bottom.ends_with('╯') && body.starts_with('│') && body.ends_with('│')
+            && top.starts_with('╭') && top.ends_with('╮'));
+    let start = pane.start();
+    let active = active(&pane.rows).is_some() || pane.outside_active(start);
+    let judge = pane.modal();
+    let modal = judge.guarded(start) || judge.ready_header() || judge.owned_overlay(true);
+    BoxedComposerEvidence { boxed, active, modal, ready: start.is_some() && !active && !modal }
 }
 
 pub(crate) struct Submission {
@@ -151,27 +126,15 @@ pub(crate) struct Submission {
 }
 
 pub(crate) fn submission(plain: &str) -> Submission {
-    let start = submission_composer_start(plain);
-    let modal = guarded_modal(plain, start);
-    let ready = start.is_some() && !modal && !guarded_busy(plain, start);
-    Submission { ready, modal }
+    Composer::parse(plain).submission_state()
 }
 
-pub fn submission_modal_in_pane(pane: &str) -> bool {
-    guarded_modal(pane, submission_composer_start(pane))
+pub fn submission_modal_in_pane(plain: &str) -> bool {
+    let pane = Composer::parse(plain);
+    pane.modal().guarded(pane.start())
 }
 
-pub(in crate::services::codex_tui) fn owned_modal(plain: &str) -> bool {
-    submission_modal_in_pane(plain) || super::composer_status::owned_overlay(plain)
-}
-
-pub fn submission_busy_in_pane(pane: &str) -> bool {
-    guarded_busy(pane, submission_composer_start(pane))
-}
-
-fn guarded_busy(pane: &str, composer: Option<usize>) -> bool {
-    let end = composer.map_or(pane.len(), |start| {
-        pane.split_inclusive('\n').take(start).map(str::len).sum()
-    });
-    recent_codex_active_turn_marker(&pane[..end]).is_some()
+pub fn submission_busy_in_pane(plain: &str) -> bool {
+    let pane = Composer::parse(plain);
+    pane.outside_active(pane.start())
 }

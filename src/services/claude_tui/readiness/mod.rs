@@ -22,7 +22,8 @@ mod wait;
 mod watched;
 #[cfg(unix)]
 pub use watched::running_turn;
-pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
+pub use crate::services::tui_input::plan::{Unproven, WaitCause};
+pub use watched::{Expiry, WINDOW, watched};
 
 use super::hook_server::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;

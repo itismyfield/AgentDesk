@@ -2,17 +2,15 @@ use std::process::Output;
 use std::time::Duration;
 
 use super::input::{PROMPT_READY_CANCELLED_ERROR, TuiInputAction};
-pub(crate) use crate::services::claude_tui::host_input::InputRefusal;
-pub(crate) use crate::services::claude_tui::host_input::{
-    InputRun, InputTarget, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
-};
-use crate::services::claude_tui::host_input::{
-    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, ensure_named_success, execute,
-};
+pub(crate) use crate::services::claude_tui::host_input::InputTarget;
 use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{AuthorizedHostTarget, HostKey, SubmitPayload, TmuxHost};
+pub(crate) use crate::services::tui_input::plan::{
+    InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
+};
+use crate::services::tui_input::plan::{PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute};
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -54,25 +52,13 @@ macro_rules! observe {
 }
 
 impl PlanAction for TuiInputAction {
-    fn step(&self) -> Step<'_> {
+    fn step(&self) -> (Step<'_>, &'static str) {
         match self {
-            Self::Literal(text) => Step::Literal(text),
-            Self::PasteBuffer(text) => Step::Paste(text),
-            Self::Enter => Step::Key(HostKey::Enter),
-            Self::Escape => Step::Key(HostKey::Escape),
+            Self::Literal(text) => (Step::Literal(text), "literal"),
+            Self::PasteBuffer(text) => (Step::Paste(text), "paste-buffer"),
+            Self::Enter => (Step::Key(HostKey::Enter), "enter"),
+            Self::Escape => (Step::Key(HostKey::Escape), "escape"),
         }
-    }
-
-    fn success(&self, output: Output) -> Result<(), String> {
-        ensure_named_success(
-            output,
-            match self {
-                Self::Literal(_) => "literal",
-                Self::PasteBuffer(_) => "paste-buffer",
-                Self::Enter => "enter",
-                Self::Escape => "escape",
-            },
-        )
     }
 }
 
@@ -771,6 +757,48 @@ pub(super) mod tests {
             "alive",
         ];
         assert_eq!(guard.calls(), calls(&expected));
+    }
+
+    #[test]
+    fn shared_plan_reports_the_write_boundary_before_running_a_hook() {
+        let actions = [TuiInputAction::Literal("x".into()), TuiInputAction::Enter];
+        for fail_send in [false, true] {
+            let spy = SpyGuard::install(SpyState {
+                fail_send: fail_send.then(|| (0, Err("ack lost".into()))),
+                ..SpyState::default()
+            });
+            let plan = execute(
+                "hook-boundary",
+                &LegacyTmuxGate,
+                AuthorizedHostTarget::recording(spy::submit),
+                &actions,
+                None,
+                Protocol::GuardedCodex,
+                |action, next, confirmed| {
+                    assert!(!fail_send);
+                    assert_eq!(action, &actions[0]);
+                    assert_eq!(next, Some(&actions[1]));
+                    assert_eq!(confirmed, 1);
+                    Err(InputRun::Cancelled { confirmed })
+                },
+            );
+            assert_eq!(
+                plan,
+                PlanRun {
+                    run: if fail_send {
+                        InputRun::Indeterminate {
+                            confirmed: 0,
+                            cause: StopCause::Send("ack lost".into()),
+                        }
+                    } else {
+                        InputRun::Cancelled { confirmed: 1 }
+                    },
+                    composer_mutated: true,
+                    enter_attempted: false,
+                }
+            );
+            assert_eq!(spy.calls(), ["literal:x"]);
+        }
     }
 
     #[test]
