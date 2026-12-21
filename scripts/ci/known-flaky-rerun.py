@@ -119,7 +119,7 @@ def judged_failure(context: str, errors: list[str], sources: list[dict]) -> bool
         if verdict in ("success (expected to run: true)", "success (expected to run: false)",
                        "skipped (expected to run: false)") and verdict != error:
             continue
-        if verdict != "'failure' but expected to run: true" or not any(
+        if job not in JOB_NAMES or verdict != "'failure' but expected to run: true" or not any(
                 re.fullmatch(JOB_NAMES[job], source.get("name", "")) for source in sources):
             return False
         failed += 1

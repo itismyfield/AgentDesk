@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb b1c7aa7469b2c1d512e94b
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0afac2ff0ffb736ba3c4d15c687539fd0fbf0c8ce7232135912786668287def5 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb f6f212cc05a3c2a68e1c31da43453f9265beb8dbbd9b8f2f4c289ff0c5fd5ab1 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -407,6 +407,7 @@ expected_closure_if = {
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
+  "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 })
 %w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
@@ -487,7 +488,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "0f0fa57c967b4f5437579978e5765c1cd537b54b23888a7f2bf0b9f7322670a6"
+unless required_source_sha256 == "f76c64493c607583cb7d6de4a4621e308ab98ab9af43013c8ea9733352fa6c65"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end

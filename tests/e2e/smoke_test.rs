@@ -1662,9 +1662,12 @@ mod fake_discord {
                 t.release();
                 t.visible("first-ok9379").await;
                 t.completed(&first).await;
+                t.until("timed-out turn settled", || t.summaries() == 1 && !t.inflight_path().exists()).await;
+                assert_eq!(t.receipts("starts").len(), 1);
                 let next = t.send("next9379");
                 t.visible("next-ok9379").await;
                 t.completed(&next).await;
+                t.until("follow-up settled", || t.summaries() == 2 && !t.inflight_path().exists()).await;
                 t.assert_inputs(&["first9379", "next9379"]);
                 assert_eq!((t.count("first-ok9379"), t.count("next-ok9379")), (1, 1));
             },
