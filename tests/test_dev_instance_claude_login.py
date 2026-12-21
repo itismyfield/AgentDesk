@@ -12,7 +12,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
-NO_OPT_IN_PREPARE_SHA256 = '9188ea8c3a206a6fe81ca714d3df3759da9c6887141d028054aa72774e23cfd4'
+NO_OPT_IN_PREPARE_SHA256 = '92f8403ac7e4c5b4773122bb59392ca0345d8011514269d1c58612780887fc37'
 
 
 class ClaudeLoginTests(TestCase):
