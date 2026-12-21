@@ -55,6 +55,42 @@ async fn run_row(pool: &PgPool, run_id: &str) -> (String, i32, Option<Value>) {
         .expect("routine run row")
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn computed_tick_context_access_preserves_active_inventory_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("computed.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+            name: "Computed",
+            tick(ctx) {
+                const input = ctx;
+                const items = input["automation" + "Inventory"] || [];
+                return { action: "complete", result: {
+                    active: items.some(item => item.pattern_id === "computed.js:*")
+                }};
+            }
+        });"#,
+    )
+    .unwrap();
+    let store = store(&pool);
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mut routine = new_routine("computed", None, None);
+    routine.script_ref = Some(loader.load_script(temp.path(), &path).unwrap());
+    store.attach_routine(routine).await.unwrap();
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    let (status, _, result) = run_row(&pool, &outcomes[0].run_id).await;
+    assert_eq!(status, "succeeded");
+    assert_eq!(result.unwrap()["active"], true);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn scheduled_claim_during_leader_handoff_creates_one_run_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
