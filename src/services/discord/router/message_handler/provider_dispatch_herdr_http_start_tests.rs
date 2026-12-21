@@ -340,6 +340,7 @@ fn idle_endpoint(endpoint: &str) {
         drop(closed_writer);
         let sends = fx.rig.sends();
         assert_eq!(sends.len(), before + 2, "{sends:?}");
+        assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
         assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
         assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
