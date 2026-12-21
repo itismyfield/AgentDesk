@@ -8,20 +8,14 @@ use tokio::sync::OwnedRwLockWriteGuard;
 pub use super::closed_verdict::MailboxRefusal;
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxRegistry, ChannelMailboxState,
-    ClaimObservation, EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
+    EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
     GLOBAL_RECOVERY_DONE_SIGNALS, GLOBAL_TURN_FINISHED_SIGNALS, RecoveryKickoffResult,
     RequeueInterventionResult, TryStartTurnResult, TurnFinishedSignal,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
 
-fn close_if_idle_verdict(
-    state: &mut ChannelMailboxState,
-    expected_claim: Option<ClaimObservation>,
-) -> Result<(), &'static str> {
-    if expected_claim.is_some_and(|observed| state.claim_log.observation() != observed) {
-        return Err("claim_changed");
-    }
+fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(), &'static str> {
     if state.cancel_token.is_some() {
         return Err("live_cancel_token");
     }
@@ -64,7 +58,6 @@ pub(super) fn gate_closed_arm(
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
         | M::CloseIfIdle { .. }
-        | M::CommitCapturedReadyDelivery { .. }
         // Clears only its own reservation, which a closed actor cannot hold.
         | M::Injection(super::injected_inputs::InjectionMsg::Abandon { .. }) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
@@ -109,7 +102,6 @@ pub(super) fn gate_closed_arm(
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",
         M::FinishTurn { .. } => "FinishTurn",
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",
-        M::ReleaseWitnessedEpisode(_) => "ReleaseWitnessedEpisode",
         M::FinishTurnIfToken { .. } => "FinishTurnIfToken",
         #[cfg(any(test, feature = "test-support"))]
         M::TurnFixture(_) => "TurnFixture",
@@ -206,25 +198,7 @@ impl ChannelMailboxRegistry {
         let Some(handle) = self.peek(channel_id) else {
             return MailboxPurgeOutcome::NoEntry;
         };
-        self.remove_idle_handle(channel_id, &handle, None).await
-    }
-
-    /// Retire only the registered actor and claim history the caller observed.
-    /// A successor claim on the same actor refuses even when it has already finished.
-    pub async fn remove_idle_entry_if_current(
-        &self,
-        channel_id: ChannelId,
-        expected: &ChannelMailboxHandle,
-        observed: ClaimObservation,
-    ) -> MailboxPurgeOutcome {
-        let Some(current) = self.peek(channel_id) else {
-            return MailboxPurgeOutcome::NoEntry;
-        };
-        if !current.same_actor(expected) {
-            return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
-        }
-        self.remove_idle_handle(channel_id, expected, Some(observed))
-            .await
+        self.remove_idle_handle(channel_id, &handle).await
     }
 
     pub async fn with_current_mailbox<Fut: Future>(
@@ -241,7 +215,6 @@ impl ChannelMailboxRegistry {
         &self,
         channel_id: ChannelId,
         handle: &ChannelMailboxHandle,
-        expected_claim: Option<ClaimObservation>,
     ) -> MailboxPurgeOutcome {
         let exclusion = self.fence_cell(channel_id).purge.write_owned().await;
         let turn_finished = self
@@ -254,7 +227,6 @@ impl ChannelMailboxRegistry {
                     registry: self.clone(),
                     handle: handle.clone(),
                     turn_finished: turn_finished.clone(),
-                    expected_claim,
                     _exclusion: exclusion,
                 }),
                 reply,
@@ -262,10 +234,7 @@ impl ChannelMailboxRegistry {
             .await;
         match result {
             Ok(outcome) => outcome,
-            Err(_) if expected_claim.is_none() => {
-                self.unlink_idle_handle(channel_id, handle, turn_finished.as_ref(), None, None)
-            }
-            Err(_) => MailboxPurgeOutcome::RefusedLiveWork("actor_unreachable"),
+            Err(_) => self.unlink_idle_handle(channel_id, handle, turn_finished.as_ref(), None),
         }
     }
 
@@ -275,7 +244,6 @@ impl ChannelMailboxRegistry {
         handle: &ChannelMailboxHandle,
         turn_finished: Option<&Arc<TurnFinishedSignal>>,
         mut state: Option<&mut ChannelMailboxState>,
-        expected_claim: Option<ClaimObservation>,
     ) -> MailboxPurgeOutcome {
         let Entry::Occupied(entry) = self.handles.entry(channel_id) else {
             return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
@@ -284,7 +252,7 @@ impl ChannelMailboxRegistry {
             return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
         }
         if let Some(state) = state.as_deref_mut()
-            && let Err(refusal) = close_if_idle_verdict(state, expected_claim)
+            && let Err(refusal) = close_if_idle_verdict(state)
         {
             return MailboxPurgeOutcome::RefusedLiveWork(refusal);
         }
@@ -330,7 +298,6 @@ pub(super) struct IdlePurge {
     registry: ChannelMailboxRegistry,
     handle: ChannelMailboxHandle,
     turn_finished: Option<Arc<TurnFinishedSignal>>,
-    expected_claim: Option<ClaimObservation>,
     _exclusion: OwnedRwLockWriteGuard<()>,
 }
 

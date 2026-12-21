@@ -12,7 +12,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 // #3293: non-creating registry lookup + operator-gated idle-entry purge.
 mod active_source_dedup;
 mod actor_lifetime;
-pub mod captured_ready_delivery;
 mod claim_observation;
 mod clear_channel;
 mod clear_fence;
@@ -62,7 +61,6 @@ mod retired_exclusion;
 pub mod retry_prompt_codec;
 mod source_generation;
 mod turn_finished_signal;
-pub mod witnessed_release;
 use active_source_dedup::{
     intervention_has_active_source, intervention_sources_all_match_active,
     purge_active_source_from_queue, strip_source_message_id_from_intervention, take_unsettled,
@@ -181,12 +179,6 @@ pub const INTERVENTION_DEDUP_WINDOW: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueExitKind {
     Cancelled,
-    // #3177: age-eviction was removed (queued user input must never expire), so
-    // nothing constructs this arm anymore; the display contract in
-    // `discord::queue_exit_feedback_emoji`/`queue_exit_card_body` still handles
-    // it, so it is kept as a stable feedback-surface variant.
-    #[allow(dead_code)]
-    Expired,
     Superseded,
     // #4260 dual r1: capacity-cap eviction (head drop-oldest + requeue tail
     // drain) — the only genuine input-loss vector. Kept distinct from the
@@ -1031,12 +1023,7 @@ impl ChannelMailboxRegistry {
     }
 }
 
-// Once `CloseIfIdle` sets `state.closed`, the exhaustive `registry_purge::gate_closed_arm` passes
-// reads and refuses every other arm; CommitCapturedReadyDelivery refuses closed actors in its own arm.
 enum ChannelMailboxMsg {
-    CommitCapturedReadyDelivery {
-        commit: Box<dyn captured_ready_delivery::CapturedReadyDeliveryWrite>,
-    },
     Snapshot {
         reply: oneshot::Sender<ChannelMailboxSnapshot>,
     },
@@ -1173,8 +1160,6 @@ enum ChannelMailboxMsg {
         request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
     },
-    /// The THREAD-GUARD's exact release with its route withdrawal (`witnessed_release.rs`).
-    ReleaseWitnessedEpisode(Box<witnessed_release::Request>),
     /// A before-start policy close and its later tail claim on the same actor (`policy_close.rs`).
     PolicyClose {
         request: Box<policy_close::PolicyCloseRequest>,
@@ -1554,9 +1539,6 @@ fn input_mailbox_step(
         return state;
     };
     match msg {
-        ChannelMailboxMsg::CommitCapturedReadyDelivery { commit } => {
-            captured_ready_delivery::commit(&state, commit);
-        }
         ChannelMailboxMsg::Snapshot { reply } => {
             let _ = reply.send(state.snapshot());
         }
@@ -2142,13 +2124,7 @@ fn input_mailbox_step(
             finish(&mut state, channel_id, expected, persistence, reply);
         }
         ChannelMailboxMsg::FinishTurnIfMatches { request, reply } => {
-            let answer = |finished, _| _ = reply.send(finished);
-            episode_identity::finish_turn_if_matches(
-                &mut state, channel_id, *request, None, answer,
-            );
-        }
-        ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
-            witnessed_release::answer(&mut state, channel_id, *request);
+            episode_identity::finish_turn_if_matches(&mut state, channel_id, *request, reply);
         }
         msg @ (ChannelMailboxMsg::PolicyClose { .. } | ChannelMailboxMsg::ClaimPolicyTail(_)) => {
             policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
