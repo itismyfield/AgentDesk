@@ -507,6 +507,38 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.restart_until(binary, false).await;
         }
 
+        pub(crate) fn crash_with_delivered_hold(&mut self) {
+            use sha2::{Digest, Sha256};
+
+            self.server.take();
+            let runtime = self.root.path().join("runtime");
+            let contexts = runtime.join("binding_contexts").join(self.provider);
+            let mut files = fs::read_dir(contexts)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+            let context: Value =
+                serde_json::from_slice(&fs::read(files.next().unwrap()).unwrap()).unwrap();
+            assert!(files.next().is_none());
+            let nonce = context["execution_nonce"].as_str().unwrap();
+            let inputs = self.receipts("inputs");
+            let input = inputs.last().unwrap();
+            let path = input["source"].as_str().unwrap();
+            let file = fs::metadata(path).unwrap();
+            let prompt = input["prompt"].as_str().unwrap();
+            let record = json!({
+                "schema":2, "provider":self.provider, "logical_key":context["tmux_session"],
+                "execution_nonce":nonce, "hold_id":uuid::Uuid::new_v4().simple().to_string(),
+                "recorded_at":input["at"], "started_at":input["at"], "send_outcome":"in_flight",
+                "frame_sha256":format!("{:x}", Sha256::digest(prompt.as_bytes())),
+                "screen_exact":false, "transcript":path, "file":[file.dev(),file.ino()],
+                "offset_before":0, "unsent_proof":"none", "cleanup_phase":"none", "unclear_passes":0
+            });
+            let holds = runtime.join("herdr_input_holds");
+            fs::create_dir_all(&holds).unwrap();
+            fs::write(holds.join(nonce), serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+
         pub(crate) async fn restart_at_writer_boot(&mut self) {
             self.restart_until(executable(), true).await;
         }
