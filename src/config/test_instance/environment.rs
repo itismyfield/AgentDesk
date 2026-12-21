@@ -857,39 +857,58 @@ pub(crate) fn claude_startup_prompt_accepted(endpoint: &str) -> bool {
     false
 }
 
-pub(crate) fn claude_relay_command(
-    config: &crate::services::claude_tui::hook_bundle::HookBundleConfig,
-    event: &str,
-    quote: fn(&str) -> String,
-) -> String {
-    let command = [
-        quote(&config.agentdesk_exe),
-        "claude-hook-relay".into(),
-        "--endpoint".into(),
-        quote(&config.endpoint),
-        "--provider".into(),
-        quote(&config.provider),
-        "--event".into(),
-        quote(event),
-        "--session-id".into(),
-        quote(&config.session_id),
-    ]
-    .join(" ");
-    match scope() {
-        Ok(Some(snapshot)) if snapshot.claude_login.is_some() => {
-            if config.endpoint != snapshot.api || config.provider != "claude" {
-                return "/usr/bin/false".into();
-            }
-            let mut prefix = String::from(
+pub(crate) enum LoginRelay {
+    Claude,
+    Codex,
+}
+
+impl LoginRelay {
+    pub(crate) fn command(
+        self,
+        config: &crate::services::claude_tui::hook_bundle::HookBundleConfig,
+        event: &str,
+        session_id: &str,
+        quote: fn(&str) -> String,
+    ) -> String {
+        let Ok(snapshot) = scope() else {
+            return "/usr/bin/false".into();
+        };
+        let (provider, snapshot, prefix) = match self {
+            Self::Claude => (
+                "claude",
+                snapshot.filter(|env| env.claude_login.is_some()),
                 "/usr/bin/env -u AGENTDESK_TEST_CLAUDE_LOGIN -u CLAUDE_SECURESTORAGE_CONFIG_DIR",
-            );
-            for (key, value) in snapshot.flags.iter().chain(&snapshot.required) {
-                prefix.push_str(&format!(" {}", quote(&format!("{key}={value}"))));
-            }
-            format!("{prefix} {command}")
+            ),
+            Self::Codex => (
+                "codex",
+                snapshot.filter(|env| env.codex_login.is_some()),
+                "/usr/bin/env",
+            ),
+        };
+        let command = [
+            quote(&config.agentdesk_exe),
+            format!("{provider}-hook-relay"),
+            "--endpoint".into(),
+            quote(&config.endpoint),
+            "--provider".into(),
+            quote(&config.provider),
+            "--event".into(),
+            quote(event),
+            "--session-id".into(),
+            quote(session_id),
+        ]
+        .join(" ");
+        let Some(snapshot) = snapshot else {
+            return command;
+        };
+        if config.endpoint != snapshot.api || config.provider != provider {
+            return "/usr/bin/false".into();
         }
-        Err(_) => "/usr/bin/false".into(),
-        _ => command,
+        let mut prefix = prefix.to_owned();
+        for (key, value) in snapshot.flags.iter().chain(&snapshot.required) {
+            prefix.push_str(&format!(" {}", quote(&format!("{key}={value}"))));
+        }
+        format!("{prefix} {command}")
     }
 }
 

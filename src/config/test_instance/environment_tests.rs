@@ -1652,14 +1652,19 @@ fn bind_codex_slot(root: &Path, host: &Path) {
 
 #[test]
 fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
-    use crate::services::claude_tui::hook_bundle::{HookBundleConfig, render_codex_hook_config_override};
+    use crate::services::claude_tui::hook_bundle::{
+        HookBundleConfig, render_codex_hook_config_override,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     const MODE: &str = "ADK_RELAY_ENV_TEST_CHILD";
     const NAME: &str = "krx_config_unix_tests::environment_tests::codex_hook_relay_restores_scoped_environment_after_provider_path_change";
     let command = |cfg: &HookBundleConfig| {
         let doc: toml_edit::DocumentMut = render_codex_hook_config_override(cfg).parse().unwrap();
-        doc["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().to_owned()
+        doc["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     };
     if let Ok(mode) = std::env::var(MODE) {
         let mut cfg = HookBundleConfig {
@@ -1677,29 +1682,45 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
         if mode == "verify" {
             assert!(current().unwrap().is_some());
             assert_eq!(std::env::var("ADK_BUSY_INJECT").as_deref(), Ok("1"));
-            assert_eq!(std::env::var("AGENTDESK_BINDING_CONTEXT").as_deref(), Ok("fixture binding"));
+            assert_eq!(
+                std::env::var("AGENTDESK_BINDING_CONTEXT").as_deref(),
+                Ok("fixture binding")
+            );
             return;
         }
         if mode != "enabled" {
-            assert_eq!(command(&cfg), "'/fixture/agent desk' codex-hook-relay --endpoint http://127.0.0.1:18791 --provider codex --event SessionStart --session-id agentdesk-codex-hook-relay");
+            assert_eq!(
+                command(&cfg),
+                "'/fixture/agent desk' codex-hook-relay --endpoint http://127.0.0.1:18791 --provider codex --event SessionStart --session-id agentdesk-codex-hook-relay"
+            );
             return;
         }
         let root = &current().unwrap().unwrap().root;
         let probe = root.join("runtime/relay probe");
-        std::fs::write(&probe, format!("#!/bin/sh\nexec \"$ADK_RELAY_TEST_EXE\" --exact {NAME} --nocapture\n")).unwrap();
+        std::fs::write(
+            &probe,
+            format!("#!/bin/sh\nexec \"$ADK_RELAY_TEST_EXE\" --exact {NAME} --nocapture\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
         cfg.agentdesk_exe = probe.to_str().unwrap().into();
-        let path = format!("{}/tmp/arg0-macos/codex-arg0fixture:{}", std::env::var("CODEX_HOME").unwrap(), std::env::var("PATH").unwrap());
+        let path = format!(
+            "{}/tmp/arg0-macos/codex-arg0fixture:{}",
+            std::env::var("CODEX_HOME").unwrap(),
+            std::env::var("PATH").unwrap()
+        );
         let relay = command(&cfg);
         for change_other in [false, true] {
             let mut child = Command::new("/bin/sh");
-            child.args(["-c", &relay])
+            child
+                .args(["-c", &relay])
                 .env(MODE, "verify")
                 .env("ADK_RELAY_TEST_EXE", std::env::current_exe().unwrap())
                 .env("PATH", &path)
                 .env("AGENTDESK_BINDING_CONTEXT", "fixture binding");
             if change_other {
-                child.env_remove("CODEX_HOME")
+                child
+                    .env_remove("CODEX_HOME")
                     .env_remove("AGENTDESK_ROOT_DIR")
                     .env_remove("ADK_BUSY_INJECT");
             }
@@ -1729,7 +1750,11 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
         } else if mode == "invalid" {
             child.env("PATH", "/foreign/path");
         }
-        let out = child.args(["--exact", NAME, "--nocapture"]).env(MODE, mode).output().unwrap();
+        let out = child
+            .args(["--exact", NAME, "--nocapture"])
+            .env(MODE, mode)
+            .output()
+            .unwrap();
         tests::assert_single_test_passed(&out, NAME);
     }
 }
