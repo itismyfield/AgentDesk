@@ -486,9 +486,8 @@ pub fn retry_pending_contains(channel_id: ChannelId) -> bool {
 }
 
 fn retry_content(user_text: &str) -> String {
-    format!(
-        "[이전 대화 복원 — 세션이 만료되어 최근 대화를 컨텍스트로 제공합니다]\n\n{RESTORE_END}\n\n{user_text}"
-    )
+    let notice = "[이전 대화 복원 — 세션이 만료되어 최근 대화를 컨텍스트로 제공합니다]";
+    format!("{notice}\n\n{RESTORE_END}\n\n{user_text}")
 }
 
 /// Auto-retry a failed resume by fetching recent Discord history,
