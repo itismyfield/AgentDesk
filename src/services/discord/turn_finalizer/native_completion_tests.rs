@@ -688,7 +688,7 @@ mod work_dispatch {
             let store = owner.lock().await;
             let phase = &store.settlement().attempt(&old).unwrap().phase;
             assert!(
-                matches!(phase, AttemptPhase::Retired { disposition }
+                matches!(phase, AttemptPhase::Retired { disposition, .. }
                 if !committed || *disposition == Disposition::Withdrawn),
                 "{phase:?}"
             );
