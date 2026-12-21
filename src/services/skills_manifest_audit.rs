@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// Both existence sources are empty, so every id would look dead.
@@ -126,17 +126,6 @@ pub(crate) enum SkillRootKind {
     MarkdownFile,
 }
 
-fn push_skill_root(
-    roots: &mut Vec<(PathBuf, SkillRootKind)>,
-    seen: &mut HashSet<PathBuf>,
-    path: PathBuf,
-    kind: SkillRootKind,
-) {
-    if seen.insert(path.clone()) {
-        roots.push((path, kind));
-    }
-}
-
 /// List roots in discovery order, keeping the first kind for duplicate paths.
 pub(crate) fn skill_roots(
     runtime_root: Option<PathBuf>,
@@ -156,43 +145,34 @@ fn skill_roots_with_source(
     home: Option<PathBuf>,
     obsidian_source: Option<PathBuf>,
 ) -> Vec<(PathBuf, SkillRootKind)> {
-    let mut roots = Vec::new();
-    let mut seen_roots = HashSet::new();
-    if let Some(runtime_root) = runtime_root {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            crate::runtime_layout::managed_skills_root(&runtime_root),
+    let mut roots: Vec<(PathBuf, SkillRootKind)> = Vec::new();
+    let runtime = runtime_root.map(|root| crate::runtime_layout::managed_skills_root(&root));
+    let in_home = |segments: &[&str]| {
+        let home = home.as_ref()?;
+        Some(
+            segments
+                .iter()
+                .fold(home.clone(), |path, segment| path.join(segment)),
+        )
+    };
+    for (path, kind) in [
+        (runtime, SkillRootKind::CachedDirectory),
+        (obsidian_source, SkillRootKind::ManagedDirectory),
+        (
+            in_home(&[".adk", "release", "skills"]),
             SkillRootKind::CachedDirectory,
-        );
-    }
-    if let Some(source) = obsidian_source {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            source,
-            SkillRootKind::ManagedDirectory,
-        );
-    }
-    if let Some(home) = home {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".adk").join("release").join("skills"),
-            SkillRootKind::CachedDirectory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".codex").join("skills"),
-            SkillRootKind::Directory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".claude").join("commands"),
+        ),
+        (in_home(&[".codex", "skills"]), SkillRootKind::Directory),
+        (
+            in_home(&[".claude", "commands"]),
             SkillRootKind::MarkdownFile,
-        );
+        ),
+    ] {
+        if let Some(path) = path
+            && !roots.iter().any(|(seen, _)| *seen == path)
+        {
+            roots.push((path, kind));
+        }
     }
     roots
 }

@@ -1,0 +1,6 @@
+schema_version = 1
+issue = 9307
+summary = "health_diagnostics의 request_batch를 부모 파일로 합쳐 저장된 설정 조회 참조 1곳의 출발 모듈만 바뀐다."
+move = [
+  { section = "reverse_dependencies", old_id = "bedc32f699de8525b757fbf905937676d9cf7b9c5faa5ce0ee5bc43398653dbe", new_id = "d82ab20cbf759acc223004b17511606c91232838e5c0e458b02da353fdb9c237", reason = "health_diagnostics::request_batch의 provider_usage::policy 조회를 health_diagnostics로 옮긴다." },
+]

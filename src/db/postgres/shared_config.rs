@@ -44,12 +44,12 @@ pub(crate) async fn put_kv_meta_if_absent(
     Ok(())
 }
 
-pub(crate) async fn delete_kv_meta(pool: &PgPool, key: &str) -> Result<(), String> {
-    sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-        .bind(key)
+pub(crate) async fn delete_kv_meta(pool: &PgPool, keys: &[&str]) -> Result<(), String> {
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(keys)
         .execute(pool)
         .await
-        .map_err(|error| format!("delete retired kv_meta {key}: {error}"))?;
+        .map_err(|error| format!("delete retired kv_meta {keys:?}: {error}"))?;
     Ok(())
 }
 

@@ -1,38 +1,15 @@
-use chrono::{Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
+use chrono::{FixedOffset, TimeZone, Utc};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Mutex};
 
 const MAX_METRIC_RETENTION_HOURS: i64 = 7 * 24;
 const KST_OFFSET_SECONDS: i32 = 9 * 60 * 60;
-/// #2049 Finding 15: hard cap on the metric event ring + feedback ring so
-/// they can't inflate to hundreds of MB on a high-traffic deployment.
-const MAX_METRIC_EVENTS: usize = 100_000;
-const MAX_FEEDBACK_EVENTS: usize = 10_000;
-/// Run the retention scan at most once per this interval.
-const HOT_PATH_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug)]
 enum MementoMetricAction {
     Request,
     RemoteCall,
     DedupHit,
-}
-
-#[derive(Clone, Debug)]
-struct MementoMetricEvent {
-    timestamp: chrono::DateTime<Utc>,
-    tool_name: &'static str,
-    action: MementoMetricAction,
-}
-
-#[derive(Clone, Debug)]
-struct MementoFeedbackTriggerEvent {
-    timestamp: chrono::DateTime<Utc>,
-    trigger_type: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,17 +21,20 @@ struct CallCounts {
 
 impl CallCounts {
     fn record(&mut self, action: MementoMetricAction) {
-        match action {
-            MementoMetricAction::Request => {
-                self.request_count = self.request_count.saturating_add(1);
-            }
-            MementoMetricAction::RemoteCall => {
-                self.remote_call_count = self.remote_call_count.saturating_add(1);
-            }
-            MementoMetricAction::DedupHit => {
-                self.dedup_hit_count = self.dedup_hit_count.saturating_add(1);
-            }
-        }
+        let slot = match action {
+            MementoMetricAction::Request => &mut self.request_count,
+            MementoMetricAction::RemoteCall => &mut self.remote_call_count,
+            MementoMetricAction::DedupHit => &mut self.dedup_hit_count,
+        };
+        *slot = slot.saturating_add(1);
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.request_count = self.request_count.saturating_add(other.request_count);
+        self.remote_call_count = self
+            .remote_call_count
+            .saturating_add(other.remote_call_count);
+        self.dedup_hit_count = self.dedup_hit_count.saturating_add(other.dedup_hit_count);
     }
 
     fn as_json(self) -> Value {
@@ -73,99 +53,33 @@ impl CallCounts {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct HourBucket {
     total: CallCounts,
-    tools: BTreeMap<String, CallCounts>,
+    tools: BTreeMap<&'static str, CallCounts>,
+    feedback_triggers: BTreeMap<String, u64>,
 }
 
-struct MementoThrottleState {
-    metrics: VecDeque<MementoMetricEvent>,
-    feedback_triggers: VecDeque<MementoFeedbackTriggerEvent>,
-    /// Last prune wall-clock; keeps the retention scan off the hot path.
-    last_prune_at: Instant,
+static HOUR_BUCKETS: Mutex<BTreeMap<i64, HourBucket>> = Mutex::new(BTreeMap::new());
+
+fn hour_start(timestamp: i64) -> i64 {
+    timestamp - timestamp.rem_euclid(3600)
 }
 
-impl Default for MementoThrottleState {
-    fn default() -> Self {
-        Self {
-            metrics: VecDeque::new(),
-            feedback_triggers: VecDeque::new(),
-            last_prune_at: Instant::now(),
-        }
-    }
-}
-
-impl MementoThrottleState {
-    /// Drop retention-aged metric events. Do *not* call from the hot path;
-    /// use `prune_if_due`, which throttles to once per `HOT_PATH_PRUNE_INTERVAL`.
-    fn prune(&mut self) {
-        let now = Instant::now();
-        let cutoff = Utc::now() - ChronoDuration::hours(MAX_METRIC_RETENTION_HOURS);
-        while self
-            .metrics
-            .front()
-            .map(|event| event.timestamp < cutoff)
-            .unwrap_or(false)
-        {
-            self.metrics.pop_front();
-        }
-        while self
-            .feedback_triggers
-            .front()
-            .map(|event| event.timestamp < cutoff)
-            .unwrap_or(false)
-        {
-            self.feedback_triggers.pop_front();
-        }
-        self.last_prune_at = now;
-    }
-
-    /// #2049 Finding 15: skip the expensive full prune unless
-    /// `HOT_PATH_PRUNE_INTERVAL` has elapsed since the last run.
-    fn prune_if_due(&mut self) {
-        if Instant::now().saturating_duration_since(self.last_prune_at) >= HOT_PATH_PRUNE_INTERVAL {
-            self.prune();
-        }
-    }
-
-    /// #2049 Finding 15: drop the oldest metric/feedback events when the ring
-    /// exceeds its cap. Combined with retention pruning this keeps memory
-    /// bounded even under heavy traffic.
-    fn enforce_metric_ring_cap(&mut self) {
-        while self.metrics.len() > MAX_METRIC_EVENTS {
-            self.metrics.pop_front();
-        }
-        while self.feedback_triggers.len() > MAX_FEEDBACK_EVENTS {
-            self.feedback_triggers.pop_front();
-        }
-    }
-}
-
-fn throttle_state() -> &'static Mutex<MementoThrottleState> {
-    static STATE: OnceLock<Mutex<MementoThrottleState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(MementoThrottleState::default()))
-}
-
-/// #2049 Finding 15: hot-path entry point. Runs the cheap amortized prune
-/// (no-op unless `HOT_PATH_PRUNE_INTERVAL` has elapsed) rather than the
-/// per-call O(N) retain scan that was previously here.
-fn with_state<R>(f: impl FnOnce(&mut MementoThrottleState) -> R) -> R {
-    let mut guard = throttle_state()
+fn with_current_bucket(update: impl FnOnce(&mut HourBucket)) {
+    let current = hour_start(Utc::now().timestamp());
+    let oldest = current - (MAX_METRIC_RETENTION_HOURS - 1) * 3600;
+    let mut buckets = HOUR_BUCKETS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.prune_if_due();
-    f(&mut guard)
+    buckets.retain(|bucket_ts, _| *bucket_ts >= oldest);
+    update(buckets.entry(current).or_default());
 }
 
 fn record_metric(tool_name: &'static str, action: MementoMetricAction) {
-    with_state(|state| {
-        state.metrics.push_back(MementoMetricEvent {
-            timestamp: Utc::now(),
-            tool_name,
-            action,
-        });
-        state.enforce_metric_ring_cap();
+    with_current_bucket(|bucket| {
+        bucket.total.record(action);
+        bucket.tools.entry(tool_name).or_default().record(action);
     });
 }
 
@@ -183,64 +97,36 @@ pub(crate) fn note_memento_dedup_hit(tool_name: &'static str) {
 
 pub fn note_memento_tool_feedback_trigger(trigger_type: &str) {
     let trigger_type = normalize_feedback_trigger_type(trigger_type);
-    with_state(|state| {
-        state
-            .feedback_triggers
-            .push_back(MementoFeedbackTriggerEvent {
-                timestamp: Utc::now(),
-                trigger_type,
-            });
-        state.enforce_metric_ring_cap();
+    with_current_bucket(|bucket| {
+        let count = bucket.feedback_triggers.entry(trigger_type).or_default();
+        *count = count.saturating_add(1);
     });
+}
+
+fn tools_json<'a>(
+    tools: impl IntoIterator<Item = (&'a &'static str, &'a CallCounts)>,
+) -> serde_json::Map<String, Value> {
+    tools
+        .into_iter()
+        .map(|(tool_name, counts)| (tool_name.to_string(), counts.as_json()))
+        .collect()
 }
 
 pub fn memento_call_metrics_snapshot(window_hours: usize) -> Value {
     let window_hours = window_hours.clamp(1, 24 * 7);
     let now = Utc::now();
-    let current_bucket_ts = now.timestamp() - now.timestamp().rem_euclid(3600);
     let first_bucket_ts =
-        current_bucket_ts - (i64::try_from(window_hours).unwrap_or(1).saturating_sub(1)) * 3600;
+        hour_start(now.timestamp()) - (i64::try_from(window_hours).unwrap_or(1) - 1) * 3600;
     let kst = FixedOffset::east_opt(KST_OFFSET_SECONDS).expect("valid KST offset");
 
     let mut summary = CallCounts::default();
-    let mut tools = BTreeMap::<String, CallCounts>::new();
-    let mut hour_buckets = BTreeMap::<i64, HourBucket>::new();
+    let mut tools = BTreeMap::<&'static str, CallCounts>::new();
     let mut feedback_trigger_counts = BTreeMap::<String, u64>::new();
+    let empty = HourBucket::default();
 
-    with_state(|state| {
-        for event in state.metrics.iter() {
-            if event.timestamp.timestamp() < first_bucket_ts {
-                continue;
-            }
-
-            summary.record(event.action);
-            tools
-                .entry(event.tool_name.to_string())
-                .or_default()
-                .record(event.action);
-
-            let bucket_ts =
-                event.timestamp.timestamp() - event.timestamp.timestamp().rem_euclid(3600);
-            let bucket = hour_buckets.entry(bucket_ts).or_default();
-            bucket.total.record(event.action);
-            bucket
-                .tools
-                .entry(event.tool_name.to_string())
-                .or_default()
-                .record(event.action);
-        }
-
-        for event in state.feedback_triggers.iter() {
-            if event.timestamp.timestamp() < first_bucket_ts {
-                continue;
-            }
-            let count = feedback_trigger_counts
-                .entry(event.trigger_type.clone())
-                .or_default();
-            *count = count.saturating_add(1);
-        }
-    });
-
+    let buckets = HOUR_BUCKETS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let hours = (0..window_hours)
         .map(|offset| {
             let bucket_ts = first_bucket_ts + i64::try_from(offset).unwrap_or(0) * 3600;
@@ -250,44 +136,37 @@ pub fn memento_call_metrics_snapshot(window_hours: usize) -> Value {
                 .expect("valid hourly timestamp")
                 .with_timezone(&kst)
                 .to_rfc3339();
-            let bucket = hour_buckets.remove(&bucket_ts).unwrap_or_default();
-            let tool_json = bucket
-                .tools
-                .into_iter()
-                .map(|(tool_name, counts)| (tool_name, counts.as_json()))
-                .collect::<serde_json::Map<String, Value>>();
+            let bucket = buckets.get(&bucket_ts).unwrap_or(&empty);
+            summary.merge(bucket.total);
+            for (tool_name, counts) in &bucket.tools {
+                tools.entry(*tool_name).or_default().merge(*counts);
+            }
+            for (trigger_type, count) in &bucket.feedback_triggers {
+                let total = feedback_trigger_counts
+                    .entry(trigger_type.clone())
+                    .or_default();
+                *total = total.saturating_add(*count);
+            }
 
             json!({
                 "hour_start": bucket_start,
                 "counts": bucket.total.as_json(),
-                "tools": tool_json,
+                "tools": tools_json(&bucket.tools),
             })
         })
         .collect::<Vec<_>>();
+    drop(buckets);
 
-    let tools_json = tools
-        .into_iter()
-        .map(|(tool_name, counts)| (tool_name, counts.as_json()))
-        .collect::<serde_json::Map<String, Value>>();
     let feedback_trigger_json = feedback_trigger_counts
         .into_iter()
         .map(|(trigger_type, count)| (trigger_type, json!(count)))
         .collect::<serde_json::Map<String, Value>>();
-    // #5168: the `recall_context` block is gone. Every one of its counters was
-    // fed only by `note_recall_context_size`, called from the two server-side
-    // recall sites in `message_handler/{intake,headless}_turn.rs` that slice 2
-    // (`abb72d261`) deleted. Under path B the model calls memento itself, so
-    // AgentDesk cannot measure a context payload it never fetches — the block
-    // could only have reported a structural zero. Removed rather than
-    // documented as permanently-zero: no consumer was found (no dashboard,
-    // script or doc reads it beyond the `/api/stats/memento` example, which is
-    // updated in the same change).
     json!({
         "generated_at": now.with_timezone(&kst).to_rfc3339(),
         "timezone": "Asia/Seoul",
         "window_hours": window_hours,
         "summary": summary.as_json(),
-        "tools": tools_json,
+        "tools": tools_json(&tools),
         "searchObservability": {
             "feedback_counts_by_trigger_type": feedback_trigger_json,
         },

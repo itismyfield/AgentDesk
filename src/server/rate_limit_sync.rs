@@ -14,19 +14,12 @@ use crate::services::platform::apply_binary_resolution;
 use crate::services::provider_usage::{policy, snapshots};
 
 pub(crate) mod backoff;
-mod codex_usage;
-mod openai_usage;
 #[cfg(test)]
 mod tracker_snapshot;
 
-pub(super) use codex_usage::fetch_codex_oauth_usage;
-use openai_usage::fetch_openai_rate_limits;
-
-use super::rate_limit_fetch;
-use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
+    measured_quota_percent, refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;
@@ -478,7 +471,237 @@ pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, any
     }
 
     let data: serde_json::Value = resp.json().await?;
-    Ok(rate_limit_fetch::parse_claude_oauth_usage_buckets(&data))
+    Ok(parse_claude_oauth_usage_buckets(&data))
+}
+
+fn push_claude_oauth_usage_bucket(
+    buckets: &mut Buckets,
+    bucket: &serde_json::Value,
+    label: &str,
+    utilization_field: &str,
+) {
+    let Some(utilization) = bucket
+        .get(utilization_field)
+        .and_then(serde_json::Value::as_f64)
+    else {
+        return;
+    };
+    let resets_at = bucket
+        .get("resets_at")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let limit = 100i64;
+    let used = utilization.floor().clamp(0.0, 100.0) as i64;
+    let reset_ts = chrono::DateTime::parse_from_rfc3339(resets_at)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0);
+
+    buckets.push(serde_json::Value::Object(serde_json::Map::from_iter([
+        ("name".into(), label.into()),
+        ("limit".into(), limit.into()),
+        ("used".into(), used.into()),
+        ("remaining".into(), (limit - used).into()),
+        ("utilization".into(), utilization.into()),
+        ("reset".into(), reset_ts.into()),
+    ])));
+}
+
+fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
+    let mut buckets = Vec::new();
+    for (key, label) in [("five_hour", "5h"), ("seven_day", "7d")] {
+        if let Some(bucket) = data.get(key) {
+            push_claude_oauth_usage_bucket(&mut buckets, bucket, label, "utilization");
+        }
+    }
+    if let Some(bucket) = data
+        .get("limits")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|limits| {
+            limits.iter().find(|bucket| {
+                bucket.get("kind").and_then(serde_json::Value::as_str) == Some("weekly_scoped")
+                    && bucket
+                        .pointer("/scope/model/display_name")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("Fable")
+                    && bucket
+                        .get("percent")
+                        .and_then(serde_json::Value::as_f64)
+                        .is_some()
+            })
+        })
+    {
+        push_claude_oauth_usage_bucket(&mut buckets, bucket, "7d Fable", "percent");
+    }
+    buckets
+}
+
+pub(super) async fn fetch_codex_oauth_usage(token: &str) -> anyhow::Result<Buckets> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get("https://chatgpt.com/backend-api/codex/usage")
+        .header("authorization", format!("Bearer {token}"))
+        .header("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header("accept", "application/json")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Err(anyhow::anyhow!(
+            "Codex usage API returned {}",
+            resp.status()
+        ));
+    }
+
+    let data: serde_json::Value = resp.json().await?;
+    Ok(parse_codex_oauth_usage_buckets(&data))
+}
+
+fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
+    let mut buckets = Vec::new();
+
+    if let Some(rl) = data.get("rate_limit") {
+        for (window_key, default_label) in [("primary_window", "5h"), ("secondary_window", "7d")] {
+            if let Some(window) = rl.get(window_key).filter(|window| window.is_object()) {
+                let used_percent = measured_quota_percent(window["used_percent"].as_f64());
+                let window_seconds = window.get("limit_window_seconds").and_then(|v| v.as_i64());
+                let reset_at = window["reset_at"].as_i64().filter(|value| {
+                    *value > 0 && chrono::DateTime::from_timestamp(*value, 0).is_some()
+                });
+
+                let label = match window_seconds {
+                    Some(1..=18_000) => "5h",
+                    Some(18_001..=86_400) => "1d",
+                    Some(86_401..) => "7d",
+                    _ => default_label,
+                };
+
+                let limit = 100i64;
+                let used = used_percent.map(|value| value.round() as i64);
+
+                buckets.push(serde_json::json!({
+                    "name": label,
+                    "limit": limit,
+                    "used": used,
+                    "remaining": used.map(|value| limit - value),
+                    "reset": reset_at,
+                }));
+            }
+        }
+    }
+
+    buckets
+}
+
+async fn fetch_openai_rate_limits(api_key: &str) -> anyhow::Result<Buckets> {
+    fetch_openai_rate_limits_from("https://api.openai.com", api_key).await
+}
+
+async fn fetch_openai_rate_limits_from(origin: &str, api_key: &str) -> anyhow::Result<Buckets> {
+    let response = reqwest::Client::new()
+        .get(format!("{origin}/v1/models"))
+        .header("authorization", format!("Bearer {api_key}"))
+        .send()
+        .await?;
+
+    let headers = response.headers();
+    let mut buckets = Vec::new();
+    for (name, limit_header, remaining_header, reset_header) in [
+        (
+            "requests",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+        ),
+        (
+            "tokens",
+            "x-ratelimit-limit-tokens",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-tokens",
+        ),
+    ] {
+        let Some(limit) = parse_header_i64(headers, limit_header) else {
+            continue;
+        };
+        let remaining = parse_header_i64(headers, remaining_header).unwrap_or(limit);
+        buckets.push(serde_json::json!({
+            "name": name,
+            "limit": limit,
+            "used": limit - remaining,
+            "remaining": remaining,
+            "reset": parse_header_reset(headers, reset_header),
+        }));
+    }
+    Ok(buckets)
+}
+
+fn parse_header_i64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<i64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn parse_header_reset(headers: &reqwest::header::HeaderMap, name: &str) -> i64 {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| parse_rate_limit_reset_value(s, chrono::Utc::now().timestamp()))
+        .unwrap_or(0)
+}
+
+fn parse_rate_limit_reset_value(value: &str, now: i64) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|dt| dt.timestamp())
+        .or_else(|| parse_rate_limit_duration_seconds(value).map(|seconds| now + seconds))
+}
+
+fn parse_rate_limit_duration_seconds(value: &str) -> Option<i64> {
+    let input = value.trim();
+    if input.is_empty() {
+        return None;
+    }
+    if let Ok(seconds) = input.parse::<i64>() {
+        return Some(seconds.max(0));
+    }
+
+    let mut total = 0.0_f64;
+    let mut number = String::new();
+    let mut consumed = false;
+    let chars = input.chars().collect::<Vec<_>>();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch.is_ascii_digit() || ch == '.' {
+            number.push(ch);
+            index += 1;
+            continue;
+        }
+        if number.is_empty() {
+            return None;
+        }
+        let amount = number.parse::<f64>().ok()?;
+        number.clear();
+        let multiplier = match ch {
+            'd' => 86_400.0,
+            'h' => 3_600.0,
+            'm' => {
+                if chars.get(index + 1) == Some(&'s') {
+                    index += 1;
+                    0.001
+                } else {
+                    60.0
+                }
+            }
+            's' => 1.0,
+            _ => return None,
+        };
+        total += amount * multiplier;
+        consumed = true;
+        index += 1;
+    }
+
+    if !number.is_empty() || !consumed {
+        return None;
+    }
+    Some(total.ceil().max(0.0) as i64)
 }
 
 #[cfg(test)]
@@ -487,6 +710,8 @@ mod tests {
     use super::{
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
         claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
+        parse_claude_oauth_usage_buckets, parse_rate_limit_duration_seconds,
+        parse_rate_limit_reset_value,
     };
     use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
@@ -576,7 +801,7 @@ mod tests {
 
     #[tokio::test]
     async fn openai_rate_limits_keep_header_bucket_contract() {
-        use super::openai_usage::fetch_openai_rate_limits_from;
+        use super::fetch_openai_rate_limits_from;
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use axum::{Router, response::IntoResponse, routing::get};
         use serde_json::json;
@@ -632,7 +857,7 @@ mod tests {
 
     #[test]
     fn codex_oauth_usage_keeps_window_bucket_contract() {
-        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use super::parse_codex_oauth_usage_buckets;
         use serde_json::json;
 
         let cases = [
@@ -666,6 +891,17 @@ mod tests {
                 }}),
                 vec![
                     json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            (
+                "measured zero and unset reset",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 0, "reset_at": 1796342400},
+                    "secondary_window": {"limit_window_seconds": 604800, "reset_at": 0}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":0,"remaining":100,"reset":1796342400}),
                     json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
                 ],
             ),
@@ -1299,7 +1535,7 @@ mod tests {
             retry_after: after.map(secs),
         };
         let defers = |row: &pressure::ProviderPressureSnapshot, danger, at| {
-            snapshots::is_deferring_snapshot("claude", Some(row), danger, at)
+            snapshots::is_deferring_snapshot(Some(row), danger, at)
         };
         // Wake-ups are irregular (the loop sleeps `base` *after* the other providers' fetches),
         // so 310 and 620 outrun any fixed slack; the OAuth row caches nothing, so it ages past
@@ -1363,7 +1599,7 @@ mod tests {
             policy::persisted_runtime_overrides(Some(&value))
         };
         let defers = |row: &pressure::ProviderPressureSnapshot, danger| {
-            snapshots::is_deferring_snapshot("claude", Some(row), danger, now)
+            snapshots::is_deferring_snapshot(Some(row), danger, now)
         };
         // Persisting danger 95 makes 97 % pressure; the YAML default of 100
         // does not, so reading the persisted row is what keeps the floor alive.
@@ -1413,10 +1649,100 @@ mod tests {
         assert_eq!(resolved, None);
         // And `None` is pressure, so the loop keeps the base cadence rather than failing open.
         assert!(snapshots::is_deferring_snapshot(
-            "claude",
             Some(&cached(40, 1_000_000 + 3600, 1_000_000)),
             None,
             1_000_000,
         ));
+    }
+
+    #[test]
+    fn parses_openai_relative_reset_duration() {
+        assert_eq!(parse_rate_limit_duration_seconds("6m0s"), Some(360));
+        assert_eq!(parse_rate_limit_duration_seconds("1s"), Some(1));
+        assert_eq!(parse_rate_limit_reset_value("500ms", 1_000), Some(1_001));
+    }
+
+    #[test]
+    fn parses_rfc3339_reset_timestamp() {
+        assert_eq!(
+            parse_rate_limit_reset_value("2026-06-17T00:00:00Z", 1_000),
+            Some(1_781_654_400)
+        );
+    }
+
+    #[test]
+    fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
+        let data = serde_json::json!({
+            "five_hour": {"utilization": 5.0, "resets_at": "2026-07-24T00:00:00Z"},
+            "seven_day": {"utilization": 58.0, "resets_at": "2026-07-28T00:00:00Z"},
+            "seven_day_sonnet": null,
+            "limits": [{
+                "kind": "weekly_scoped",
+                "percent": 55.0,
+                "resets_at": "2026-07-28T00:00:00Z",
+                "scope": {"model": {"display_name": "Fable"}}
+            }]
+        });
+
+        let buckets = parse_claude_oauth_usage_buckets(&data);
+        assert_eq!(buckets.len(), 3);
+        assert_eq!(buckets[2]["name"], "7d Fable");
+        assert_eq!(buckets[2]["used"], 55);
+        assert_eq!(buckets[2]["limit"], 100);
+        assert_eq!(buckets[2]["remaining"], 45);
+        assert_eq!(buckets[2]["reset"], 1_785_196_800);
+    }
+
+    #[test]
+    fn omits_fable_bucket_when_percent_is_missing_null_or_non_numeric() {
+        for invalid_percent in [
+            serde_json::Value::Null,
+            serde_json::json!("55"),
+            serde_json::json!({"renamed": 55.0}),
+        ] {
+            let mut fable = serde_json::json!({
+                "kind": "weekly_scoped",
+                "resets_at": "2026-07-28T00:00:00Z",
+                "scope": {"model": {"display_name": "Fable"}}
+            });
+            if !invalid_percent.is_object() {
+                fable["percent"] = invalid_percent;
+            }
+            let data = serde_json::json!({"limits": [fable]});
+
+            assert!(
+                parse_claude_oauth_usage_buckets(&data).is_empty(),
+                "invalid Fable usage must not synthesize 0%: {data}"
+            );
+        }
+    }
+
+    #[test]
+    fn selects_numeric_fable_from_multiple_scoped_limits() {
+        let data = serde_json::json!({
+            "limits": [
+                {
+                    "kind": "weekly_scoped",
+                    "percent": 73.0,
+                    "scope": {"model": {"display_name": "Sonnet"}}
+                },
+                {
+                    "kind": "weekly_scoped",
+                    "percent": null,
+                    "scope": {"model": {"display_name": "Fable"}}
+                },
+                {
+                    "kind": "weekly_scoped",
+                    "percent": 41.5,
+                    "scope": {"model": {"display_name": "Fable"}}
+                }
+            ]
+        });
+
+        let buckets = parse_claude_oauth_usage_buckets(&data);
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(buckets[0]["name"], "7d Fable");
+        assert_eq!(buckets[0]["utilization"], 41.5);
+        assert_eq!(buckets[0]["used"], 41);
     }
 }

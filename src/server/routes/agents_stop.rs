@@ -6,7 +6,7 @@ pub async fn stop_agent_turn(
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
+        return super::super::respond::pool_unavailable();
     };
     let session = {
         match agent_exists_pg(pool, &id).await {

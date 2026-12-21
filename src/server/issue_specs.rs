@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
-use super::validation::normalize_required;
+use crate::utils::input_validation::normalize_required;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedIssueSpec {
@@ -14,7 +14,7 @@ pub struct ParsedIssueSpec {
     pub validation_errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
 pub struct IssueSpec {
     pub issue_id: String,
     pub card_id: Option<String>,
@@ -62,7 +62,7 @@ pub async fn upsert_issue_spec(
     let issue_id = normalize_required("issue_id", &request.issue_id)?;
     let parsed = parse_issue_spec_markdown(&request.body);
     let source_body_sha = sha256_hex(&request.body);
-    let row = sqlx::query(
+    sqlx::query_as::<_, IssueSpec>(
         r#"
         INSERT INTO issue_specs (
             issue_id, card_id, repo_id, issue_number, head_sha, acceptance_criteria,
@@ -100,9 +100,7 @@ pub async fn upsert_issue_spec(
     .bind(source_body_sha)
     .fetch_one(pool)
     .await
-    .map_err(|error| format!("upsert issue spec: {error}"))?;
-
-    issue_spec_from_row(row)
+    .map_err(|error| format!("upsert issue spec: {error}"))
 }
 
 pub async fn list_issue_specs(
@@ -110,7 +108,7 @@ pub async fn list_issue_specs(
     query: &IssueSpecListQuery,
 ) -> Result<Vec<IssueSpec>, String> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let rows = sqlx::query(
+    sqlx::query_as::<_, IssueSpec>(
         r#"
         SELECT issue_id, card_id, repo_id, issue_number, head_sha,
                acceptance_criteria, test_plan, definition_of_done,
@@ -129,9 +127,7 @@ pub async fn list_issue_specs(
     .bind(limit)
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("list issue specs: {error}"))?;
-
-    rows.into_iter().map(issue_spec_from_row).collect()
+    .map_err(|error| format!("list issue specs: {error}"))
 }
 
 pub fn parse_issue_spec_markdown(body: &str) -> ParsedIssueSpec {
@@ -242,22 +238,6 @@ fn normalize_phase_key(value: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-")
-}
-
-fn issue_spec_from_row(row: sqlx::postgres::PgRow) -> Result<IssueSpec, String> {
-    Ok(IssueSpec {
-        issue_id: row.get("issue_id"),
-        card_id: row.get("card_id"),
-        repo_id: row.get("repo_id"),
-        issue_number: row.get("issue_number"),
-        head_sha: row.get("head_sha"),
-        acceptance_criteria: row.get("acceptance_criteria"),
-        test_plan: row.get("test_plan"),
-        definition_of_done: row.get("definition_of_done"),
-        required_phases: row.get("required_phases"),
-        validation_errors: row.get("validation_errors"),
-        source_body_sha: row.get("source_body_sha"),
-    })
 }
 
 fn sha256_hex(value: &str) -> String {

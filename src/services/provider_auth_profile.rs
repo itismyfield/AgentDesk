@@ -406,20 +406,6 @@ fn resolve_at(
     Ok(overlay)
 }
 
-pub fn merge_overlay_env(
-    base: Vec<(String, String)>,
-    overlay: &ProviderAuthOverlay,
-) -> Vec<(String, String)> {
-    let mut map: BTreeMap<String, String> = base.into_iter().collect();
-    for key in &overlay.unset {
-        map.remove(key);
-    }
-    for (key, value) in &overlay.env {
-        map.insert(key.clone(), value.clone());
-    }
-    map.into_iter().collect()
-}
-
 pub fn apply_overlay_to_command(
     command: &mut Command,
     overlay: &ProviderAuthOverlay,
@@ -863,8 +849,6 @@ mod tests {
         assert!(overlay.is_default());
         assert_eq!(overlay.profile_id, "default");
         assert!(overlay.env.is_empty());
-        let merged = merge_overlay_env(vec![("PATH".into(), "/bin".into())], &overlay);
-        assert_eq!(merged, vec![("PATH".into(), "/bin".into())]);
     }
 
     #[test]
@@ -918,16 +902,8 @@ mod tests {
         .expect("named profile");
 
         assert!(overlay.unset.contains("OPENAI_API_KEY"));
-        let merged = merge_overlay_env(
-            vec![("OPENAI_API_KEY".to_string(), "parent-secret".to_string())],
-            &overlay,
-        );
-        assert!(merged.iter().all(|(key, _)| key != "OPENAI_API_KEY"));
         assert_eq!(
-            merged
-                .iter()
-                .find(|(key, _)| key == "CODEX_HOME")
-                .map(|(_, value)| value),
+            overlay.env.get("CODEX_HOME"),
             Some(&home.display().to_string())
         );
     }

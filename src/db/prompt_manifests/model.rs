@@ -28,10 +28,10 @@ impl PromptContentVisibility {
     }
 }
 
-impl TryFrom<&str> for PromptContentVisibility {
+impl TryFrom<String> for PromptContentVisibility {
     type Error = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self> {
+    fn try_from(value: String) -> Result<Self> {
         match value.trim() {
             "adk_provided" => Ok(Self::AdkProvided),
             "user_derived" => Ok(Self::UserDerived),
@@ -46,7 +46,7 @@ impl std::fmt::Display for PromptContentVisibility {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PromptManifest {
     pub id: Option<i64>,
     pub created_at: Option<DateTime<Utc>>,
@@ -58,6 +58,7 @@ pub struct PromptManifest {
     pub total_input_bytes: i64,
     pub total_input_tokens_est: i64,
     pub layer_count: i64,
+    #[sqlx(skip)]
     pub layers: Vec<PromptManifestLayer>,
 }
 
@@ -79,7 +80,7 @@ impl PromptManifest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PromptManifestLayer {
     pub id: Option<i64>,
     pub manifest_id: Option<i64>,
@@ -90,6 +91,7 @@ pub struct PromptManifestLayer {
     pub chars: i64,
     pub tokens_est: i64,
     pub content_sha256: String,
+    #[sqlx(try_from = "String")]
     pub content_visibility: PromptContentVisibility,
     pub full_content: Option<String>,
     pub redacted_preview: Option<String>,

@@ -1,11 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
-use super::validation::normalize_required;
+use crate::utils::input_validation::normalize_required;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct TestPhaseRun {
     pub id: String,
     pub idempotency_key: String,
@@ -127,7 +127,7 @@ pub async fn upsert_test_phase_run(
         .unwrap_or_else(|| json!({}));
     let evidence = request.evidence.clone().unwrap_or_else(|| json!({}));
 
-    let row = sqlx::query(
+    sqlx::query_as::<_, TestPhaseRun>(
         r#"
         INSERT INTO test_phase_runs (
             id, idempotency_key, phase_key, head_sha, status, issue_id, card_id,
@@ -177,9 +177,7 @@ pub async fn upsert_test_phase_run(
     .bind(terminal)
     .fetch_one(pool)
     .await
-    .map_err(|error| format!("upsert test phase run: {error}"))?;
-
-    run_from_row(row)
+    .map_err(|error| format!("upsert test phase run: {error}"))
 }
 
 pub async fn start_test_phase_run(
@@ -288,7 +286,7 @@ pub async fn list_test_phase_runs(
     let head_sha = clean_optional(query.head_sha.as_deref());
     let status = query.status.as_deref().map(normalize_status).transpose()?;
 
-    let rows = sqlx::query(
+    sqlx::query_as::<_, TestPhaseRun>(
         r#"
         SELECT id, idempotency_key, phase_key, head_sha, status, issue_id,
                card_id, repo_id, required_capabilities, resource_lock_key,
@@ -308,9 +306,7 @@ pub async fn list_test_phase_runs(
     .bind(limit)
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("list test phase runs: {error}"))?;
-
-    rows.into_iter().map(run_from_row).collect()
+    .map_err(|error| format!("list test phase runs: {error}"))
 }
 
 pub async fn latest_passing_evidence(
@@ -320,7 +316,7 @@ pub async fn latest_passing_evidence(
 ) -> Result<Option<TestPhaseRun>, String> {
     let phase_key = normalize_required("phase_key", phase_key)?;
     let head_sha = normalize_required("head_sha", head_sha)?;
-    let row = sqlx::query(
+    sqlx::query_as::<_, TestPhaseRun>(
         r#"
         SELECT id, idempotency_key, phase_key, head_sha, status, issue_id,
                card_id, repo_id, required_capabilities, resource_lock_key,
@@ -338,9 +334,7 @@ pub async fn latest_passing_evidence(
     .bind(head_sha)
     .fetch_optional(pool)
     .await
-    .map_err(|error| format!("latest passing test phase evidence: {error}"))?;
-
-    row.map(run_from_row).transpose()
+    .map_err(|error| format!("latest passing test phase evidence: {error}"))
 }
 
 fn normalize_status(value: &str) -> Result<String, String> {
@@ -364,29 +358,6 @@ fn clean_optional(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-}
-
-fn run_from_row(row: sqlx::postgres::PgRow) -> Result<TestPhaseRun, String> {
-    Ok(TestPhaseRun {
-        id: row.get("id"),
-        idempotency_key: row.get("idempotency_key"),
-        phase_key: row.get("phase_key"),
-        head_sha: row.get("head_sha"),
-        status: row.get("status"),
-        issue_id: row.get("issue_id"),
-        card_id: row.get("card_id"),
-        repo_id: row.get("repo_id"),
-        required_capabilities: row.get("required_capabilities"),
-        resource_lock_key: row.get("resource_lock_key"),
-        holder_instance_id: row.get("holder_instance_id"),
-        holder_job_id: row.get("holder_job_id"),
-        evidence: row.get("evidence"),
-        error: row.get("error"),
-        started_at: row.get("started_at"),
-        completed_at: row.get("completed_at"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    })
 }
 
 #[cfg(test)]

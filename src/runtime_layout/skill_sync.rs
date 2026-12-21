@@ -1,18 +1,14 @@
-use super::paths::{current_home_dir, expand_user_path};
-use super::skill_refresh::refresh_managed_skill_dir;
+use super::paths::current_home_dir;
 use super::*;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct SkillManifest {
-    #[serde(default = "default_skill_manifest_version")]
-    #[allow(dead_code)]
-    version: u32,
     #[serde(default)]
     global_core_skills: Vec<String>,
     #[serde(default)]
     skills: BTreeMap<String, SkillManifestEntry>,
-    #[serde(flatten)]
-    legacy_skills: BTreeMap<String, LegacySkillManifestEntry>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -25,12 +21,6 @@ struct SkillManifestEntry {
     global: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct LegacySkillManifestEntry {
-    #[serde(default)]
-    targets: Vec<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SkillDeploymentPlan {
     global_providers: Vec<String>,
@@ -41,12 +31,6 @@ struct SkillDeploymentPlan {
 struct WorkspaceSkillTarget {
     root: PathBuf,
     providers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum LegacySkillTarget {
-    Global { provider: String },
-    Workspace { provider: String, root: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,70 +139,42 @@ fn skill_deployment_plan(
     skill_name: &str,
     root: &Path,
 ) -> SkillDeploymentPlan {
-    if let Some(entry) = manifest.skills.get(skill_name) {
-        let providers = normalize_provider_list(&entry.providers)
-            .into_iter()
-            .collect::<Vec<_>>();
-        // An explicitly retired target must not fall back to every other provider.
-        let retired_target = entry
-            .providers
-            .iter()
-            .any(|provider| crate::domain::provider::retired_provider_id(provider).is_some());
-        let providers = if providers.is_empty() && !retired_target {
-            all_skill_providers()
-        } else {
-            providers
-        };
-        let global_enabled = entry.global.unwrap_or_else(|| {
-            manifest
-                .global_core_skills
-                .iter()
-                .any(|name| name == skill_name)
-        });
-        let workspace_targets = if entry.workspaces.is_empty() {
-            Vec::new()
-        } else {
-            workspace_targets_for_names(
-                root,
-                &normalize_workspace_names(&entry.workspaces),
-                &providers,
-            )
-        };
+    let core_skill = manifest
+        .global_core_skills
+        .iter()
+        .any(|name| name == skill_name);
+    let Some(entry) = manifest.skills.get(skill_name) else {
         return SkillDeploymentPlan {
-            global_providers: if global_enabled {
-                providers.clone()
+            global_providers: if core_skill {
+                all_skill_providers()
             } else {
                 Vec::new()
             },
-            workspace_targets,
-        };
-    }
-
-    if let Some(entry) = manifest.legacy_skills.get(skill_name) {
-        return legacy_skill_deployment_plan(&entry.targets);
-    }
-
-    // Unlisted skills deploy only via `global_core_skills` or a legacy-format manifest, so an
-    // empty manifest links nothing, including vault skills the boot migration cached.
-    if !manifest.legacy_skills.is_empty() {
-        return SkillDeploymentPlan {
-            global_providers: all_skill_providers(),
             workspace_targets: Vec::new(),
         };
-    }
-
-    let providers = all_skill_providers();
+    };
+    let providers = normalize_provider_list(&entry.providers);
+    let retired_target = entry
+        .providers
+        .iter()
+        .any(|provider| crate::domain::provider::retired_provider_id(provider).is_some());
+    let providers = if providers.is_empty() && !retired_target {
+        all_skill_providers()
+    } else {
+        providers
+    };
+    let workspace_targets = workspace_targets_for_names(
+        root,
+        &normalize_workspace_names(&entry.workspaces),
+        &providers,
+    );
     SkillDeploymentPlan {
-        global_providers: if manifest
-            .global_core_skills
-            .iter()
-            .any(|name| name == skill_name)
-        {
-            providers.clone()
+        global_providers: if entry.global.unwrap_or(core_skill) {
+            providers
         } else {
             Vec::new()
         },
-        workspace_targets: Vec::new(),
+        workspace_targets,
     }
 }
 
@@ -276,7 +232,7 @@ fn prune_unplanned_managed_skill_links(
         }
     }
 
-    for (provider, target_dir) in all_candidate_skill_target_dirs(root, workspace_names) {
+    for (provider, target_dir) in skill_target_dirs(root, workspace_names, true) {
         if desired_dirs.contains(&skill_target_identity(&provider, &target_dir)) {
             continue;
         }
@@ -295,67 +251,29 @@ fn prune_unplanned_managed_skill_links(
     Ok(())
 }
 
-fn all_candidate_skill_target_dirs(
+fn skill_target_dirs(
     root: &Path,
     workspace_names: &[String],
+    include_home: bool,
 ) -> Vec<(String, PathBuf)> {
-    let mut result = Vec::new();
-    if let Some(home) = current_home_dir() {
-        for provider in all_skill_providers() {
-            result.push((provider.clone(), provider_target_dir(&provider, &home)));
-        }
-    }
-    for workspace_name in workspace_names {
-        let workspace_root = root.join("workspaces").join(workspace_name);
-        for provider in all_skill_providers() {
-            result.push((
-                provider.clone(),
-                provider_target_dir(&provider, &workspace_root),
-            ));
-        }
-    }
-    result
-}
-
-fn legacy_skill_deployment_plan(targets: &[String]) -> SkillDeploymentPlan {
-    let mut global = BTreeSet::new();
-    let mut workspaces = BTreeMap::<PathBuf, BTreeSet<String>>::new();
-
-    for target in targets {
-        match parse_legacy_skill_target(target) {
-            Some(LegacySkillTarget::Global { provider }) => {
-                global.insert(provider);
-            }
-            Some(LegacySkillTarget::Workspace { provider, root }) => {
-                workspaces.entry(root).or_default().insert(provider);
-            }
-            None => {}
-        }
-    }
-
-    SkillDeploymentPlan {
-        global_providers: global.into_iter().collect(),
-        workspace_targets: workspaces
-            .into_iter()
-            .map(|(root, providers)| WorkspaceSkillTarget {
-                root,
-                providers: providers.into_iter().collect(),
+    let home = if include_home {
+        current_home_dir()
+    } else {
+        None
+    };
+    home.into_iter()
+        .chain(
+            workspace_names
+                .iter()
+                .map(|name| root.join("workspaces").join(name)),
+        )
+        .flat_map(|base| {
+            all_skill_providers().into_iter().map(move |provider| {
+                let target_dir = provider_target_dir(&provider, &base);
+                (provider, target_dir)
             })
-            .collect(),
-    }
-}
-
-fn parse_legacy_skill_target(raw: &str) -> Option<LegacySkillTarget> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some((provider_raw, root_raw)) = trimmed.split_once('@') {
-        let provider = normalize_provider_name(provider_raw)?;
-        let root = expand_user_path(root_raw)?;
-        return Some(LegacySkillTarget::Workspace { provider, root });
-    }
-    normalize_provider_name(trimmed).map(|provider| LegacySkillTarget::Global { provider })
+        })
+        .collect()
 }
 
 fn load_skill_manifest(root: &Path) -> Result<SkillManifest, String> {
@@ -447,8 +365,12 @@ fn all_skill_providers() -> Vec<String> {
 }
 
 pub(super) fn migrate_legacy_skill_links(root: &Path) -> Result<(), String> {
-    let manifest = load_skill_manifest(root)?;
-    let mut candidates = collect_legacy_skill_target_dirs(root, &manifest)?;
+    let workspace_names = discover_workspaces(root)?;
+    let mut candidates = skill_target_dirs(
+        root,
+        &workspace_names,
+        should_scan_global_skill_targets(root),
+    );
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     candidates.dedup();
 
@@ -459,42 +381,6 @@ pub(super) fn migrate_legacy_skill_links(root: &Path) -> Result<(), String> {
         migrate_legacy_skill_links_for_target(root, &provider, &target_dir)?;
     }
     Ok(())
-}
-
-fn collect_legacy_skill_target_dirs(
-    root: &Path,
-    manifest: &SkillManifest,
-) -> Result<Vec<(String, PathBuf)>, String> {
-    let mut result = Vec::new();
-    if should_scan_global_skill_targets(root) {
-        let Some(home) = current_home_dir() else {
-            return Ok(result);
-        };
-        for provider in all_skill_providers() {
-            result.push((provider.clone(), provider_target_dir(&provider, &home)));
-        }
-    }
-
-    for workspace_name in discover_workspaces(root)? {
-        let workspace_root = root.join("workspaces").join(workspace_name);
-        for provider in all_skill_providers() {
-            result.push((
-                provider.clone(),
-                provider_target_dir(&provider, &workspace_root),
-            ));
-        }
-    }
-
-    for entry in manifest.legacy_skills.values() {
-        for target in &entry.targets {
-            if let Some(LegacySkillTarget::Workspace { provider, root }) =
-                parse_legacy_skill_target(target)
-            {
-                result.push((provider.clone(), provider_target_dir(&provider, &root)));
-            }
-        }
-    }
-    Ok(result)
 }
 
 fn should_scan_global_skill_targets(root: &Path) -> bool {
@@ -574,114 +460,89 @@ pub(super) fn ensure_managed_skill_dir(
 /// from the source, or carrying a file the source dropped (mirrors `rsync -aL --delete`).
 fn managed_skill_dir_is_stale(source_skill_dir: &Path, managed_dir: &Path) -> Result<bool, String> {
     if !managed_dir.join("SKILL.md").is_file() {
-        return Ok(true); // never copied yet
-    }
-    let mut source_relpaths = BTreeSet::new();
-    if source_skill_content_differs(
-        source_skill_dir,
-        managed_dir,
-        Path::new(""),
-        &mut source_relpaths,
-    )? {
         return Ok(true);
     }
-    managed_skill_has_extra_files(managed_dir, Path::new(""), &source_relpaths)
-}
-
-/// Walks the source skill dir (resolving symlinks, skipping the junk entries
-/// [`copy_skill_dir_resolving_symlinks`] skips), reporting whether any source file is
-/// missing from or differs from its managed copy, and recording each source relative
-/// path in `source_relpaths` so the caller can detect stale extra files.
-fn source_skill_content_differs(
-    src: &Path,
-    managed: &Path,
-    relative: &Path,
-    source_relpaths: &mut BTreeSet<PathBuf>,
-) -> Result<bool, String> {
-    if should_skip_skill_entry(src) {
-        return Ok(false);
-    }
-
-    let meta = fs::symlink_metadata(src)
-        .map_err(|e| format!("Failed to stat '{}': {e}", src.display()))?;
-    if meta.file_type().is_symlink() {
-        let resolved = match fs::canonicalize(src) {
-            Ok(resolved) => resolved,
-            // A dangling symlink is skipped by the copy routine, so it is not drift.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => {
-                return Err(format!(
-                    "Failed to resolve symlink '{}': {error}",
-                    src.display()
-                ));
-            }
-        };
-        return source_skill_content_differs(&resolved, managed, relative, source_relpaths);
-    }
-
-    if meta.is_dir() {
-        let entries =
-            fs::read_dir(src).map_err(|e| format!("Failed to read '{}': {e}", src.display()))?;
-        for entry in entries.flatten() {
-            let child = entry.path();
-            let Some(name) = child.file_name() else {
-                continue;
-            };
-            if source_skill_content_differs(
-                &child,
-                &managed.join(name),
-                &relative.join(name),
-                source_relpaths,
-            )? {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
-    }
-
-    source_relpaths.insert(relative.to_path_buf());
-    if !managed.is_file() {
+    let mut source_files = BTreeMap::new();
+    let mut managed_files = BTreeMap::new();
+    collect_skill_files(source_skill_dir, Path::new(""), &mut source_files)?;
+    collect_skill_files(managed_dir, Path::new(""), &mut managed_files)?;
+    if !source_files.keys().eq(managed_files.keys()) {
         return Ok(true);
     }
-    let managed_bytes =
-        fs::read(managed).map_err(|e| format!("Failed to read '{}': {e}", managed.display()))?;
-
-    let source_bytes =
-        fs::read(src).map_err(|e| format!("Failed to read '{}': {e}", src.display()))?;
-    Ok(source_bytes != managed_bytes)
-}
-
-/// Reports whether the managed cache carries a regular file deleted upstream.
-fn managed_skill_has_extra_files(
-    managed: &Path,
-    relative: &Path,
-    source_relpaths: &BTreeSet<PathBuf>,
-) -> Result<bool, String> {
-    let entries = match fs::read_dir(managed) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(false),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if should_skip_skill_entry(&path) {
-            continue;
-        }
-        let Some(name) = path.file_name() else {
-            continue;
+    for (source, managed) in source_files.values().zip(managed_files.values()) {
+        let read = |path: &Path| {
+            fs::read(path).map_err(|e| format!("Failed to read '{}': {e}", path.display()))
         };
-        let child_relative = relative.join(name);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() && !meta.file_type().is_symlink() {
-            if managed_skill_has_extra_files(&path, &child_relative, source_relpaths)? {
-                return Ok(true);
-            }
-        } else if !source_relpaths.contains(&child_relative) {
+        if read(source)? != read(managed)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn refresh_lock_path(root: &Path, skill_name: &str) -> PathBuf {
+    root.join(".skill-refresh-locks")
+        .join(format!("{skill_name}.lock"))
+}
+
+fn refresh_managed_skill_dir(
+    root: &Path,
+    skill_name: &str,
+    source_skill_dir: &Path,
+    managed_dir: &Path,
+) -> Result<(), String> {
+    let lock_path = refresh_lock_path(root, skill_name);
+    let refresh_dir = root.join(".skill-refresh");
+    let lock_dir = lock_path.parent().unwrap_or(root);
+    fs::create_dir_all(lock_dir)
+        .map_err(|e| format!("Failed to create '{}': {e}", lock_dir.display()))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Failed to lock '{}': {e}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(format!("Failed to lock '{}': {e}", lock_path.display()));
+        }
+    }
+    let result = fs::create_dir_all(&refresh_dir)
+        .and_then(|()| {
+            tempfile::Builder::new()
+                .prefix(&format!("{skill_name}."))
+                .tempdir_in(&refresh_dir)
+        })
+        .map_err(|e| format!("Failed to stage into '{}': {e}", refresh_dir.display()))
+        .and_then(|staging_root| {
+            let staging = staging_root.path().join(skill_name);
+            copy_skill_dir_resolving_symlinks(source_skill_dir, &staging)?;
+            swap_managed_skill_dir(&staging, managed_dir)
+        });
+    let _ = fs::remove_dir(&refresh_dir);
+    drop(lock);
+    result
+}
+
+fn swap_managed_skill_dir(staging: &Path, managed_dir: &Path) -> Result<(), String> {
+    remove_dir_all_if_present(managed_dir).map_err(|e| {
+        format!(
+            "Failed to remove stale managed skill dir '{}': {e}",
+            managed_dir.display()
+        )
+    })?;
+    if let Some(parent) = managed_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+    }
+    fs::rename(staging, managed_dir).map_err(|e| {
+        format!(
+            "Failed to move refreshed skill dir into '{}': {e}",
+            managed_dir.display()
+        )
+    })
 }
 
 pub fn provider_target_dir(provider: &str, base: &Path) -> PathBuf {
@@ -791,56 +652,58 @@ fn skill_link_paths(
 }
 
 pub fn copy_skill_dir_resolving_symlinks(src: &Path, dest: &Path) -> Result<(), String> {
-    copy_skill_path_resolving_symlinks(src, dest)
+    let mut files = BTreeMap::new();
+    collect_skill_files(src, Path::new(""), &mut files)?;
+    fs::create_dir_all(dest).map_err(|e| format!("Failed to create '{}': {e}", dest.display()))?;
+    for (relative, source) in files {
+        let target = dest.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+        }
+        fs::copy(&source, &target).map_err(|e| {
+            format!(
+                "Failed to copy '{}' -> '{}': {e}",
+                source.display(),
+                target.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
-fn copy_skill_path_resolving_symlinks(src: &Path, dest: &Path) -> Result<(), String> {
-    if should_skip_skill_entry(src) {
+fn collect_skill_files(
+    path: &Path,
+    relative: &Path,
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
+    if should_skip_skill_entry(path) {
         return Ok(());
     }
-
-    let meta = fs::symlink_metadata(src)
-        .map_err(|e| format!("Failed to stat '{}': {e}", src.display()))?;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to stat '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() {
-        let resolved = match fs::canonicalize(src) {
-            Ok(resolved) => resolved,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(format!(
-                    "Failed to resolve symlink '{}': {error}",
-                    src.display()
-                ));
-            }
+        return match fs::canonicalize(path) {
+            Ok(resolved) => collect_skill_files(&resolved, relative, files),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "Failed to resolve symlink '{}': {error}",
+                path.display()
+            )),
         };
-        return copy_skill_path_resolving_symlinks(&resolved, dest);
     }
-
-    if meta.is_dir() {
-        fs::create_dir_all(dest)
-            .map_err(|e| format!("Failed to create '{}': {e}", dest.display()))?;
-        let entries =
-            fs::read_dir(src).map_err(|e| format!("Failed to read '{}': {e}", src.display()))?;
-        for entry in entries.flatten() {
-            let child = entry.path();
-            let Some(name) = child.file_name() else {
-                continue;
-            };
-            copy_skill_path_resolving_symlinks(&child, &dest.join(name))?;
-        }
+    if !meta.is_dir() {
+        files.insert(relative.to_path_buf(), path.to_path_buf());
         return Ok(());
     }
-
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+    let entries =
+        fs::read_dir(path).map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+    for entry in entries.flatten() {
+        let child = entry.path();
+        if let Some(name) = child.file_name() {
+            collect_skill_files(&child, &relative.join(name), files)?;
+        }
     }
-    fs::copy(src, dest).map_err(|e| {
-        format!(
-            "Failed to copy '{}' -> '{}': {e}",
-            src.display(),
-            dest.display()
-        )
-    })?;
     Ok(())
 }
 
@@ -941,9 +804,6 @@ mod skill_cache_freshness_tests {
         assert_eq!(mtime(&skill_md), pinned, "unchanged source must not churn");
     }
 
-    /// #4256 concurrency safety: a unique-named staging dir left behind by a crashed prior
-    /// refresh must not corrupt a later one, and a lockfile held by a "concurrent" process
-    /// must make the refresh skip (converge later) instead of racing the swap.
     #[test]
     fn refresh_is_concurrency_safe_lock_and_staging() {
         let temp = tempfile::tempdir().unwrap();
@@ -957,8 +817,6 @@ mod skill_cache_freshness_tests {
             "v1\n"
         );
 
-        // A staging dir left behind by a crashed prior refresh (unique-named) must not
-        // block or corrupt a later refresh: unique staging paths let the new run converge.
         let leftover = root.join(".skill-refresh").join("demo.999999.0");
         write_file(&leftover.join("SKILL.md"), "garbage\n");
         write_file(&source.join("SKILL.md"), "v2\n");
@@ -968,12 +826,11 @@ mod skill_cache_freshness_tests {
             "v2\n"
         );
 
-        // A held lockfile makes a concurrent refresh SKIP rather than race the holder, so
-        // the source change is not applied while the lock is held.
-        let refresh_dir = root.join(".skill-refresh");
-        fs::create_dir_all(&refresh_dir).unwrap();
-        let lock = refresh_dir.join("demo.lock");
-        fs::write(&lock, b"").unwrap();
+        let holder = fs::OpenOptions::new()
+            .write(true)
+            .open(refresh_lock_path(root, "demo"))
+            .unwrap();
+        holder.try_lock().unwrap();
         write_file(&source.join("SKILL.md"), "v3\n");
         ensure_managed_skill_dir(root, "demo", &source).unwrap();
         assert_eq!(
@@ -982,13 +839,13 @@ mod skill_cache_freshness_tests {
             "a held lock must cause the refresh to skip, not race"
         );
 
-        // Once the lock is released the next refresh converges to the new content.
-        fs::remove_file(&lock).unwrap();
+        drop(holder);
         ensure_managed_skill_dir(root, "demo", &source).unwrap();
         assert_eq!(
             fs::read_to_string(managed.join("SKILL.md")).unwrap(),
             "v3\n"
         );
+        assert!(refresh_lock_path(root, "demo").is_file());
     }
 
     /// #4256: a failure during the swap must not leak the staging dir.
@@ -1019,98 +876,6 @@ mod skill_cache_freshness_tests {
             .filter(|entry| entry.path().is_dir())
             .collect();
         assert!(leaked.is_empty(), "staging dir leaked on error: {leaked:?}");
-    }
-
-    /// #4256: a lock abandoned by a crashed process (a dead PID) must NOT wedge refresh
-    /// forever. It is recovered on acquire, and initial population of an absent managed dir
-    /// still proceeds — the exact permanent-staleness class #4256 must eliminate.
-    #[test]
-    fn dead_holder_lock_is_recovered_on_first_install() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let source = root.join("source-skills").join("demo");
-        write_file(&source.join("SKILL.md"), "fresh\n");
-
-        // A leftover lock owned by a PID that cannot exist (well above any OS pid_max, still
-        // positive as pid_t so kill() reports ESRCH rather than targeting a process group).
-        let refresh_dir = root.join(".skill-refresh");
-        fs::create_dir_all(&refresh_dir).unwrap();
-        fs::write(refresh_dir.join("demo.lock"), b"999999999\n").unwrap();
-
-        // managed does not exist yet: recovery must not block the initial copy.
-        let managed = ensure_managed_skill_dir(root, "demo", &source).unwrap();
-        assert_eq!(
-            fs::read_to_string(managed.join("SKILL.md")).unwrap(),
-            "fresh\n",
-            "a dead holder's lock must be recovered so first-install populates the cache"
-        );
-    }
-
-    /// #4256: a lock held by a genuinely live process must still cause a skip, never a steal.
-    #[test]
-    fn live_holder_lock_causes_skip() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let source = root.join("source-skills").join("demo");
-        write_file(&source.join("SKILL.md"), "v1\n");
-        let managed = ensure_managed_skill_dir(root, "demo", &source).unwrap();
-
-        // Our own (live) PID in a freshly written lock: alive and well within the TTL.
-        let refresh_dir = root.join(".skill-refresh");
-        fs::create_dir_all(&refresh_dir).unwrap();
-        let lock = refresh_dir.join("demo.lock");
-        fs::write(&lock, std::process::id().to_string().as_bytes()).unwrap();
-
-        write_file(&source.join("SKILL.md"), "v2\n");
-        ensure_managed_skill_dir(root, "demo", &source).unwrap();
-        assert_eq!(
-            fs::read_to_string(managed.join("SKILL.md")).unwrap(),
-            "v1\n",
-            "a live holder's lock must cause skip, not a steal-and-race"
-        );
-
-        // Releasing the live holder's lock lets the next refresh converge.
-        fs::remove_file(&lock).unwrap();
-        ensure_managed_skill_dir(root, "demo", &source).unwrap();
-        assert_eq!(
-            fs::read_to_string(managed.join("SKILL.md")).unwrap(),
-            "v2\n"
-        );
-    }
-
-    /// #4256: an old lock (mtime far past the TTL) owned by a LIVE pid must NOT be stolen --
-    /// liveness is authoritative over the mtime-TTL backstop, so a slow-but-active holder is
-    /// never stolen out from under its own copy/swap.
-    #[test]
-    fn old_lock_with_live_holder_is_not_stolen() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let source = root.join("source-skills").join("demo");
-        write_file(&source.join("SKILL.md"), "v1\n");
-        let managed = ensure_managed_skill_dir(root, "demo", &source).unwrap();
-
-        // Ancient mtime, but the recorded pid (ours) is alive.
-        let refresh_dir = root.join(".skill-refresh");
-        fs::create_dir_all(&refresh_dir).unwrap();
-        let lock = refresh_dir.join("demo.lock");
-        fs::write(&lock, format!("{}:0", std::process::id())).unwrap();
-        filetime::set_file_mtime(&lock, FileTime::from_unix_time(1_000_000, 0)).unwrap();
-
-        write_file(&source.join("SKILL.md"), "v2\n");
-        ensure_managed_skill_dir(root, "demo", &source).unwrap();
-        assert_eq!(
-            fs::read_to_string(managed.join("SKILL.md")).unwrap(),
-            "v1\n",
-            "an old lock held by a live pid must not be stolen, regardless of age"
-        );
-
-        // Once released, the next refresh converges.
-        fs::remove_file(&lock).unwrap();
-        ensure_managed_skill_dir(root, "demo", &source).unwrap();
-        assert_eq!(
-            fs::read_to_string(managed.join("SKILL.md")).unwrap(),
-            "v2\n"
-        );
     }
 }
 

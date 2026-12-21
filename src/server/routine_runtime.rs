@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,12 +12,13 @@ use crate::services::discord::health::{
 use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 
-use super::routine_script_audit;
-
 // Preserve the target used by log filters before the loop moved here.
 const TRACING_TARGET: &str = "agentdesk::server";
 
-use crate::services::routines::{RoutineStore, after_startup_grace, execute_due_runs};
+use crate::services::routines::{
+    RoutineScriptLoader, RoutineStore, after_startup_grace, discover_routine_script_refs,
+    execute_due_runs, registered_routine_script_refs, unregistered_routine_script_refs,
+};
 
 struct Signals {
     wakeup: pg_wakeup::Subscription,
@@ -203,10 +205,8 @@ pub(super) async fn routine_execution_loop(
     let routine_script_dirs = routines_config.script_dirs();
     let boot = tokio::time::Instant::now();
     let initial_script_dirs = routine_script_dirs.clone();
-    let loader = match tokio::task::spawn_blocking(move || {
-        routine_script_audit::load_registry(&initial_script_dirs)
-    })
-    .await
+    let loader = match tokio::task::spawn_blocking(move || load_registry(&initial_script_dirs))
+        .await
     {
         Ok(Ok((loader, count))) => {
             tracing::info!(target: TRACING_TARGET, count, "routine script registry initialized");
@@ -221,7 +221,7 @@ pub(super) async fn routine_execution_loop(
             return;
         }
     };
-    routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
+    warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
     let tick = Duration::from_secs(tick_interval_secs);
     let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
         pg_pool.clone(),
@@ -329,7 +329,9 @@ pub(super) async fn execution_deadline(
 ) -> Result<(DateTime<Utc>, Option<DateTime<Utc>>), sqlx::Error> {
     sqlx::query_as(
         "SELECT NOW(), (SELECT next_due_at FROM routines
-                 WHERE status = 'enabled' AND next_due_at IS NOT NULL AND in_flight_run_id IS NULL
+                 WHERE status = 'enabled' AND next_due_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM routine_runs rr
+                                   WHERE rr.routine_id = routines.id AND rr.status = 'running')
                    AND (expires_at IS NULL OR expires_at > clock_timestamp())
                  ORDER BY next_due_at LIMIT 1)",
     )
@@ -375,7 +377,9 @@ async fn scheduler_deadlines(
     Ok(sqlx::query_as(
         r#"
             SELECT NOW() AS observed_at,
-                (SELECT MIN(expires_at) FROM routines WHERE in_flight_run_id IS NULL
+                (SELECT MIN(expires_at) FROM routines
+                 WHERE NOT EXISTS (SELECT 1 FROM routine_runs rr
+                                   WHERE rr.routine_id = routines.id AND rr.status = 'running')
                  AND status IN ('enabled','paused') AND COALESCE(pause_reason,'') NOT IN ('expired','completed')) AS expiry,
                 (SELECT lease_expires_at FROM routine_runs
                  WHERE status = 'running' AND lease_expires_at IS NOT NULL
@@ -417,9 +421,44 @@ fn paused_alert_interval(ttl_secs: u64, tick: Duration) -> Duration {
         .max(tick.min(pg_wakeup::FALLBACK))
 }
 
+fn load_registry(script_dirs: &[PathBuf]) -> anyhow::Result<(Arc<RoutineScriptLoader>, usize)> {
+    let loader = Arc::new(RoutineScriptLoader::new_shared(script_dirs)?);
+    let count = loader.load_dirs(script_dirs)?;
+    Ok((loader, count))
+}
+
+async fn warn_once_unregistered(pg_pool: &PgPool, script_dirs: &[PathBuf]) {
+    let registered = match registered_routine_script_refs(pg_pool).await {
+        Ok(registered) => registered,
+        Err(error) => {
+            tracing::debug!(error = %error, "unregistered routine script check skipped");
+            return;
+        }
+    };
+    let dirs = script_dirs.to_vec();
+    let discovered =
+        match tokio::task::spawn_blocking(move || discover_routine_script_refs(&dirs)).await {
+            Ok(discovered) => discovered,
+            Err(error) => {
+                tracing::debug!(error = %error, "unregistered routine script scan failed");
+                return;
+            }
+        };
+    let unregistered = unregistered_routine_script_refs(&discovered, &registered);
+    if unregistered.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        count = unregistered.len(),
+        scripts = %unregistered.join(", "),
+        dirs = ?script_dirs,
+        "routine scripts present in routines.dir but not registered in the routines table; attach them via POST /api/routines or remove the files"
+    );
+}
+
 async fn reload_scripts(
-    script_loader: &Arc<crate::services::routines::RoutineScriptLoader>,
-    routine_script_dirs: &[std::path::PathBuf],
+    script_loader: &Arc<RoutineScriptLoader>,
+    routine_script_dirs: &[PathBuf],
     tick: Duration,
 ) -> tokio::time::Instant {
     let reload_dirs = routine_script_dirs.to_vec();

@@ -24,9 +24,7 @@ pub use checkpoint::{
     DEFAULT_MAX_CHECKPOINT_BYTES, DEFAULT_READ_EVENT_LIMIT, READ_BYTE_CAP, RecoveryLease,
     RecoveryStoreError, RecoveryTransition,
 };
-pub use detector::{
-    DetectorSignal, classify_trigger, mailbox_kind_from_name, trigger_from_error_message,
-};
+pub use detector::{DetectorSignal, classify_trigger, trigger_from_error_message};
 #[cfg(test)]
 pub use handoff::effective_handles;
 pub use handoff::{FallbackSpawnPlan, RecoveryIntake};
@@ -58,11 +56,7 @@ pub struct RecoveryRuntime {
     catalog: RecoveryCatalog,
     states: HashMap<String, ChannelState>,
     events: HashMap<String, Vec<CheckpointEvent>>,
-    claimed_turns: HashMap<String, String>,
     open_keys: HashSet<(String, String)>,
-    spawned: Vec<FallbackSpawnPlan>,
-    #[cfg(test)]
-    mailbox_handoff_calls: u32,
     pending_restore: HashMap<String, String>,
     max_checkpoint_bytes: usize,
 }
@@ -73,11 +67,7 @@ impl Default for RecoveryRuntime {
             catalog: RecoveryCatalog::default(),
             states: HashMap::new(),
             events: HashMap::new(),
-            claimed_turns: HashMap::new(),
             open_keys: HashSet::new(),
-            spawned: Vec::new(),
-            #[cfg(test)]
-            mailbox_handoff_calls: 0,
             pending_restore: HashMap::new(),
             max_checkpoint_bytes: DEFAULT_MAX_CHECKPOINT_BYTES,
         }
@@ -112,16 +102,6 @@ impl RecoveryRuntime {
         &self.catalog
     }
 
-    #[cfg(test)]
-    pub fn mailbox_handoff_calls(&self) -> u32 {
-        self.mailbox_handoff_calls
-    }
-
-    #[cfg(test)]
-    pub fn spawned(&self) -> &[FallbackSpawnPlan] {
-        &self.spawned
-    }
-
     pub fn events(&self, channel_id: &str) -> &[CheckpointEvent] {
         self.events
             .get(channel_id)
@@ -145,12 +125,6 @@ impl RecoveryRuntime {
             .cloned()
             .collect();
         last_n_events(&events, usize::MAX, READ_BYTE_CAP)
-    }
-
-    #[cfg(test)]
-    pub fn claim_turn(&mut self, channel_id: &str, turn_id: &str) {
-        self.claimed_turns
-            .insert(channel_id.to_string(), turn_id.to_string());
     }
 
     pub fn inherit_workspace(&self, channel_id: &str) -> Option<String> {
@@ -276,8 +250,6 @@ impl RecoveryRuntime {
         let Some(fallback_provider) = self.catalog.agent_provider(&policy.fallback_agent_id) else {
             return ObserveOutcome::default();
         };
-        self.claimed_turns
-            .insert(input.channel_id.clone(), input.primary_turn_id.clone());
         let stall_payload = CheckpointPayload::compact(
             binding.owner_agent_id.clone(),
             "",
@@ -325,7 +297,6 @@ impl RecoveryRuntime {
                 spawn: None,
             };
         };
-        self.spawned.push(spawn.clone());
         ObserveOutcome {
             trigger: Some(trigger),
             spawn: Some(spawn),
@@ -518,18 +489,11 @@ impl RecoveryRuntime {
 
 mod durable;
 #[cfg(any(test, feature = "test-support"))]
-pub use durable::observe_durable;
-#[cfg(any(test, feature = "test-support"))]
 pub use durable::test_store;
-pub use durable::{
-    OperationPlan, PendingOperation, acknowledge_start_durable, active_channels, owner_provider,
-    pending_operation, recovery_state, retry_interrupted_durable, try_execution,
-};
 pub use durable::{
     allows_cli_turn_for_provider, channel_recovery_intake, clear_catalog, complete_turn_durable,
     fallback_prompt_prefix, fallback_provider, hydrate_from_pg, inherit_workspace, install_catalog,
-    lease_for_provider, observe_with_checkpoint_durable, take_restore_packet,
-    try_restore_owner_durable,
+    lease_for_provider, take_restore_packet,
 };
 
 #[cfg(test)]
