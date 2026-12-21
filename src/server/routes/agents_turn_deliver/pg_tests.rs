@@ -147,7 +147,18 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
                 .set_binding_checkpoint(1)
                 .unwrap();
         }
-        let intake = test_probe::answer_with(move |id| id == thread.get() || id == parent.get());
+        let intake = test_probe::answer_with(move |id| {
+            if id == parent.get() {
+                return true;
+            }
+            id == thread.get()
+                && store.peek_binding_checkpoint(id).unwrap().is_some()
+                && test_override::with_channels(|boot| {
+                    boot.and_then(|boot| boot.child(id))
+                        .and_then(Result::ok)
+                        .is_some_and(|child| child.candidate.confirm_store_for_test())
+                })
+        });
         let switch = crate::services::turn_host::force_switch_for_test(Some(true));
         let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
