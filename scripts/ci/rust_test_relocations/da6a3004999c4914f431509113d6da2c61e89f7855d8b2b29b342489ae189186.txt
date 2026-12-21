@@ -1,0 +1,1 @@
+agentdesk src/server/routes/agents_crud.rs server::routes::agents_crud::prompt_auto_commit_tests::prompt_auto_commit_failure_preserves_unrelated_index_and_worktree agentdesk src/services/agent_prompt.rs services::agent_prompt::prompt_auto_commit_tests::prompt_auto_commit_failure_preserves_unrelated_index_and_worktree

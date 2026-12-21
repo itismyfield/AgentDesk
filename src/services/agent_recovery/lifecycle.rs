@@ -21,65 +21,6 @@ impl RecoveryRuntime {
             .and_then(|context| context.provider(state, agent))
     }
 
-    pub(super) fn checked_lease(
-        &self,
-        lease: &RecoveryLease,
-    ) -> Result<&ChannelState, RecoveryStoreError> {
-        self.states
-            .get(&lease.channel_id)
-            .filter(|state| {
-                state.generation == lease.generation
-                    && state.active_writer_agent_id == lease.active_writer_agent_id
-            })
-            .ok_or_else(|| RecoveryStoreError::Conflict("stale recovery launch lease".into()))
-    }
-
-    pub(super) fn acknowledge_start(
-        &mut self,
-        lease: &RecoveryLease,
-    ) -> Result<Option<()>, RecoveryStoreError> {
-        let status = self.checked_lease(lease)?.status;
-        let (next, kind) = match status {
-            ChannelRecoveryStatus::TakeoverPending => (
-                ChannelRecoveryStatus::FallbackRunning,
-                CheckpointEventKind::Stall,
-            ),
-            ChannelRecoveryStatus::RestorePending => (
-                ChannelRecoveryStatus::Restored,
-                CheckpointEventKind::Restore,
-            ),
-            // A very short turn may complete before start() returns.
-            ChannelRecoveryStatus::FallbackDone | ChannelRecoveryStatus::Restored => {
-                return Ok(None);
-            }
-            _ => return Err(RecoveryStoreError::Conflict("launch is not pending".into())),
-        };
-        self.append_event(
-            &lease.channel_id,
-            &lease.active_writer_agent_id,
-            kind,
-            CheckpointPayload::compact(
-                &lease.active_writer_agent_id,
-                "",
-                "runtime start acknowledged",
-                "",
-                Vec::new(),
-                "",
-                "",
-            ),
-        )
-        .map_err(|error| RecoveryStoreError::Conflict(error.message()))?;
-        self.states
-            .get_mut(&lease.channel_id)
-            .expect("checked lease")
-            .status = next;
-        if next == ChannelRecoveryStatus::Restored {
-            self.open_keys
-                .retain(|(channel, _)| channel != &lease.channel_id);
-        }
-        Ok(Some(()))
-    }
-
     pub(super) fn retry_interrupted_launch(
         &mut self,
         channel: &str,

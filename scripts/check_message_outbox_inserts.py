@@ -15,14 +15,10 @@ CANONICAL = {
     Path("src/services/message_outbox.rs"),
     Path("src/services/message_outbox_recovery.rs"),
 }
-TEST_FIXTURE_PATH = Path("src/server/mod.rs")
 TEST_ONLY_PATHS = {
     Path("src/services/message_outbox_circuit_authority_tests.rs"),
     Path("src/services/message_outbox_recovery_tests.rs"),
 }
-TEST_FIXTURE_COLUMNS = (
-    "target, content, bot, source, status, retry_count, claimed_at, claim_owner"
-)
 
 
 def audit(root: Path) -> list[str]:
@@ -35,16 +31,6 @@ def audit(root: Path) -> list[str]:
         if not OUTBOX_CANDIDATE.search(text):
             continue
         matches = list(INSERT.finditer(text))
-        if relative == TEST_FIXTURE_PATH:
-            fixture_matches = [
-                match
-                for match in matches
-                if TEST_FIXTURE_COLUMNS in text[match.start() : match.start() + 300]
-                and "old_owner_completion_after_stale_reclaim_is_noop_pg"
-                in text[max(0, match.start() - 2500) : match.start()]
-            ]
-            if len(fixture_matches) == 1:
-                matches.remove(fixture_matches[0])
         for match in matches:
             line = text.count("\n", 0, match.start()) + 1
             findings.append(

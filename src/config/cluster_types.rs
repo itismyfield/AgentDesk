@@ -49,12 +49,6 @@ impl Default for ClusterDispatchRoutingConfig {
     }
 }
 
-impl ClusterDispatchRoutingConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// The routing constraint that admits every candidate; the default constraint list holds only it.
 pub const NOOP_CONSTRAINT_NAME: &str = "noop";
 

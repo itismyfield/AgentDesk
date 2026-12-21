@@ -3,7 +3,7 @@ use sqlx::{Postgres, Transaction};
 use super::{
     CanonicalSessionIdentity, HookSessionUpsertError, HookSessionUpsertOutcome, SessionEvidence,
     SessionIdentityConflictKind, conflict, database_error, key_promotion, preserve_alias,
-    retired_status_fence::retired_revival_fence,
+    retired_revival_fence,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::session_status::is_terminal_status;

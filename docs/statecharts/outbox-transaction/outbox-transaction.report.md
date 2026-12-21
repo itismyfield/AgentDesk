@@ -24,7 +24,7 @@ Current는 기존 DB orchestration이다. Service는 slot release 뒤 `ReturnPre
 |규칙|현재/제안|의미·코드 대조|
 |---|---|---|
 |TypeOK|PASS / PASS|전수표에서 가져온 작은 값 범위|
-|AtomicCompletion|PASS / PASS|canonical 완료·slot·notice가 함께 commit. `src/db/auto_queue/runs.rs:307,:360`→`src/services/auto_queue/transactions/completion.rs:22,:65`→`src/services/message_outbox.rs:860`의 같은 tx|
+|AtomicCompletion|PASS / PASS|canonical 완료·slot·notice가 함께 commit. `src/db/auto_queue/runs.rs:307,:360`→`src/services/auto_queue/transactions/completion.rs:22,:65`→`src/services/message_outbox.rs:817`의 같은 tx|
 |RollbackHasNoNewNotice|PASS / PASS|미커밋 실패/restart면 새 notice 0; 이전에 커밋한 row는 지우지 않음|
 |CommittedNoticeExactlyOnce|PASS / PASS|canonical 완료, entry와 target이 있는 단일 distinct target의 notice 정확히 1. terminal 재확인 `runs.rs:283~285`이 완료 뒤 restart를 막음|
 |SameTransaction|PASS / PASS|모델이 선언한 owner tx/connection과 실행 대상 INSERT tx/connection ID 관계만 확인. Rust/PG 연결 증명은 아님|

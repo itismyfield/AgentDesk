@@ -391,7 +391,7 @@ thread의 기존 연속실패 임계는 전역 threshold 기본3/0disable이며 
 
 ### 헤드리스 실패 알림과 N+1 대응
 
-P2-C/D: headless의1..N·paused·stale·임계와 channel의 허용된 주입 전 알림은 primary만 해석하며 routine target/thread 생성 resolver(`discord_log.rs:460-542`)를 호출하지 않는다. 기존 exactly-threshold headless 알림은 억제/같은 사건으로 병합한다. P용 reason은 is_non_turn_operational_alert(`message_outbox/identity.rs:36-45`)에 등록해 실제 bot=Announce여도 OperationalAlert로 intake0이다. routine_failure_incident는 actionable/non-turn 목록 둘 다 제외해 표지·Notify fallback0이다.1..N P 키는 current run id, N+2 이후 P 키는 `routine:{id}:after_incident:{first_failed_run_id}`+24h TTL, incident는 first failed id 영구 키다.
+P2-C/D: headless의1..N·paused·stale·임계와 channel의 허용된 주입 전 알림은 primary만 해석하며 routine target/thread 생성 resolver(`discord_log.rs:460-542`)를 호출하지 않는다. 기존 exactly-threshold headless 알림은 억제/같은 사건으로 병합한다. P용 reason은 is_non_turn_operational_alert(`src/domain/outbound/outbox/identity.rs`)에 등록해 실제 bot=Announce여도 OperationalAlert로 intake0이다. routine_failure_incident는 actionable/non-turn 목록 둘 다 제외해 표지·Notify fallback0이다.1..N P 키는 current run id, N+2 이후 P 키는 `routine:{id}:after_incident:{first_failed_run_id}`+24h TTL, incident는 first failed id 영구 키다.
 
 카운터 권위는 기존 run 이력이다(`discord_log/failure_alert.rs:19-40`): terminal failed만 세며 attempt 실패/NotSent deferral은 세지 않는다. running/interrupted는 건너뛰고 succeeded/skipped/paused는 기존 의미대로0으로 reset한다. 재시도 뒤 succeeded인 run은0이다. 별도 연속실패 DB 카운터를 만들지 않고 failed streak의 첫 run id와 pin된 N을 projection한다. 현행 LIMIT=N+1로는 긴 streak의 첫 ID를 못 찾으므로 마지막 nonfailed 경계와 첫 failed ID까지 읽는 SQL helper를 child에 둔다. N 변경은 reset 후 새 streak부터이며 같은 streak 중 PATCH로 두 번째 escalation을 만들지 않는다. 이력 보존/삭제 경계에서는 이미 존재하는 outbox 사건 키와 run snapshot을 보존하고 과거 실패를 새 사건으로 재구성하지 않는다.
 

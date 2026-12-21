@@ -117,13 +117,8 @@ fn configured_repo_dir(repo_id: &str) -> Option<String> {
 }
 
 pub(crate) fn repo_id_for_dir(repo_dir: &str) -> Option<String> {
-    let output = git_command()
-        .args(["config", "--get", "remote.origin.url"])
-        .current_dir(repo_dir)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    super::parse_github_repo_from_remote(&String::from_utf8_lossy(&output.stdout))
+    let remote = super::git_stdout_trimmed(repo_dir, &["config", "--get", "remote.origin.url"])?;
+    super::parse_github_repo_from_remote(&remote)
 }
 
 fn ensure_git_worktree(path: &str) -> Result<(), String> {

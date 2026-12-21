@@ -2,11 +2,6 @@
 
 use sqlx::PgPool;
 
-/// Whether a stored disposition blocks a rerun; an unrecognised spelling blocks too.
-pub fn stored_disposition_blocks_rerun(value: Option<&str>) -> bool {
-    value.is_some_and(|value| !matches!(value, "registered_not_started" | "classified_normal"))
-}
-
 /// The disposition of one receipt; `Ok(None)` when the row or its disposition is absent.
 pub async fn receipt_disposition(
     pool: &PgPool,

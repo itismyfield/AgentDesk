@@ -268,7 +268,7 @@ retire의 다음 거절을 강제로 해제하지 않는다.
 
 nonce는 `herdr status`에 나오지만 **session key와 pane ID는 나오지 않는다.** `/api/sessions`는 session key 후보를 제공하지만 channel·hosted nonce 결합을 제공하는 응답은 아니다. [O-U-6]에서 대상 관계를 확인할 수 없으면 강제 종료하지 않는다.
 
-근거: `src/cli/herdr.rs:26`, `:335`; `src/server/routes/agents_crud.rs:943`, `:977`.
+근거: `src/cli/herdr.rs:26`, `:335`; `src/server/routes/agents_crud.rs`.
 
 CLI는 loopback API에 POST 한 번을 보낸다. redirect·자동 재시도·proxy를 사용하지 않고 최대 120초 응답을 기다린다. 서버는 loopback peer, Origin 부재, 인증 principal을 검사한다. `server.auth_token`이 비어 있지 않으면 관리자 Bearer가 필요하다. 인증정보를 명령 예시나 운영 기록에 넣지 않는다.
 
@@ -422,7 +422,7 @@ dcserver 재접속은 provider 응답을 자동으로 재실행하는 경로가 
 | 현재 턴 | `GET /api/health/detail` | 해당 provider·채널의 `mailboxes`에서 `has_cancel_token`, `agent_turn_status`, `queue_depth`, `queue_holds_input` 확인 | `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot` |
 | 대기 intervention·relay | `GET /api/channels/<channel>/watcher-state` | `has_pending_queue`와 이용 가능한 mailbox/inflight·relay 필드. `unread_bytes=null`은 0이 아님. O drain 전체 증명 불가 | `src/server/routes/domains/runtime.rs:109`; `src/server/routes/queue_api.rs:267`; `src/services/discord/health/snapshot.rs:78`, `:117` |
 | dispatch 참고 조회 | `GET /api/channels/<channel>/queue` | `dispatches` 목록. mailbox 입력 목록이나 확실한 배출 판정으로 사용하지 않음 | `src/server/routes/queue_api.rs:20` |
-| 종료 session key 후보 | `GET /api/sessions` | `sessions[].session_key`, provider·instance·agent. 조회 상태 필터가 있고 channel/nonce 결합은 없음. [O-U-6] 필요 | `src/server/routes/agents_crud.rs:943`, `:977` |
+| 종료 session key 후보 | `GET /api/sessions` | `sessions[].session_key`, provider·instance·agent. 조회 상태 필터가 있고 channel/nonce 결합은 없음. [O-U-6] 필요 | `src/server/routes/agents_crud.rs` |
 
 Socket API는 코드의 line-delimited JSON 방식으로 요청마다 별도 연결을 사용한다. framing 소스에는 미검증 가정이라는 주석이 남아 있다. [O-U-8] 채택 바이너리에서 실제 framing·필수 응답 필드·오류 응답을 격리 환경으로 확인한다.
 

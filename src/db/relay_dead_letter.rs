@@ -21,31 +21,10 @@ use sqlx::PgPool;
 /// sites and tests share one spelling.
 pub const KIND_CATCH_UP_TOO_OLD: &str = "catch_up_too_old";
 pub const KIND_QUEUE_OVERFLOW: &str = "queue_overflow";
-/// #4380: a crash restart re-adopted a still-live real-user bridge turn, but the
-/// `readopted_from_inflight` relay-resume marker did not durably persist, so the
-/// recovered watcher will yield to the dead bridge and silently drop the turn's
-/// remaining output. Recording the undelivered body here ends the 30-minute silent
-/// wedge (the recurring `.stuck-manual-*` hand-recovery) with an observable,
-/// recoverable row. The root fix (watcher-yield escape hatch) resumes relay on the
-/// normal path; this KIND only fires on the marker-write-failure residual.
-///
-/// Declared unconditionally like the sibling `KIND_*` discriminators (a DB `kind`
-/// string is platform-independent), but its sole consumer
-/// (`crash_resume_guard::record_readopt_relay_black_hole_dead_letter`) is
-/// `#[cfg(unix)]`, so a Windows build sees it unused — allow that on non-unix rather
-/// than making a schema value platform-specific (which would break a future non-unix
-/// writer).
-#[cfg_attr(not(unix), allow(dead_code))]
-pub const KIND_READOPT_RELAY_STUCK: &str = "readopt_relay_stuck";
 /// Terminal frame body that ended with no delivery owner (sink did not deliver,
 /// soft-terminal authority denied). Sole writer is `#[cfg(unix)]`.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub const KIND_TERMINAL_NO_DELIVERY_OWNER: &str = "terminal_no_delivery_owner";
-/// A rebind adopted a TUI-direct row whose saved offsets were not valid for the live
-/// transcript, so the watcher restarted at EOF; the row keeps the unread range's raw bytes, or
-/// only the range and why when its bytes are gone.
-pub const KIND_ADOPT_FENCE_FORWARD: &str = "adopt_fence_forward";
-
 /// Self-maintenance horizon: rows older than this are pruned opportunistically
 /// after each successful insert.
 pub(crate) const RETENTION_DAYS: i64 = 30;
@@ -242,79 +221,8 @@ pub fn record_detached_reporting(
     }))
 }
 
-/// `redelivery_state` values (migrations 0120 and 0142). A row starts `'pending'`;
-/// [`claim_pending_redeliveries`] moves it to `'claimed'` and only a settle leaves
-/// that state. Settling back to `'pending'` makes the row claimable again, so a
-/// claim is once per attempt, not once per row. A claim lost to a crash stays
-/// `'claimed'`; abandoned claims have no automatic recovery.
-/// Claimed for one attempt; settlement may return it to pending.
 #[cfg(test)]
 const REDELIVERY_CLAIMED: &str = "claimed";
-
-/// One row claimed for redelivery. `id` settles it; the rest reconstruct the body.
-#[derive(Clone, Debug)]
-pub struct ClaimedDeadLetter {
-    pub id: i64,
-    pub channel_id: String,
-    pub message_id: Option<String>,
-    pub content: String,
-    pub reason: String,
-}
-
-/// Atomically claim up to `limit` pending rows of `kind` whose age is inside
-/// `[min_age_secs, max_age_secs]`. `FOR UPDATE SKIP LOCKED` makes the claim
-/// exactly-once across concurrent sweeps and cluster nodes; the returned rows
-/// are already `CLAIMED`, so a second call cannot hand them out again.
-///
-/// Fewest attempts first: rows sent back to `pending` keep their low id,
-/// so id order alone lets them fill every batch until newer rows age out.
-///
-/// `min_age_secs` leaves the normal delivery path time to settle the turn;
-/// `max_age_secs` bounds the window to one in which the consumer's
-/// already-delivered witnesses can still answer.
-pub async fn claim_pending_redeliveries(
-    pool: &PgPool,
-    kind: &str,
-    min_age_secs: i64,
-    max_age_secs: i64,
-    limit: i64,
-) -> Result<Vec<ClaimedDeadLetter>, sqlx::Error> {
-    let rows: Vec<(i64, String, Option<String>, String, String)> = sqlx::query_as(
-        "UPDATE relay_dead_letter
-            SET redelivery_state = 'claimed',
-                redelivery_attempts = redelivery_attempts + 1
-          WHERE id IN (
-                SELECT id
-                  FROM relay_dead_letter
-                 WHERE kind = $1
-                   AND redelivery_state = 'pending'
-                   AND created_at <= NOW() - ($2::BIGINT * INTERVAL '1 second')
-                   AND created_at >= NOW() - ($3::BIGINT * INTERVAL '1 second')
-                 ORDER BY redelivery_attempts, id
-                 LIMIT $4
-                 FOR UPDATE SKIP LOCKED
-          )
-        RETURNING id, channel_id, message_id, content, reason",
-    )
-    .bind(kind)
-    .bind(min_age_secs)
-    .bind(max_age_secs)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, channel_id, message_id, content, reason)| ClaimedDeadLetter {
-                id,
-                channel_id,
-                message_id,
-                content,
-                reason,
-            },
-        )
-        .collect())
-}
 
 #[cfg(test)]
 mod migration_tests;
@@ -329,24 +237,6 @@ mod tests {
     pub(super) const REDELIVERY_DECLINED: &str = "declined";
     pub(super) const REDELIVERY_PENDING: &str = "pending";
 
-    /// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
-    /// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
-    /// only when the row leaves the sweep; a row back in `pending` was not redelivered.
-    async fn settle_redelivery(pool: &PgPool, id: i64, state: &str) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
-            "UPDATE relay_dead_letter
-            SET redelivery_state = $2,
-                redelivered_at = CASE WHEN $2 = $3 THEN NULL ELSE NOW() END
-          WHERE id = $1 AND redelivery_state = 'claimed'",
-        )
-        .bind(id)
-        .bind(state)
-        .bind(REDELIVERY_PENDING)
-        .execute(pool)
-        .await?;
-        Ok(result.rows_affected())
-    }
-
     fn terminal_row(content: &str) -> RelayDeadLetterRecord {
         RelayDeadLetterRecord {
             kind: KIND_TERMINAL_NO_DELIVERY_OWNER.to_string(),
@@ -356,108 +246,6 @@ mod tests {
             content: content.to_string(),
             reason: "r".to_string(),
         }
-    }
-
-    /// Claimed ids, sorted: `UPDATE ... RETURNING` does not keep the claim order.
-    async fn claim_ids(pool: &PgPool, limit: i64) -> Vec<i64> {
-        let mut ids: Vec<i64> =
-            claim_pending_redeliveries(pool, KIND_TERMINAL_NO_DELIVERY_OWNER, 0, 3600, limit)
-                .await
-                .expect("claim")
-                .into_iter()
-                .map(|row| row.id)
-                .collect();
-        ids.sort_unstable();
-        ids
-    }
-
-    /// A batch full of rows that keep settling back to `pending` must not
-    /// shut a never-tried row out of the claim until its age window closes.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn deferred_rows_do_not_starve_a_never_tried_row_pg() {
-        let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_relay_dlq_starvation",
-            "relay dead letter redelivery starvation",
-        )
-        .await;
-        let pool = pg_db.connect_and_migrate().await;
-        const BATCH: i64 = 2;
-
-        let mut deferred = Vec::new();
-        for n in 0..BATCH {
-            deferred.push(
-                insert(&pool, &terminal_row(&format!("stuck {n}")))
-                    .await
-                    .unwrap(),
-            );
-        }
-        assert_eq!(claim_ids(&pool, BATCH).await, deferred);
-        for id in &deferred {
-            assert_eq!(
-                settle_redelivery(&pool, *id, REDELIVERY_PENDING)
-                    .await
-                    .unwrap(),
-                1
-            );
-        }
-        let fresh = insert(&pool, &terminal_row("never tried")).await.unwrap();
-        // Premise: the fresh row loses on id, which is the order being replaced.
-        assert!(deferred.iter().all(|id| *id < fresh));
-
-        let claimed = claim_ids(&pool, BATCH).await;
-        assert_eq!(
-            claimed,
-            vec![deferred[0], fresh],
-            "a never-tried row takes a slot ahead of rows already tried; the rest fill in id order"
-        );
-        for id in &claimed {
-            settle_redelivery(&pool, *id, REDELIVERY_PENDING)
-                .await
-                .unwrap();
-        }
-        assert_eq!(
-            claim_ids(&pool, BATCH).await,
-            vec![deferred[1], fresh],
-            "least-tried rows go next, so retried rows rotate instead of pinning the head"
-        );
-
-        let stamped: Option<chrono::DateTime<chrono::Utc>> =
-            sqlx::query_scalar("SELECT redelivered_at FROM relay_dead_letter WHERE id = $1")
-                .bind(fresh)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            stamped, None,
-            "a row sent back to pending was not redelivered"
-        );
-
-        assert_eq!(
-            settle_redelivery(&pool, fresh, REDELIVERY_DELIVERED)
-                .await
-                .unwrap(),
-            1
-        );
-        let stamped: Option<chrono::DateTime<chrono::Utc>> =
-            sqlx::query_scalar("SELECT redelivered_at FROM relay_dead_letter WHERE id = $1")
-                .bind(fresh)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert!(
-            stamped.is_some(),
-            "a row leaving the sweep is stamped redelivered"
-        );
-        assert_eq!(
-            settle_redelivery(&pool, fresh, REDELIVERY_DELIVERED)
-                .await
-                .unwrap(),
-            0,
-            "a repeated settle is guarded on the claim"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

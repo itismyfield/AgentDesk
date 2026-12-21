@@ -1,5 +1,5 @@
 use super::*;
-use health::measurement::{FieldIssue, Measurement, read};
+use health::{FieldIssue, Measurement, read};
 
 fn measured_label<T>(
     response: &Value,

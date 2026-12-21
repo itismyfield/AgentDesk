@@ -114,7 +114,7 @@ async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
     let statement = pool
-        .prepare(pending::INSERT_SQL.into_sql_str())
+        .prepare(INSERT_PENDING_SQL.into_sql_str())
         .await
         .unwrap();
     assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 25));

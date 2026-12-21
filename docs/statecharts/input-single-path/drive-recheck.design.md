@@ -8,7 +8,7 @@
 
 | 경로 | 기준 코드 | 반복 호출 시 부작용 | 화면 판독 호출 여부 | 처리 |
 | --- | --- | --- | --- | --- |
-| lane wake, timing Front/finish, 실패 로그 | `src/services/discord/queue_io/input_owner/drive.rs:64-128`, `src/logging/intake_timing.rs:443,499` | 있음. task, again와 timing/attempt 로그 | 없음 | 타이머는 동일 task에 읽기 pass를 요청한다. 실제 grant에만 timing을 기록하고 보류 로그는 원본과 사유별로 합친다. |
+| lane wake, timing Front/finish, 실패 로그 | `src/services/discord/queue_io/input_owner/drive.rs:64-128`, `src/logging/intake_timing.rs:440,499` | 있음. task, again와 timing/attempt 로그 | 없음 | 타이머는 동일 task에 읽기 pass를 요청한다. 실제 grant에만 timing을 기록하고 보류 로그는 원본과 사유별로 합친다. |
 | mailbox 상태 및 grant/claim | `src/services/discord/queue_io/input_owner/drive.rs:173-205`, `src/services/turn_orchestrator/queued_head/v2.rs:417-425,465-506,548-570` | 있음. 읽기 자체는 없음. grant/claim 번호 증가, held 소비, follower와 권리 변경 | 없음 | 비어 있음·막힘·read error를 actor에서 구별한다. 실제 handoff에서만 같은 원본과 fence를 확인하여 grant/claim한다. |
 | context·target·lineage·prompt 판정 | `src/services/discord/queue_io/input_owner/target.rs:18-32,63-102`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:70-151,382-405,813-837,1571-1617` | 없음. context·라우팅·파일 metadata 조회. 영구 refusal은 별도 효과 | pane 존재 metadata 조회 있음, 캡처 없음 | origin, execution, actor gate로 route를 판단한다. remote placement, unsupported, invalid prompt는 기존 terminal 경계에 맡긴다. |
 | restart gate, boot custody, writer placement | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:190-222,1071-1084,1125-1167`, `src/services/discord/queue_io/input_owner/restart_gate.rs:122-134` | 있음. hold 상태, probe arm, 조건부 self-wake, 실패 로그 | writer 관측에는 없음, bootstrap probe는 별도 | actor/placement 값의 전이에서만 hold·arm한다. 기존 wake와 timer를 합친다. |

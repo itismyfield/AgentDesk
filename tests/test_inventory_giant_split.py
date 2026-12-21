@@ -388,31 +388,17 @@ class ProdTestSplitTest(unittest.TestCase):
 
     def test_openai_and_anthropic_share_rate_limit_header_parsers(self) -> None:
         server = REPO_ROOT / "src" / "server"
-        parent = server / "mod.rs"
         sync = server / "rate_limit_sync.rs"
-        openai_usage = sync.with_suffix("") / "openai_usage.rs"
-        shared = server / "rate_limit_headers.rs"
-        _, definitions = GEN.build_function_index([parent, sync, openai_usage, shared])
+        _, definitions = GEN.build_function_index([server / "mod.rs", sync])
         header_readers = ("parse_header_i64", "parse_header_reset")
         for parser in (
             *header_readers, "parse_rate_limit_reset_value", "parse_rate_limit_duration_seconds"
         ):
-            self.assertEqual([path for path, _ in definitions.get(parser, [])], [shared], parser)
+            self.assertEqual([path for path, _ in definitions.get(parser, [])], [sync], parser)
 
-        self.assertRegex(GEN.read_text(parent), r"(?m)^mod\s+rate_limit_headers\s*;")
-        openai_source = GEN.read_text(openai_usage)
-        openai, _ = GEN.find_function_body(openai_source, "fetch_openai_rate_limits_from")
-        anthropic_source = GEN.read_text(sync)
-        anthropic, _ = GEN.find_function_body(anthropic_source, "anthropic_rate_limit_response")
-        for scope, qualifier, body in (
-            (openai_source, r"crate\s*::\s*server", openai),
-            (anthropic_source, "super", anthropic),
-        ):
-            self.assertRegex(
-                scope,
-                rf"\buse\s+{qualifier}\s*::\s*rate_limit_headers\s*::\s*\{{\s*"
-                r"parse_header_i64\s*,\s*parse_header_reset\s*,?\s*\}\s*;",
-            )
+        source = GEN.read_text(sync)
+        for fetcher in ("fetch_openai_rate_limits_from", "anthropic_rate_limit_response"):
+            body, _ = GEN.find_function_body(source, fetcher)
             for reader in header_readers:
                 self.assertRegex(body, rf"\b{reader}\s*\(")
 

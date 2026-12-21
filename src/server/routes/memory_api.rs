@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Row};
 
 use super::AppState;
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{AppError, AppResult};
 use crate::services::memory::MementoRememberRequest;
 
 // ── Backend detection ────────────────────────────────────────────
@@ -101,9 +101,9 @@ pub async fn memory_recall(
         return Ok(memento_memory_operation_unsupported("recall"));
     }
 
-    let fragments = local_recall_pg(&state, &body).await.map_err(|error| {
-        AppError::internal(format!("local recall failed: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let fragments = local_recall_pg(&state, &body)
+        .await
+        .map_err(|error| AppError::database(format!("local recall failed: {error}")))?;
 
     let response = json!({
         "fragments": fragments,
@@ -157,9 +157,9 @@ pub async fn memory_remember(
         }
     }
 
-    let id = local_remember_pg(&state, &body).await.map_err(|error| {
-        AppError::internal(format!("local remember failed: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let id = local_remember_pg(&state, &body)
+        .await
+        .map_err(|error| AppError::database(format!("local remember failed: {error}")))?;
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -229,8 +229,7 @@ pub async fn memory_forget(
                 "detected_backend": backend.as_str(),
             })),
         )),
-        Err(error) => Err(AppError::internal(format!("local forget failed: {error}"))
-            .with_code(ErrorCode::Database)),
+        Err(error) => Err(AppError::database(format!("local forget failed: {error}"))),
     }
 }
 

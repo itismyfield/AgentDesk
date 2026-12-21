@@ -113,39 +113,31 @@ async fn assemble(
         .as_ref()
         .is_some_and(|(_, (_, _, late))| late.timed_out());
     let db_slow = initial.timed_out() || late_timed_out;
-    let release_source = crate::services::release_source::health_json(detailed);
-
-    let dashboard_ok = state.config.cluster.runtime_profile.modules().dashboard && {
-        let dashboard_dir = crate::config::runtime_root()
-            .map(|r| r.join("dashboard/dist"))
-            .unwrap_or_else(|| std::path::PathBuf::from("dashboard/dist"));
-        dashboard_dir.join("index.html").exists()
-    };
-
     // ENOSPC silently breaks inflight state writes and tool buffers, so surface free
     // disk on the runtime partition for the dashboard and `agentdesk doctor` to warn on.
     let disk_probe_path =
         crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
     let disk_snapshot = disk_monitor::probe(&disk_probe_path);
-
     let mut kv = initial.kv.ok().flatten();
     let config_audit_report = kv.as_mut().and_then(|kv| kv.config_audit.take());
-    let attach_optional_fields = |json: &mut serde_json::Value| {
-        if let Some(snapshot) = disk_snapshot {
-            json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
-            json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
-            json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
-            json["disk_low"] = serde_json::json!(snapshot.is_low());
-        }
-        if let Some(report) = config_audit_report {
-            json["config_audit"] = report;
-        }
-    };
-    if let Some((registry, (snapshot, mut json, late))) = snapshot {
+
+    let mut json = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "deferred_hooks": 0,
+        "queue_depth": 0,
+        "watcher_count": 0,
+        "recovery_duration": 0.0,
+    });
+    let mut status = health::HealthStatus::Healthy;
+    let mut degraded_reasons = Vec::new();
+    let mut fully_recovered = server_up;
+    let mut role = None;
+    if let Some((registry, (snapshot, wire, late))) = snapshot {
+        json = wire;
         let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
         let configured_runner = health::role_expected::configured_runner();
         let expected_standby = configured_runner && cluster_standby_without_gateway;
-        let (mut status, snapshot_fully_recovered) = snapshot.provider_status(expected_standby);
+        (status, fully_recovered) = snapshot.provider_status(expected_standby);
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
@@ -158,7 +150,7 @@ async fn assemble(
                 mailbox.remove("process_present");
             }
         }
-        let mut degraded_reasons = json["degraded_reasons"]
+        degraded_reasons = json["degraded_reasons"]
             .as_array()
             .cloned()
             .unwrap_or_default();
@@ -176,50 +168,55 @@ async fn assemble(
         if cluster_standby {
             json["cluster_standby"] = serde_json::json!(true);
         }
+        role = Some((
+            cluster_standby,
+            configured_runner,
+            expected_standby,
+            cluster_standby_without_gateway,
+        ));
+    }
 
-        if !server_up {
-            status = status.worsen(health::HealthStatus::Unhealthy);
-        }
-        if db_unavailable {
-            degraded_reasons.push(serde_json::json!("db_unavailable"));
-        }
-        if db_slow {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!("db_slow"));
-        }
-        if let Some(snapshot) = disk_snapshot
-            && snapshot.is_low()
-        {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!(format!(
-                "disk_low_free_bytes:{}",
-                snapshot.free_bytes
-            )));
-        }
-        apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
-        let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
-        if !worker_restart_flapping.is_empty() {
-            json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
-        }
+    if !server_up {
+        status = status.worsen(health::HealthStatus::Unhealthy);
+    }
+    if db_unavailable {
+        degraded_reasons.push(serde_json::json!("db_unavailable"));
+    }
+    if db_slow {
+        status = status.worsen(health::HealthStatus::Degraded);
+        degraded_reasons.push(serde_json::json!("db_slow"));
+    }
+    if role.is_some()
+        && let Some(snapshot) = disk_snapshot
+        && snapshot.is_low()
+    {
+        status = status.worsen(health::HealthStatus::Degraded);
+        degraded_reasons.push(serde_json::json!(format!(
+            "disk_low_free_bytes:{}",
+            snapshot.free_bytes
+        )));
+    }
+    apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
 
+    let mut startup_reasons = None;
+    if let Some((cluster_standby, configured_runner, expected_standby, standby_without_gateway)) =
+        role
+    {
         // Startup doctor findings are boot diagnostics, not runtime health; a separate
         // startup axis keeps them from blocking gates that read runtime health.
         let live_deferred_hooks = json["deferred_hooks"].as_u64().unwrap_or(0);
-        let suppress_recovered_provider_deferred_hooks_backlog =
-            provider_deferred_hooks_backlog_recovered(live_deferred_hooks, &degraded_reasons);
         let (doctor_failed, doctor_warned) =
             crate::cli::doctor::startup::latest_startup_doctor_effective_counts(
-                suppress_recovered_provider_deferred_hooks_backlog,
+                provider_deferred_hooks_backlog_recovered(live_deferred_hooks, &degraded_reasons),
             );
-        json["startup_degraded_reasons"] =
-            startup_doctor_count_reasons(doctor_failed, doctor_warned);
+        startup_reasons = Some(startup_doctor_count_reasons(doctor_failed, doctor_warned));
 
         // A standby without a gateway is relay-dead even while HTTP and the worker heartbeat are
         // live, so it never reads as healthy unless the node is configured as a runner.
         let mut node_role_expected_reasons = Vec::new();
         if expected_standby {
             node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
-        } else if cluster_standby_without_gateway {
+        } else if standby_without_gateway {
             status = status.worsen(health::HealthStatus::Degraded);
             degraded_reasons.push(serde_json::json!("gateway_standby"));
         }
@@ -229,169 +226,121 @@ async fn assemble(
             configured_runner,
             node_role_expected_reasons,
         );
-
-        let fully_recovered =
-            compute_fully_recovered(snapshot_fully_recovered, status, &degraded_reasons);
-        json["fully_recovered"] = serde_json::json!(fully_recovered);
-
-        json["status"] =
-            serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!("unhealthy"));
-        json["degraded_reasons"] = serde_json::Value::Array(degraded_reasons);
-        json["db"] = serde_json::json!(server_up);
-        json["dashboard"] = serde_json::json!(dashboard_ok);
-        json["server_up"] = serde_json::json!(server_up);
-        attach_optional_fields(&mut json);
-
-        // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
-        // body carries them: `public_health_json` does not allowlist this key.
-        let (gate_enabled_override, gate_danger_override) = kv
-            .as_ref()
-            .map(|kv| kv.dispatch_gate_overrides())
-            .unwrap_or((None, None));
-        let mut gate = serde_json::to_value(
-            crate::services::provider_usage::admission::diagnostics_with_overrides(
-                gate_enabled_override,
-                gate_danger_override,
-            ),
-        )
-        .unwrap_or_else(|_| serde_json::json!({}));
-        // A cut or failed kv read leaves the overrides unknown, so no fallback is shown as effective.
-        if let (None, Some(gate)) = (&kv, gate.as_object_mut()) {
-            for field in [
-                "enabled",
-                "enabled_source",
-                "danger_pct",
-                "danger_pct_source",
-            ] {
-                gate.remove(field);
-            }
-        }
-        json["rate_limit_dispatch_gate"] = gate;
-        json["delivery_record_rollout"] = delivery_record_rollout_health_json();
-        json["resident_loops"] = crate::services::resident_loops::health_json();
-        if detailed {
-            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
-        }
-        json["release_source"] = release_source;
-        crate::services::running_binary::attach(&mut json, detailed);
-        json["boot_incarnation"] = serde_json::json!(boot_incarnation());
-        attach_runtime_profile(&mut json, &state.config);
-        super::writer_readiness::attach(
-            &mut json,
-            detailed,
-            Some(&|channel| {
-                agy_readiness
-                    .get(&channel)
-                    .copied()
-                    .unwrap_or(Err("ACP channel owner is unconfirmed"))
-            }),
-        );
-        json["intake_routing"] =
-            crate::services::cluster::intake_router_hook::intake_routing_status_json();
-        json["intake_routing"]["input_fallback"] =
-            crate::services::cluster::input_fallback_config::status_json();
-
-        let instance_verified = attach_test_instance(
-            &mut json,
-            crate::config::test_instance::lifecycle::health_witness(),
-        );
-        let http_status = if status.is_http_ready() && instance_verified {
-            StatusCode::OK
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        };
-        health_reply(http_status, json, detailed)
+        json["rate_limit_dispatch_gate"] = dispatch_gate_json(kv.as_ref());
     } else {
-        // Standalone mode — no Discord providers
-        let mut health_state = if server_up {
-            health::HealthStatus::Healthy
-        } else {
-            health::HealthStatus::Unhealthy
-        };
-        let mut degraded_reasons: Vec<serde_json::Value> = Vec::new();
-        if db_unavailable {
-            degraded_reasons.push(serde_json::json!("db_unavailable"));
-        }
-        if db_slow {
-            health_state = health_state.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!("db_slow"));
-        }
-
-        apply_worker_recovery_reasons(&mut health_state, &mut degraded_reasons);
-        let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
-
-        let status = if health_state.is_http_ready() {
-            StatusCode::OK
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        };
-        let health_status =
-            serde_json::to_value(health_state).unwrap_or_else(|_| serde_json::json!("unhealthy"));
-        // `ok` tracks full health: a degraded warm pool keeps the server
-        // HTTP-ready but is not "ok".
-        let healthy = health_state == health::HealthStatus::Healthy;
-        // Recovery axis only, as in `compute_fully_recovered`: warm-pool and worker-recovery
-        // reasons must not flip it.
-        let fully_recovered = server_up;
-        let mut json = serde_json::json!({
-            "status": health_status,
-            "ok": healthy,
-            "version": env!("CARGO_PKG_VERSION"),
-            "db": server_up,
-            "dashboard": dashboard_ok,
-            "server_up": server_up,
-            "fully_recovered": fully_recovered,
-            "deferred_hooks": 0,
-            "queue_depth": 0,
-            "watcher_count": 0,
-            "recovery_duration": 0.0,
-            "degraded_reasons": serde_json::Value::Array(degraded_reasons),
-            "boot_incarnation": boot_incarnation(),
-        });
-        if !worker_restart_flapping.is_empty() {
-            json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
-        }
-        attach_optional_fields(&mut json);
-        json["delivery_record_rollout"] = delivery_record_rollout_health_json();
-        json["resident_loops"] = crate::services::resident_loops::health_json();
-        if detailed {
-            json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
-        }
-        json["release_source"] = release_source;
-        crate::services::running_binary::attach(&mut json, detailed);
-        attach_runtime_profile(&mut json, &state.config);
-        super::writer_readiness::attach(&mut json, detailed, None);
-        json["intake_routing"] =
-            crate::services::cluster::intake_router_hook::intake_routing_status_json();
-        json["intake_routing"]["input_fallback"] =
-            crate::services::cluster::input_fallback_config::status_json();
-        let instance_verified = attach_test_instance(
-            &mut json,
-            crate::config::test_instance::lifecycle::health_witness(),
-        );
-        let status = if instance_verified {
-            status
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        };
-        health_reply(status, json, detailed)
+        json["ok"] = serde_json::json!(status == health::HealthStatus::Healthy);
     }
+
+    json["fully_recovered"] = serde_json::json!(fully_recovered);
+    json["status"] =
+        serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!("unhealthy"));
+    json["degraded_reasons"] = serde_json::Value::Array(degraded_reasons);
+    json["db"] = serde_json::json!(server_up);
+    json["server_up"] = serde_json::json!(server_up);
+    if let Some(snapshot) = disk_snapshot {
+        json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
+        json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
+        json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
+        json["disk_low"] = serde_json::json!(snapshot.is_low());
+    }
+    if let Some(report) = config_audit_report {
+        json["config_audit"] = report;
+    }
+    let agy = |channel: u64| {
+        agy_readiness
+            .get(&channel)
+            .copied()
+            .unwrap_or(Err("ACP channel owner is unconfirmed"))
+    };
+    finalize_health_body(
+        state,
+        detailed,
+        json,
+        status.is_http_ready(),
+        startup_reasons,
+        role.map(|_| &agy as &dyn Fn(u64) -> Result<(), &'static str>),
+    )
 }
 
-fn health_reply(http_status: StatusCode, mut json: serde_json::Value, detailed: bool) -> Response {
+fn dispatch_gate_json(kv: Option<&health_diagnostics::HealthKvMeta>) -> serde_json::Value {
+    let (enabled_override, danger_override) = kv
+        .map(|kv| kv.dispatch_gate_overrides())
+        .unwrap_or((None, None));
+    let mut gate = serde_json::to_value(
+        crate::services::provider_usage::policy::diagnostics_with_overrides(
+            enabled_override,
+            danger_override,
+            crate::services::provider_usage::snapshots::providers_tracked(),
+        ),
+    )
+    .unwrap_or_else(|_| serde_json::json!({}));
+    if let (None, Some(gate)) = (kv, gate.as_object_mut()) {
+        for field in [
+            "enabled",
+            "enabled_source",
+            "danger_pct",
+            "danger_pct_source",
+        ] {
+            gate.remove(field);
+        }
+    }
+    gate
+}
+
+fn finalize_health_body(
+    state: &AppState,
+    detailed: bool,
+    mut json: serde_json::Value,
+    http_ready: bool,
+    startup_reasons: Option<Vec<serde_json::Value>>,
+    agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
+) -> Response {
+    json["dashboard"] = serde_json::json!(
+        state.config.cluster.runtime_profile.modules().dashboard
+            && crate::config::runtime_root()
+                .map(|r| r.join("dashboard/dist"))
+                .unwrap_or_else(|| std::path::PathBuf::from("dashboard/dist"))
+                .join("index.html")
+                .exists()
+    );
+    let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
+    if !worker_restart_flapping.is_empty() {
+        json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
+    }
+    json["delivery_record_rollout"] = outbound::delivery_record_rollout_health_json();
+    json["resident_loops"] = crate::services::resident_loops::health_json();
+    if detailed {
+        json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+    }
+    json["release_source"] = crate::services::release_source::health_json(detailed);
+    crate::services::running_binary::attach(&mut json, detailed);
+    json["boot_incarnation"] = serde_json::json!(boot_incarnation());
+    attach_runtime_profile(&mut json, &state.config);
+    super::writer_readiness::attach(&mut json, detailed, agy_readiness);
+    json["intake_routing"] =
+        crate::services::cluster::intake_router_hook::intake_routing_status_json();
+    json["intake_routing"]["input_fallback"] =
+        crate::services::cluster::input_fallback_config::status_json();
+
+    let instance_verified = attach_test_instance(
+        &mut json,
+        crate::config::test_instance::lifecycle::health_witness(),
+    );
+    let http_status = if http_ready && instance_verified {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let startup = latest_startup_health(startup_reasons, detailed);
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
         json["route_calls"] = super::super::route_calls::snapshot();
-        let startup =
-            latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), true);
         json["startup_status"] = startup.status.into();
         json["startup_degraded"] = startup.degraded.into();
         json["startup_degraded_reasons"] = serde_json::Value::Array(startup.degraded_reasons);
         json["latest_startup_doctor"] = startup.doctor;
         return (http_status, Json(json)).into_response();
     }
-    let startup =
-        latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), false);
     let public = PublicHealthResponse {
         summary: public_projection::public_health_projection(&json),
         startup_status: startup.status.to_owned(),

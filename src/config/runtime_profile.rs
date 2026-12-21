@@ -142,7 +142,7 @@ pub struct ClusterConfig {
     pub instance_id: Option<String>,
     #[serde(default)]
     pub role: ClusterRole,
-    #[serde(default, skip_serializing_if = "RuntimeProfile::is_full")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub runtime_profile: RuntimeProfile,
     /// Maximum simultaneous provider turns on this node; restart to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,15 +177,9 @@ pub struct ClusterConfig {
     pub nodes: BTreeMap<String, ClusterNodeConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blackout_windows: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
-    #[serde(
-        default,
-        skip_serializing_if = "ClusterDispatchRoutingConfig::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub dispatch_routing: ClusterDispatchRoutingConfig,
-    #[serde(
-        default,
-        skip_serializing_if = "ClusterIntakeRoutingConfig::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub intake_routing: ClusterIntakeRoutingConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub semaphores: BTreeMap<String, ClusterSemaphoreConfig>,
@@ -221,12 +215,6 @@ impl Default for ClusterConfig {
     }
 }
 
-impl ClusterConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterIntakeRoutingConfig {
@@ -234,7 +222,7 @@ pub struct ClusterIntakeRoutingConfig {
     pub capacity_aware: bool,
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "ClusterIntakeRoutingMode::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub mode: ClusterIntakeRoutingMode,
     /// Raw top-level Discord channel IDs opted into owner-authority planning.
     /// A valid loaded config with an empty list is an explicit known-empty
@@ -253,7 +241,7 @@ pub struct ClusterIntakeRoutingConfig {
     /// Global kill switch for new home/peer fallback selection.
     #[serde(default)]
     pub input_fallback_enabled: bool,
-    #[serde(default, skip_serializing_if = "InputFallbackScope::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub input_fallback_scope: InputFallbackScope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_fallback_pilot_channel_ids: Vec<String>,
@@ -268,12 +256,6 @@ pub enum InputFallbackScope {
     #[default]
     Pilot,
     Derived,
-}
-
-impl InputFallbackScope {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 impl Default for ClusterIntakeRoutingConfig {

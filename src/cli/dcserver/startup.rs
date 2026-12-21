@@ -86,6 +86,62 @@ pub(super) fn raise_fd_soft_limit(desired: u64) {
 #[cfg(not(unix))]
 pub(super) fn raise_fd_soft_limit(_desired: u64) {}
 
+pub(super) fn recover_worktree_branch_workspaces() {
+    let workspaces: std::collections::HashSet<_> =
+        crate::services::discord::agentdesk_config::configured_workspaces()
+            .into_iter()
+            .collect();
+    for ws in &workspaces {
+        if !std::path::Path::new(ws).join(".git").exists() {
+            continue;
+        }
+        let git = |args: &[&str]| {
+            crate::services::git::GitCommand::new()
+                .repo(ws)
+                .args(args)
+                .run_output()
+        };
+        let Ok(output) = git(&["branch", "--show-current"]) else {
+            continue;
+        };
+        let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !branch.starts_with("wt/") {
+            continue;
+        }
+        eprintln!(
+            "  ⚠ [branch-guard] Workspace {} on worktree branch '{}' — recovering to main",
+            ws, branch
+        );
+        let _ = git(&[
+            "stash",
+            "--include-untracked",
+            "-m",
+            "auto-stash before branch-guard recovery",
+        ]);
+        let _ = git(&["checkout", "main"]);
+        let _ = git(&["pull", "--ff-only"]);
+        let _ = git(&["worktree", "prune"]);
+        eprintln!(
+            "  ✓ [branch-guard] Recovered {} to main (was: {})",
+            ws, branch
+        );
+    }
+}
+
+pub(super) async fn announce_onboarding_once_http_ready(api_port: u16, settings_display: &str) {
+    let health_url = crate::config::local_api_url(api_port, "/api/health");
+    for _ in 0..15 {
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+        if let Ok(resp) = reqwest::get(&health_url).await
+            && resp.status().is_success()
+        {
+            println!("  ⚠ continuing in onboarding mode (HTTP only) — {settings_display}");
+            return;
+        }
+    }
+    eprintln!("  ✗ HTTP server not reachable at {health_url} — onboarding mode unavailable");
+}
+
 pub(crate) fn spawn_skill_manifest_audit(config: &crate::config::Config, pool: &sqlx::PgPool) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     let config = config.clone();
