@@ -139,6 +139,45 @@ enum BacklogCase {
     SecondBoot,
     OpenCard,
     LateResult,
+    EmptyBindingSession,
+}
+
+const BACKLOG_SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+fn backlog_append(path: &Path, session: Option<&str>, line: Vec<u8>) {
+    let mut value: serde_json::Value = serde_json::from_slice(&line).unwrap();
+    if let Some(session) = session {
+        value["sessionId"] = session.into();
+    }
+    append(path, &native(value));
+}
+
+fn empty_session_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
+    let mut bound_source = None;
+    let harness = Harness::build_channel(channel, |runtime| {
+        let path = runtime.join("t.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let source_id = source_id_for("", &path).unwrap();
+        bound_source = Some((path, source_id.clone()));
+        vec![InitSource {
+            source_id,
+            delivery_start: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+        }]
+    });
+    let (path, source) = bound_source.unwrap();
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = channel;
+    bindings.commit(binding);
+    harness.gate.acquired();
+    (harness, path, bindings)
 }
 
 fn backlog_prompt(turn: u32) -> Vec<u8> {
@@ -149,25 +188,39 @@ fn backlog_prompt(turn: u32) -> Vec<u8> {
     }))
 }
 
-fn append_backlog_turn(path: &Path, turn: u32, answer: &str) {
-    append(path, &backlog_prompt(turn));
-    append(path, &bare_tool(&format!("tool-{turn}"), "Read"));
-    append(
+fn append_backlog_turn(path: &Path, turn: u32, answer: &str, session: Option<&str>) {
+    if session.is_some() {
+        backlog_append(
+            path,
+            session,
+            native(serde_json::json!({
+                "type": "assistant", "uuid": format!("resume-{turn}"), "isApiErrorMessage": false,
+                "message": {"id": format!("resume-{turn}"), "model": "<synthetic>",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "No response requested."}]}
+            })),
+        );
+    }
+    backlog_append(path, session, backlog_prompt(turn));
+    backlog_append(path, session, bare_tool(&format!("tool-{turn}"), "Read"));
+    backlog_append(
         path,
-        &native(serde_json::json!({
+        session,
+        native(serde_json::json!({
             "type": "assistant", "uuid": format!("thought-{turn}"), "apiBlockIndex": 0,
             "message": {"id": format!("thought-{turn}"), "content": [{
                 "type": "thinking", "thinking": format!("thinking about {turn}")
             }]}
         })),
     );
-    append(path, &row(&format!("answer-{turn}"), answer));
+    backlog_append(path, session, row(&format!("answer-{turn}"), answer));
 }
 
-fn append_backlog_stop(path: &Path, turn: u32) {
-    append(
+fn append_backlog_stop(path: &Path, turn: u32, session: Option<&str>) {
+    backlog_append(
         path,
-        &native(serde_json::json!({
+        session,
+        native(serde_json::json!({
             "type": "system", "subtype": "stop_hook_summary",
             "timestamp": format!("2026-11-01T15:55:{turn}9Z")
         })),
@@ -211,7 +264,11 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
-    let (harness, path, bindings) = live_card_fixture(channel);
+    let session = matches!(case, BacklogCase::EmptyBindingSession).then_some(BACKLOG_SESSION);
+    let (harness, path, bindings) = match session {
+        Some(_) => empty_session_fixture(channel),
+        None => live_card_fixture(channel),
+    };
     let _hosts =
         crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -223,12 +280,12 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         ..crate::config::Config::default()
     });
     admission::set_ready_for_tests(channel, false);
-    append_backlog_turn(&path, 1, "first final answer");
-    append_backlog_stop(&path, 1);
-    append_backlog_turn(&path, 2, "second final answer");
+    append_backlog_turn(&path, 1, "first final answer", session);
+    append_backlog_stop(&path, 1, session);
+    append_backlog_turn(&path, 2, "second final answer", session);
     let stop_in_native_tail = matches!(case, BacklogCase::FirstBoot);
     if !stop_in_native_tail {
-        append_backlog_stop(&path, 2);
+        append_backlog_stop(&path, 2, session);
     }
     let open = matches!(case, BacklogCase::OpenCard);
     if open {
@@ -245,7 +302,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         store.append_spool(&batch, &capture.prefix_hash()).unwrap();
     }
     if stop_in_native_tail {
-        append_backlog_stop(&path, 2);
+        append_backlog_stop(&path, 2, session);
     }
     let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
     let (stop, task) = spawn();
@@ -282,7 +339,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         );
         append(&path, &row("after-result", "body after the tool result"));
         if open {
-            append_backlog_stop(&path, 3);
+            append_backlog_stop(&path, 3, None);
         }
         crate::services::tui_o::store::wake::wake(channel);
         drain_backlog_actor().await;
@@ -343,4 +400,64 @@ async fn boot_preserves_the_open_turns_card_and_applies_its_late_result() {
 #[tokio::test(start_paused = true)]
 async fn late_card_result_does_not_edit_or_post_excluded_progress() {
     stale_backlog_case(8_801_104, BacklogCase::LateResult).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() {
+    stale_backlog_case(8_801_105, BacklogCase::EmptyBindingSession).await;
+    use crate::services::tui_o::writer::deliver::Step;
+    use crate::services::tui_o::writer::local_retry;
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    use crate::services::tui_o::writer::test_support::{BOT, Reply, piece};
+    use chrono::Utc;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness.port.say(BOT + 1, "readable");
+    let mut writer = harness.writer();
+    let answer = "answer while the restart witness stays unreadable";
+    let footer = Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
+        output_origin: None,
+        unit_key: UnitKey {
+            channel_id: harness.channel_id,
+            provider: ShadowProvider::Claude,
+            native_key: "held-body:0#turn_end".into(),
+            kind: UnitKind::Tool,
+        },
+        index: 0,
+        payload: "-# ⏱️ 7초 (00:55)".into(),
+        notice_origin: None,
+        reply: None,
+    });
+    for (item, held) in [(piece("held-body", answer), false), (footer, true)] {
+        harness
+            .port
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(Reply::Unsent);
+        let before = harness.port.posts().len();
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+        let due = local_retry::pending(writer.store().ledger()).unwrap().due;
+        assert_eq!(
+            writer
+                .retry_local_with_boot_hold(due - chrono::Duration::nanoseconds(1), true)
+                .await,
+            Step::LeaseBusy
+        );
+        let step = writer.retry_local_with_boot_hold(due, true).await;
+        assert_eq!(step, if held { Step::LeaseBusy } else { Step::Done });
+        assert_eq!(harness.port.posts().len(), before + 1 + usize::from(!held));
+    }
+    assert_eq!(
+        writer
+            .retry_local(Utc::now() + chrono::Duration::days(1))
+            .await,
+        Step::Done
+    );
+    assert_eq!(
+        harness.port.posts(),
+        [answer, answer, "-# ⏱️ 7초 (00:55)", "-# ⏱️ 7초 (00:55)"]
+    );
 }
