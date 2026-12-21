@@ -115,20 +115,24 @@ impl Port {
     }
 }
 
-pub async fn canonical_host(shared: &SharedData, pool: &sqlx::PgPool, channel: ChannelId) -> HostedLookup {
-        let channel_id = channel.get().to_string();
-        load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: shared.provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &channel_id,
-                },
+pub async fn canonical_host(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+) -> HostedLookup {
+    let channel_id = channel.get().to_string();
+    load_hosted_execution_pg(
+        pool,
+        HostedLookupKey::Canonical {
+            provider: shared.provider.as_str(),
+            identity: CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: &shared.token_hash,
+                channel_id: &channel_id,
             },
-        )
-        .await
+        },
+    )
+    .await
 }
 
 pub async fn recover_ended(
@@ -136,34 +140,54 @@ pub async fn recover_ended(
     channel: ChannelId,
     owner: &ChannelOwner,
 ) -> Result<(), String> {
-    let Some(pool) = shared.pg_pool.as_ref() else { return Ok(()) };
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
     let state = owner.lock().await;
     let settlement = state.settlement();
-    if settlement.clear_fence().is_some_and(|clear| !clear.confirmed()) {
+    if settlement
+        .clear_fence()
+        .is_some_and(|clear| !clear.confirmed())
+    {
         return Ok(());
     }
     let candidates = settlement.held_recovery_candidates(shared.provider.as_str());
     drop(state);
-    if candidates.is_empty() { return Ok(()) }
-    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else { return Ok(()) };
-    let HostedRecord::Known(host) = row.record else { return Ok(()) };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
+        return Ok(());
+    };
+    let HostedRecord::Known(host) = row.record else {
+        return Ok(());
+    };
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&shared.provider, channel);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
-    let ended = mailbox.v2_request(move |slot| {
-        let queue = slot.as_mut().ok_or("native queue unavailable")?;
-        queue.recover()?;
-        Ok(candidates.into_iter().filter_map(|(id, group, keyed)| {
-            let target = &group.0.attempt.target;
-            ((target.execution_nonce != host.execution_nonce || host.state == HostedState::Retired)
-                && queue.holds_native_group(&group)).then_some((id, keyed))
-        }).collect::<Vec<_>>())
-    }).await?;
+    let ended = mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            queue.recover()?;
+            Ok(candidates
+                .into_iter()
+                .filter_map(|(id, group, keyed)| {
+                    let target = &group.0.attempt.target;
+                    ((target.execution_nonce != host.execution_nonce
+                        || host.state == HostedState::Retired)
+                        && queue.holds_native_group(&group))
+                    .then_some((id, keyed))
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
     for (id, keyed) in ended {
         if keyed {
             cancel_captured(owner, &shared.provider, channel.get(), &id).await?;
         }
-        NativeEffectPorts::new(shared).drive_execution(owner, &id, true).await?;
+        NativeEffectPorts::new(shared)
+            .drive_execution(owner, &id, true)
+            .await?;
     }
     Ok(())
 }
@@ -673,7 +697,9 @@ impl Port {
         }
         if boot {
             let _driver = owner.clear_driver.lock().await;
-            if let Err(detail) = recover_ended(&self.shared, ChannelId::new(self.channel), &owner).await {
+            if let Err(detail) =
+                recover_ended(&self.shared, ChannelId::new(self.channel), &owner).await
+            {
                 tracing::warn!(channel_id = self.channel, %detail, "native execution recovery pending");
             }
         }

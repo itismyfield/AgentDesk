@@ -447,7 +447,11 @@ impl<'a> NativeEffectPorts<'a> {
                     channel_id,
                 )
             };
-            let result = if ended && matches!(claim.step(), EffectStep::WithdrawalNotice | EffectStep::CloseRefusal) {
+            let result = if ended
+                && matches!(
+                    claim.step(),
+                    EffectStep::WithdrawalNotice | EffectStep::CloseRefusal
+                ) {
                 EffectConfirmation::Done
             } else {
                 self.run(&base, &claim, Some(channel), &original).await?
