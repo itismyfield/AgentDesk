@@ -363,9 +363,11 @@ trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
 read -r quota_port < "$QUOTA_ROOT/port"
 root=$(run_case quota_exhausted 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port" FAKE_MODE_E_51=withheld)
 grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out")"
-grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "quota_exhausted: coverage $(cat "$root/out")"
-grep -Eq '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence" \
+quota_note=$(grep -E '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence") \
     || fail_test "quota_exhausted: note $(cat "$root/evidence")"
+grep -Fxq "$quota_note" "$root/out" || fail_test "quota_exhausted: skip reason missing from output"
+grep -Fxq "COVERAGE=E-50=pass E-51=skipped E-51: ${quota_note#relay E-51=skipped: }" "$root/out" \
+    || fail_test "quota_exhausted: coverage $(cat "$root/out")"
 ! grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_exhausted: E-51 driver ran"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "quota_exhausted: FAIL recorded"
 [ ! -f "$root/alert" ] || fail_test "quota_exhausted: false alarm"
