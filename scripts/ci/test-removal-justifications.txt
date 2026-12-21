@@ -198,6 +198,6 @@ agentdesk services::transcript_rotation::rotation_tests::rotation_receipt_replay
 agentdesk services::transcript_rotation::rotation_tests::rotation_seed_turn_never_triggers | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
 agentdesk services::transcript_rotation::rotation_tests::rotation_snapshot_restores_exact_effects | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
 agentdesk services::transcript_rotation::rotation_tests::rotation_ticket_single_use_and_bound | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
-agentdesk receipt::tests::benchmark_scan_large_claude_and_codex_fixture | removed | #9307: 단언은 functional_equivalence_claude_and_codex_receipt_and_analytics와 겹치고 나머지는 시간 출력이다.
-agentdesk receipt::tests::benchmark_warm_refresh_and_single_pass_prewarm | removed | #9307: 한 번만 파싱한다는 단언은 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 지키고 나머지는 옛 구현과의 시간 비교다.
-agentdesk receipt::tests::cached_and_batch_scans_match_uncached_reference_for_claude_and_codex | removed | #9307: 시험용 옛 계산을 지우고 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 고정 기대값으로 같은 결과를 확인한다.
+adk-runtime receipt::tests::benchmark_scan_large_claude_and_codex_fixture | removed | #9307: 단언은 functional_equivalence_claude_and_codex_receipt_and_analytics와 겹치고 나머지는 시간 출력이다.
+adk-runtime receipt::tests::benchmark_warm_refresh_and_single_pass_prewarm | removed | #9307: 한 번만 파싱한다는 단언은 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 지키고 나머지는 옛 구현과의 시간 비교다.
+adk-runtime receipt::tests::cached_and_batch_scans_match_uncached_reference_for_claude_and_codex | removed | #9307: 시험용 옛 계산을 지우고 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 고정 기대값으로 같은 결과를 확인한다.
