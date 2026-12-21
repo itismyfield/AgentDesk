@@ -7,11 +7,12 @@ use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
 use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
 use super::suspension::Suspension;
-use super::turn_summary::{TURN_SUMMARY_SUFFIX, claude_resume_chrome_row};
+use super::turn_summary::claude_resume_chrome_row;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
+    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX,
+    UnitKind,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;

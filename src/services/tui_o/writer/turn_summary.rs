@@ -10,7 +10,9 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::shadow::{
+    ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
+};
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
@@ -19,7 +21,6 @@ use crate::services::turn_summary_line::{
 };
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
-pub(super) const TURN_SUMMARY_SUFFIX: &str = "#turn_end";
 
 pub struct SummaryInputs {
     pub turn_marks: BTreeSet<String>,

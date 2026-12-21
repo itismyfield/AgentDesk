@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
-use super::turn_summary::TURN_SUMMARY_SUFFIX;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
@@ -224,7 +223,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 fn is_boot_progress_root(ledger: &LedgerState, piece: &PieceWork) -> bool {
     let key = &piece.unit_key;
     key.card_last_member().is_some()
-        || (key.kind == UnitKind::Tool && key.native_key.ends_with(TURN_SUMMARY_SUFFIX))
+        || key.is_turn_summary()
         || (key.kind == UnitKind::Body
             && ledger
                 .latest_piece(key, 0)
