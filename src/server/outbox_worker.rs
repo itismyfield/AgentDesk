@@ -13,7 +13,7 @@ use tokio::time::Instant;
 const BUSY_RETRY: Duration = Duration::from_millis(500);
 const WORK_RETRY: Duration = Duration::from_secs(5);
 
-pub(super) async fn message_outbox_loop(
+pub(crate) async fn message_outbox_loop(
     pg_pool: Arc<PgPool>,
     health_registry: Option<Arc<HealthRegistry>>,
 ) {
