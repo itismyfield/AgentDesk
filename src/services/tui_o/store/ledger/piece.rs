@@ -23,6 +23,13 @@ pub struct PieceRecord {
 }
 
 impl PieceRecord {
+    pub(crate) fn uses_local_retry(&self) -> bool {
+        matches!(
+            self.local_retry,
+            Some(LocalRetryMark::Budget | LocalRetryMark::Attempt { .. })
+        )
+    }
+
     pub fn matches_posted_payload(&self, payload: &str, thinking_label: bool) -> bool {
         matches!(self.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
             && (self.payload == payload

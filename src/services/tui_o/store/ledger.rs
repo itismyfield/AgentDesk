@@ -45,6 +45,7 @@ const POST_ORDER_SKEW_MS: u64 = 30_000;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalRetryMark {
     Budget,
+    PgNonce { nonce: String },
     Attempt { root_serial: u64 },
 }
 

@@ -158,7 +158,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .store()
             .ledger()
             .unresolved()
-            .is_some_and(|(_, record)| record.local_retry.is_some());
+            .is_some_and(|(_, record)| record.uses_local_retry());
         if settle && let Err(step) = self.settle_open().await {
             return step;
         }

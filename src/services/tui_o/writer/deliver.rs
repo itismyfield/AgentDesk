@@ -488,6 +488,32 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if self.is_stopped() {
             return Step::Stopped;
         }
+        let ledger = self.store.ledger();
+        if let Derived::Piece(piece) = item
+            && let Some((serial, open)) = ledger.unresolved()
+            && matches!(open.local_retry, Some(LocalRetryMark::PgNonce { .. }))
+            && self.port.enforces_nonce()
+            && open.unit_key == piece.unit_key
+            && open.piece_index == piece.index
+            && open.payload == piece.payload
+            && ledger.excluded(&open.unit_key).is_none()
+            && (chrono::Duration::zero()..chrono::Duration::seconds(120))
+                .contains(&(chrono::Utc::now() - open.prepared_at))
+        {
+            let mut resumed = piece.clone();
+            resumed.output_origin = ledger.output_origin(serial).cloned();
+            resumed.reply = ledger
+                .reply_to(serial)
+                .map(super::reply_anchor::ReplyRef::Fixed);
+            return Box::pin(self.send_piece(
+                &resumed,
+                admission,
+                open.local_retry.clone(),
+                None,
+                settled_coord,
+            ))
+            .await;
+        }
         if let Err(step) = self.settle_open().await {
             return step;
         }
@@ -575,10 +601,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
         };
-        let (serial, anchor_id) = (
-            self.store.ledger().next_serial(),
-            self.store.ledger().anchor(),
-        );
+        let ledger = self.store.ledger();
+        let nonce = match &local_retry {
+            Some(LocalRetryMark::PgNonce { nonce }) => Some(nonce.clone()),
+            _ => None,
+        };
+        let resumed = nonce
+            .as_ref()
+            .and_then(|_| ledger.unresolved().map(|(serial, _)| serial));
+        let serial = resumed.unwrap_or_else(|| ledger.next_serial());
+        let anchor_id = ledger.anchor();
         let Some(held) = self.lease.try_acquire(self.channel, serial) else {
             return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
@@ -602,40 +634,40 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 super::input_notices::admission::admit_notice(piece, store, Some(owners), native, settled_coord.as_ref(), |store| {
                     // The exact permit is checked first and its lock held through the first poll.
                     let mut start = || {
-                        let prepared = || LedgerEntry::Prepared {
-                            tool_card_members: piece.tool_card_members.clone(),
-                            notice_origin: piece.notice_origin.clone(),
-                            serial,
-                            unit_key: piece.unit_key.clone(),
-                            piece_index: piece.index,
-                            payload: piece.payload.clone(),
-                            anchor_id,
-                            epoch,
-                            local_retry: local_retry.clone(),
-                            reply_to: Some(reply_to),
-                        };
-                        if attachment.is_some() {
-                            // The live port still receives the origin for authorization. Persisting
-                            // it separately here could leave it attached to a later body after a crash.
-                            store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
-                                Refusal::Store { detail: format!("{error:?}"), unsent: None }
-                            })?;
-                        } else {
-                            prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
-                                .map_err(Refusal::Violation)?;
-                        }
-                        store
-                            .append_ledger(prepared())
-                            .map_err(|error| Refusal::Store {
-                                detail: format!("{error:?}"),
-                                unsent: Unsent::new(prepared()).map(Box::new),
-                            })?;
-                        if let Some(detail) = store.ledger().violation() {
-                            return Err(Refusal::Violation(detail.to_string()));
-                        }
-                        if let Some(rejected_serial) = approved {
-                            tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
-                                "[tui_o] operator approval consumed by Prepared");
+                        if resumed.is_none() {
+                            let prepared = || LedgerEntry::Prepared {
+                                tool_card_members: piece.tool_card_members.clone(),
+                                notice_origin: piece.notice_origin.clone(),
+                                serial,
+                                unit_key: piece.unit_key.clone(),
+                                piece_index: piece.index,
+                                payload: piece.payload.clone(),
+                                anchor_id,
+                                epoch,
+                                local_retry: local_retry.clone(),
+                                reply_to: Some(reply_to),
+                            };
+                            if attachment.is_some() {
+                                store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
+                                    Refusal::Store { detail: format!("{error:?}"), unsent: None }
+                                })?;
+                            } else {
+                                prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
+                                    .map_err(Refusal::Violation)?;
+                            }
+                            store
+                                .append_ledger(prepared())
+                                .map_err(|error| Refusal::Store {
+                                    detail: format!("{error:?}"),
+                                    unsent: Unsent::new(prepared()).map(Box::new),
+                                })?;
+                            if let Some(detail) = store.ledger().violation() {
+                                return Err(Refusal::Violation(detail.to_string()));
+                            }
+                            if let Some(rejected_serial) = approved {
+                                tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
+                                    "[tui_o] operator approval consumed by Prepared");
+                            }
                         }
                         let running = posts.take().map(Running::start);
                         let post: Request = match attachment {
@@ -645,7 +677,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             )),
                             None => Box::pin(port.post_origin_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to,
+                                reply_to, nonce.clone(),
                             )),
                         };
                         // `map` forwards each poll to the request; the count ends when it is ready or dropped.
