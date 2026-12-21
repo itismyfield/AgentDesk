@@ -1076,8 +1076,10 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 IdleScanCase::Ended => {
                     rig.show_panes(&[]);
                     rig.provider_seen(&context, true);
+                    let reads = rig.exists_reads();
                     scan.set_hosted_port(Some(registry.clone()));
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(rig.exists_reads() - reads, 1, "observe once without a close");
                     assert_eq!(read_row().await.unwrap(), preserved());
                     assert_eq!(closes(), 0);
                     rig.provider_seen(&context, false);

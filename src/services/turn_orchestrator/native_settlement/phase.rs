@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::super::queued_head::OriginalGroup;
 use super::super::queued_head::{
     QueueIdentity,
     v2_types::{AttemptRef, AttemptSource},
@@ -176,8 +177,6 @@ pub(super) enum NoKeyQueueDebt {
     Refused(String),
     Interrupted,
 }
-
-pub type OriginalGroup = (AttemptRef, Vec<QueueIdentity>);
 
 impl Attribution {
     pub fn original_group(&self) -> OriginalGroup {
@@ -809,6 +808,10 @@ impl AttemptPhase {
                 | Self::Receipted { .. }
                 | Self::Barriered { .. }
         )
+    }
+
+    pub fn awaits_native_clear(&self) -> bool {
+        self.may_have_sent() && (self.unresolved() || matches!(self, Self::OutcomeCommitted { .. }))
     }
 
     pub fn may_have_sent(&self) -> bool {

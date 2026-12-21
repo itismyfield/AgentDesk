@@ -538,7 +538,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [10]},
+  "protected_step_inventory" => {"protected_indices" => [9]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -594,7 +594,7 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [10], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [9], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -623,7 +623,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
     "steps" => [
       {"uses" => checkout_action, "with" => {"fetch-depth" => "0", "persist-credentials" => "false"}},
       *PrNextestWiring.script_python_steps(shard, python_action),
-      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ \"$RUNNER_ENVIRONMENT\" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update \"${sources[@]}\" || sudo apt-get update \"${sources[@]}\") && sudo apt-get install \"${sources[@]}\" -y shellcheck zsh; fi"},
+      *((tool = {"guards" => "shellcheck", "contracts" => "zsh"}[shard]) ? [{"name" => "Install shellcheck", "run" => "if ! command -v #{tool} >/dev/null; then sources=(); if [[ \"$RUNNER_ENVIRONMENT\" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update \"${sources[@]}\" || sudo apt-get update \"${sources[@]}\") && sudo apt-get install \"${sources[@]}\" -y #{tool}; fi"}] : []),
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
   }

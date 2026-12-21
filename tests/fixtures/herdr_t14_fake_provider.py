@@ -25,7 +25,7 @@ CASE = pathlib.Path(__CASE__).resolve()
 PROVIDER = __PROVIDER__
 SCRIPT_PROVIDER = pathlib.Path(sys.argv[0]).name
 KINDS = ("create", "hook", "user", "absorbed", "tool", "stream", "join", "wait", "record", "answer",
-         "dialog", "mark", "move", "withhold", "ready", "background", "hold_tool")
+         "dialog", "mark", "move", "withhold", "ready", "background", "hold_tool", "thought", "release_after_thought")
 TURN = ["user", {"hook": "UserPromptSubmit"}, "answer", {"hook": "Stop"}, "ready"]
 START = ["create", {"hook": "SessionStart"}]
 
@@ -102,6 +102,11 @@ if PROVIDER == "antigravity":
     steps = json.loads((CASE / "script.json").read_text())["steps"]
     session = str(uuid.uuid4())
     pending = None
+
+    def send_update(update):
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": session, "update": update}}), flush=True)
+
     for line in sys.stdin:
         frame = json.loads(line)
         method = frame["method"]
@@ -118,7 +123,16 @@ if PROVIDER == "antigravity":
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             events, answer = plan(steps, record_input(frame["params"]["prompt"][0]["text"]), ["answer"])
             for kind, event in map(parse, events):
-                if kind == "hold_tool":
+                if kind == "thought":
+                    update = {"sessionUpdate": "agent_thought_chunk",
+                              "content": {"type": "text", "text": event["thought"]}}
+                elif kind == "release_after_thought":
+                    send_update({"sessionUpdate": "tool_call", "toolCallId": "fixture-inspection",
+                                 "kind": "execute", "status": "in_progress", "title": "Inspect fixture"})
+                    wait_file(CASE / event["release_after_thought"])
+                    update = {"sessionUpdate": "tool_call_update", "toolCallId": "fixture-inspection",
+                              "status": "completed"}
+                elif kind == "hold_tool":
                     assert pending is None
                     pending = frame["id"]
                     update = {"sessionUpdate": "tool_call", "toolCallId": event["hold_tool"], "kind": "execute",
@@ -126,8 +140,7 @@ if PROVIDER == "antigravity":
                 else:
                     assert kind == "answer"
                     update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                                  "params": {"sessionId": session, "update": update}}), flush=True)
+                send_update(update)
                 if kind == "hold_tool":
                     atomic(CASE / event["hold_tool"], {"session": session, "prompt": pending})
             if pending == frame["id"]:

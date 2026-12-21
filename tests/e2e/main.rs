@@ -195,10 +195,14 @@ mod scenario {
         }
 
         pub(crate) async fn new(name: &str) -> Self {
-            Self::configured(name, "claude").await
+            Self::configured(name, "claude", None).await
         }
 
-        pub(crate) async fn configured(name: &str, kind: &'static str) -> Self {
+        pub(crate) async fn configured(
+            name: &str,
+            kind: &'static str,
+            thinking_translate_endpoint: Option<std::net::SocketAddr>,
+        ) -> Self {
             let started = std::time::Instant::now();
             assert!(fs::read_dir("/sys/class/net").is_ok());
             let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
@@ -297,6 +301,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
+                if let Some(endpoint) = thinking_translate_endpoint {
+                    config["agy_acp"]["thinking_translate_endpoint"] =
+                        json!(format!("http://{endpoint}"));
+                }
             }
             if name == "clear" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
@@ -334,6 +342,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     | "missing-workspace"
                     | "agy-owner-restart"
                     | "agy-clear"
+                    | "agy-thinking-translate"
             ) {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
@@ -1302,7 +1311,31 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             mut control: Value,
             binary: PathBuf,
         ) -> Self {
-            let mut test = Self::configured(name, kind).await;
+            Self::start_configured(kind, name, script, binary, None).await
+        }
+
+        pub(crate) async fn start_agy_translation(
+            script: Value,
+            endpoint: std::net::SocketAddr,
+        ) -> Self {
+            Self::start_configured(
+                "antigravity",
+                "agy-thinking-translate",
+                script,
+                executable(),
+                Some(endpoint),
+            )
+            .await
+        }
+
+        async fn start_configured(
+            kind: &'static str,
+            name: &str,
+            script: Value,
+            binary: PathBuf,
+            endpoint: Option<std::net::SocketAddr>,
+        ) -> Self {
+            let mut test = Self::configured(name, kind, endpoint).await;
             let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
             {
                 "TMUX_PANE"
@@ -1375,6 +1408,142 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(fresh["seq"], 1);
             assert_eq!(test.count("fresh9054"), 1);
             assert_eq!(test.count("old9054"), 0);
+        }
+
+        pub(crate) async fn clear_settled_native_held() {
+            use adk_runtime::utils::discord::discord_token_hash;
+
+            let mut test = Self::start_for(
+                "codex",
+                "clear",
+                json!({
+                    "held9054":{"stream":"working9054","wait_dialog":true,"answer":"old9054"},
+                    "next9054":{"answer":"fresh9054"}
+                }),
+            )
+            .await;
+            let event = test.send("held9054");
+            let id = event["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            let hash = discord_token_hash("fake-codex");
+            let root = test.root.path();
+            let queue = root.join(format!(
+                "runtime/discord_pending_queue/codex/{hash}/{}.json",
+                test.channel
+            ));
+            let settlement = root.join(format!(
+                "runtime/native-settlement/codex~{hash}/{}.json",
+                test.channel
+            ));
+            let read = |path: &std::path::Path| -> Option<Value> {
+                serde_json::from_slice(&fs::read(path).ok()?).ok()
+            };
+            let mut retained = None;
+            test.blocked().await;
+            test.until("native-held original", || {
+                retained = read(&queue).and_then(|snapshot| {
+                    snapshot["retained_inputs"]
+                        .as_array()?
+                        .iter()
+                        .find(|entry| {
+                            entry["input"]["identity"]["primary"] == id
+                                && entry["input"]["phase"] == "may_have_sent"
+                                && entry["reason"]["kind"] == "unconfirmed"
+                                && entry["disposition"] == "native_held"
+                        })
+                        .cloned()
+                });
+                retained.is_some()
+            })
+            .await;
+            let retained = retained.unwrap();
+            let nonce = &retained["input"]["attempt"]["nonce"];
+            assert!(nonce.as_str().is_some_and(|value| !value.is_empty()));
+            test.release();
+            test.visible("old9054").await;
+            test.completed(&event).await;
+            test.until("settled receipt and empty queue", || {
+                read(&settlement).is_some_and(|record| {
+                    record["state"]["attempts"]
+                        .as_array()
+                        .is_some_and(|attempts| {
+                            attempts.iter().any(|attempt| {
+                                &attempt[0]["key"] == nonce
+                                    && attempt[1]["phase"]["Retired"]["disposition"] == "Executed"
+                            }) && attempts.iter().all(|attempt| {
+                                ["CleanupDone", "Retired", "NotSent", "Abandoned"]
+                                    .into_iter()
+                                    .any(|phase| attempt[1]["phase"].get(phase).is_some())
+                            })
+                        })
+                }) && read(&queue).is_some_and(|snapshot| snapshot["retained_inputs"] == json!([]))
+                    && !test.inflight_path().exists()
+                    && test.summaries() == 1
+            })
+            .await;
+
+            test.drain().await;
+            let mut snapshot = read(&queue).unwrap();
+            snapshot["terminal_identities"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["identity"]["primary"] != id);
+            snapshot["retained_inputs"] = json!([retained]);
+            fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            test.restart().await;
+            test.expect_idle_queue_hold(true).await;
+            test.send("!clear");
+            test.visible("세션을 초기화했어요.").await;
+            assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
+            test.expect_idle_queue_hold(false).await;
+
+            test.restart().await;
+            test.expect_idle_queue_hold(false).await;
+            test.mock.dispatch.send(event).unwrap();
+            let fresh = test.send("next9054");
+            test.visible("fresh9054").await;
+            test.completed(&fresh).await;
+            test.assert_inputs(&["held9054", "next9054"]);
+            assert_eq!(test.count("old9054"), 1);
+            assert_eq!(test.count("fresh9054"), 1);
+        }
+
+        async fn expect_idle_queue_hold(&self, held: bool) {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            poll_within(
+                async || {
+                    let detail = client
+                        .get(format!("{}/detail", self.health_url))
+                        .header(reqwest::header::ORIGIN, origin)
+                        .send()
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .error_for_status()
+                        .map_err(|error| error.to_string())?
+                        .json::<Value>()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let mailbox = detail["mailboxes"]
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter().find(|row| {
+                                row["channel_id"] == self.channel
+                                    && row["provider"] == self.provider
+                            })
+                        })
+                        .ok_or("expected mailbox missing")?;
+                    (mailbox["agent_turn_status"] == "idle"
+                        && mailbox["has_cancel_token"] == false
+                        && mailbox["queue_depth"] == 0
+                        && mailbox["queue_holds_input"] == held)
+                        .then_some(())
+                        .ok_or_else(|| format!("waiting for idle queue hold={held}: {mailbox}"))
+                },
+                FAKE_E2E_WAIT_CAP,
+                "idle queue hold",
+            )
+            .await
+            .unwrap();
         }
 
         async fn expect_writer(&self, blocked: bool) {
@@ -1535,7 +1704,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) async fn restart_with_changed_worktree() {
             use sqlx::Connection;
 
-            let mut test = Self::configured("changed-worktree", "claude").await;
+            let mut test = Self::configured("changed-worktree", "claude", None).await;
             let base = test.root.path().join("work");
             let relative = "worktrees/i9804-live";
             let live = test.root.path().join(relative);

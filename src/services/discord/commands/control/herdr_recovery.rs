@@ -272,16 +272,12 @@ async fn discard_waiting(
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
             let readable = match inflight::legacy_channel_state_result(provider, channel.get()) {
-                Ok(Some(row)) => {
-                    if row.user_msg_id == 0 {
-                        false
-                    } else {
-                        excluded.insert(MessageId::new(row.user_msg_id));
-                        true
-                    }
+                Ok(Some(row)) if row.user_msg_id != 0 => {
+                    excluded.insert(MessageId::new(row.user_msg_id));
+                    true
                 }
                 Ok(None) => true,
-                Err(_) => false,
+                _ => false,
             };
             if !readable {
                 cleared.persistence.count_unknown = true;
@@ -318,9 +314,6 @@ async fn discard_waiting(
                 cleared.discarded_message_ids.iter().map(|id| id.get()),
             );
             report.absorb(&cleared);
-            if !cleared.persistence.failed.is_empty() {
-                report.discarded = None;
-            }
             report
                 .settle_consents(shared, provider, channel, &cleared)
                 .await;

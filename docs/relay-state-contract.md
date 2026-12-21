@@ -505,8 +505,8 @@ that retires turn-lifetime state.
   re-adoption paths are restart restoration (`RecoveryKickoff`, and the
   pane-alive and boot watcher reattach through
   `reregister_active_turn_from_inflight`),
-  runtime/manual rebind (the operator rebind route, automatic watcher reattach
-  and watcher respawn, all through `reregister_active_turn_from_inflight`), and
+  automatic watcher reattach and watcher respawn (through
+  `reregister_active_turn_from_inflight`), and
   TUI-direct dormant resumption (`capture_dormant`, behind the idle unpublished
   resume and the idle partial recovery) together with TUI-direct admission over
   a matching row (`prepare_admission`, both its retained-allocation branch and
@@ -516,8 +516,8 @@ that retires turn-lifetime state.
   survey (see I20). The current re-mint fence proves only a release seen by
   the current process: the mailbox registry keeps one fence cell per channel
   for the life of the process and hands it to every actor incarnation it
-  spawns for that channel, so today runtime/manual rebind and TUI-direct
-  admission over a matching row are fenced within this process's history.
+  spawns for that channel, so today TUI-direct admission over a matching row is
+  fenced within this process's history.
   The cell is never removed, so the number of cells grows with the distinct
   channels the process has served; the provider health detail reports it as
   `remint_fence_cells`. Every exact-nonce release raises the fence, the
@@ -1066,9 +1066,8 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   fallback where the witness is structurally unreadable, never as the authority.
 - Authority vs telemetry. AUTHORITATIVE: `InflightTurnState::terminal_delivery_committed`
   (as `stale_synthetic_mailbox_owner_reclaim_reason` reads it),
-  `relay_recovery::unread_tail_is_proven_drained` over `SessionEnrichment`'s
-  `unread_bytes`, `relay_recovery::idle_tmux_repair_has_unrelayed_tail_answer`'s
-  terminal `result` past `last_offset`, and receipt coverage (`ReceiptIndex::covers`
+  a measured drained tail over `SessionEnrichment`'s `unread_bytes`, and receipt
+  coverage (`ReceiptIndex::covers`
   under `reachability::composite::sweep_coverage`). TELEMETRY, never authority:
   `RelayHealthSnapshot::last_relay_offset`, `mailbox_turn_age_secs`,
   `ChannelMailboxState::turn_started_at`, `queue_depth`, and the bare
@@ -1077,7 +1076,7 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   snapshot offset into `_unfenced_snapshot_frontier`, floors on
   `tmux::committed_frontier_for_current_generation`, and where no fence exists it
   disables the floor rather than falling back to the value. That precedent bounds the
-  first list too: `unread_tail_is_proven_drained` is authoritative over a MEASURED
+  first list too: `unread_bytes` is authoritative over a MEASURED
   zero only. Its `Some(0)` is `capture.saturating_sub(last_relay_offset)` in
   `health::session_enrichment::load` over that same unfenced frontier, so it is
   equally the answer when the frontier runs AHEAD of the capture offset — a rotated
@@ -1108,12 +1107,12 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   nested `RelayHealthSnapshot.watcher_attached` reads like the narrow operand and is not.
   Its two production builders disagree — the watcher-state path assigns the widened
   `session.attached`, the health-detail path assigns `session.watcher_attached` — and it
-  is the widened one that reaches `relay_recovery` and the `/watcher-state` wire.
+  is the widened one that reaches the `/watcher-state` wire.
   So outside that module this term is UNMEASURED and a consumer
   there has NOT measured the tail; the row precondition below narrows that case, it does
   not close it. What follows for such a consumer is not a weaker vote. The term does not
   ENTER the conjunction: it is graded `None` before it is read,
-  `unread_tail_is_proven_drained(None)` is false, and a false conjunct makes the whole
+  which fails the drained-tail conjunct and makes the whole
   conjunction false. A consumer outside `discord::health` therefore may not run this test
   at all until the coordinate named under "What I20 does NOT give you" is published.
   Running it on the raw field is the category error this invariant forbids — and
@@ -1125,7 +1124,7 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   `stale-mailbox/repair` route: the row consents
   (`inflight_state_allows_idle_tmux_repair_for_channel`), no terminal answer sits
   past the watermark (`!channel_has_unrelayed_idle_tmux_tail_answer`), and the tail
-  is proven drained (`unread_tail_is_proven_drained`). All three hold → (a): the
+  is proven drained. All three hold → (a): the
   record outlived its work, retiring it loses nothing. Any one fails → (b). The shape is
   not yet the test: that route is `server::routes::health_api`, outside `discord::health`,
   and it hands the predicate the snapshot's raw `unread_bytes` with no grade applied, so
@@ -1144,11 +1143,8 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   replicating this test where those are absent must require the row's EXISTENCE as an
   explicit precondition — "the row consents" is true only where a row exists to consent.
 - Unmeasured resolves to (b), and that asymmetry is the whole guard. `unread_bytes`
-  is three-valued and its `None` is UNMEASURED, not measured-empty, so
-  `unread_tail_is_proven_drained(None)` is false; the sibling doc says why the two
-  compose only in conjunction ("two blind witnesses do not compose into a proof")
-  — `idle_tmux_repair_has_unrelayed_tail_answer` is blind under the same conditions,
-  false for an absent path or a failed extract. The cost argument is written at
+  is three-valued and its `None` is UNMEASURED, not measured-empty, so an
+  unmeasured tail never proves drained. The cost argument is written at
   `recovery_known_ids::live_pending_dispatch_message_ids` — call it the COST ASYMMETRY: a
   false recover costs a duplicate, a false suppression costs a message.
   A wrongly-preserved (a) wedge is
@@ -1217,27 +1213,11 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   stays unauthorized.
 - Second honest gap, and it is the contract's own. No consumer OUTSIDE `discord::health`
   can run the discriminator today. `server::routes::health_api` holds the only production
-  copy of the three-conjunct shape and hands `unread_tail_is_proven_drained` the
+  copy of the three-conjunct shape and reads the
   snapshot's raw `unread_bytes`, so on the vacuous attribution arm — `_ => true` in
   `health::session_enrichment::load` wherever the row or the watcher binding is unnamed —
   a live turn's UNATTRIBUTED `Some(0)` reads as a measured-empty tail and all three
-  conjuncts pass. That route holds the only copy of this SHAPE, but it is not the only
-  SITE feeding the predicate an ungraded field. `relay_recovery::apply`'s `ReattachWatcher`
-  arm feeds it too, in the `episode.is_none()` branch — and for the `Manual` source that
-  branch is structurally guaranteed, because the episode reservation sits behind
-  `relay_recovery_circuit_breaker::should_use_durable_circuit`, which excludes `Manual`.
-  That branch is DESTRUCTIVE, and it is reachable in production from the operator route
-  (`health_api::relay_recovery_handler` to `health::handle_relay_recovery` to
-  `relay_recovery::run_relay_recovery_at`, applying as `Manual`), so unlike the watchdog
-  arm named above it is LIVE, not latent. Its other conjuncts differ — a loaded-state
-  `idle_tmux_repair_has_unrelayed_tail_answer` rather than the provider/channel
-  `channel_has_unrelayed_idle_tmux_tail_answer`, a readiness probe, and no
-  `inflight_state_allows_idle_tmux_repair_for_channel` — which is why it is a second site
-  and not a second copy. The OPERAND is what makes it bite: it reads
-  `RelayRecoveryEvidence::unread_bytes`, which `evidence_from_snapshot` fills from a
-  `RelayHealthSnapshot`, NOT from `WatcherStateSnapshot`. A lane that grades only the
-  struct named under "What I20 does NOT give you" leaves this destructive path ungraded
-  while believing the gap closed. The row precondition is real and is enforced
+  conjuncts pass. The row precondition is real and is enforced
   (`health::recovery::clear_idle_tmux_stale_turn` returns early when
   `load_idle_tmux_stale_turn_inflight_clear_candidate` finds no row), but a row proves
   `inflight_tmux_session` is `Some`, never that `watcher_binding_tmux_session` is — so it
@@ -1293,8 +1273,7 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   it inside this invariant is refusal, not evidence. Both forms require a MEASURED death
   (`tmux_alive == Some(false)`, whatever the session is named), so an UNMEASURED producer
   is refused on every arm — as `orphan_token_producer_liveness_unmeasured` past the admission
-  grace, `AgentDesk-*` names included — even the `StallWatchdog` arm, where
-  `relay_recovery::auto_apply_relay_recovery_for_shared_at` nulls `tmux_alive` before planning.
+  grace, `AgentDesk-*` names included.
   On unix the automatic arms' `destructive_warrant_bind` also refuses this action when its
   snapshot, reachability observation, or episode pair is unmeasured, and a rowless channel's
   pair always is; non-unix builds withhold every automatic clear of this action
@@ -1401,22 +1380,13 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   therefore be DERIVED in
   `health::session_enrichment::load`, the only scope holding both operands, and published
   onto BOTH carriers that take `unread_bytes` out of the module — `WatcherStateSnapshot`
-  and the `RelayHealthSnapshot` nested in it, which is the one `evidence_from_snapshot`
-  reads on the way to `relay_recovery::apply`. Grading one and not the other closes
-  nothing. `SessionEnrichment` holds those operands but publishes no
+  and the `RelayHealthSnapshot` nested in it. `SessionEnrichment` holds those operands but publishes no
   such grade, which is why the derivation belongs at the source rather than at either
   struct's boundary.
-  Publishing the attribution grade alone does not close this gap: both consumers must
+  Publishing the attribution grade alone does not close this gap: consumers must
   read the grade before this contract's claim can change. Until then, no lane may cite
   the grade as a repair.
   Duplicate relays after a retirement stay I18's and I19's.
-- It also puts nothing in conflict with the pinned "normal", and no lane may weaken
-  that to land a repair. `relay_recovery::tests::unpaired_active_token_is_observe_only`
-  pairs `mailbox_turn_age_secs: Some(601)` with a fixture whose `unread_bytes` is
-  `None` — UNMEASURED, so `ObserveOnly` is the verdict I20 requires and the test is
-  under-specified rather than wrong. A repair acting on that stall state belongs in a
-  NEW fixture naming a measured tail, and `scripts/deploy-release.sh` classifying
-  `unpaired_active_token` as `obs=` not `marker=` stays correct for the same reason.
 - Violation surface: retire on presence or age and a live turn loses its answer (the
   #5951 (b) shape); trust presence or age as liveness and the queue wedges behind a
   turn that finished — 12 minutes on channel EXAMPLE_CHANNEL_ID on 2026-09-18, with
