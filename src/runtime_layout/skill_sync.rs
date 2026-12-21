@@ -493,10 +493,9 @@ fn refresh_managed_skill_dir(
 ) -> Result<(), String> {
     let lock_path = refresh_lock_path(root, skill_name);
     let refresh_dir = root.join(".skill-refresh");
-    for dir in [lock_path.parent().unwrap_or(root), refresh_dir.as_path()] {
-        fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed to create '{}': {e}", dir.display()))?;
-    }
+    let lock_dir = lock_path.parent().unwrap_or(root);
+    fs::create_dir_all(lock_dir)
+        .map_err(|e| format!("Failed to create '{}': {e}", lock_dir.display()))?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -510,9 +509,12 @@ fn refresh_managed_skill_dir(
             return Err(format!("Failed to lock '{}': {e}", lock_path.display()));
         }
     }
-    let result = tempfile::Builder::new()
-        .prefix(&format!("{skill_name}."))
-        .tempdir_in(&refresh_dir)
+    let result = fs::create_dir_all(&refresh_dir)
+        .and_then(|()| {
+            tempfile::Builder::new()
+                .prefix(&format!("{skill_name}."))
+                .tempdir_in(&refresh_dir)
+        })
         .map_err(|e| format!("Failed to stage into '{}': {e}", refresh_dir.display()))
         .and_then(|staging_root| {
             let staging = staging_root.path().join(skill_name);
