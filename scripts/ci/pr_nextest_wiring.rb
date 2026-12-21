@@ -303,6 +303,39 @@ module PrNextestWiring
       },
     }
   end
+  def self.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
+    env = expected_script_check_execution["step_env"]
+      .reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }
+      .merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
+    env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "census"
+    env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
+    timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
+    depth = %w[census contracts].include?(shard) ? "0" : "2"
+    windows_steps = if shard == "windows"
+      rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
+      rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
+      [
+        {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
+        {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
+        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "with" => {"cache-targets" => "false", "cache-bin" => "false", "shared-key" => "cargo-dependencies-v2", "save-if" => "${{ github.ref == 'refs/heads/main' }}"}},
+        {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
+      ]
+    else
+      []
+    end
+    census_tail = shard == "census" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
+    raw_job = {
+      "name" => "Script checks runner (#{shard})", "needs" => "changes", "if" => script_gate,
+      "runs-on" => SCRIPTS_RUNNER, "timeout-minutes" => timeout,
+      "steps" => [
+        {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false"}},
+        *windows_steps, script_setup_step(shard),
+        {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => env},
+      ] + census_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
+    }
+    [raw_job, env, timeout]
+  end
+
 end
 
 def canonical_yaml(value)

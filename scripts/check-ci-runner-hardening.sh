@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 19ba24177f92089221db3b
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 132f9ce5324093755ba36f084b61c8c4ecf97064f20e35a2bed250eb22b8a586 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3bc21e13fa2ca7316594bf19bf20f775b320c2968e4421ac13c3b21ec5ddf3f6 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -614,37 +614,7 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-  expected_shard_step_env = expected_shard_step_env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "census"
-  expected_shard_step_env = expected_shard_step_env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
-  shard_timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
-  checkout_depth = %w[census contracts].include?(shard) ? "0" : "2"
-  windows_steps = if shard == "windows"
-    rust_action = PrNextestWiring.action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
-    rust_cache_action = PrNextestWiring.action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
-    [
-      {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
-      {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
-      {"name" => "Cache Cargo dependencies", "uses" => rust_cache_action, "with" => {"cache-targets" => "false", "cache-bin" => "false", "shared-key" => "cargo-dependencies-v2", "save-if" => "${{ github.ref == 'refs/heads/main' }}"}},
-      {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
-    ]
-  else
-    []
-  end
-  census_tail = shard == "census" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
-  expected_raw_shard_job = {
-    "name" => "Script checks runner (#{shard})",
-    "needs" => "changes",
-    "if" => script_gate,
-    "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-    "timeout-minutes" => shard_timeout,
-    "steps" => [
-      {"uses" => checkout_action, "with" => {"fetch-depth" => checkout_depth, "persist-credentials" => "false"}},
-      *windows_steps,
-      PrNextestWiring.script_setup_step(shard),
-      {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
-    ] + census_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
-  }
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
