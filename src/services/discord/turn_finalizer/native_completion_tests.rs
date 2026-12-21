@@ -391,7 +391,7 @@ mod work_dispatch {
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..10 {
+        for variant in 0..11 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 10).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 11).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -468,8 +468,12 @@ mod work_dispatch {
         let variant = channel - T2_CHANNEL;
         let executed = matches!(variant, 7 | 8);
         let idle_primary = matches!(variant, 4 | 7..=9);
-        let _switches = rig
-            .bind(
+        let live_tmux = variant == 10;
+        let _switches = if live_tmux {
+            rig.bind_legacy(&fixture.pool, &shared.token_hash, &locator)
+                .await
+        } else {
+            rig.bind(
                 &fixture.pool,
                 &shared.token_hash,
                 &locator,
@@ -479,7 +483,8 @@ mod work_dispatch {
                     herdr::HostedState::Bound
                 },
             )
-            .await;
+            .await
+        };
         let pane = rig
             .record(&shared.token_hash, &locator)
             .location
@@ -552,13 +557,16 @@ mod work_dispatch {
                 Some(&Some(true))
             );
         };
+        use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+        use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+        let retry = async || {
+            let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
+            port_for_tests(channel, shared.clone(), bindings)
+                .inner
+                .retry()
+                .await;
+        };
         if committed {
-            use crate::services::discord::turn_finalizer::native_effects::{
-                capture_evidence, port_for_tests,
-            };
-            use crate::services::tui_o::{
-                shadow::ShadowProvider, writer::binding::ChannelBindingLog,
-            };
             let owner = shared
                 .restart
                 .native_channel_owners
@@ -591,11 +599,7 @@ mod work_dispatch {
                 .unwrap();
             drop(state);
             if channel == T2_CHANNEL + 6 {
-                let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
-                port_for_tests(channel, shared.clone(), bindings)
-                    .inner
-                    .retry()
-                    .await;
+                retry().await;
                 let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
                     .fetch_one(&fixture.pool)
                     .await
@@ -627,6 +631,10 @@ mod work_dispatch {
             if variant == 8 {
                 source.target["host"] = json!("tmux");
             }
+        }
+        if live_tmux {
+            source.target["host"] = json!("tmux");
+            source.target["execution_nonce"] = json!("live-tmux");
         }
         let message = recent + 1;
         let text = "한국어 원본 입력";
@@ -662,6 +670,35 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
+        if live_tmux {
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            let owner = owners.channel(channel).await.unwrap();
+            let entry = Fixture {
+                ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
+                history: Registry::at(fixture.root.join("injected_frames.json")),
+                input: serde_json::Value::Null,
+            };
+            let (key, actor) = b2b_active(&entry, &shared).await;
+            assert_eq!(key.generation, shared.restart.current_generation);
+            retry().await;
+            let current = shared.mailbox(key.channel_id).try_snapshot().await.unwrap();
+            assert!(
+                current
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|token| Arc::ptr_eq(token, &actor))
+            );
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Keyed { .. }
+            ));
+            assert!(matches!(
+                state.settlement().attempt(&old).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            ));
+            return;
+        }
         if executed {
             use crate::db::session_transcripts::capture_native_transcript_revision;
             use crate::services::tui_input::human_frame::history::v2::Registry;
