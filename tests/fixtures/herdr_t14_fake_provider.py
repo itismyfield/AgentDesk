@@ -453,22 +453,57 @@ def withhold(answer):
     ready(answer)
     atomic(CASE / "restored.json", {"turn": state["turn"]})
 
+observed = script.get("observed_binding", [])
+binding_index = 0
+
+def wait_binding():
+    global binding_index
+    expected = observed[binding_index]
+    name = f"{script['binding_channel']}.log"
+    paths = [ROOT / folder / name for folder in ("binding_events", "runtime/binding_events")]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        data = next((path.read_bytes() for path in paths if path.is_file()), b"")
+        lines = data.split(b"\n")[:-1]
+        if len(lines) > binding_index:
+            row = json.loads(lines[binding_index])
+            actual = [next(iter(row["new"])), row["cause"], (row.get("evidence") or {}).get("hook_event")]
+            if actual[:2] != expected[:2] or (expected[2] is not None and actual[2] != expected[2]):
+                raise RuntimeError(f"binding row {binding_index + 1}: expected {expected}, got {actual}")
+            binding_index += 1
+            return
+        time.sleep(0.025)
+    raise TimeoutError(f"waiting for {name} row {binding_index + 1}: {expected}")
+
 def run(events):
-    origin = time.monotonic()
+    previous = 0
+    started = time.monotonic()
     detached_hooks = []
     for kind, event in map(parse, events):
-        deadline = origin + event.get("at_ms", 0) / 1000
+        at = event.get("at_ms", previous)
+        deadline = started + (at - previous) / 1000
+        previous = at
         while (remaining := deadline - time.monotonic()) > 0:
             select.select([], [], [], remaining)
+        started = time.monotonic()
         turn, answer = state["turn"], state["answer"]
         if kind == "create":
             create()
+            if binding_index < len(observed) and observed[binding_index][0] == "resolved":
+                wait_binding()
+                if binding_index < len(observed) and observed[binding_index][2] == "session_start":
+                    wait_binding()
         elif kind == "hook":
             fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
             if event.get("detached"):
                 detached_hooks.append(detached(event["hook"], fields, event.get("delay_ms", 0)))
             else:
                 hook(event["hook"], fields)
+            if binding_index < len(observed) and not event.get("synthesized"):
+                target, _, hook_event = observed[binding_index]
+                if (event["hook"] == "SessionStart" and target == "pending") or (
+                        hook_event and hook_event.replace("_", "") == event["hook"].lower()):
+                    wait_binding()
         elif kind == "user":
             for row in user_rows(state["prompt"], state["turn"]):
                 append(source, stamped(row))

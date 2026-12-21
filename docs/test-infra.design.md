@@ -589,7 +589,10 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다. 기록에 hook_event가 없는 행은 대상 종류와 cause만 맞춘다 |
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
-사건은 `at_ms`(그 목록 시작 뒤 누적 밀리초)를 가질 수 있고 기록된 순서대로 실행된다.
+사건의 `at_ms`는 누적 밀리초이며 앞 사건과의 차이가 최소 실행 간격이다.
+12-20 사고 재생에서는 SessionStart를 보낸 뒤 `binding_events`에 Pending이 기록돼야 transcript를 만든다.
+생성 뒤에는 Resolved와 Source(session_start), 첫 UserPromptSubmit 뒤에는 Source(user_prompt_submit)을 확인한다.
+각 행이 10초 안에 나타나지 않으면 로그 이름과 행 번호, 기대한 값을 남기고 실패한다.
 `create`(transcript 파일 생성), `hook`(`detached`면 기다리지 않고 목록 끝에서 결과 확인),
 `user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
 `mark`, `move`, `withhold`, `ready`, `background`가 있다. agy는 `hold_tool`, `thought`, `release_after_thought`도 지원한다.
