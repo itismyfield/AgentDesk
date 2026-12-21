@@ -1764,6 +1764,88 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
+    async fn secretary_worker_handoff_checks_caller_and_exact_parent_context() {
+        let app = pg_less();
+        let url = "/api/agents/sec/handoff";
+        let worker = json!({
+            "from_agent_id": "sec", "prompt": "plan a test",
+            "delegation": true, "thread_parent_id": "700001", "origin_id": "test-task",
+        });
+        for (peer, parent, from, delegated, forwarded, code, reason) in [
+            (
+                "127.0.0.1:4310",
+                "700001",
+                "sec",
+                true,
+                false,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "postgres pool unavailable",
+            ),
+            (
+                "127.0.0.1:4310",
+                "700002",
+                "sec",
+                true,
+                false,
+                StatusCode::FORBIDDEN,
+                "thread_worker_context_mismatch",
+            ),
+            (
+                "127.0.0.1:4310",
+                "700001",
+                "other",
+                true,
+                false,
+                StatusCode::FORBIDDEN,
+                "thread_worker_context_mismatch",
+            ),
+            (
+                "127.0.0.1:4310",
+                "700001",
+                "sec",
+                false,
+                false,
+                StatusCode::FORBIDDEN,
+                "thread_worker_context_mismatch",
+            ),
+            (
+                "127.0.0.1:4310",
+                "700001",
+                "sec",
+                true,
+                true,
+                StatusCode::FORBIDDEN,
+                "caller_not_allowed",
+            ),
+        ] {
+            let mut body = worker.clone();
+            body["from_agent_id"] = json!(from);
+            body["delegation"] = json!(delegated);
+            let mut req = request("POST", url, peer, &body.to_string());
+            req.headers_mut()
+                .insert("x-channel-id", parent.parse().unwrap());
+            if forwarded {
+                req.headers_mut()
+                    .insert("x-forwarded-for", "192.0.2.10".parse().unwrap());
+            }
+            let response = app.router.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), code);
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let answer: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(answer["error"], reason);
+        }
+        let (status, body) = call(
+            &app.router,
+            "POST",
+            url,
+            r#"{"from_agent_id":"other","prompt":"ordinary handoff","delegation":true}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "postgres pool unavailable");
+    }
+
+    #[tokio::test]
     async fn pg_less_docs_and_cron_bodies() {
         use StatusCode as S;
         assert_cases(vec![

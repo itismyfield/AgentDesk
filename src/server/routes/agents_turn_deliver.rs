@@ -101,6 +101,34 @@ async fn observed_execution(
     result
 }
 
+pub(super) fn verified_worker_parent(
+    state: &AppState,
+    parent: &str,
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<u64, RouteResponse> {
+    if super::auth::human_input_caller(&state.config, headers, peer).is_none() {
+        return Err(failure(StatusCode::FORBIDDEN, "caller_not_allowed"));
+    }
+    let numeric = |value: &str| value.trim().parse::<u64>().ok().filter(|id| *id > 0);
+    let Some(parent) = numeric(parent) else {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "thread_worker_parent_invalid",
+        ));
+    };
+    let context = headers
+        .get("x-channel-id")
+        .and_then(|value| value.to_str().ok());
+    if context.and_then(numeric) != Some(parent) {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "thread_worker_context_mismatch",
+        ));
+    }
+    Ok(parent)
+}
+
 fn bad_request(error: &str) -> RouteResponse {
     failure(StatusCode::BAD_REQUEST, error)
 }

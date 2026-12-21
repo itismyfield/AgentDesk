@@ -273,6 +273,114 @@ async fn accept_card_uses_the_requesting_channels_bot() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn secretary_worker_opens_the_verified_child_and_accepts_only_in_parent() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::agents::delegation::{Delegation, DelegationOrigin};
+    use crate::services::discord::{
+        delegation_card::attach_accept_card,
+        gateway_context_for_test, make_shared_data_for_tests,
+        test_fixtures::discord_http::{MockDiscord, message_json},
+        tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    use crate::services::tui_o::cutover::{test_override, writer_policy_channel};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::{Value, json};
+
+    const PARENT: u64 = 837_600;
+    const CHILD: u64 = 837_601;
+    const OTHER: u64 = 837_602;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let boot = test_override::force_channels(&[(PARENT, RuntimeHandoffKind::ClaudeTui)]);
+    let mock = await_within(
+        MockDiscord::start_with(Arc::new(|method, path| {
+            let channel = |id: u64, kind, parent: Option<u64>| {
+                (
+                    200,
+                    json!({"id": id.to_string(), "name": "secretary",
+                "guild_id": "42", "type": kind, "parent_id": parent.map(|p| p.to_string())}),
+                )
+            };
+            match (method.as_str(), path) {
+                ("GET", "/api/v10/channels/837600") => Some(channel(PARENT, 0, None)),
+                ("GET", "/api/v10/channels/837602") => Some(channel(OTHER, 11, Some(PARENT))),
+                ("POST", "/api/v10/channels/837600/threads") => {
+                    Some(channel(CHILD, 11, Some(PARENT)))
+                }
+                ("POST", "/api/v10/channels/837600/messages") => Some((
+                    200,
+                    message_json(PARENT + 10, PARENT, 4, "", "2026-12-02T00:00:00Z"),
+                )),
+                _ => None,
+            }
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let (_, gateway, server) = await_within(
+        discord_mock::start(discord_mock::DiscordMockState::new()),
+        WAIT_CAP,
+    )
+    .await;
+    let gateway = await_within(
+        gateway_context_for_test(mock.http.clone(), gateway),
+        WAIT_CAP,
+    )
+    .await;
+    let registry = HealthRegistry::new();
+    let shared = make_shared_data_for_tests();
+    shared.settings.write().await.allowed_channel_ids = vec![PARENT, OTHER];
+    shared.http.cached_serenity_ctx.set(gateway).unwrap();
+    shared
+        .http
+        .cached_bot_token
+        .set("fixture-token".into())
+        .unwrap();
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    registry.register("claude".into(), shared).await;
+
+    let provider = ProviderKind::Claude;
+    let open = |channel| {
+        ThreadTurnRuntime::prepare_worker_parent(&registry, ChannelId::new(channel), &provider)
+    };
+    assert!(await_within(open(OTHER), WAIT_CAP).await.is_err());
+    let prepared = await_within(open(PARENT), WAIT_CAP).await.unwrap();
+    let runtime = await_within(prepared.open(), WAIT_CAP).await.unwrap();
+    assert_eq!(runtime.child_id().get(), CHILD);
+    assert_eq!(writer_policy_channel(CHILD), PARENT);
+
+    let delegation = Delegation {
+        origin: DelegationOrigin::parse("dlg:837600:0123456789abcdef:sec").unwrap(),
+        requester_provider: ProviderKind::Claude,
+    };
+    let mut response = json!({});
+    await_within(
+        attach_accept_card(&registry, &delegation, CHILD, &mut response),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(response["origin_id"], delegation.origin.id());
+    assert_eq!(
+        response["accept_card"]["message_id"],
+        (PARENT + 10).to_string()
+    );
+    let posts = mock.requests_for(PARENT);
+    let cards: Vec<_> = posts
+        .iter()
+        .filter_map(|post| post.strip_prefix("POST /api/v10/channels/837600/messages "))
+        .collect();
+    let [card] = cards.as_slice() else {
+        panic!("expected one parent card: {posts:?}")
+    };
+    let card: Value = serde_json::from_str(card).unwrap();
+    assert!(card["content"].as_str().unwrap().contains("<#837601>"));
+    assert!(mock.requests_for(OTHER).is_empty());
+    assert!(mock.requests_for(CHILD).is_empty());
+    server.abort();
+    drop((boot, root));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     use poise::serenity_prelude::MessageId;
     use serde_json::json;

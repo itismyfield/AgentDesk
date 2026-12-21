@@ -12,6 +12,7 @@ use crate::services::provider::ProviderKind;
 mod announce;
 pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
 mod js_handoff;
+pub(crate) mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {
@@ -355,20 +356,23 @@ fn map_turn_start_result(
     target: &AgentHandoffTurnTarget,
     result: Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
-    match result {
-        Ok(outcome) => Ok(AgentHandoffTurnResponse {
-            channel_id_num: target.channel_id_num,
-            to_agent_id: target.to_agent_id.clone(),
-            channel_id: target.channel_id.clone(),
-            channel_kind: target.channel_kind.as_str(),
-            turn_id: outcome.turn_id,
-            status: outcome.status.as_str(),
-        }),
-        Err(
-            HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error),
-        ) => Err(AgentHandoffError::conflict(error)),
-        Err(HeadlessTurnStartError::Internal(error)) => {
-            Err(AgentHandoffError::turn_unavailable(error))
+    let outcome = result?;
+    Ok(AgentHandoffTurnResponse {
+        channel_id_num: target.channel_id_num,
+        to_agent_id: target.to_agent_id.clone(),
+        channel_id: target.channel_id.clone(),
+        channel_kind: target.channel_kind.as_str(),
+        turn_id: outcome.turn_id,
+        status: outcome.status.as_str(),
+    })
+}
+
+impl From<HeadlessTurnStartError> for AgentHandoffError {
+    fn from(error: HeadlessTurnStartError) -> Self {
+        use HeadlessTurnStartError::{Conflict, Internal, InvalidTarget};
+        match error {
+            Conflict(error) | InvalidTarget(error) => Self::conflict(error),
+            Internal(error) => Self::turn_unavailable(error),
         }
     }
 }

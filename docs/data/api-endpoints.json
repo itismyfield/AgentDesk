@@ -1967,7 +1967,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent. An opted-in secretary can hand off substantial in-role work to a worker in a new thread under its own channel when no specialist fits. Supply thread_parent_id, the matching X-Channel-Id, delegation=true, the same agent for id and from_agent_id, and a unique origin_id. Reuse that origin on retry. A local process or authorized server bearer is required for this route mode.",
     "error_example": {
       "request": {
         "body": {
@@ -2011,9 +2011,15 @@
     },
     "method": "POST",
     "params": {
+      "X-Channel-Id": {
+        "description": "The caller's current Discord channel; for a secretary thread worker this must be the configured parent, not any child thread. This context is not authentication.",
+        "location": "header",
+        "required": false,
+        "type": "string"
+      },
       "channel_kind": {
         "default": "cc",
-        "description": "Target mailbox: cc (default) or cdx",
+        "description": "Target mailbox: cc (default) or cdx. For a secretary worker, omit this field to use the parent channel provider.",
         "enum": [
           "cc",
           "cdx"
@@ -2054,7 +2060,7 @@
         "type": "object"
       },
       "origin_id": {
-        "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker.",
+        "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker. Required for a secretary worker; its parent, provider, and task must also match on replay.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -2079,7 +2085,13 @@
         "type": "string"
       },
       "source": {
-        "description": "Optional trigger source label",
+        "description": "Optional trigger source label for ordinary handoff",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "thread_parent_id": {
+        "description": "Optional exact Discord parent channel ID for a same-agent secretary worker. The parent's existing role and provider are inherited. Omit prefix, expect_reply, metadata, and source. Accept and result cards go to this parent. An unconfirmed start returns 409 without creating another thread.",
         "location": "body",
         "required": false,
         "type": "string"

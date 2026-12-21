@@ -80,11 +80,12 @@ fn secretary_channel_replaces_peer_directory() {
     isolated(|| {
         let fixture = Fixture::new();
         install_prompt_templates(fixture.root());
-        let config = "discord: {secretary_channels: ['7378902']}\n\
-                      agents:\n  - {id: triage, name: Triage, provider: claude}\n  \
+        let config = "agents:\n  - {id: triage, name: Triage, provider: claude, channels: {claude: {id: '7378902'}}}\n  \
                       - {id: build-specialist, name: Build Specialist, provider: claude, peer_keywords: [build-failures]}";
         fixture.install(config, config);
         let secretary = ChannelId::new(7_378_902);
+        let general = ChannelId::new(7_378_903);
+        let worker = ChannelId::new(7_378_904);
         let mut binding = test_role_binding("triage");
         let role_prompt = fixture.root().join("triage.md");
         std::fs::write(&role_prompt, "Triage role prompt").unwrap();
@@ -95,7 +96,11 @@ fn secretary_channel_replaces_peer_directory() {
                 &[],
                 fixture.root().to_str().unwrap(),
                 channel,
-                secretary,
+                if channel == worker {
+                    secretary
+                } else {
+                    channel
+                },
                 "test-token",
                 Some(&binding),
                 false,
@@ -111,7 +116,12 @@ fn secretary_channel_replaces_peer_directory() {
             )
         };
 
-        for channel in [ChannelId::new(7_378_903), secretary] {
+        let baseline = [general, worker].map(|channel| {
+            build(channel, PromptProfiles::foreground(DispatchProfile::Full)).system_prompt
+        });
+        let config = format!("discord: {{secretary_channels: ['{secretary}']}}\n{config}");
+        fixture.install(&config, &config);
+        for (index, channel) in [general, worker, secretary].into_iter().enumerate() {
             let normal = build(channel, PromptProfiles::foreground(DispatchProfile::Full));
             let inspected = build(channel, PromptProfiles::inspection(DispatchProfile::Full));
             assert_eq!(normal.system_prompt, inspected.system_prompt);
@@ -119,16 +129,39 @@ fn secretary_channel_replaces_peer_directory() {
 
             let is_secretary = channel == secretary;
             let prompt = &normal.system_prompt;
+            if let Some(before) = baseline.get(index) {
+                assert_eq!(prompt, before);
+            }
             for (text, expected) in [
                 ("[Peer Agent Directory]", !is_secretary),
                 ("agentdesk send-to-agent", !is_secretary),
                 ("[Secretary Delegation]", is_secretary),
                 ("POST /api/agents/{id}/handoff", is_secretary),
                 ("\"delegation\": true", is_secretary),
+                ("\"thread_parent_id\"", is_secretary),
+                ("`X-Channel-Id: 7378902`", is_secretary),
+                ("Triage role prompt", true),
                 ("Build Specialist", true),
                 ("build-failures", true),
             ] {
                 assert_eq!(prompt.contains(text), expected, "{channel}: {text}");
+            }
+            if is_secretary {
+                let (_, example) = prompt
+                    .split_once("`POST /api/agents/triage/handoff` with `")
+                    .unwrap();
+                let (body, _) = example.split_once('`').unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                    serde_json::json!({
+                        "from_agent_id": "triage",
+                        "prompt": "<task and only authorized context>",
+                        "delegation": true,
+                        "thread_parent_id": "7378902",
+                        "origin_id": "<unique task ID>",
+                    })
+                );
+                assert!(prompt.contains("reuse the same `origin_id` on retry"));
             }
             let manifest = normal.manifest.unwrap();
             let mut guidance_layers = manifest.layers.iter().filter(|layer| {
@@ -148,6 +181,13 @@ fn secretary_channel_replaces_peer_directory() {
             assert!(prompt.contains(layer.full_content.as_deref().unwrap()));
             assert!(guidance_layers.next().is_none());
         }
+        let disabled = config.replace("{id: '7378902'}", "{id: '7378902', thread_inherit: false}");
+        fixture.install(&disabled, &disabled);
+        let prompt =
+            build(secretary, PromptProfiles::foreground(DispatchProfile::Full)).system_prompt;
+        assert!(prompt.contains("[Secretary Delegation]"));
+        assert!(!prompt.contains("thread_parent_id"));
+        assert!(prompt.contains("If no specialist fits, handle the request within your role."));
     });
 }
 

@@ -74,6 +74,43 @@ pub(in crate::services::discord) async fn start_owner_headless(
     .await
 }
 
+pub(super) async fn verify_thread_worker(
+    shared: &SharedData,
+    child: ChannelId,
+    parent: Option<&(ChannelId, Option<String>)>,
+    role: &ResolvedThreadRoleBinding,
+    metadata: Option<&serde_json::Value>,
+) -> Result<(), HeadlessTurnStartError> {
+    use crate::services::agents::{delegation::thread_worker, input_result::metadata_origin_id};
+    let refused = || HeadlessTurnStartError::InvalidTarget("thread_worker_scope_unverified".into());
+    let pool = shared.pg_pool.as_ref().ok_or_else(refused)?;
+    let (parent, _) = parent.ok_or_else(refused)?;
+    let allowed_parent = crate::config::snapshot().and_then(|config| {
+        let agent = role.role_binding.as_ref()?.role_id.as_str();
+        thread_worker::parent_provider(&config, *parent, agent)
+    });
+    if !role.inherits_from(*parent) || allowed_parent.as_ref() != Some(&shared.provider) {
+        return Err(refused());
+    }
+    let metadata = metadata.ok_or_else(refused)?;
+    let origin = metadata_origin_id(Some(metadata)).ok_or_else(refused)?;
+    let scope = thread_worker::scope(pool, &origin)
+        .await
+        .map_err(|_| HeadlessTurnStartError::Internal("delegation_route_unavailable".into()))?
+        .ok_or_else(refused)?;
+    scope
+        .verifies(
+            (parent.get(), child.get()),
+            &shared.provider,
+            role.role_binding
+                .as_ref()
+                .map(|binding| binding.role_id.as_str()),
+            metadata,
+        )
+        .then_some(())
+        .ok_or_else(refused)
+}
+
 pub(super) async fn headless_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,

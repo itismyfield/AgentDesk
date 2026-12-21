@@ -75,6 +75,42 @@ impl ThreadTurnRuntime {
         ))
     }
 
+    pub(in crate::services::discord) async fn prepare_worker_parent(
+        registry: &HealthRegistry,
+        parent: ChannelId,
+        provider: &ProviderKind,
+    ) -> Result<WorkerParent, String> {
+        use poise::serenity_prelude::{Channel, ChannelType};
+
+        let (http, shared) = resolve_direct_channel_runtime(registry, parent, provider).await?;
+        let restart = &shared.restart;
+        if shared.provider != *provider
+            || shared.http.cached_serenity_ctx.get().is_none()
+            || shared.http.cached_bot_token.get().is_none()
+            || !restart.reconcile_done.load(Ordering::Acquire)
+            || restart.restart_pending.load(Ordering::Acquire)
+        {
+            return Err("thread_worker_runtime_unavailable".into());
+        }
+        let observed = parent
+            .to_channel(&http)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !matches!(observed, Channel::Guild(channel) if channel.id == parent && channel.kind == ChannelType::Text)
+        {
+            return Err("thread_worker_parent_unverified".into());
+        }
+        Ok(WorkerParent {
+            http,
+            shared,
+            parent,
+        })
+    }
+
+    pub(in crate::services::discord) fn child_id(&self) -> ChannelId {
+        self.channel
+    }
+
     pub(super) fn scope_metadata(&self, metadata: Option<serde_json::Value>) -> serde_json::Value {
         let parent = serde_json::Value::String(self.parent.to_string());
         match metadata {
@@ -308,6 +344,55 @@ impl ThreadTurnRuntime {
             return Err("thread_owner_unavailable");
         }
         Ok(())
+    }
+}
+
+pub(in crate::services::discord) struct WorkerParent {
+    http: Arc<poise::serenity_prelude::Http>,
+    shared: Arc<SharedData>,
+    parent: ChannelId,
+}
+
+impl WorkerParent {
+    pub(in crate::services::discord) async fn open(self) -> Result<ThreadTurnRuntime, String> {
+        use crate::services::session_host::surface_policy::VerifiedSurface;
+        use poise::serenity_prelude::{AutoArchiveDuration, ChannelType, CreateThread};
+        let Self {
+            http,
+            shared,
+            parent,
+        } = self;
+        let child = parent
+            .create_thread(
+                &*http,
+                CreateThread::new("위임 작업")
+                    .kind(ChannelType::PublicThread)
+                    .auto_archive_duration(AutoArchiveDuration::OneDay),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if child.id == parent
+            || child.id.get() == 0
+            || child.kind != ChannelType::PublicThread
+            || VerifiedSurface::checked_parent(&child) != Some(parent.get())
+        {
+            return Err("thread_worker_child_unverified".into());
+        }
+        crate::services::tui_o::cutover::record_thread_child(&child, true);
+        let runtime = ThreadTurnRuntime {
+            shared,
+            parent,
+            channel: child.id,
+            archived_or_locked: child
+                .thread_metadata
+                .as_ref()
+                .is_some_and(|info| info.archived || info.locked),
+            start_name: None,
+        };
+        if !runtime.parent_consistent() {
+            return Err("thread_worker_parent_conflict".into());
+        }
+        Ok(runtime)
     }
 }
 
