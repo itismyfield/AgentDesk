@@ -15,7 +15,7 @@ use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
 pub(super) use templates::render_section_body;
-use templates::{GUIDE_FILE, GUIDE_HEADER, TOOL_OUTPUT_FILE, profile_template};
+use templates::{GUIDE_FILE, TOOL_OUTPUT_FILE, profile_template};
 pub(in crate::services::discord) use templates::{Rendered, render_section};
 
 static BINDING: LazyLock<Regex> =
@@ -136,7 +136,11 @@ pub(super) fn append(
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
-    guide.text.insert_str(0, GUIDE_HEADER);
+    guide.text.insert(0, '\n');
+    guide.text.insert_str(
+        0,
+        crate::services::discord::response_sanitizer::RUNTIME_GUIDE_HEADER,
+    );
     guide.append_to(
         system_prompt,
         manifest_layers,

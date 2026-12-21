@@ -1064,14 +1064,16 @@ where
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
-    read_end_after_close(target, record.clone()).await?;
     if let Some(unsent) = unsent {
+        read_end(target, record.clone()).await?;
         if let Some(idle) = idle {
             idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied)
                 .await
                 .map_err(Refused)?;
         }
         unsent.disarm();
+    } else {
+        read_end_after_close(target, record.clone()).await?;
     }
     retire_confirmed(pool, row, record).await
 }
