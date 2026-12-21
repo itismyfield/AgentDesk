@@ -87,6 +87,16 @@ impl ChannelMailboxHandle {
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
         channel: poise::serenity_prelude::ChannelId,
     ) -> Result<bool, String> {
+        self.v2_check_kept_file(persistence, channel, |_| Ok(true))
+            .await
+    }
+
+    pub async fn v2_check_kept_file(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: poise::serenity_prelude::ChannelId,
+        check: impl FnOnce(&mut Owner) -> Result<bool, String> + Send + 'static,
+    ) -> Result<bool, String> {
         if !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(
             &persistence.provider,
         ) {
@@ -94,8 +104,8 @@ impl ChannelMailboxHandle {
         }
         let (path, namespace) = v2_queue(persistence, channel)?;
         self.v2_turn(move |slot, v1_holds| {
-            if slot.is_some() {
-                return Ok(true);
+            if let Some(owner) = slot {
+                return check(owner);
             }
             let raw = match std::fs::read_to_string(&path) {
                 _ if v1_holds => return Ok(false),
@@ -109,8 +119,7 @@ impl ChannelMailboxHandle {
             ) {
                 return Ok(false);
             }
-            *slot = Some(Owner::adopt(path, namespace)?);
-            Ok(true)
+            check(slot.insert(Owner::adopt(path, namespace)?))
         })
         .await
     }

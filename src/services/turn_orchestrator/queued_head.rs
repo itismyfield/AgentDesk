@@ -56,11 +56,13 @@ struct ClearMarker {
     digest: String,
 }
 
+pub type OriginalGroup = (v2_types::AttemptRef, Vec<QueueIdentity>);
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeQueueClear {
     originals: Vec<QueueIdentity>,
     reservation: Option<v2_types::AttemptRef>,
-    retained: Vec<(v2_types::AttemptRef, Vec<QueueIdentity>)>,
+    retained: Vec<OriginalGroup>,
     marker: Option<ClearMarker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unattempted: Vec<(QueueIdentity, Vec<QueueIdentity>)>,
