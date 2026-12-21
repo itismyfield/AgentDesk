@@ -6,7 +6,7 @@ use super::{
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::queue_io;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::{cutover, ownership, writer::host};
+use crate::services::tui_o::{cutover, cutover::intake_route::check_hold, ownership, writer::host};
 
 mod retry {
     use std::path::{Path, PathBuf};
@@ -641,9 +641,7 @@ pub(in crate::services::discord) async fn writer_boot_held(
             }
             true
         }
-        Ok(IntakeRoute::Hold(detail)) => {
-            intake_route::check_hold(provider.as_str(), channel, &detail).is_ok()
-        }
+        Ok(IntakeRoute::Hold(detail)) => check_hold(provider.as_str(), channel, &detail).is_ok(),
         _ => false,
     }
 }

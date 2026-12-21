@@ -3,7 +3,7 @@
 //! and ends a pending adoption on it. Every other channel routes as before.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::cluster::intake_router_hook::TransientIntake;
+use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
 use crate::services::tui_o::ownership::{self, GatewayOwnership};
 use crate::services::tui_o::writer::host::{self, WriterState};
 
@@ -257,9 +257,7 @@ fn route_parsed_with(
 }
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {
-    judge_with(provider, channel, kind, |channel| {
-        writer_route(provider, channel)
-    })
+    judge_with(provider, channel, kind, || writer_route(provider, channel))
 }
 
 /// A Herdr Claude root on the O home whose writer makes its init before any launch: its input
@@ -287,14 +285,14 @@ fn judge_with(
     provider: &str,
     channel: u64,
     kind: RuntimeHandoffKind,
-    accept: impl FnOnce(u64) -> IntakeRoute,
+    accept: impl FnOnce() -> IntakeRoute,
 ) -> IntakeRoute {
     if provider_kind(provider) != Some(kind) {
         return IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    accept(channel)
+    accept()
 }
 
 pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
@@ -327,11 +325,6 @@ pub(super) struct Observed {
 
 impl Observed {
     fn now(provider: &str, channel: u64) -> Self {
-        let writer = host::process_readiness().writer_state(channel);
-        Self::with(provider, channel, writer)
-    }
-
-    fn with(provider: &str, channel: u64, writer: WriterState) -> Self {
         let claim = super::with_boot_channels(|snapshot| {
             let Some(snapshot) = snapshot else {
                 return Claim::NoSnapshot;
@@ -348,27 +341,23 @@ impl Observed {
                 return if home { Claim::Home } else { Claim::Foreign };
             };
             let reading = view.temporary && view.remote_owner.is_none();
+            let identity = OwnerIdentity::new(provider, &channel.to_string());
             match view.verified() {
                 permit if reading && (home || permit.is_some()) => Claim::Reading,
                 None => Claim::Unverified,
-                Some(permit)
-                    if permit.identity.provider() != provider
-                        || permit.identity.raw_channel_id() != channel.to_string() =>
-                {
-                    Claim::OtherIdentity
-                }
+                Some(permit) if permit.identity != identity => Claim::OtherIdentity,
                 Some(permit) => Claim::Permitted(permit.gate().current()),
             }
         });
         Self {
             gateway: ownership::gate(provider).current(),
-            writer,
+            writer: host::process_readiness().writer_state(channel),
             claim,
         }
     }
 
     fn judge(self) -> Result<Option<TransientIntake>, &'static str> {
-        use GatewayOwnership::{Lost, Unknown};
+        use {GatewayOwnership::*, TransientIntake::*};
         match (self.gateway, self.writer, self.claim) {
             (Lost, ..) => Err("gateway_lost"),
             (_, WriterState::Failed, _) => Err("startup_failed"),
@@ -378,12 +367,10 @@ impl Observed {
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),
-            (.., Claim::Reading | Claim::Permitted(Unknown)) => {
-                Ok(Some(TransientIntake::ExecutionRead))
-            }
-            (Unknown, ..) => Ok(Some(TransientIntake::GatewayLease)),
+            (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(Some(ExecutionRead)),
+            (Unknown, ..) => Ok(Some(GatewayLease)),
             (_, WriterState::Down, Claim::Home | Claim::Permitted(_)) => Ok(None),
-            _ => Ok(Some(TransientIntake::WriterStarting)),
+            _ => Ok(Some(WriterStarting)),
         }
     }
 
@@ -408,7 +395,9 @@ pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
 }
 
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {
-    if Observed::with(provider, channel, writer_seen(channel)).runs() {
+    let writer = writer_seen(channel);
+    let seen = Observed::now(provider, channel);
+    if (Observed { writer, ..seen }).runs() {
         IntakeRoute::Gateway
     } else {
         writer_unready(channel)
@@ -438,12 +427,10 @@ pub fn startup_failed(provider: &str, channel: u64) -> bool {
 
 fn writer_seen(channel: u64) -> WriterState {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(ready) = test_probe::answer(channel) {
-        return if ready {
-            WriterState::Ready
-        } else {
-            WriterState::Starting
-        };
+    match test_probe::answer(channel) {
+        Some(true) => return WriterState::Ready,
+        Some(false) => return WriterState::Starting,
+        None => {}
     }
     host::process_readiness().writer_state(channel)
 }

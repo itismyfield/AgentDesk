@@ -315,26 +315,17 @@ impl Readiness {
     pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
         let hosted = locked(&self.hosted);
         let live = locked(&self.live);
-        if locked(&self.startup_failures).contains_key(&channel) {
-            return WriterState::Failed;
-        }
-        let Some(live) = live.get(&channel) else {
-            return if hosted.contains_key(&channel) {
-                WriterState::Starting
-            } else {
-                WriterState::Absent
-            };
-        };
-        if *live.stopping.borrow() || live.resumed.has_changed().is_err() {
-            WriterState::Down
-        } else if !*live.resumed.borrow() {
-            WriterState::Starting
-        } else if !owned_now(&live.gate) {
-            WriterState::Down
-        } else if self.is_ready(channel) {
-            WriterState::Ready
-        } else {
-            WriterState::Starting
+        match live.get(&channel) {
+            _ if locked(&self.startup_failures).contains_key(&channel) => WriterState::Failed,
+            None if hosted.contains_key(&channel) => WriterState::Starting,
+            None => WriterState::Absent,
+            Some(live) if *live.stopping.borrow() || live.resumed.has_changed().is_err() => {
+                WriterState::Down
+            }
+            Some(live) if !*live.resumed.borrow() => WriterState::Starting,
+            Some(live) if !owned_now(&live.gate) => WriterState::Down,
+            Some(_) if self.is_ready(channel) => WriterState::Ready,
+            Some(_) => WriterState::Starting,
         }
     }
 

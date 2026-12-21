@@ -71,7 +71,11 @@ pub fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'st
     if fresh_input_refused(detail) {
         return Err("fresh_input_refused");
     }
-    super::Observed::now(provider, channel).hold()
+    let seen = super::Observed::now(provider, channel);
+    seen.hold()?;
+    let for_writer = IntakeRoute::Hold(detail.into()) == super::writer_unready(channel);
+    let kept = for_writer || seen.claim != super::Claim::Home;
+    kept.then_some(()).ok_or("execution_missing")
 }
 
 async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
@@ -214,7 +218,7 @@ fn judge_at(
     row: Option<i64>,
 ) -> IntakeRoute {
     let mut reason = "provider_or_turn_guard";
-    let route = super::judge_with(provider, channel, kind, |channel| {
+    let route = super::judge_with(provider, channel, kind, || {
         if kind != RuntimeHandoffKind::CodexTui {
             return super::writer_route(provider, channel);
         }
