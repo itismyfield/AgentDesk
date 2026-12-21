@@ -80,7 +80,7 @@ pub mod hang_dump_cleanup {
                 continue;
             };
             if modified >= cutoff {
-                continue; // not old enough
+                continue;
             }
 
             let size = metadata.len();

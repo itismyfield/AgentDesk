@@ -107,13 +107,11 @@ fn execute_intake_turn<'a>(
     turn: crate::services::cluster::intake_worker::WorkerTurn,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> crate::services::cluster::intake_worker::IntakeTurnFuture<'a> {
-    #[cfg(unix)]
-    drop(turn.proof);
-    Box::pin(crate::services::discord::router::execute_intake_turn_core(
-        http,
-        shared,
-        token,
-        turn.request,
-        uploads,
-    ))
+    Box::pin(async move {
+        let request = turn.into_request()?;
+        crate::services::discord::router::execute_intake_turn_core(
+            http, shared, token, request, uploads,
+        )
+        .await
+    })
 }

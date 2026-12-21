@@ -13,7 +13,7 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
         Box::pin(async move {
             assert_eq!(turn.proof.row().id, **expected);
             assert_eq!(turn.proof.row().status, IntakeOutboxStatus::Spawned);
-            assert_eq!(turn.request.intake_outbox_id, Some(**expected));
+            assert_eq!(turn.into_request()?.intake_outbox_id, Some(**expected));
             Ok(IntakeExecution::Executed)
         })
     };

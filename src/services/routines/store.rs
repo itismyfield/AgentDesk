@@ -160,12 +160,10 @@ pub struct RoutinePatch {
     pub checkpoint: Option<Option<Value>>,
     pub discord_thread_id: Option<Option<String>>,
     pub timeout_secs: Option<Option<i32>>,
-    /// An explicit definition also forces `execution_strategy = 'fresh'`.
     #[serde(skip)]
     pub execution_definition: Option<ExecutionDefinition>,
     pub headless_failure_notice_limit: Option<i32>,
     pub agent_id: Option<String>,
-    /// Replaces both provider and model; the route validated it against the routine's agents.
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
 }
@@ -201,23 +199,6 @@ impl RoutineStore {
         self.pool.as_ref()
     }
 
-    /// Routines that have been stuck in `paused` since before `threshold`.
-    ///
-    /// A `paused` routine is excluded from claims, so `updated_at` stops moving
-    /// the moment it pauses — it is therefore an accurate "paused_since" proxy
-    /// and no new column/migration is needed. Used by the runtime tick to alert
-    /// operators when a failed/timed-out routine would otherwise stay paused
-    /// forever (#3564).
-    ///
-    /// The cap is a generous safety ceiling rather than a real batch limit: a
-    /// deployment runs on the order of dozens of routines, so 500 comfortably
-    /// covers the entire paused set in one pass. A small `LIMIT 50` would cause
-    /// tail starvation — this tick never mutates the routine row it processes,
-    /// so once the paused backlog exceeds the limit the same oldest
-    /// (`updated_at ASC`) rows are returned every tick and the routines past the
-    /// cutoff would never get an alert. The cap only exists to bound a
-    /// pathological backlog; alert spam is already prevented by the per-routine
-    /// dedupe TTL on the outbox, not by this limit.
     pub async fn list_stale_paused_routines(
         &self,
         threshold: DateTime<Utc>,
@@ -243,11 +224,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list stale paused routines: {e}"))
     }
 
-    /// Return routines eligible for opt-in auto-resume: `pause_reason =
-    /// 'failure'` and `updated_at < threshold` (so the backoff window has
-    /// elapsed). Pre-existing rows with `pause_reason IS NULL` and rows with
-    /// `pause_reason = 'manual'` or `'migration_invalid'` are NOT returned,
-    /// so the caller never accidentally resumes an intentionally paused routine.
     pub async fn list_failure_paused_routines(
         &self,
         threshold: DateTime<Utc>,
@@ -279,30 +255,11 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list failure-paused routines: {e}"))
     }
 
-    /// Auto-resume a single failure-paused routine.
-    ///
-    /// Guards applied (defence-in-depth):
-    /// 1. `status = 'paused'` — only paused rows are touched.
-    /// 2. `pause_reason = 'failure'` — manual/migration_invalid/NULL rows are
-    ///    excluded, even if the caller somehow provided the wrong id.
-    /// 3. `schedule IS NOT NULL OR next_due_at IS NOT NULL` — mirrors the
-    ///    `ResumeRequiresNextDueAt` guard: schedule-less routines with no
-    ///    `next_due_at` cannot be resumed (they would never fire again).
-    /// 4. `updated_at < threshold` — re-checks the backoff window *atomically*
-    ///    under the row lock. Without this, a concurrent update that refreshes
-    ///    `updated_at` between the list scan and this call could be resumed
-    ///    before the configured backoff elapsed (#3573).
-    ///
-    /// `threshold` must be the same cutoff used by `list_failure_paused_routines`.
-    ///
-    /// Returns `true` if exactly one row was updated (resume applied).
     pub async fn auto_resume_failure_paused_routine(
         &self,
         routine_id: &str,
         threshold: DateTime<Utc>,
     ) -> Result<bool, anyhow::Error> {
-        // Check the ResumeRequiresNextDueAt guard first so we can return the
-        // typed error rather than silently returning false.
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             r#"
@@ -362,7 +319,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Claim one enabled routine immediately, independent of its schedule.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
         let Some(placement) = self.run_placement(routine_id, None).await? else {
@@ -413,7 +369,6 @@ impl RoutineStore {
     ) -> Result<bool> {
         let normalized = normalize_optional_text(Some(discord_thread_id.to_string()))
             .ok_or_else(|| anyhow!("discord_thread_id must not be empty"))?;
-        // The in-flight run that created the thread keeps targeting it on retries.
         let result: Option<i32> = sqlx::query_scalar(
             r#"
             WITH routine AS (
@@ -604,8 +559,6 @@ struct CloseRun<'a> {
     last_result: Option<&'a str>,
     next_due_at: NextDueAtUpdate,
     pause_routine: bool,
-    /// Written to `routines.pause_reason` when `pause_routine` is true.
-    /// `None` is safe (leaves the column unchanged) for non-pause close paths.
     pause_reason: Option<&'a str>,
 }
 
@@ -729,10 +682,6 @@ fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
 }
 
 impl RoutineStore {
-    /// Extend the lease for a running routine run.
-    ///
-    /// Executors must call this periodically while JS execution is active.
-    /// Boot recovery only interrupts rows whose lease has expired.
     pub async fn heartbeat_run(&self, run_id: &str) -> Result<bool> {
         self.extend_run_lease(run_id, false).await
     }
@@ -776,18 +725,9 @@ impl RoutineStore {
 }
 
 impl RoutineStore {
-    /// Boot recovery: mark expired-lease `running` runs as `interrupted`, clear
-    /// `in_flight_run_id` on their parent routines. Called once at worker
-    /// startup before the tick loop begins. Running rows without an expired
-    /// lease are left alone so a second server instance cannot interrupt work
-    /// that another instance is actively executing.
-    ///
-    /// Returns the expired-lease runs that were recovered.
     pub async fn recover_stale_running_runs(&self) -> Result<Vec<RecoveredRoutineRun>> {
         let mut tx = self.pool.begin().await?;
 
-        // Close expired leases. The UPDATE re-checks status and lease expiry
-        // under the row lock so a concurrently finished run is not clobbered.
         let recovered: Vec<RecoveredRoutineRun> = sqlx::query_as(
             r#"
             WITH expired AS (
@@ -843,7 +783,6 @@ impl RoutineStore {
         let recovered_run_ids: Vec<&str> =
             recovered.iter().map(|run| run.run_id.as_str()).collect();
 
-        // Release only locks that still point at the interrupted run.
         sqlx::query(
             r#"
             UPDATE routines AS r
@@ -877,11 +816,6 @@ type DueRow = (
 );
 
 impl RoutineStore {
-    /// Claim due routines in a short transaction.
-    ///
-    /// This only creates `routine_runs` rows and marks parent routines
-    /// in-flight. JS execution and finish/fail handling must happen after this
-    /// transaction commits.
     pub async fn claim_due_runs(&self, limit: u32) -> Result<Vec<ClaimedRoutineRun>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -1518,8 +1452,6 @@ mod tests {
             Some(87)
         );
         assert!(obs.pointer("/value/secret_field").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
         assert_eq!(
             obs.get("key").and_then(Value::as_str),
             Some("routine_observation:candidate_approved:candidate-b")
@@ -1555,8 +1487,6 @@ mod tests {
             "dispatched_at must pass through so executor and recommender can read actual dispatch time"
         );
         assert!(obs.pointer("/value/internal_state").is_none());
-        // source defaults to "precomputed_digest" for unknown source_kinds;
-        // the key itself is the authoritative route for JS to identify the marker type.
         assert_eq!(
             obs.get("key").and_then(Value::as_str),
             Some("routine_observation:candidate_dispatched:candidate-c")
@@ -1711,15 +1641,6 @@ mod tests {
             }
         );
 
-        // This asserts the projection helper's own output for the DELETE
-        // argument shape, without the flaky formatted tracing capture. It does
-        // NOT observe the production call site: the helper is invoked here with
-        // arguments this test supplies, so changing what the DELETE handler
-        // actually passes — say, its `caller_agent_id` — leaves this test green.
-        // Nor does it inspect subscriber output or see fields added directly
-        // inside `tracing::info!`. Closing either gap needs a seam that reports
-        // the emitted values back from the production path; tracked as a site on
-        // umbrella #5003.
         assert_eq!(LOG_TARGET, "agentdesk::api_caller_observability");
         assert_eq!(
             routine_delete_identity_consumption_fields(Some(&principal), Some("resolved-codex"))
@@ -1737,8 +1658,6 @@ mod tests {
             ]
         );
     }
-
-    // --- pause_reason field tests ---
 
     #[test]
     fn pause_reason_constants_have_correct_values() {
@@ -1766,9 +1685,6 @@ mod tests {
 
     #[test]
     fn auto_resume_guard_rejects_schedule_less_no_next_due() {
-        // auto_resume_failure_paused_routine applies resume_without_next_due_is_invalid.
-        // Verify the predicate behaviour for the auto-resume eligibility check:
-        // a routine with neither schedule nor next_due_at must be rejected.
         assert!(
             resume_without_next_due_is_invalid(None, None),
             "schedule-less + no next_due_at must be invalid (ResumeRequiresNextDueAt)"
@@ -1777,8 +1693,6 @@ mod tests {
 
     #[test]
     fn auto_resume_guard_allows_scheduled_routine() {
-        // A routine with a schedule is always resumable (the store will derive
-        // next_due_at from the schedule expression).
         assert!(
             !resume_without_next_due_is_invalid(Some("@every 1h"), None),
             "scheduled routine must be valid even without explicit next_due_at"
@@ -1797,17 +1711,11 @@ mod tests {
 
     #[test]
     fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
-        // Document the eligibility contract: only "failure" is eligible;
-        // The SQL WHERE clause `pause_reason = PAUSE_REASON_FAILURE` enforces
-        // this at the DB layer; this unit test pins the constant values so a
-        // refactor cannot silently widen the eligible set.
         let failure = super::PAUSE_REASON_FAILURE;
         let manual = super::PAUSE_REASON_MANUAL;
 
         assert_ne!(failure, manual);
 
-        // The auto-resume SQL binds exactly PAUSE_REASON_FAILURE.
-        // Any value that differs from it is excluded from auto-resume.
         assert_eq!(failure, "failure");
         assert_ne!(manual, "failure");
     }

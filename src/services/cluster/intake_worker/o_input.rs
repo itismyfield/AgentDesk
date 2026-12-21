@@ -121,6 +121,15 @@ fn verified(
         .then_some(proof)
 }
 
+impl WorkerTurn {
+    pub fn into_request(self) -> Result<IntakeRequest, &'static str> {
+        #[cfg(unix)]
+        verified(self.proof, &self.request, self.waits)
+            .ok_or("worker request does not match spawned intake")?;
+        Ok(self.request)
+    }
+}
+
 pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     row: &IntakeOutboxRow,
     (execute, waits): (ExecuteIntakeTurn<S, T>, CheckpointWaits),
@@ -130,13 +139,6 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     request: IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> Result<IntakeExecution, Box<dyn std::error::Error + Send + Sync>> {
-    #[cfg(unix)]
-    let proof = verified(
-        BeforeEffects::issue(scope_key::WorkerScopeKey(()), row),
-        &request,
-        waits,
-    )
-    .ok_or("worker request does not match spawned intake")?;
     #[cfg(not(unix))]
     let _ = (row, waits);
     execute(
@@ -146,7 +148,9 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
         WorkerTurn {
             request,
             #[cfg(unix)]
-            proof,
+            proof: BeforeEffects::issue(scope_key::WorkerScopeKey(()), row),
+            #[cfg(unix)]
+            waits,
         }
         .into(),
         uploads,

@@ -36,9 +36,11 @@ pub type IntakeTurnFuture<'a> = Pin<
     >,
 >;
 pub struct WorkerTurn {
-    pub request: IntakeRequest,
+    pub(super) request: IntakeRequest,
     #[cfg(unix)]
-    pub proof: super::BeforeEffects,
+    pub(super) waits: CheckpointWaits,
+    #[cfg(unix)]
+    pub(super) proof: super::BeforeEffects,
 }
 
 #[cfg(any(test, feature = "test-support"))]
