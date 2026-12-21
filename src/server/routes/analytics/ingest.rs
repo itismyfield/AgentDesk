@@ -132,12 +132,12 @@ pub(in crate::server::routes) async fn ingest(
     if !req
         .extensions()
         .get::<RequestPrincipal>()
-        .is_some_and(|principal| principal.auth_strength == AuthStrength::ServerAdmin)
+        .is_some_and(|principal| matches!(principal.auth_strength, AuthStrength::Loopback | AuthStrength::ServerAdmin))
     {
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::Policy,
-            "usage ingest requires the server bearer token",
+            "usage ingest requires a direct loopback request or the server bearer token",
         ));
     }
 

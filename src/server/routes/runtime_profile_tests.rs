@@ -249,13 +249,9 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
         let app = compose_api_router(state.clone()).with_state(state);
         let mut query = ingest_request(&body, bearer);
         query.extensions_mut().insert(super::auth::loopback_peer());
-        query.headers_mut().insert("host", "localhost".parse().unwrap());
-        query.headers_mut().insert(
-            "origin",
-            format!("http://localhost:{}", config.server.port)
-                .parse()
-                .unwrap(),
-        );
+        let host = format!("localhost:{}", config.server.port);
+        query.headers_mut().insert("host", host.parse().unwrap());
+        query.headers_mut().insert("origin", format!("http://{host}").parse().unwrap());
         assert_eq!(app.oneshot(query).await.unwrap().status(), expected);
     }
 }
