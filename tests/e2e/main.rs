@@ -1575,7 +1575,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
 
             test.drain().await;
-            let posts = test.mock.messages.lock().unwrap().len();
+            let message_ids = |test: &Self| {
+                test.mock
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = message_ids(&test);
             test.retain_prior_execution(
                 &queue,
                 &format!("codex/{hash}"),
@@ -1594,9 +1603,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             test.restart().await;
             test.expect_idle_queue_hold(true).await;
             let after_boot = read(&queue).unwrap();
-            assert_eq!(test.mock.messages.lock().unwrap().len(), posts);
+            assert_eq!(message_ids(&test), before);
             test.assert_inputs(&["held9054"]);
-            test.send("!clear");
+            let command = test.send("!clear");
+            let command_id = command["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
             test.until("clear response", || {
                 test.count("세션을 초기화했어요.") > 0
                     || test.count("세션 정리를 아직 확인하지 못했어요.") > 0
@@ -1604,12 +1614,20 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             assert_eq!(test.count("세션을 초기화했어요."), 1);
             assert_eq!(after_boot["retained_inputs"], json!([retained]));
-            assert_eq!(test.mock.messages.lock().unwrap().len(), posts + 1);
+            let after = message_ids(&test);
+            let mut replies = after.difference(&before).filter(|&&id| id != command_id);
+            let reply = replies.next().unwrap();
+            assert_eq!(
+                test.mock.messages.lock().unwrap()[reply].reply_to,
+                Some(command_id)
+            );
+            assert!(replies.next().is_none());
             assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
             test.expect_idle_queue_hold(false).await;
 
             test.restart().await;
             test.expect_idle_queue_hold(false).await;
+            assert_eq!(message_ids(&test), after);
             test.mock.dispatch.send(event).unwrap();
             let fresh = test.send("next9054");
             test.visible("fresh9054").await;
