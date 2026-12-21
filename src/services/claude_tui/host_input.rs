@@ -348,9 +348,7 @@ fn ensure_named_success(output: Output, name: &str) -> Result<(), String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputTarget {
-    /// A confirmed tmux session.
     Tmux(String),
-    /// A recorded Herdr pane; it takes keys only through its own gate.
     Herdr(HerdrTarget),
     Refused(InputRefusal),
 }
@@ -361,7 +359,6 @@ impl InputTarget {
         Self::legacy_tmux(session_name)
     }
 
-    /// A legacy tmux caller already confirmed the session's host.
     pub(crate) fn legacy_tmux(session_name: &str) -> Self {
         Self::Tmux(session_name.to_string())
     }
@@ -397,7 +394,6 @@ impl InputTarget {
         }
     }
 
-    /// The session a tmux-only path may drive; a Herdr pane is not one.
     pub(crate) fn tmux_session(&self) -> Result<&str, InputRefusal> {
         match self {
             Self::Tmux(session) => Ok(session),
@@ -407,7 +403,6 @@ impl InputTarget {
     }
 }
 
-/// Herdr's gate judges each write and pins the judgment for the send right after it.
 impl MutationGate for HerdrTarget {
     fn admit(&self, session: &str) -> Result<(), InputRefusal> {
         self.admit_as(session, HerdrMutation::Input)
@@ -474,7 +469,6 @@ impl InputRun {
         }
     }
 
-    /// The `Result` legacy tmux callers return, with their original error text.
     pub fn into_legacy(self) -> Result<(), String> {
         match self {
             Self::Applied => Ok(()),
@@ -496,7 +490,6 @@ fn refused_message(refusal: InputRefusal) -> String {
     format!("claude tui input refused before mutation: {refusal:?}")
 }
 
-/// Runs `actions` on `target`, admitting every pane mutation through `gate`.
 pub fn run_plan(
     target: &InputTarget,
     gate: &dyn MutationGate,
