@@ -1,3 +1,4 @@
+use crate::config::test_instance::environment::LoginRelay;
 use crate::services::process::reaping::CommandReapExt;
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -128,24 +129,16 @@ pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Res
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
-    crate::config::test_instance::environment::claude_relay_command(config, event, shell_quote)
+    LoginRelay::Claude.command(config, event, &config.session_id, shell_quote)
 }
 
 fn codex_hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
-    let session_id = codex_hook_command_session_id(config);
-    [
-        shell_quote(&config.agentdesk_exe),
-        "codex-hook-relay".to_string(),
-        "--endpoint".to_string(),
-        shell_quote(&config.endpoint),
-        "--provider".to_string(),
-        shell_quote(&config.provider),
-        "--event".to_string(),
-        shell_quote(event),
-        "--session-id".to_string(),
-        shell_quote(session_id),
-    ]
-    .join(" ")
+    LoginRelay::Codex.command(
+        config,
+        event,
+        codex_hook_command_session_id(config),
+        shell_quote,
+    )
 }
 
 fn codex_hook_command_session_id(config: &HookBundleConfig) -> &str {

@@ -21,19 +21,6 @@ impl GuardedClearOutcome {
         Self::checked(provider, snapshot, settled, matches, before_remove)
     }
 
-    pub(in crate::services::discord) fn for_downtime(
-        provider: &ProviderKind,
-        snapshot: &InflightTurnState,
-        accepts: impl FnOnce(&InflightTurnState) -> bool,
-    ) -> Self {
-        let matches = |row: &InflightTurnState| {
-            row.restart_generation == snapshot.restart_generation
-                && row.restart_attempt == snapshot.restart_attempt
-                && accepts(row)
-        };
-        Self::checked(provider, snapshot, true, matches, |_| true).0
-    }
-
     pub(in crate::services::discord) fn for_snapshot_with_detail(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
@@ -76,16 +63,6 @@ impl InflightTurnState {
             && self
                 .restart_generation
                 .is_some_and(|generation| generation != 0 && generation < current)
-    }
-}
-
-#[cfg(unix)]
-impl InflightTurnState {
-    pub fn watchdog_may_settle_restart(&self) -> bool {
-        self.restart_mode.is_none()
-            || (self.prior_drain_restart()
-                && self.user_msg_id != 0
-                && self.native_execution().is_some())
     }
 }
 

@@ -107,31 +107,6 @@ pub(super) fn watcher_persisted_status_panel_msg_id(
     })
 }
 
-/// #3003 (codex P2 r2/r25): is the loaded inflight a TUI-direct/external-input
-/// turn for *this* `tmux_session_name`, owned by the watcher relay (not
-/// `turn_bridge` / the session-bound relay)? Both guards prevent the watcher
-/// from publishing an orphan/duplicate status panel for the wrong turn or
-/// wrong owner.
-#[allow(dead_code)] // #3034: pinned by the watcher unit tests.
-pub(super) fn watcher_inflight_is_external_input_for_session(
-    inflight: Option<&InflightTurnState>,
-    tmux_session_name: &str,
-) -> bool {
-    inflight
-        .filter(|state| state.tmux_session_name.as_deref() == Some(tmux_session_name))
-        .is_some_and(|state| {
-            watcher_inflight_represents_external_input(Some(state))
-                && matches!(
-                    state.effective_relay_owner_kind(),
-                    crate::services::discord::inflight::RelayOwnerKind::Watcher
-                )
-        })
-}
-
-/// status-panel-v2 variant of `watcher_inflight_is_external_input_for_session`:
-/// same session + watcher-relay-owner guards, but gated on the broader
-/// `watcher_inflight_is_panel_eligible` so synthetic monitor/self-paced turns
-/// also get a panel. Used only at panel-lifecycle sites.
 pub(super) fn watcher_inflight_is_panel_eligible_for_session(
     inflight: Option<&InflightTurnState>,
     tmux_session_name: &str,

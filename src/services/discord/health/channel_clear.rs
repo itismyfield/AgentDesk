@@ -8,6 +8,7 @@ pub(crate) struct ChannelClearOutcome {
     pub(crate) refused: bool,
     pub(crate) turn_stopped: bool,
     pub(crate) discarded_count: Option<usize>,
+    pub(crate) failed: Vec<String>,
     pub(crate) reason: Option<String>,
     pub(crate) provider: String,
     pub(crate) notice: String,
@@ -87,20 +88,47 @@ impl HealthRegistry {
         let result = ClearCommand::Http { reason }
             .run(http, shared, provider, channel_id, actor)
             .await;
-        let (cleared, refused, turn_stopped, discarded_count, notice, reason) = match result {
+        let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
+        {
             Ok(report) => {
                 let cleared = report.confirmed();
                 let reason = report
                     .warning()
                     .or_else(|| (!cleared).then(|| report.reply()));
                 let (stopped, count) = (report.stopped_turn(), report.discarded_count());
-                (cleared, false, stopped, count, report.reply(), reason)
+                let failed = report.failed_writes();
+                (
+                    cleared,
+                    false,
+                    stopped,
+                    count,
+                    failed,
+                    report.reply(),
+                    reason,
+                )
             }
             Err(error) => {
                 let error = error.to_string();
-                (false, true, false, None, error.clone(), Some(error))
+                (
+                    false,
+                    true,
+                    false,
+                    None,
+                    Vec::new(),
+                    error.clone(),
+                    Some(error),
+                )
             }
         };
+        if !cleared {
+            tracing::warn!(
+                channel_id = channel_id.get(),
+                refused,
+                ?failed,
+                reason = reason.as_deref().unwrap_or_default(),
+                "channel clear not confirmed"
+            );
+        }
         let posted = channel_id.say(http, &notice).await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
@@ -110,6 +138,7 @@ impl HealthRegistry {
             refused,
             turn_stopped,
             discarded_count,
+            failed,
             reason,
             provider: provider.as_str().to_string(),
             notice,

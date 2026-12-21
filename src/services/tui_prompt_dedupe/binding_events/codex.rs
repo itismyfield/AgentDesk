@@ -5,6 +5,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::codex_tui::session::codex_tui_rollout_paths_same;
 use crate::services::codex_tui::session::source_observation::VerifiedCodexHookSource;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+use std::sync::Arc;
 
 // Provider workers inherit only a fixture's explicit test root, never the live runtime root.
 #[cfg(any(test, feature = "test-support"))]
@@ -404,17 +405,43 @@ fn ownership_context(context: &BindingContext) -> io::Result<u64> {
         .ok_or_else(|| invalid("Codex ownership has no channel"))
 }
 
-/// Called with the log mutex held; validate every line before selecting an incarnation.
-fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
+struct CheckedOwnership(Arc<LogRead<Logged>>);
+
+fn ownership_log(channel: u64) -> io::Result<Arc<CheckedOwnership>> {
     let path = log_path(channel)?.ok_or_else(|| invalid("Codex binding log unavailable"))?;
-    let read = read_log::<Logged>(&path)?;
-    if read.lines != read.records.len() as u64 {
-        return Err(invalid("unreadable Codex ownership history"));
-    }
-    checked_ownership_records(channel, read.records.clone())
+    read_cache::read(&path, |path| {
+        let read = read_log::<Logged>(path)?;
+        if read.lines != read.records.len() as u64 {
+            return Err(invalid("unreadable Codex ownership history"));
+        }
+        validate_ownership_records(channel, &read.records)?;
+        Ok(CheckedOwnership(read))
+    })
+}
+
+fn ownership_record<T>(
+    channel: u64,
+    seq: u64,
+    get: impl FnOnce(&Logged) -> Option<T>,
+) -> io::Result<Option<T>> {
+    let read = ownership_log(channel)?;
+    Ok(seq
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| read.0.records.get(index))
+        .and_then(get))
+}
+
+fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
+    Ok(ownership_log(channel)?.0.records.clone())
 }
 
 fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<Vec<Logged>> {
+    validate_ownership_records(channel, &records)?;
+    Ok(records)
+}
+
+fn validate_ownership_records(channel: u64, records: &[Logged]) -> io::Result<()> {
     for (index, logged) in records.iter().enumerate() {
         let event = &logged.event;
         if event.seq != index as u64 + 1 || event.channel_id != channel {
@@ -480,8 +507,8 @@ fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<V
             {
                 return Err(invalid("Codex claim/source mismatch"));
             }
-            validate_reused_proof(proof, event, &records)?;
-            validate_witnesses(proof, event, &records)?;
+            validate_reused_proof(proof, event, records)?;
+            validate_witnesses(proof, event, records)?;
         }
     }
     let mut checked = std::collections::HashSet::new();
@@ -490,10 +517,10 @@ fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<V
         .filter_map(|record| record.codex_ownership.as_ref())
     {
         if checked.insert((&proof.context.tmux_session, &proof.context.execution_nonce)) {
-            fold_records(&proof.context, &records)?;
+            fold_records(&proof.context, records)?;
         }
     }
-    Ok(records)
+    Ok(())
 }
 
 /// The first proof of an executed resume may resolve the native resume Pending naming its
@@ -622,22 +649,22 @@ pub fn read_ownership(context: &BindingContext) -> io::Result<Fold> {
 pub fn proof_at_seq(context: &BindingContext, seq: u64) -> io::Result<Option<VerifiedProof>> {
     let channel = ownership_context(context)?;
     let _logs = lock_logs();
-    Ok(ownership_records(channel)?.into_iter().find_map(|logged| {
-        let ownership = logged.codex_ownership?;
-        if logged.event.seq != seq || ownership.context != *context {
+    ownership_record(channel, seq, |logged| {
+        let ownership = logged.codex_ownership.as_ref()?;
+        if ownership.context != *context {
             return None;
         }
-        match logged.event.new {
+        match &logged.event.new {
             BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
                 Some(VerifiedProof {
                     seq,
-                    source,
-                    ownership,
+                    source: source.clone(),
+                    ownership: ownership.clone(),
                 })
             }
             _ => None,
         }
-    }))
+    })
 }
 
 pub fn latest_ownership(

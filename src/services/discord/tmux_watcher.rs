@@ -142,9 +142,6 @@ mod jsonl_rotation;
 #[path = "tmux_watcher/loop_poll_prologue.rs"]
 pub mod loop_poll_prologue;
 
-#[path = "tmux_watcher/stall_exit.rs"]
-mod stall_exit;
-
 #[path = "tmux_watcher/streaming_status_tick.rs"]
 pub mod streaming_status_tick;
 

@@ -84,7 +84,6 @@ mod store;
 pub static ROW_PUBLICATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-pub(super) use circuit_removal::InflightDeleteRequest;
 use circuit_removal::handoff_before_discard_locked;
 // #3479: the FS path layout + advisory-lock guard moved to `store.rs`.
 // `inflight_state_path` / `lock_inflight_state_path` are re-exported at the module-tree visibility so
@@ -175,8 +174,6 @@ pub use self::orphan_relay_reclaim::{
 pub mod clear_store;
 #[cfg(any(test, feature = "test-support"))]
 pub use clear_store::inject_archive_read_error;
-#[allow(unused_imports)]
-pub(in crate::services::discord) use clear_store::operator_disposition_remove_pinned;
 pub mod save_store;
 
 // Shared persist/validate primitives (moved to `store.rs`): re-imported at the
@@ -305,11 +302,8 @@ pub fn inflight_state_version() -> u32 {
     INFLIGHT_STATE_VERSION
 }
 
-pub fn delete_inflight_state_file<'a>(
-    request: impl Into<InflightDeleteRequest<'a>>,
-    channel_id: u64,
-) -> bool {
-    request.into().delete(channel_id)
+pub fn delete_inflight_state_file(provider: &ProviderKind, channel_id: u64) -> bool {
+    circuit_removal::delete(provider, channel_id)
 }
 
 fn now_string() -> String {
@@ -392,33 +386,6 @@ fn malformed_top_level_receipt_key(content: &str) -> bool {
 fn receipt_protected_path(path: &Path) -> bool {
     fs::read(path).is_ok_and(|bytes| raw_before_start_receipt(&String::from_utf8_lossy(&bytes)))
 }
-pub fn before_start_receipt_present(provider: &ProviderKind, channel: u64) -> bool {
-    inflight_runtime_root()
-        .is_some_and(|root| receipt_protected_path(&inflight_state_path(&root, provider, channel)))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InflightDeleteOutcome {
-    Deleted,
-    AlreadyAbsent,
-    ProtectedReceipt,
-    Failed,
-}
-pub fn delete_inflight_state_file_checked(
-    provider: &ProviderKind,
-    channel: u64,
-) -> InflightDeleteOutcome {
-    let result = std::cell::Cell::new(InflightDeleteOutcome::Failed);
-    delete_inflight_state_file(
-        InflightDeleteRequest {
-            provider,
-            result: Some(&result),
-        },
-        channel,
-    );
-    result.into_inner()
-}
-
 fn bump_save_generation_for_write(
     path: &Path,
     state: &mut InflightTurnState,
@@ -656,11 +623,8 @@ mod test_rows {
 
 #[cfg(test)]
 mod stall_recovery_tests {
+    use super::clear_store::clear_inflight_state_if_matches_identity_in_root;
     use super::clear_store::clear_rebind_origin_inflight_state_if_matches_identity_in_root;
-    use super::clear_store::{
-        clear_inflight_state_if_matches_identity_in_root,
-        clear_inflight_state_if_matches_tmux_response_in_root,
-    };
     use super::ownership_ops::clear_current_msg_if_matches_in_root;
     use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
     use super::save_store::{
@@ -1500,25 +1464,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn tmux_response_guard_clears_matching_delivered_idle_relay() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
-        state.full_response = "done from idle relay".to_string();
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_tmux_response_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            "AgentDesk-claude-adk",
-            "done from idle relay",
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(saved_rows(temp.path(), &ProviderKind::Claude).is_empty());
-    }
-
-    #[test]
     fn identity_guard_preserves_same_named_respawn() {
         let temp = TempDir::new().unwrap();
         let mut old_turn = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 100);
@@ -1995,27 +1940,6 @@ mod stall_recovery_tests {
 
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
         assert!(saved_rows(temp.path(), &ProviderKind::Codex).is_empty());
-    }
-
-    #[test]
-    fn tmux_response_guard_preserves_new_turn_with_different_response() {
-        let temp = TempDir::new().unwrap();
-        let mut state = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 101);
-        state.full_response = String::new();
-        save_inflight_state_in_root(temp.path(), &state).unwrap();
-
-        let outcome = clear_inflight_state_if_matches_tmux_response_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            321,
-            "AgentDesk-claude-adk",
-            "previous idle relay response",
-        );
-
-        assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        let still_there = saved_rows(temp.path(), &ProviderKind::Claude);
-        assert_eq!(still_there.len(), 1);
-        assert_eq!(still_there[0].user_msg_id, 101);
     }
 
     #[test]

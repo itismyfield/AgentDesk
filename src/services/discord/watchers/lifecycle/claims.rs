@@ -5,7 +5,6 @@ pub(crate) enum WatcherClaimAction {
     SpawnFresh,
     SpawnReplacedStale,
     SpawnReplacedDifferentSession,
-    SpawnReplacedForced,
     ReuseExisting,
 }
 
@@ -55,7 +54,6 @@ impl WatcherClaimOutcome {
             WatcherClaimAction::SpawnFresh
                 | WatcherClaimAction::SpawnReplacedStale
                 | WatcherClaimAction::SpawnReplacedDifferentSession
-                | WatcherClaimAction::SpawnReplacedForced
         )
     }
 
@@ -64,7 +62,6 @@ impl WatcherClaimOutcome {
             self.action,
             WatcherClaimAction::SpawnReplacedStale
                 | WatcherClaimAction::SpawnReplacedDifferentSession
-                | WatcherClaimAction::SpawnReplacedForced
         )
     }
 
@@ -73,7 +70,6 @@ impl WatcherClaimOutcome {
             WatcherClaimAction::SpawnFresh => "spawn_fresh",
             WatcherClaimAction::SpawnReplacedStale => "spawn_replaced_stale",
             WatcherClaimAction::SpawnReplacedDifferentSession => "spawn_replaced_different_session",
-            WatcherClaimAction::SpawnReplacedForced => "spawn_replaced_forced",
             WatcherClaimAction::ReuseExisting => "reuse_existing",
         }
     }
@@ -100,13 +96,6 @@ pub struct ThreadFollowUpParent {
 }
 
 impl ThreadFollowUpParent {
-    fn persisted(channel_id: ChannelId) -> Self {
-        Self {
-            channel_id,
-            provenance: "persisted_inflight",
-        }
-    }
-
     fn live_discord(channel_id: ChannelId) -> Self {
         Self {
             channel_id,
@@ -119,19 +108,6 @@ pub fn thread_follow_up_parent_from_live(
     thread_parent_channel_id: Option<ChannelId>,
 ) -> Option<ThreadFollowUpParent> {
     thread_parent_channel_id.map(ThreadFollowUpParent::live_discord)
-}
-
-pub fn thread_follow_up_parent_channel_id(
-    channel_id: ChannelId,
-    logical_channel_id: Option<u64>,
-    thread_id: Option<u64>,
-) -> Option<ThreadFollowUpParent> {
-    (thread_id == Some(channel_id.get()))
-        .then_some(logical_channel_id)
-        .flatten()
-        .filter(|parent_channel_id| *parent_channel_id != channel_id.get())
-        .map(ChannelId::new)
-        .map(ThreadFollowUpParent::persisted)
 }
 
 fn observe_cross_channel_tmux_claim(
@@ -341,7 +317,16 @@ pub fn claim_or_reuse_watcher(
     provider: &ProviderKind,
     source: &str,
 ) -> WatcherClaimOutcome {
-    claim_watcher(watchers, channel_id, handle, provider, source, false, None)
+    claim_or_reuse_watcher_for_host(
+        watchers,
+        channel_id,
+        handle,
+        provider,
+        source,
+        None,
+        WatchHost::Legacy,
+    )
+    .expect("a legacy claim on an unlisted pane is never withheld")
 }
 
 pub fn claim_or_reuse_watcher_for_host(
@@ -352,70 +337,6 @@ pub fn claim_or_reuse_watcher_for_host(
     source: &str,
     thread_parent: Option<ThreadFollowUpParent>,
     host: WatchHost,
-) -> Result<WatcherClaimOutcome, WatchWithheld> {
-    let claim = (source, false, thread_parent, host);
-    claim_watcher_for_host(watchers, channel_id, handle, provider, claim)
-}
-
-/// Force a fresh watcher/converter generation even when a live same-session
-/// incumbent watches the same output path. Recovery uses this only after it
-/// proves that the persisted Codex render seed belongs to an earlier provider
-/// turn: reusing that incumbent would keep the stale Discord anchor alive.
-#[cfg(any(test, feature = "test-support"))]
-pub fn claim_or_replace_watcher(
-    watchers: &TmuxWatcherRegistry,
-    channel_id: ChannelId,
-    handle: TmuxWatcherHandle,
-    provider: &ProviderKind,
-    source: &str,
-) -> WatcherClaimOutcome {
-    claim_watcher(watchers, channel_id, handle, provider, source, true, None)
-}
-
-pub fn claim_or_replace_watcher_for_host(
-    watchers: &TmuxWatcherRegistry,
-    channel_id: ChannelId,
-    handle: TmuxWatcherHandle,
-    provider: &ProviderKind,
-    source: &str,
-    thread_parent: Option<ThreadFollowUpParent>,
-    host: WatchHost,
-) -> Result<WatcherClaimOutcome, WatchWithheld> {
-    let claim = (source, true, thread_parent, host);
-    claim_watcher_for_host(watchers, channel_id, handle, provider, claim)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn claim_watcher(
-    watchers: &TmuxWatcherRegistry,
-    channel_id: ChannelId,
-    handle: TmuxWatcherHandle,
-    provider: &ProviderKind,
-    source: &str,
-    force_replace_live_same_tmux: bool,
-    thread_parent: Option<ThreadFollowUpParent>,
-) -> WatcherClaimOutcome {
-    let claim = (
-        source,
-        force_replace_live_same_tmux,
-        thread_parent,
-        WatchHost::Legacy,
-    );
-    claim_watcher_for_host(watchers, channel_id, handle, provider, claim)
-        .expect("a legacy claim on an unlisted pane is never withheld")
-}
-
-fn claim_watcher_for_host(
-    watchers: &TmuxWatcherRegistry,
-    channel_id: ChannelId,
-    handle: TmuxWatcherHandle,
-    provider: &ProviderKind,
-    (source, force_replace_live_same_tmux, thread_parent, host): (
-        &str,
-        bool,
-        Option<ThreadFollowUpParent>,
-        WatchHost,
-    ),
 ) -> Result<WatcherClaimOutcome, WatchWithheld> {
     let guard = lock_tmux_watcher_registry();
     let _admission = admit_claim(channel_id, &handle.tmux_session_name, host)?;
@@ -435,10 +356,8 @@ fn claim_watcher_for_host(
         // that provisional path must not downgrade the live registry binding.
         let replace_for_output_path =
             output_path_changed && !turn_start_uses_provisional_output_path;
-        let replaces_existing = force_replace_live_same_tmux
-            || existing_cancelled
-            || replace_paused_incumbent
-            || replace_for_output_path;
+        let replaces_existing =
+            existing_cancelled || replace_paused_incumbent || replace_for_output_path;
         if channel_id != existing_channel_id {
             observe_cross_channel_tmux_claim(
                 Some(provider),
@@ -464,7 +383,6 @@ fn claim_watcher_for_host(
                     tmux_session = %requested_tmux,
                     existing_channel = existing_channel_id.get(),
                     existing_cancelled,
-                    force_replace_live_same_tmux,
                     replace_paused_incumbent,
                     output_path_changed,
                     "watcher claim cancelled same-tmux incumbent before spawning replacement"
@@ -566,13 +484,7 @@ fn claim_watcher_for_host(
             channel_id.get(),
             source,
         );
-        if force_replace_live_same_tmux && same_tmux {
-            WatcherClaimOutcome::new(
-                WatcherClaimAction::SpawnReplacedForced,
-                channel_id,
-                installed_incarnation.clone(),
-            )
-        } else if same_tmux {
+        if same_tmux {
             WatcherClaimOutcome::new(
                 WatcherClaimAction::SpawnReplacedStale,
                 channel_id,
@@ -587,13 +499,7 @@ fn claim_watcher_for_host(
         }
     } else {
         watchers.insert_locked(&guard, channel_id, handle);
-        if force_replace_live_same_tmux && removed_stale_same_tmux {
-            WatcherClaimOutcome::new(
-                WatcherClaimAction::SpawnReplacedForced,
-                channel_id,
-                installed_incarnation.clone(),
-            )
-        } else if removed_stale_same_tmux {
+        if removed_stale_same_tmux {
             WatcherClaimOutcome::new(
                 WatcherClaimAction::SpawnReplacedStale,
                 channel_id,
@@ -660,15 +566,16 @@ pub fn claim_cross_channel_tmux_watcher_for_test(
         existing_channel_id,
         handle(tmux_session_name),
     ));
-    let outcome = claim_watcher(
+    let outcome = claim_or_reuse_watcher_for_host(
         &watchers,
         requested_channel_id,
         handle(tmux_session_name),
         &ProviderKind::Claude,
         "high_risk_recovery_4984",
-        false,
         thread_follow_up_parent_from_live(thread_parent_channel_id),
-    );
+        WatchHost::Legacy,
+    )
+    .expect("a legacy claim on an unlisted pane is never withheld");
     assert_eq!(outcome.action, WatcherClaimAction::ReuseExisting);
     assert_eq!(outcome.owner_channel_id(), existing_channel_id);
 }
