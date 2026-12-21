@@ -33,10 +33,14 @@ impl Drop for Scene {
 
 impl Scene {
     async fn hosted() -> Self {
+        Self::hosted_on(Arc::default()).await
+    }
+
+    async fn hosted_on(ready: Arc<Readiness>) -> Self {
         let (harness, path, source) = switched_over(&row("m0", "before the switch"));
         p5_log(harness._runtime.path(), CHANNEL, &startup(source));
         let selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+        let io = TestIo::over(&harness);
         let store = fault::watch(&Self::dir_of(&harness));
         harness.gate.acquired();
         let hosts = hosted(&harness, &io, true, &ready);
@@ -225,7 +229,24 @@ async fn an_out_of_space_spool_append_halts_then_resumes_in_process_and_posts_ea
 
 #[tokio::test(start_paused = true)]
 async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
-    let scene = Scene::hosted().await;
+    use crate::services::tui_o::{cutover::intake_route, ownership, writer::host};
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::persistent_recovery_io_exhausts_five_safe_retries_and_alarms"
+    )) {
+        return;
+    }
+    ownership::gate("claude").acquired();
+    let intake = async || {
+        let route = intake_route::observe_input_placement("claude", CHANNEL).await;
+        let Ok(intake_route::IntakeRoute::Hold(detail)) = route else {
+            panic!("a halted writer must hold its input");
+        };
+        let wait = intake_route::classify_input_placement("claude", CHANNEL).await;
+        let custody = intake_route::check_hold("claude", CHANNEL, &detail);
+        (wait.is_err(), custody)
+    };
+    let scene = Scene::hosted_on(host::process_readiness()).await;
     let full = fault::plant(&scene.spool(), At::Append(Keep::Nothing), StorageFull, None);
     let unreadable = fault::plant(
         &Scene::dir_of(&scene.harness),
@@ -235,7 +256,10 @@ async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
     );
     scene.say("m1", "unsettled output");
     let halted = scene.halt().await;
+    sleep_until(halted + 25 * SECOND).await;
+    assert_eq!(intake().await, (true, Ok(())), "recovery is pending");
     sleep_until(halted + 780 * SECOND).await;
+    assert_eq!(intake().await, (false, Err("writer_stopped")));
     assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
     assert!(scene.posts().is_empty());
     assert!(

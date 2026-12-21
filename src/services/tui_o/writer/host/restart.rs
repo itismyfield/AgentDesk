@@ -250,6 +250,9 @@ impl<I: HostIo> Hosted<'_, I> {
 
     fn mark_unavailable(&self) {
         self.allow_fresh(None, None);
+        if let Some(live) = locked(&self.claim.readiness.live).get_mut(&self.channel) {
+            live.unavailable = true;
+        }
         if !*self.stopping.borrow() {
             self.io.writer_unavailable(self.channel);
         }
