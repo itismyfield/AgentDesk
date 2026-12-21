@@ -461,3 +461,54 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
         [answer, answer, "-# ⏱️ 7초 (00:55)", "-# ⏱️ 7초 (00:55)"]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() {
+    use crate::services::tui_o::shadow::THINKING_LABEL;
+    use crate::services::tui_o::writer::deliver::Step;
+    use crate::services::tui_o::writer::local_retry;
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    use crate::services::tui_o::writer::test_support::{BOT, Reply, unit};
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness.port.say(BOT + 1, "readable");
+    let head = format!("{THINKING_LABEL}thinking head");
+    let thinking = |index: u32, payload: &str| {
+        Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
+            output_origin: None,
+            unit_key: unit("thought-tail:0"),
+            index,
+            payload: payload.into(),
+            notice_origin: None,
+            reply: None,
+        })
+    };
+    let mut writer = harness.writer();
+    assert_eq!(writer.deliver(&thinking(0, &head)).await, Step::Done);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    assert_eq!(
+        writer.deliver(&thinking(1, "thinking tail")).await,
+        Step::Done
+    );
+    drop(writer);
+    let mut writer = harness.writer();
+    let (_, head_record) = writer
+        .store()
+        .ledger()
+        .latest_piece(&unit("thought-tail:0"), 0)
+        .unwrap();
+    assert_eq!(head_record.payload, "");
+    let due = local_retry::pending(writer.store().ledger()).unwrap().due;
+    assert_eq!(
+        writer.retry_local_with_boot_hold(due, true).await,
+        Step::LeaseBusy
+    );
+    assert_eq!(harness.port.posts(), [head.as_str(), "thinking tail"]);
+}

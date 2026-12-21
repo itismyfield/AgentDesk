@@ -113,6 +113,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
                 posted_payload_nonblank: false,
+                posted_payload_thinking: false,
                 anchor_id,
                 epoch: 0,
                 prepared_at: chrono::Utc::now(),

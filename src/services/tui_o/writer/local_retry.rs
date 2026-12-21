@@ -8,7 +8,7 @@ use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
-use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKind};
+use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
 
@@ -227,5 +227,5 @@ fn is_boot_progress_root(ledger: &LedgerState, piece: &PieceWork) -> bool {
         || (key.kind == UnitKind::Body
             && ledger
                 .latest_piece(key, 0)
-                .is_some_and(|(_, record)| record.payload.starts_with(THINKING_LABEL)))
+                .is_some_and(|(_, record)| record.has_thinking_label()))
 }
