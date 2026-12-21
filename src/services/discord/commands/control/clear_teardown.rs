@@ -361,9 +361,30 @@ pub(super) async fn end_herdr(
             }
             return HerdrEnd::NoExecution;
         }
-        HostedRecord::Legacy
-            if expected_child.is_none() && row.has_tmux_selector() == Some(false) =>
-        {
+        HostedRecord::Legacy if expected_child.is_none() => {
+            use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+            use crate::db::dispatched_sessions::clear_session_id_by_key_pg;
+            let Ok((tx, Some(prior))) = clear_session_id_by_key_pg(pool, key, false).await else {
+                tracing::warn!(channel, "cannot clear legacy thread selector");
+                return unconfirmed(report);
+            };
+            if prior.cleared_id != session_id
+                || prior.identity_kind.as_deref()
+                    != Some(SessionIdentityKind::DiscordChannel.as_str())
+                || prior.provider != provider.as_str()
+                || prior.channel.as_deref() != Some(channel.to_string().as_str())
+                || prior.token.as_deref() != Some(shared.token_hash.as_str())
+            {
+                tracing::warn!(channel, "legacy thread selector owner mismatch");
+                return unconfirmed(report);
+            }
+            if tx.commit().await.is_err() {
+                return unconfirmed(report);
+            }
+            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+                report.fail("agy_delivery_clear", &error);
+                return unconfirmed(report);
+            }
             return HerdrEnd::Ended;
         }
         _ => return unconfirmed(report),

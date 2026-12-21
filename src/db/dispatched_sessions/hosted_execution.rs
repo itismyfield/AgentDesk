@@ -231,8 +231,6 @@ pub struct HostedObservation {
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
-    // Launch evidence from the single-row read, independent of the hosted execution CAS.
-    has_tmux_selector: Option<bool>,
 }
 
 impl PartialEq for HostedObservation {
@@ -274,10 +272,6 @@ impl HostedObservation {
         .await
     }
 
-    pub fn has_tmux_selector(&self) -> Option<bool> {
-        self.has_tmux_selector
-    }
-
     /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
@@ -288,7 +282,6 @@ impl HostedObservation {
             raw,
             record,
             status: None,
-            has_tmux_selector: None,
         }
     }
 }
@@ -357,8 +350,7 @@ async fn load_hosted_row_pg(
     instance_id: Option<&str>,
 ) -> HostedLookup {
     let row = sqlx::query(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
-                claude_session_id, raw_provider_session_id
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
          FROM sessions WHERE id = $1
            AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
     )
@@ -403,15 +395,6 @@ impl HostedLookup {
             raw,
             record,
             status: row.try_get("status")?,
-            has_tmux_selector: Some(
-                [
-                    row.try_get::<Option<&str>, _>("claude_session_id")?,
-                    row.try_get::<Option<&str>, _>("raw_provider_session_id")?,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|id| !id.trim().is_empty()),
-            ),
         }))
     }
 }
@@ -510,7 +493,6 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
         raw,
         record,
         status: None,
-        has_tmux_selector: None,
     })
 }
 

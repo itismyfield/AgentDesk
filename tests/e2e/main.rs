@@ -871,6 +871,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let turns = t.receipts("inputs");
             let last = turns.len() - 1;
             assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
+            assert_ne!(turns[last]["source"], turns[last - 1]["source"]);
+            let source = turns[last]["source"].as_str().unwrap();
+            assert!(
+                std::fs::read_to_string(source)
+                    .unwrap()
+                    .contains("fresh8118")
+            );
             assert_eq!(t.count("fresh-ok8118"), 1);
             assert_eq!(t.receipts("starts").len(), starts.len() + 1);
             t.restart().await;

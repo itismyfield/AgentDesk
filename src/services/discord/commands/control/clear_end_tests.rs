@@ -781,7 +781,12 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
 
         let reply = clear(&shared, &provider, thread).await;
 
-        assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
+        if n == 3 {
+            assert_eq!(reply, cleared(0));
+            assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+        } else {
+            assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
+        }
         assert!(
             managed.untouched(),
             "{n}: no guessed process end or tmux kill"

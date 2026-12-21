@@ -86,7 +86,6 @@ impl HostedObservation {
             raw,
             record: HostedRecord::Known(record),
             status: None,
-            has_tmux_selector: None,
         }
     }
 }
