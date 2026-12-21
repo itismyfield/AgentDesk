@@ -466,8 +466,12 @@ mod channel_clear_api {
             "a running turn is stopped and cleared as !clear does, not refused: {running}"
         );
         assert_eq!(
-            (&running["turn_stopped"], &running["discarded_count"]),
-            (&json!(true), &json!(1)),
+            (
+                &running["turn_stopped"],
+                &running["discarded_count"],
+                &running["failed"]
+            ),
+            (&json!(true), &json!(1), &json!([])),
             "{running}"
         );
         assert!(
@@ -556,8 +560,18 @@ mod channel_clear_api {
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{unconfirmed}");
         assert_eq!(
-            (&unconfirmed["cleared"], &unconfirmed["refused"]),
-            (&json!(false), &json!(false)),
+            (
+                &unconfirmed["cleared"],
+                &unconfirmed["refused"],
+                &unconfirmed["channel_id"],
+                &unconfirmed["failed"]
+            ),
+            (
+                &json!(false),
+                &json!(false),
+                &json!(CHANNEL.to_string()),
+                &json!(["session_selector"])
+            ),
             "a kept selector is not reported as cleared: {unconfirmed}"
         );
         assert!(
