@@ -429,7 +429,7 @@ async fn exercise_protected_thread_restart(
     let boot = boot_for(parent);
     boot.reserve_boot_children(&[(channel, parent)]);
     let _restored = test_override::force_boot(boot);
-    cutover::claude_thread::record_restored(&thread_for(channel, parent), &f.binds.tmux);
+    cutover::record_thread_child(&thread_for(channel, parent), false);
     assert_eq!(
         route_for_placement("claude", channel),
         IntakeRoute::Hold(format!(

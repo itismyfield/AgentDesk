@@ -40,7 +40,7 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
                 endpoint,
                 via_parent: Some(parent),
             },
-            None => PolicyHost::Tmux,
+            None => PolicyHost::Unknown("thread parent has no Herdr endpoint"),
         },
     }
 }
@@ -105,14 +105,8 @@ impl Execution {
     }
 }
 
-/// Threads under a Herdr parent whose turn host this process last judged: `true` for Herdr.
-static JUDGED: LazyLock<Mutex<HashMap<(u64, ProviderKind), Judgement>>> =
+static JUDGED: LazyLock<Mutex<HashMap<(u64, ProviderKind), ReattachRoute>>> =
     LazyLock::new(Default::default);
-
-enum Judgement {
-    Selected(bool),
-    Reconnected(ReattachRoute),
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReattachRoute {
@@ -135,18 +129,10 @@ pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
 
 pub fn reattach_route_is_current(
     channel: u64,
-    provider: &ProviderKind,
+    _provider: &ProviderKind,
     expected: &ReattachRoute,
 ) -> bool {
     reattach_route(channel).as_ref() == Some(expected)
-        && (expected.parent.is_none()
-            || !matches!(
-                JUDGED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&(channel, provider.clone())),
-                Some(Judgement::Selected(false))
-            ))
 }
 
 pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: ReattachRoute) -> bool {
@@ -157,16 +143,7 @@ pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: Reatt
         return true;
     }
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-    if matches!(
-        judged.get(&(channel, provider.clone())),
-        Some(Judgement::Selected(false))
-    ) {
-        return false;
-    }
-    judged.insert(
-        (channel, provider.clone()),
-        Judgement::Reconnected(expected),
-    );
+    judged.insert((channel, provider.clone()), expected);
     true
 }
 
@@ -175,10 +152,11 @@ pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>)
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;
     }
+    let route = reattach_route(channel);
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-    match herdr {
-        Some(herdr) => judged.insert((channel, provider.clone()), Judgement::Selected(herdr)),
-        None => judged.remove(&(channel, provider.clone())),
+    match (herdr, route) {
+        (Some(true), Some(route)) => judged.insert((channel, provider.clone()), route),
+        _ => judged.remove(&(channel, provider.clone())),
     };
 }
 
@@ -208,9 +186,7 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
         } => {
             let judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
             match judged.get(&(channel, provider.clone())) {
-                Some(Judgement::Selected(true)) => Execution::Herdr(endpoint),
-                Some(Judgement::Selected(false)) => Execution::Tmux,
-                Some(Judgement::Reconnected(route))
+                Some(route)
                     if route.parent == Some(current_parent) && route.endpoint == endpoint =>
                 {
                     Execution::Herdr(endpoint)
@@ -221,44 +197,8 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
     }
 }
 
-/// The host the next execution of `channel` runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NextHost {
-    Herdr,
-    Tmux,
-}
-
-impl NextHost {
-    pub(crate) fn is_herdr(self) -> bool {
-        self == Self::Herdr
-    }
-}
-
-/// The cached judgement used by synchronous readers. A thread under a Herdr parent keeps Herdr
-/// when its last judged execution matches that endpoint.
-pub(crate) fn next_host(channel: u64, execution: &Execution) -> NextHost {
-    match (parent_policy(channel), execution) {
-        (
-            PolicyHost::Herdr {
-                via_parent: None, ..
-            },
-            _,
-        ) => NextHost::Herdr,
-        (PolicyHost::Herdr { endpoint, .. }, Execution::Herdr(at)) if endpoint == *at => {
-            NextHost::Herdr
-        }
-        _ => NextHost::Tmux,
-    }
-}
-
-/// [`next_host`] over the execution this process last judged.
-pub(crate) fn next_host_cached(channel: u64) -> NextHost {
-    next_host(channel, &current_execution_cached(channel))
-}
-
-/// Whether the next execution of `channel` runs on Herdr, by [`next_host_cached`].
 pub fn next_is_herdr(channel: u64) -> bool {
-    next_host_cached(channel).is_herdr()
+    matches!(parent_policy(channel), PolicyHost::Herdr { .. })
 }
 
 /// Whether the execution a synchronous reader acts on runs on Herdr.

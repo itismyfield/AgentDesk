@@ -235,11 +235,6 @@ pub async fn tmux_output_watcher_with_restore(
         return;
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
-    let watcher_thread_channel_id =
-        crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(
-            &watcher_provider,
-            &tmux_session_name,
-        );
     let mut current_offset = initial_offset;
     let input_fifo_path =
         crate::services::discord::turn_stop::tmux_runtime_paths(&tmux_session_name).1;
@@ -316,7 +311,6 @@ pub async fn tmux_output_watcher_with_restore(
         watcher_provider: &watcher_provider,
         tmux_session_name: &tmux_session_name,
         output_path: &output_path,
-        watcher_thread_channel_id,
         watcher_instance_id,
         host: &host,
     };

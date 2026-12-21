@@ -818,6 +818,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             })
             .await;
             t.visible("halt-ok8118").await;
+            t.until("stopped turn settled", || !t.inflight_path().exists())
+                .await;
             t.send("!clear");
             t.visible("세션을 초기화했어요.").await;
             let fresh = t.send("fresh8118");

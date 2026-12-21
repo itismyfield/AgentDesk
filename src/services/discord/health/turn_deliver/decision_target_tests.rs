@@ -256,9 +256,30 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg = Pg::new().await;
-    crate::services::platform::binary_resolver::runtime_command("tmux").expect("resolve tmux");
     let parent = ChannelId::new(8211000901);
     let child = ChannelId::new(8211000902);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let _relation = force_relation_for_test(
+        child.get(),
+        Relation::Child {
+            parent: parent.get(),
+        },
+    );
+    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    use crate::services::herdr_admission::{Admission, force_for_test};
+    let _admission = force_for_test(Admission::new(
+        true,
+        Some(
+            crate::config::runtime_root()
+                .unwrap()
+                .join("herdr/admission-off"),
+        ),
+    ));
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
     {
         let mut settings = shared.settings.write().await;

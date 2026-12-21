@@ -201,9 +201,14 @@ pub struct WatchWithheld;
 /// The Herdr admission check a claim runs under the registry lock; the guard keeps the
 /// admission map locked until the claim commits. Takes no source authority.
 fn admit_claim(
+    channel: ChannelId,
     tmux_session_name: &str,
     host: WatchHost,
 ) -> Result<Option<impl Sized + use<>>, WatchWithheld> {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    if relation(channel.get()) != Relation::NotChild {
+        return Err(WatchWithheld);
+    }
     let herdr_host = host == WatchHost::Herdr;
     let admission =
         crate::services::tui_prompt_dedupe::herdr_claim_admission(tmux_session_name, herdr_host);
@@ -253,7 +258,7 @@ pub(in crate::services::discord) fn try_claim_watcher_for_host(
     host: WatchHost,
 ) -> Result<bool, WatchWithheld> {
     let guard = lock_tmux_watcher_registry();
-    let _admission = admit_claim(&handle.tmux_session_name, host)?;
+    let _admission = admit_claim(channel_id, &handle.tmux_session_name, host)?;
     let requested_tmux = handle.tmux_session_name.clone();
     let requested_output_path = handle.output_path.clone();
     if let Some(existing) = find_watcher_by_tmux_session(watchers, &requested_tmux) {
@@ -413,7 +418,7 @@ fn claim_watcher_for_host(
     ),
 ) -> Result<WatcherClaimOutcome, WatchWithheld> {
     let guard = lock_tmux_watcher_registry();
-    let _admission = admit_claim(&handle.tmux_session_name, host)?;
+    let _admission = admit_claim(channel_id, &handle.tmux_session_name, host)?;
     let requested_tmux = handle.tmux_session_name.clone();
     let requested_output_path = handle.output_path.clone();
     let mut removed_stale_same_tmux = false;

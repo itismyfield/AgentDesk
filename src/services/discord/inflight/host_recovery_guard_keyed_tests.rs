@@ -146,11 +146,8 @@ async fn keyed_teardown_admits_only_a_found_legacy_row_pg() {
     db.drop().await;
 }
 
-// A thread under a Herdr parent holding a legacy `host:tmux` key is not held for want of a
-// token: with its tmux alive it gets the verdict a plain channel's legacy row gets.
 #[tokio::test]
-async fn a_legacy_keyed_thread_under_a_herdr_parent_is_judged_as_a_plain_channel_pg() {
-    use crate::services::session_host::host_decision::force_presence_for_test;
+async fn a_legacy_keyed_thread_under_a_herdr_parent_cannot_clear_tmux_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -166,7 +163,6 @@ async fn a_legacy_keyed_thread_under_a_herdr_parent_is_judged_as_a_plain_channel
     ] {
         let key = format!("mac-mini:{tmux}");
         seed_session_row_keyed(&pool, &key, channel, None).await;
-        force_presence_for_test(tmux, session_host::SessionPresence::Present);
         let cleared = clear_channel_session(Some(&pool), &claude, channel, Some(&key), tmux, "a6");
         verdicts.push(cleared.await.map(|session| session.name().to_string()));
     }
@@ -175,11 +171,7 @@ async fn a_legacy_keyed_thread_under_a_herdr_parent_is_judged_as_a_plain_channel
         Some("s1b-fix-legacy-plain"),
         "the plain legacy row"
     );
-    assert_eq!(
-        verdicts[1].as_deref(),
-        Some("s1b-fix-legacy-thread"),
-        "the thread is not held"
-    );
+    assert!(verdicts[1].is_none());
     pool.close().await;
     db.drop().await;
 }

@@ -106,19 +106,18 @@ pub async fn check_child_clear(
         socket_addr: at.socket_addr.clone(),
         herdr_session: at.named_session.clone(),
     };
-    let owner = parent_execution(pool, &record.owner, &endpoint, parent)
-        .await?
-        .ok_or("missing parent pane")?;
-    if owner.execution_nonce == record.execution_nonce
-        || owner.owner.logical_key == record.owner.logical_key
-    {
+    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
+    if owner.as_ref().is_some_and(|owner| {
+        owner.execution_nonce == record.execution_nonce
+            || owner.owner.logical_key == record.owner.logical_key
+    }) {
         return Err("child execution aliases parent".into());
     }
-    let pane = owner.location.ok_or("missing parent pane")?.pane_id;
+    let pane = owner.and_then(|owner| owner.location).map(|at| at.pane_id);
     let target = herdr_endpoints()
         .target(record)
         .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close(&pane))
+    tokio::task::spawn_blocking(move || target.check_child_close(pane.as_deref()))
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await
@@ -139,10 +138,15 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
             channel_id: &owner.channel_id,
         },
     };
-    if hosted_execution::load_hosted_execution_pg(pool, canonical).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("canonical execution changed or unreadable".into());
+    match hosted_execution::load_hosted_execution_pg(pool, canonical).await {
+        HostedLookup::Found(current) if &current == row => {}
+        HostedLookup::Found(current) if current.session_id() != row.session_id() => {
+            return Err("canonical session changed".into());
+        }
+        HostedLookup::Found(_) => return Err("canonical execution changed".into()),
+        HostedLookup::Missing => return Err("canonical execution missing".into()),
+        HostedLookup::Unknown(_) => return Err("canonical execution unreadable".into()),
+        HostedLookup::Conflict(_) => return Err("canonical execution conflict".into()),
     }
     let (id, key) = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
         pool,
