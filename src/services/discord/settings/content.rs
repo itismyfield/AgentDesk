@@ -441,8 +441,7 @@ pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
 pub(in crate::services::discord) fn render_secretary_delegation(
     channel_id: ChannelId,
     current_role_id: Option<&str>,
-) -> Option<String> {
-    // Resolve channel membership and peers from the same live config.
+) -> Option<Option<Rendered>> {
     let config = crate::config::snapshot()?;
     if !config
         .discord
@@ -452,25 +451,24 @@ pub(in crate::services::discord) fn render_secretary_delegation(
     {
         return None;
     }
-
-    let mut lines = vec![
-        "[Secretary Delegation]".to_string(),
-        "Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.".to_string(),
-        r#"To delegate, call `POST /api/agents/{id}/handoff` with the selected agent ID in the path. Send JSON such as `{"from_agent_id": "<your agent ID>", "prompt": "<task and necessary context>", "channel_kind": "cc", "delegation": true}`."#.to_string(),
-        "Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.".to_string(),
-    ];
-    if let Some(role_id) = current_role_id {
-        lines.push(format!("Use `{role_id}` as `from_agent_id`."));
-    }
     let mut peers = agentdesk_config::peer_agents_from_config(&config);
     peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);
-    if peers.is_empty() {
-        lines.push("No peer agents are listed.".to_string());
-    } else {
-        lines.push("Available peer agents:".to_string());
-        append_secretary_peers(&mut lines, peers);
-    }
-    Some(lines.join("\n"))
+    let values = Bindings::default()
+        .value("agent.id", current_role_id.map(str::to_owned))
+        .flag("has_peers", !peers.is_empty())
+        .rows(
+            "peers",
+            ["peer.label", "peer.name", "peer.id", "peer.keywords"],
+            peers.iter().map(|peer| {
+                [
+                    Some(peer_label(peer).to_owned()),
+                    Some(peer.display_name.clone()),
+                    Some(peer.role_id.clone()),
+                    peer_keywords(peer),
+                ]
+            }),
+        );
+    Some(render_section(PromptSection::SecretaryDelegation, &values))
 }
 
 struct PeerDirectoryVm {
@@ -541,20 +539,6 @@ fn peer_label(peer: &PeerAgentInfo) -> &str {
 
 fn peer_keywords(peer: &PeerAgentInfo) -> Option<String> {
     (!peer.keywords.is_empty()).then(|| peer.keywords[..peer.keywords.len().min(4)].join(", "))
-}
-
-fn append_secretary_peers(lines: &mut Vec<String>, peers: Vec<PeerAgentInfo>) {
-    for peer in peers {
-        let keywords = peer_keywords(&peer)
-            .map(|short| format!(" — best for: {short}"))
-            .unwrap_or_default();
-        lines.push(format!(
-            "- {} ({}) [id: {}]{keywords}",
-            peer_label(&peer),
-            peer.display_name,
-            peer.role_id
-        ));
-    }
 }
 
 pub fn channel_upload_dir(channel_id: ChannelId) -> Option<std::path::PathBuf> {
