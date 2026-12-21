@@ -337,7 +337,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(jobs["test"]["needs"], "build")
         for job in jobs.values():
             self.assertNotIn("if", job)
-            self.assertFalse(eval_expression(job["continue-on-error"], {"github.event_name": "push"}))
+            self.assertNotIn("continue-on-error", job)
         self.assertTrue(any("smoke_test::fake_discord::" in step.get("run", "") for step in jobs["test"]["steps"]))
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
@@ -347,8 +347,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(call["needs"], "changes")
         self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
         self.assertTrue(eval_step_if(call["if"], context))
+        self.assertNotIn("continue-on-error", call)
         for job in yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
-            self.assertTrue(eval_expression(job["continue-on-error"], {"github.event_name": "pull_request"}))
+            self.assertNotIn("continue-on-error", job)
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
