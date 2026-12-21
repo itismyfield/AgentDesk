@@ -882,7 +882,12 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn flush_background(&mut self) -> Result<(), String> {
-        if self.plan.is_none() && self.translations.stage(self.live).map_err(problem)? {
+        if self.plan.is_none()
+            && self
+                .live
+                .apply_translations(&mut self.translations)
+                .map_err(problem)?
+        {
             match self.live.drain_all(self.port, self.delivery).await {
                 Err(super::Error::Authority) => return Err(problem(super::Error::Authority)),
                 Ok(super::Progress::Complete) => {}
@@ -903,7 +908,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if prompt.terminal.is_none() {
             self.translations.start(thoughts);
         }
-        self.translations.stage(self.live).map_err(problem)?;
+        self.live
+            .apply_translations(&mut self.translations)
+            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");

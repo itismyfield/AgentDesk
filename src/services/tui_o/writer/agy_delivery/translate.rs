@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::domain::message_split::{DISCORD_MSG_LIMIT, discord_message_units};
 use crate::services::tui_o::shadow::THINKING_LABEL;
 
-use super::{LiveReplay, live::ThoughtPiece};
+pub(super) type ThoughtPiece = (usize, usize, String);
 
 static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
     Client::builder()
@@ -264,18 +264,8 @@ impl Translations {
         self.jobs.abort_all();
     }
 
-    pub(super) fn stage(&mut self, live: &mut LiveReplay<'_>) -> Result<bool, super::Error> {
-        let mut changed = false;
-        while let Some((ordinal, piece, text)) =
-            self.buffered.take().or_else(|| self.rx.try_recv().ok())
-        {
-            match live.apply_translation(ordinal, piece, text) {
-                Ok(applied) => changed |= applied,
-                Err(super::Error::Authority) => return Err(super::Error::Authority),
-                Err(error) => tracing::warn!(?error, "agy thinking edit remains in custody"),
-            }
-        }
-        Ok(changed)
+    pub(super) fn next_ready(&mut self) -> Option<ThoughtPiece> {
+        self.buffered.take().or_else(|| self.rx.try_recv().ok())
     }
 }
 

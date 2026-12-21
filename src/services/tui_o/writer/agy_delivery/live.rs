@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -38,8 +39,6 @@ pub trait LiveTransport: Transport + Sync {
         next: &Piece,
     ) -> impl Future<Output = Post> + Send;
 }
-
-pub(super) type ThoughtPiece = (usize, usize, String);
 
 pub struct LiveReplay<'a> {
     gate: &'a OwnershipGate,
@@ -166,6 +165,21 @@ impl<'a> LiveReplay<'a> {
                 ))
             })
             .collect())
+    }
+
+    pub(super) fn apply_translations(
+        &mut self,
+        translations: &mut Translations,
+    ) -> Result<bool, Error> {
+        let mut changed = false;
+        while let Some((ordinal, piece, text)) = translations.next_ready() {
+            match self.apply_translation(ordinal, piece, text) {
+                Ok(applied) => changed |= applied,
+                Err(Error::Authority) => return Err(Error::Authority),
+                Err(error) => tracing::warn!(?error, "agy thinking edit remains in custody"),
+            }
+        }
+        Ok(changed)
     }
 
     pub(super) fn apply_translation(
