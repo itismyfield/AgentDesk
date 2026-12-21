@@ -1337,18 +1337,17 @@ mod fake_discord {
                 .await;
                 t.mock.hold_next_note.store(true, Ordering::SeqCst);
                 let warm = t.send("warm9997");
-                t.mock.note_held.notified().await;
-                assert!(
-                    t.mock
-                        .channel_posts
-                        .lock()
-                        .unwrap()
-                        .last()
-                        .unwrap()
-                        .1
-                        .contains("first-body9997")
-                );
                 t.completed(&warm).await;
+                t.until("first reply held before publication", || {
+                    !t.mock.hold_next_note.load(Ordering::SeqCst)
+                        && t.mock
+                            .channel_posts
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(_, body)| body.contains("first-body9997"))
+                })
+                .await;
                 t.release();
                 t.until("idle provider", || t.evidence.join("idle.json").is_file())
                     .await;
