@@ -15,9 +15,8 @@
 ## Pages
 
 - [`api-friction-extraction-plan.md`](api-friction-extraction-plan.md) —
-  subdomain map and ordered extraction issues for splitting the former giant
-  `src/services/api_friction.rs` (removed) service module into
-  `src/services/api_friction/` (#1789).
+  subdomain map and ordered extraction plan for `src/services/api_friction/`
+  (#1789).
 - [`change-surfaces.md`](change-surfaces.md) — change-allowed surfaces, with
   canonical modules, giant-file flags, and `do_not_edit_without_migration_plan`
   list. Use this before adding logic to any new file.
@@ -36,10 +35,10 @@
   missing.
 - [`input-owner-entry-notes.md`](input-owner-entry-notes.md) — input owner readiness,
   launch outcomes and adjacent entries (#7539).
-- [`discord-outbound-migration.md`](discord-outbound-migration.md) — five
-  production callsite families for Discord outbound (#1006). Each row marks
-  `migrated | legacy | unknown`. New sends MUST use the v3 outbound; legacy
-  bugfixes are permitted only on rows still flagged legacy.
+- [`discord-outbound-migration.md`](discord-outbound-migration.md) —
+  production callsite coverage map for Discord outbound (#1006). Each row marks
+  `migrated_v3 | direct | mixed`. New sends MUST use the v3 outbound; legacy
+  bugfixes are permitted only on rows still flagged direct or mixed.
 - [`known-legacy.md`](known-legacy.md) — code paths that intentionally remain
   legacy, with the cleanup-owner issue number. Touch them only inside the
   scope of the listed issue or for narrow bugfix.
