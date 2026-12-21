@@ -275,7 +275,11 @@ pub(in crate::services::discord) fn owner_drive(
             let synthetic = !channel_input(origin, kept.as_ref());
             let start = match &kept {
                 Some(context) if synthetic => claude_handoff::Start::Kept(context),
-                _ => claude_handoff::Start::Person,
+                context => claude_handoff::Start::Person(
+                    context
+                        .as_ref()
+                        .filter(|value| value["origin"] == "headless"),
+                ),
             };
             let shared = runtime.as_ref();
             // A handoff's own hold and the first start after it settle below like any other result.
