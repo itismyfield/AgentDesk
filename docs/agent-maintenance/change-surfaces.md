@@ -1683,6 +1683,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/platform/binary_resolver.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/host.rs`
 - `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
