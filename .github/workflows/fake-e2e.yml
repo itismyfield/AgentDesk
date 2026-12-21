@@ -16,7 +16,6 @@ permissions:
 jobs:
   build:
     name: Prepare fake E2E binaries
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -58,7 +57,6 @@ jobs:
   test:
     name: Fake Discord and Herdr
     needs: build
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

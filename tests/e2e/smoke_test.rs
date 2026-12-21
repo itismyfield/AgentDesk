@@ -1634,6 +1634,49 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_session_start_timeout_recovers_inputs_pg() {
+        use crate::discord_mock::CHANNEL_ID;
+        use adk_runtime::utils::discord::discord_token_hash;
+
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "start-timeout",
+                    json!({"first9379":{"answer":"first-ok9379"},"next9379":{"answer":"next-ok9379"}}),
+                )
+                .await;
+                std::fs::write(t.evidence.join("hold-session-start"), "").unwrap();
+                let first = t.send("first9379");
+                let hash = discord_token_hash("fake-claude");
+                let queue = t.root.path().join(format!(
+                    "runtime/discord_pending_queue/claude/{hash}/{CHANNEL_ID}.json"
+                ));
+                t.until("first input retained after SessionStart timed out", || {
+                    std::fs::read(&queue)
+                        .ok()
+                        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+                        .is_some_and(|s| s["retry"]["wait"]["cause"]["kind"] == "own_launch_timeout")
+                })
+                .await;
+                assert!(t.receipts("inputs").is_empty());
+                t.release();
+                t.visible("first-ok9379").await;
+                t.completed(&first).await;
+                t.until("timed-out turn settled", || t.summaries() == 1 && !t.inflight_path().exists()).await;
+                assert_eq!(t.receipts("starts").len(), 1);
+                let next = t.send("next9379");
+                t.visible("next-ok9379").await;
+                t.completed(&next).await;
+                t.until("follow-up settled", || t.summaries() == 2 && !t.inflight_path().exists()).await;
+                t.assert_inputs(&["first9379", "next9379"]);
+                assert_eq!((t.count("first-ok9379"), t.count("next-ok9379")), (1, 1));
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_long_korean_input_reaches_provider_intact_pg() {
         await_within(
             async {

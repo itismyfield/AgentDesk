@@ -337,7 +337,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(jobs["test"]["needs"], "build")
         for job in jobs.values():
             self.assertNotIn("if", job)
-            self.assertFalse(eval_expression(job["continue-on-error"], {"github.event_name": "push"}))
+            self.assertNotIn("continue-on-error", job)
         self.assertTrue(any("smoke_test::fake_discord::" in step.get("run", "") for step in jobs["test"]["steps"]))
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
@@ -347,8 +347,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(call["needs"], "changes")
         self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
         self.assertTrue(eval_step_if(call["if"], context))
+        self.assertIn("fake_e2e", jobs["required_contexts"]["needs"])
         for job in yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
-            self.assertTrue(eval_expression(job["continue-on-error"], {"github.event_name": "pull_request"}))
+            self.assertNotIn("continue-on-error", job)
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -1522,6 +1523,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "relay_authority_mutations": RUST_REQUIRED_IF,
             "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
+            "fake_e2e": "${{ !github.event.pull_request.draft }}",
         }
         closure: set[str] = set()
         frontier = ["required_contexts"]
@@ -3102,6 +3104,7 @@ jobs:
                                                ("full", "skipped", True)):
             needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
                      for job in judged}
+            needs["fake_e2e"] = {"result": "success"}
             needs["scripts_contracts"] = {"result": outcome}
             needs["changes"] = {"result": "success", "outputs": {
                 "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",

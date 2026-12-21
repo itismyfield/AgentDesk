@@ -435,8 +435,13 @@ class Parser(unittest.TestCase):
         judged = {job for groups in nextest_required.CONTEXTS.values() for group, _ in groups for job in group}
         self.assertIn("scripts_census", judged)
         self.assertIn("scripts_census", retry.JOB_NAMES)
-        self.assertEqual(judged, set(retry.JOB_NAMES))
-        for job_id in judged:
+        self.assertEqual(judged, set(retry.JOB_NAMES) | {"fake_e2e"})
+        self.assertNotIn("fake_e2e", retry.JOB_NAMES)
+        self.assertFalse(retry.gate_failure([
+            "Fake Discord E2E: fake_e2e: 'failure' but expected to run: true",
+            "Process completed with exit code 1.",
+        ], [{"name": "fake_e2e / Fake Discord and Herdr"}]))
+        for job_id in retry.JOB_NAMES:
             rendered = jobs[job_id]["name"].replace("${{ matrix.worker }}", "1").replace(
                 "${{ matrix.shard }}", "1").replace("${{ matrix.os }}", "windows-latest")
             self.assertRegex(rendered, "^" + retry.JOB_NAMES[job_id] + "$")
