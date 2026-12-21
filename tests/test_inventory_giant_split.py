@@ -50,7 +50,6 @@ class RoutineStoreSplitTest(unittest.TestCase):
             "record_discord_log_result",
             "get_run_discord_log_failure",
             "record_run_discord_log_section",
-            "record_run_discord_message_id",
         }
         definitions = re.compile(r"\bfn\s+(\w+)\s*\(")
         parent_code, _ = GEN.RustSource.read(store).active_views

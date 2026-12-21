@@ -23,6 +23,13 @@ adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_43
 adk-engine services::agents::serialization::tests::agent_leaf_response_shapes_are_stable | removed | #9307: 직렬화 전용 모듈을 지웠고 응답 형태는 services::agents::query::tests::dispatched_session_service_maps_happy_row가 전체 JSON으로 확인한다.
 adk-engine services::agents::serialization::tests::dispatched_session_response_shape_keeps_dashboard_aliases | removed | #9307: 직렬화 전용 모듈을 지웠고 응답 형태는 services::agents::query::tests::dispatched_session_service_maps_happy_row가 전체 JSON으로 확인한다.
 adk-engine services::api_friction::issue_body::tests::issue_body_evidence_query_cap_stays_stable | removed | #9307: 소스 문자열과 증거 조회 상한 상수를 고정하던 단언이다. 이슈 본문 형식은 issues::tests가 확인한다.
+adk-engine services::maintenance::jobs::db_retention::tests::a_failed_dispatch_delete_rolls_nothing_up | removed | #9307: dispatch 월간 집계 폐기. 완료 행 보존 기간 조건은 공용 삭제기로 유지.
+adk-engine services::maintenance::jobs::db_retention::tests::db_retention_dispatch_rollup_accumulates_a_month_across_passes | removed | #9307: dispatch 월간 집계 폐기. 완료 행 보존 기간 조건은 공용 삭제기로 유지.
+adk-engine services::maintenance::jobs::db_retention::tests::db_retention_job_reports_intake_outbox_candidates_without_deleting | removed | #9307: 미사용 intake_outbox 후보 집계 폐기. 행은 삭제하지 않는다.
+adk-engine services::maintenance::jobs::db_retention::tests::intake_outbox_candidates_exclude_rows_with_live_family_or_children | removed | #9307: 미사용 intake_outbox 후보 집계 폐기. 행은 삭제하지 않는다.
+adk-engine services::maintenance::jobs::db_retention::tests::intake_outbox_candidates_skip_held_custody_and_replay_receipts | removed | #9307: 미사용 intake_outbox 후보 집계 폐기. 행은 삭제하지 않는다.
+adk-engine services::maintenance::jobs::tmp_pipeline_sweep::tests::runtime_hygiene_tmp_sweep_keeps_fresh_resources_and_live_sockets | removed | #9307: cgb2 시험 자원 전용 청소기 폐기. 일반 임시 경로 보호 시험 유지.
+adk-engine services::maintenance::jobs::worktree_orphan_sweep::active_dispatch_worktree_keep_set_pg_tests::pr_tracking_worktree_path_is_collected | removed | #9307: pr_tracking 조회 폐기. 진행 중인 배포 경로와 호스트 보호 시험 유지.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::onboarding::local_helper_tests::complete_stage_failpoint_persists_error_and_retry_flag | removed | #9307: 운영 경로에 있던 시험 전용 fail_after_stage 스위치를 지웠다.
 adk-engine services::provider_error_transcript::tests::ignores_normal_error_discussion | removed | #9307: 운영 호출자가 없는 전사 오류 판별 모듈을 지웠다.
@@ -74,6 +81,12 @@ adk-runtime runtime_layout::skill_sync::skill_cache_freshness_tests::dead_holder
 adk-runtime runtime_layout::skill_sync::skill_cache_freshness_tests::live_holder_lock_causes_skip | removed | #9307: PID 생존과 잠금 나이 판정을 표준 파일 잠금으로 바꿨다. 동시 갱신은 refresh_is_concurrency_safe_lock_and_staging이 확인한다.
 adk-runtime runtime_layout::skill_sync::skill_cache_freshness_tests::old_lock_with_live_holder_is_not_stolen | removed | #9307: PID 생존과 잠금 나이 판정을 표준 파일 잠금으로 바꿨다. 동시 갱신은 refresh_is_concurrency_safe_lock_and_staging이 확인한다.
 adk-runtime services::agent_recovery::durable::postgres_tests::postgres_failed_launch_ack_keeps_a_retryable_pending_intent | removed | #9307: 운영 호출자가 없는 acknowledge_start의 저장 실패만 확인했다. 재시작 뒤 재시도는 같은 모듈의 남은 PG 시험이 확인한다.
+adk-runtime services::cluster::intake_router_hook::owner_record::tests::claim_promote_fence_blocks_stale_claim_after_transfer | removed | #9307: 미호출 claim SQL 삭제. 실제 claim 경쟁은 owner_fence_tick_after_claim_transfer_never_executes_pg로 검증.
+adk-runtime services::cluster::intake_worker::dispatch_stamp_tests::worker_mark_done_false_on_dispatched_is_not_a_divergence_pg | removed | #9307: 미소비 MarkDoneMissCounters 증가량만 고정한 시험 제거. CAS 상태별 로그 유지.
+adk-runtime services::cluster::intake_worker::dispatch_stamp_tests::worker_mark_done_false_on_missing_row_is_a_divergence_pg | removed | #9307: 미소비 MarkDoneMissCounters 증가량만 고정한 시험 제거. CAS 상태별 로그 유지.
+adk-runtime services::cluster::node_registry::tests::db_probe_reports_disconnect_and_recovery_pg | removed | #9307: 별도 PG 감시 연결과 전용 이벤트 제거. 리더 연결 상실 시험 유지.
+adk-runtime services::cluster::node_registry::tests::wait_until_leader_follows_late_leadership_transition | removed | #9307: 시험만 호출하던 리더 대기 함수 삭제. 실제 리더 교체 시험 유지.
+adk-runtime services::cluster::task_claims::config_read::config_read_tests::claim_config_read_panic_fails_the_claim_before_any_sql | removed | #9307: spawn_blocking 전용 주입 심 제거. 실제 snapshot 거부 후 claim 시험 유지.
 adk-runtime services::git::commit_resolver::fail_closed_tests::git_tracked_change_paths_strict_fails_closed_on_non_repo_dir | removed | #9307: 운영 호출자가 없는 git_tracked_change_paths_strict를 지웠다.
 adk-runtime services::git::worktree_resolver::automation_worktree_tests::a_panicked_lookup_task_is_an_error_not_a_missing_worktree | removed | #9307: 운영 호출자가 없는 자동화 작업 나무 함수를 지웠다.
 adk-runtime services::git::worktree_resolver::automation_worktree_tests::branch_name_format | removed | #9307: 운영 호출자가 없는 자동화 작업 나무 함수를 지웠다.

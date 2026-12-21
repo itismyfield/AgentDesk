@@ -1,5 +1,6 @@
 //! Shared custody is acknowledged only after the full regular delivery commits.
 use super::*;
+use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
 

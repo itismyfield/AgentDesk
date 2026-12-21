@@ -1,6 +1,8 @@
 use sqlx::PgPool;
 
-use super::super::intake_worker_capabilities::registration_capabilities;
+use super::super::intake_worker_capabilities::{
+    NodeState, locked_capabilities, registration_capabilities,
+};
 use crate::config::{ClusterRole, Config};
 
 /// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
@@ -33,10 +35,7 @@ impl BootRegistration {
         configured_role: ClusterRole,
         effective_role: ClusterRole,
     ) -> Result<(), String> {
-        let capabilities =
-            super::super::intake_worker_capabilities::capabilities_with_runtime_state(
-                &self.base_capabilities,
-            );
+        let capabilities = NodeState::new(&self.base_capabilities).0;
         upsert_worker_node(
             pool,
             WorkerNodeRegistration {
@@ -90,8 +89,11 @@ pub(super) async fn register(
     if let Some(boot) = boot {
         boot.publish(instance_id, &mut capabilities);
     }
-    // Retain a coherent previous gateway observation at boot. Its embedded
-    // probe expiry still applies, and it is only read by gateway admission.
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut state = NodeState(capabilities);
+    if let Some(previous) = locked_capabilities(&mut tx, instance_id).await? {
+        state.retain_restart(&previous, registering);
+    }
     sqlx::query(
         r#"
         INSERT INTO worker_nodes (
@@ -106,18 +108,7 @@ pub(super) async fn register(
             effective_role = EXCLUDED.effective_role,
             status = 'online',
             labels = EXCLUDED.labels,
-            capabilities = EXCLUDED.capabilities || CASE
-                WHEN $9
-                    AND worker_nodes.capabilities->'execution_readiness' <> 'null'::jsonb
-                    AND worker_nodes.capabilities->'discord_gateway_candidates' <> '{}'::jsonb
-                THEN jsonb_build_object('discord_gateway_restart', jsonb_build_object(
-                    'execution_readiness', worker_nodes.capabilities->'execution_readiness',
-                    'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
-                ))
-                WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
-                THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
-                ELSE '{}'::jsonb
-            END,
+            capabilities = EXCLUDED.capabilities,
             last_heartbeat_at = EXCLUDED.last_heartbeat_at,
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
@@ -131,11 +122,11 @@ pub(super) async fn register(
     .bind(configured_role.registry_value())
     .bind(effective_role.registry_value())
     .bind(labels)
-    .bind(capabilities)
+    .bind(state.0)
     .bind(process_started_at())
     .bind(registering)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map(|_| ())
-    .map_err(|error| format!("upsert worker_nodes: {error}"))
+    .map_err(|error| format!("upsert worker_nodes: {error}"))?;
+    tx.commit().await.map_err(|e| e.to_string())
 }
