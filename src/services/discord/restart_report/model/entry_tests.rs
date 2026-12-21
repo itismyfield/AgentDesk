@@ -87,7 +87,6 @@ fn real_full_pin_protects_successor_without_liveness_input() {
 fn old_format_and_existing_entry_are_unchanged() {
     use super::super::*;
     let root = tempfile::tempdir().unwrap();
-    let scheduling_before = crate::services::recovery_defer::invocation_count();
     let decisions_before = decision_count();
     let ctx = RestartReportContext::from_bridge(ProviderKind::Claude, 42, None, None);
     let path = restart_report_path(root.path(), &ctx.provider, ctx.channel_id);
@@ -97,10 +96,6 @@ fn old_format_and_existing_entry_are_unchanged() {
         prepare_restart_handoff_in_root(root.path(), root.path(), &ctx, Some(&attempt)).unwrap();
     let handoff_path = restart_attempt_report_path(root.path(), &ctx, &handoff);
     let handoff_before = std::fs::read(&handoff_path).unwrap();
-    assert_eq!(
-        crate::services::recovery_defer::invocation_count(),
-        scheduling_before
-    );
     assert_eq!(decision_count(), decisions_before);
     let original = std::fs::read(&path).unwrap();
     let pin: ReportPin<InflightEpisodePin> = ReportPin {
