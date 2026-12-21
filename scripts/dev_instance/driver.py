@@ -116,20 +116,21 @@ def intake_evidence(manifest, inputs):
     return facts
 
 
-def blocked_input(manifest, provider, target, message, rows):
+def observe_messages(client, manifest, provider, target, message):
+    rows = client.messages(target, message)
     posted = {row.get('id') for row in rows if row.get('channel_id') == target
               and isinstance(row.get('author'), dict) and row['author'].get('bot') is True
               and row['author'].get('id') == manifest['profile']['bots'][provider]
               and isinstance(row.get('content'), str) and row['content'].startswith('⛔')}
     if not posted:
-        return None
+        return rows, None
     facts = intake_evidence(manifest, {(target, message)})
     for row in facts:
         if (row.get('provider') == provider and row.get('notice_id') in posted
                 and row.get('reason_class') == 'permanent' and row.get('notice_kind') == 'blocked'):
             reason = next((r['reason'] for r in reversed(facts) if r.get('result') in ('writer_blocked', 'blocked') and r.get('reason')), 'permanent_intake_refusal')
-            return {'status':'UNEVALUABLE(intake_blocked)', 'blocked_reason':reason, 'notice_id':row['notice_id']}
-    return None
+            return rows, {'status':'UNEVALUABLE(intake_blocked)', 'blocked_reason':reason, 'notice_id':row['notice_id']}
+    return rows, None
 
 
 def save_attempt(manifest, provider, summary):
@@ -143,8 +144,12 @@ def save_attempt(manifest, provider, summary):
                 summary['attempt_log'] = capture['path']
         else:
             observations = summary.get('observations', {'input':summary}).values()
-            inputs = {(row.get('thread_id') or row.get('channel_id'), row['message_id'])
-                      for row in observations if 'message_id' in row}
+            inputs = set()
+            for row in observations:
+                target = row.get('thread_id') or row.get('channel_id')
+                steps = row.get('lifecycle_steps', {}).values()
+                messages = (step['in'] for step in steps) if steps else (row.get('message_id'),)
+                inputs.update((target, message) for message in messages if message)
             facts = intake_evidence(manifest, inputs) if inputs else []
             save_attempt_text(root, prefix + '.jsonl', ''.join(json.dumps(row, sort_keys=True)+'\n' for row in facts))
             summary['attempt_log'] = prefix + '.jsonl'
@@ -384,7 +389,9 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
         message = step['in'] = client.send_prompt(target, prompt)
         summary['transmissions'] = summary['transmission_attempts']
         while time.monotonic() < deadline:
-            rows = client.messages(target, message)
+            rows, refusal = observe_messages(client, manifest, provider, target, message)
+            if refusal:
+                return {**summary, **refusal}
             if verdict:
                 replies = command_replies(rows, target, message, bot)
                 if replies:
@@ -501,8 +508,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             witness = turn = wake = None
             window = assertions.Window(setup_marker_id=message)
             while time.monotonic()<first_deadline:
-                rows = client.messages(target, message)
-                refusal = blocked_input(manifest, provider, target, message, rows)
+                rows, refusal = observe_messages(client, manifest, provider, target, message)
                 if refusal:
                     return {**summary, **refusal}
                 original = client.message(target, message) if rows and (not direct or provider == 'codex') else None

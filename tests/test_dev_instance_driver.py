@@ -813,8 +813,11 @@ class DriverTests(unittest.TestCase):
     def test_permanent_notice_ends_only_its_own_input_and_preserves_each_attempt(self):
         driver, _, _ = self.modules()
         saved = []
-        for wrong in (None, None, "input", "author", "class", "other_log", "notice", "provider", "channel", "both", "large"):
-            with self.subTest(wrong=wrong):
+        cases = [(None, mid) for mid in ("900009", "900011", "900017")]
+        cases.extend((wrong, "900009") for wrong in
+                     ("input", "author", "class", "other_log", "notice", "provider", "channel", "both", "large"))
+        for wrong, mid in cases:
+            with self.subTest(wrong=wrong, mid=mid):
                 def factory(admitted, deadline):
                     child = self.client(admitted, deadline)
                     real_rows = child.messages
@@ -822,6 +825,8 @@ class DriverTests(unittest.TestCase):
                         child.select_parent = lambda provider: self.manifest['profile']['channels'][0]
                         child.create_thread = lambda *args: self.fail("second target started after permanent refusal")
                     def rows(target, message):
+                        if wrong is None and message != mid:
+                            return real_rows(target, message)
                         notice = str(int(message) + 7)
                         recorded = str(int(notice)-1) if wrong == "notice" else notice
                         channel = str(int(target)-1) if wrong == "channel" else target
@@ -841,7 +846,15 @@ class DriverTests(unittest.TestCase):
                         return [posted] + ([] if blocked else real_rows(target, message))
                     child.messages = rows
                     return child
-                with mock.patch.object(driver.time, "sleep", side_effect=AssertionError("blocked input was polled again")):
+
+                elapsed = 0.0
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                with mock.patch.object(driver.time, "monotonic", side_effect=lambda: elapsed), \
+                     mock.patch.object(driver.time, "sleep", side_effect=advance):
                     result = self.execute(rest_factory=factory, input_target="both" if wrong == "both" else "thread")
                 blocked = wrong in (None, "both", "large")
                 self.assertEqual(result["status"], "UNEVALUABLE(intake_blocked)" if blocked else "OBSERVED")
@@ -850,8 +863,9 @@ class DriverTests(unittest.TestCase):
                     obs = result["observations"]["channel"]
                     self.assertEqual(result["observations"]["thread"]["transmissions"], 0)
                 if blocked:
+                    self.assertEqual(elapsed, 0)
                     self.assertEqual(obs["blocked_reason"], "gateway_lost")
-                    self.assertEqual(obs["notice_id"], "900016")
+                    self.assertEqual(obs["notice_id"], str(int(mid) + 7))
                 paths = [self.root / result["attempt_file"], self.root / result["attempt_log"]]
                 for path in paths:
                     self.assertNotIn(path, saved)
@@ -859,7 +873,10 @@ class DriverTests(unittest.TestCase):
                     saved.append(path)
                 evidence = json.loads(paths[0].read_text())
                 self.assertEqual(evidence["status"], result["status"])
-                self.assertIn("gateway_lost", paths[1].read_text())
+                facts = [json.loads(line) for line in paths[1].read_text().splitlines()]
+                self.assertIn((mid, "gateway_lost"), [(r.get("msg_id"), r.get("reason")) for r in facts])
+                if blocked:
+                    self.assertIn((mid, obs["notice_id"]), [(r.get("input_id"), r.get("notice_id")) for r in facts])
         self.assertTrue(all(p.exists() for p in saved))
 
     def test_driver_preserves_log_only_after_an_explicit_login_turn(self):
