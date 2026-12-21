@@ -5,7 +5,7 @@
 EXTENDS Naturals, FiniteSets
 CONSTANTS Boundary, Mutation, Cases
 ASSUME Boundary \in {"current", "proposed"}
-ASSUME Mutation \in {"none", "stale-snapshot", "early-tx-end"}
+ASSUME Mutation \in {"none", "stale-snapshot", "early-tx-end", "resumed-is-ready"}
 AllScenarios == {"ready", "empty", "budget", "parse-error", "offline", "unknown", "malformed-id", "legacy"}
 ASSUME Cases \subseteq AllScenarios /\ Cases # {}
 Scenarios == Cases
@@ -113,4 +113,30 @@ PreparationConsumedOnce == s.spends <= 1
 OutcomeMatchesObservedInputs == s.pc \in {"commit", "done"} /\ s.scenario \notin {"empty", "budget", "parse-error"} =>
     (s.outcome = (IF Eligible /\ SelectedIdExists THEN "retry" ELSE "no-target"))
 TransactionEventuallyEnds == <> (s.pc = "done")
+
+WriterInit == \E authority \in {"local", "lost", "stopping", "failed", "foreign", "mismatch"}:
+    s = [phase |-> "starting", input |-> "new", owned |-> authority = "local",
+         deliveries |-> 0, authority |-> authority]
+Resume == /\ s.phase = "starting"
+          /\ s' = [s EXCEPT !.phase = "resumed"]
+Publish == /\ s.phase = "resumed"
+           /\ s' = [s EXCEPT !.phase = "accepting"]
+ObservePlacement ==
+    /\ s.input = "new"
+    /\ s' = [s EXCEPT !.input = IF s.phase = "accepting" THEN "saw-ready" ELSE "saw-hold"]
+ClassifyInput ==
+    /\ s.input \in {"saw-ready", "saw-hold"}
+    /\ LET refuse == ~s.owned \/ (Mutation = "resumed-is-ready" /\ s.input = "saw-hold" /\ s.phase # "starting")
+       IN s' = [s EXCEPT !.input = IF refuse THEN "blocked" ELSE
+                                   IF @ = "saw-ready" THEN "delivered" ELSE "retained",
+                         !.deliveries = IF s.owned /\ s.input = "saw-ready" THEN 1 ELSE 0]
+WakeInput == /\ s.input = "retained" /\ s.phase = "accepting" /\ s.owned
+             /\ s' = [s EXCEPT !.input = "delivered", !.deliveries = @ + 1]
+WriterDone == /\ s.input \in {"blocked", "delivered"} /\ UNCHANGED vars
+WriterNext == Resume \/ Publish \/ ObservePlacement \/ ClassifyInput \/ WakeInput \/ WriterDone
+WriterSpec == WriterInit /\ [][WriterNext]_vars /\ WF_vars(WriterNext)
+OwnerNeverPermanentlyBlocked == s.owned => s.input # "blocked"
+RefusalPreservesIsolation == ~s.owned => (s.deliveries = 0 /\ s.input # "retained")
+AtMostOneDelivery == s.deliveries \in 0..1
+LocalWriterEventuallyDelivers == s.owned ~> (s.input = "delivered")
 =============================================================================

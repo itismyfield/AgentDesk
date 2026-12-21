@@ -316,6 +316,16 @@ pub(crate) fn guild_channel_json(id: u64, name: &str) -> Value {
     json!({"id": id.to_string(), "type": 0, "guild_id": GUILD_ID.to_string(), "name": name})
 }
 
+pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
+    request.method() == Method::GET
+        && request.uri() == "/"
+        && !request.headers().contains_key("authorization")
+        && request
+            .headers()
+            .get("user-agent")
+            .is_some_and(|value| value == "Go-http-client/1.1")
+}
+
 pub(crate) fn empty_active_threads(path: &str) -> Option<Value> {
     (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
@@ -514,14 +524,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     let path = request.uri().path().to_string();
     // Host port discovery sends an unauthenticated Go root probe. Reject and
     // record it separately so authenticated production misses still fail.
-    if method == Method::GET
-        && request.uri() == "/"
-        && !request.headers().contains_key("authorization")
-        && request
-            .headers()
-            .get("user-agent")
-            .is_some_and(|value| value == "Go-http-client/1.1")
-    {
+    if host_port_probe(&request) {
         let count = state.transport_probes.fetch_add(1, Ordering::SeqCst) + 1;
         eprintln!("DISCORD_MOCK_TRANSPORT_PROBE rejected={count}");
         return StatusCode::NOT_FOUND.into_response();
