@@ -195,12 +195,13 @@ fn cold_thread_http_start_resumes_when_writer_recovers_pg() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "accepted");
         tokio::time::timeout(LIMIT, async {
-            while !discord::queue_io::input_owner::held_watch::has_watch(CHANNEL) {
+            use discord::queue_io::input_owner::held_watch;
+            while !held_watch::has_watch(CHANNEL) || held_watch::armed(CHANNEL) {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("writer hold armed");
+        .expect("writer hold under observation");
         intake.writer_gate.acquired();
         completed(&intake, 1).await;
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
