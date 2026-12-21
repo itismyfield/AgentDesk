@@ -304,9 +304,14 @@ impl WakeObservations {
                         return None;
                     }
                     observed.lock().unwrap().push(reason);
-                    if periodic_only && reason == "turn_completion_event" {
+                    if periodic_only
+                        && matches!(
+                            reason,
+                            "turn_completion_event" | "finalize epilogue transition fence"
+                        )
+                    {
                         let mut released = release.subscribe();
-                        if !*released.borrow_and_update() {
+                        if !*released.borrow_and_update() && reason == "turn_completion_event" {
                             blocked.fetch_add(1, Ordering::SeqCst);
                         }
                         loop {
@@ -744,6 +749,11 @@ async fn supervisor_drains_pair(
         );
     }
     if periodic_only {
+        assert!(
+            producers
+                .requests()
+                .contains(&"finalize epilogue transition fence")
+        );
         assert_eq!(*driver.last_woken_head.lock().unwrap(), Some(b));
         assert_eq!(supervisor.state()["kickoffs_total"], 1 + recovery_wakes);
         assert!((1..=RECOVERY_WAKE_LIMIT).contains(&recovery_wakes));

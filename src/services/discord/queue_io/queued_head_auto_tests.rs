@@ -174,8 +174,12 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
         fixture.receipts(),
         ["H waits for the pane", "B next", "C behind B"]
     );
-    until("B and C are settled", || {
+    until("B and C are settled and reported", || {
         fixture.terminal() == [h.get(), b.get(), c.get()]
+            && fixture
+                .rows()
+                .iter()
+                .any(|row| row.head_message_id == c.get() && row.outcome == "injected")
     })
     .await;
     let typed: Vec<(u64, &str, &str)> = fixture
