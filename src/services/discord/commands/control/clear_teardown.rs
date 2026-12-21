@@ -335,9 +335,8 @@ pub(super) async fn end_herdr(
         }
         _ => return unconfirmed(report),
     };
-    if let Some(parent) = parent {
-        if let Err(reason) =
-            root_replaced::check_child_clear(&shared.token_hash, pool, &row, parent).await
+    if parent.is_some() {
+        if let Err(reason) = root_replaced::check_child_clear(&shared.token_hash, pool, &row).await
         {
             tracing::warn!(session_key = key, %reason, "child end unconfirmed");
             return unconfirmed(report);

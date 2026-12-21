@@ -93,7 +93,7 @@ pub struct ChannelPane {
 /// The shell a lost create left, read on `witness`'s server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Residue {
-    pub parent_pane_id: Option<String>,
+    pub child_tab: bool,
     pub pane_id: String,
     pub label: String,
     pub token: Option<String>,
@@ -328,8 +328,8 @@ async fn resolve(
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
             let mut panes = host.channel_panes(&endpoint, &key, &witness)?;
-            let mut tab = None;
-            if let Some(parent) = child {
+            let mut tab = false;
+            if child.is_some() {
                 let marker = super::workspace_marker(&key, &owned);
                 if !panes.is_empty()
                     && !matches!(panes.as_slice(), [pane] if pane.label == marker || (pane.label == key && pane.token.as_deref() == Some(owned.as_str())))
@@ -344,7 +344,7 @@ async fn resolve(
                         return Err("child tab identity ambiguous".into());
                     }
                     panes = tabs;
-                    tab = Some(parent);
+                    tab = true;
                 }
             }
             Ok::<_, String>((witness, panes, tab))
@@ -357,28 +357,6 @@ async fn resolve(
         if child.is_some_and(|parent| super::verify_parent(owner, target.endpoint, parent).is_err())
         {
             return Resolution::Held("child endpoint changed during recovery".into());
-        }
-        let mut parent_pane_id = None;
-        if let (Some(parent), [pane]) = (tab, panes.as_slice()) {
-            match super::checked(
-                target.pool,
-                owner,
-                target.endpoint,
-                &target.host,
-                parent,
-                &witness,
-            )
-            .await
-            {
-                Ok((
-                    super::HerdrPlacement::ParentTab {
-                        workspace_id,
-                        parent,
-                    },
-                    _,
-                )) if workspace_id == pane.workspace_id => parent_pane_id = Some(parent.pane),
-                _ => return Resolution::Held("child workspace unverified".into()),
-            }
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
@@ -407,7 +385,7 @@ async fn resolve(
                 root,
             } => {
                 let residue = Residue {
-                    parent_pane_id,
+                    child_tab: tab,
                     pane_id,
                     token: (label == owner.logical_key).then(|| nonce.to_owned()),
                     label,

@@ -920,9 +920,23 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.send("!stop");
             t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
                 .await;
-            t.send("!clear");
             let cleared = "세션을 초기화했어요.";
             let held = "세션 정리를 아직 확인하지 못했어요.";
+            if warm {
+                t.channel = CHANNEL_ID;
+                t.send("!clear");
+                t.until("parent clear reply", || {
+                    t.count(cleared) + t.count(held) > 0
+                })
+                .await;
+                assert_eq!((t.count(cleared), t.count(held)), (1, 0));
+                let snapshot = t.snapshot();
+                let remaining = snapshot["panes"].as_array().unwrap();
+                assert!(!remaining.iter().any(|p| p["pane_id"] == starts[0]["pane"]));
+                assert!(remaining.iter().any(|p| p["pane_id"] == child["pane_id"]));
+                t.channel = THREAD_ID;
+            }
+            t.send("!clear");
             t.until("thread clear reply", || {
                 t.count(cleared) + t.count(held) > 0
             })
