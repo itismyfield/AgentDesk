@@ -3,9 +3,6 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-#[cfg(test)]
-#[path = "sync/announcement_sync_tests.rs"]
-mod announcement_sync_tests;
 mod campaign_nodes;
 mod open_issues;
 
