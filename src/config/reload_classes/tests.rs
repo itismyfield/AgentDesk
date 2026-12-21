@@ -137,6 +137,10 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             "tui_o.turn",
             fields_of::<crate::services::tui_o::turn_mode::TurnConfig>(),
         ),
+        (
+            "agy_acp",
+            fields_of::<crate::services::agy_acp::AgyAcpConfig>(),
+        ),
         ("session_hosts", fields_of::<SessionHostsConfig>()),
     ]
 }

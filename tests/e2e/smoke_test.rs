@@ -1607,6 +1607,163 @@ mod fake_discord {
         await_within(native_delivery_retires_held_input("codex"), WAIT_CAP).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_thinking_translates_once_and_keeps_english_when_server_down_pg() {
+        await_within(
+            async {
+                use axum::{Json, Router, routing::post};
+                use std::sync::Arc;
+                use tokio::{net::TcpListener, sync::{Notify, mpsc}};
+
+                const EN: &str = "I will inspect this fixture and verify the state transition.";
+                const KO: &str = "이 시험 자료를 살펴보고 상태가 올바르게 바뀌는지 확인하겠습니다.";
+                const STALL_EN: &str = "I will proceed while the translation response is still pending.";
+                const DOWN_EN: &str = "I will handle the fixture even when the translator is offline.";
+                let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                let endpoint = listener.local_addr().unwrap();
+                let (requests, mut received) = mpsc::unbounded_channel();
+                let reply = Arc::new(Notify::new());
+                let route = {
+                    let reply = reply.clone();
+                    post(move |Json(request): Json<Value>| {
+                        let reply = reply.clone();
+                        let requests = requests.clone();
+                        async move {
+                            requests.send(request).unwrap();
+                            reply.notified().await;
+                            (
+                                [(axum::http::header::CONNECTION, "close")],
+                                Json(json!({"content": KO, "stopped_limit": false})),
+                            )
+                        }
+                    })
+                };
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, Router::new().route("/completion", route)).await.unwrap();
+                });
+                let t = Scenario::start_agy_translation(
+                    json!({
+                        "translate9771":{"thought":EN, "release_after_thought":"translate-continue", "answer":"translated-body9771"},
+                        "stall9771":{"thought":STALL_EN, "release_after_thought":"stall-continue", "answer":"stall-body9771"},
+                        "offline9771":{"thought":DOWN_EN, "release_after_thought":"offline-continue", "answer":"offline-body9771"}
+                    }),
+                    endpoint,
+                ).await;
+                let events = || {
+                    std::fs::read_to_string(t.evidence.join("fake-discord-events.jsonl"))
+                        .unwrap()
+                        .split_inclusive('\n')
+                        .filter(|line| line.ends_with('\n'))
+                        .map(|line| serde_json::from_str::<Value>(line).unwrap()["event"].clone())
+                        .collect::<Vec<_>>()
+                };
+                let english_id = |events: &[Value], thought: &str| {
+                    events.iter().find_map(|event| {
+                        event["post"]["content"]
+                            .as_str()
+                            .is_some_and(|content| content.contains(thought))
+                            .then(|| event["id"].as_u64().unwrap())
+                    })
+                };
+                let first = t.send("translate9771");
+                t.visible(EN).await;
+                let id = english_id(&events(), EN).unwrap();
+                assert_eq!(t.count(KO), 0);
+                assert_eq!(t.count("translated-body9771"), 0);
+                let request = await_within(received.recv(), crate::scenario::FAKE_E2E_WAIT_CAP)
+                    .await
+                    .unwrap();
+                let prompt = request["prompt"].as_str().unwrap();
+                assert!(prompt.starts_with("<start_of_turn>user\nYou are a professional English (en) to Korean (ko) translator."));
+                assert!(prompt.ends_with(&format!("{EN}<end_of_turn>\n<start_of_turn>model\n")));
+                assert!(!prompt.contains("💭 생각"));
+                assert_eq!(request["temperature"].as_f64(), Some(0.0));
+                assert_eq!(request["n_predict"], 2048);
+                assert_eq!(request["stop"], json!(["<end_of_turn>", "<eos>"]));
+                assert_eq!(request["cache_prompt"], true);
+                reply.notify_one();
+                t.visible(KO).await;
+                std::fs::write(t.evidence.join("translate-continue"), []).unwrap();
+                t.visible("translated-body9771").await;
+                t.until("translated agy turn released", || {
+                    t.agy_journal(&first).is_some_and(|state| state["ended"] == "Complete")
+                }).await;
+                assert!(received.try_recv().is_err(), "the same card requested translation twice");
+                let stalled_start = events().len();
+                let stalled = t.send("stall9771");
+                t.visible(STALL_EN).await;
+                let stall_id = english_id(&events(), STALL_EN).unwrap();
+                let request = await_within(received.recv(), crate::scenario::FAKE_E2E_WAIT_CAP)
+                    .await
+                    .unwrap();
+                assert!(request["prompt"].as_str().unwrap().contains(STALL_EN));
+                std::fs::write(t.evidence.join("stall-continue"), []).unwrap();
+                await_within(
+                    async {
+                        t.visible("stall-body9771").await;
+                        t.until("agy turn completes without translation response", || {
+                            t.agy_journal(&stalled)
+                                .is_some_and(|state| state["ended"] == "Complete")
+                        }).await;
+                    },
+                    Duration::from_secs(15),
+                ).await;
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                assert_eq!(
+                    tokio::net::TcpStream::connect(endpoint).await.unwrap_err().kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                );
+
+                let offline_start = events().len();
+                let second = t.send("offline9771");
+                t.visible(DOWN_EN).await;
+                t.until("translation endpoint refused before agy turn was sealed", || {
+                    t.runtime_log().lines().any(|line| {
+                        line.contains("agy thinking translation unavailable")
+                            && line.contains("request")
+                    })
+                }).await;
+                std::fs::write(t.evidence.join("offline-continue"), []).unwrap();
+                t.visible("offline-body9771").await;
+                t.until("offline agy turn released", || {
+                    t.agy_journal(&second).is_some_and(|state| state["ended"] == "Complete")
+                }).await;
+                let delivered = events();
+                let offline_id = english_id(&delivered, DOWN_EN).unwrap();
+                let channel_posts = |events: &[Value]| {
+                    events.iter().filter(|event| {
+                        event["channel"] == crate::discord_mock::CHANNEL_ID
+                            && !event["post"].is_null()
+                    }).count()
+                };
+                assert_eq!(
+                    channel_posts(&delivered[offline_start..]),
+                    channel_posts(&delivered[stalled_start..offline_start]),
+                    "endpoint refusal should not post a user notice"
+                );
+                let edits = |mid| {
+                    delivered.iter().filter(|event| event["id"] == mid && !event["edit"].is_null())
+                        .collect::<Vec<_>>()
+                };
+                let translated = edits(id);
+                assert_eq!(translated.len(), 1, "{translated:?}");
+                assert!(translated[0]["edit"]["content"].as_str().unwrap().contains(KO));
+                assert!(edits(stall_id).is_empty());
+                assert!(edits(offline_id).is_empty());
+                assert_eq!(t.count(EN), 0);
+                assert_eq!(t.count(KO), 1);
+                assert_eq!(t.count(DOWN_EN), 1);
+                assert_eq!(t.count("translated-body9771"), 1);
+                assert_eq!(t.count("offline-body9771"), 1);
+                assert_eq!(t.summaries(), 3);
+                t.assert_inputs(&["translate9771", "stall9771", "offline9771"]);
+                t.assert_handled();
+            },
+            WAIT_CAP,
+        ).await;
+    }
+
     async fn completed_agy_turn() -> Scenario {
         let t = Scenario::start_for(
             "antigravity",
