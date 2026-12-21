@@ -13,7 +13,6 @@ CANONICAL = {
     Path("src/db/message_outbox/notice.rs"),
     Path("src/db/replay_disposition/hold_notice/outbox.rs"),
     Path("src/services/message_outbox.rs"),
-    Path("src/services/message_outbox_circuit_authority.rs"),
     Path("src/services/message_outbox_recovery.rs"),
 }
 TEST_FIXTURE_PATH = Path("src/server/mod.rs")

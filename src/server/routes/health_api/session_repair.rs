@@ -163,6 +163,22 @@ pub(super) fn post_session(
     }
 }
 
+pub(super) async fn snapshot_watcher_inflight(
+    registry: Option<&HealthRegistry>,
+    provider_filter: Option<&ProviderKind>,
+    channel_id: u64,
+) -> Option<health::WatcherStateSnapshot> {
+    let registry = registry?;
+    match provider_filter {
+        Some(provider) => {
+            registry
+                .snapshot_watcher_state_for_provider(provider, channel_id)
+                .await
+        }
+        None => registry.snapshot_watcher_state(channel_id).await,
+    }
+}
+
 pub(super) fn post_status(
     residual_inflight: bool,
     residual_working_session: bool,

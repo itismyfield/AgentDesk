@@ -49,7 +49,6 @@
   "src/services/discord/turn_finalizer/cleanup.rs": 1,
   "src/services/dispatched_sessions.rs": 1,
   "src/services/git/runner.rs": 1,
-  "src/services/message_outbox_circuit_authority.rs": 2,
   "src/services/process.rs": 1,
   "src/services/provider.rs": 1,
   "src/services/provider/session_probe.rs": 4,

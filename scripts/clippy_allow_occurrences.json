@@ -583,11 +583,6 @@
       "count": 1
     },
     {
-      "path": "src/services/message_outbox_circuit_authority.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/observability/emit.rs",
       "lint": "too_many_arguments",
       "count": 5

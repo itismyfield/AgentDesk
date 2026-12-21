@@ -58,7 +58,7 @@ export function ClampedText({ text, tr }: { text: string; tr: Translator }) {
     <SectionWell className="flex flex-col items-start gap-1.5">
       <p ref={body} id={id} className={`m-0 whitespace-pre-wrap text-[13px] leading-5 text-(--fg-dim) ${expanded ? "" : "line-clamp-4"}`}>{text}</p>
       {toggle ? (
-        <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((v) => !v)} className="-ml-2 inline-flex min-h-11 items-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-2) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) sm:min-h-7">
+        <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((v) => !v)} className="-ml-2 inline-flex min-h-11 items-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-2) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] sm:min-h-7">
           {expanded ? tr("접기", "Show less") : tr("전체 보기", "Show all")}
         </button>
       ) : null}

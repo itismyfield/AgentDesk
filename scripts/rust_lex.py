@@ -317,12 +317,13 @@ def cfg_item_end(source: str, start: int) -> int:
     return finish(stop)
 
 
-# Char literal (so `'"'` / `'{'` cannot desync the scanners). Lifetimes (`'a`)
-# do not match and fall through harmlessly.
-_CHAR_LITERAL = re.compile(r"'(\\.|[^'\\])'")
-
-# Raw / byte string openers: r"…", r#"…"#, br"…"; b"…" is handled separately.
-_RAW_STRING_OPEN = re.compile(r'(?:r|br)(#*)"')
+_BLOCK_MARK = re.compile(r"/\*|\*/")
+_STRING_MARK = re.compile(r'\\.|"', re.S)
+_STRIP_OPEN = re.compile(r'//|/\*|b?r(#*)"|b?"|\'(?:\\.|[^\'\\])\'')
+_LEX_OPEN = re.compile(
+    r'//|/\*|b?r(?P<hashes>#*)"|b?"|b?\'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\'\\\n])\''
+)
+_PLAIN_RUN = re.compile(r"(\s+)|\S+")
 
 
 class StripState:
@@ -331,96 +332,60 @@ class StripState:
     __slots__ = ("in_string", "raw_hashes", "block_depth")
 
     def __init__(self) -> None:
-        self.in_string = False  # inside a normal "…" / b"…" string
-        self.raw_hashes: int | None = None  # inside r"…" / r#"…"# (hash count)
-        self.block_depth = 0  # nested /* … */ depth
+        self.in_string = False
+        self.raw_hashes: int | None = None
+        self.block_depth = 0
 
 
 def strip_line(line: str, state: StripState) -> str:
     """Blank out string-literal/comment content, preserving column positions."""
-    out: list[str] = []
-    i = 0
     n = len(line)
-    while i < n:
+    if not (state.block_depth or state.in_string or state.raw_hashes is not None):
+        if not _LEX_MARK.search(line):
+            return line
+        m = _STRIP_OPEN.search(line)
+        if m is None:
+            return line
+        i = 0
+        out: list[str] = []
+    else:
+        m = None
         if state.block_depth > 0:
-            if line.startswith("/*", i):
-                state.block_depth += 1
-                out.append("  ")
-                i += 2
-            elif line.startswith("*/", i):
-                state.block_depth -= 1
-                out.append("  ")
-                i += 2
-            else:
-                out.append(" ")
-                i += 1
-            continue
-        if state.raw_hashes is not None:
-            closer = '"' + "#" * state.raw_hashes
-            if line.startswith(closer, i):
-                state.raw_hashes = None
-                out.append(" " * len(closer))
-                i += len(closer)
-            else:
-                out.append(" ")
-                i += 1
-            continue
-        if state.in_string:
-            if line[i] == "\\" and i + 1 < n:
-                out.append("  ")
-                i += 2
-            else:
-                if line[i] == '"':
-                    state.in_string = False
-                out.append(" ")
-                i += 1
-            continue
-        # --- normal code ---
-        if line.startswith("//", i):
-            break  # line comment: drop the rest of the line
-        if line.startswith("/*", i):
+            i = _scan_block_comment(line, 0, state)
+        elif state.raw_hashes is not None:
+            i = _scan_raw_string(line, 0, state)
+        else:
+            i = _scan_quoted_string(line, 0, state)
+        if i == n:
+            return " " * n
+        out = [" " * i]
+    while i < n:
+        if m is None:
+            m = _STRIP_OPEN.search(line, i)
+            if m is None:
+                out.append(line[i:])
+                break
+        if m.start() > i:
+            out.append(line[i:m.start()])
+        tok = m.group(0)
+        if tok == "//":
+            break
+        if tok == "/*":
             state.block_depth = 1
-            out.append("  ")
-            i += 2
-            continue
-        raw = _RAW_STRING_OPEN.match(line, i)
-        if raw:
-            state.raw_hashes = len(raw.group(1))
-            out.append(" " * (raw.end() - i))
-            i = raw.end()
-            continue
-        if line[i] == '"' or line.startswith('b"', i):
-            skip = 2 if line[i] == "b" else 1
+            end = _scan_block_comment(line, m.end(), state)
+        elif m.group(1) is not None:
+            state.raw_hashes = len(m.group(1))
+            end = _scan_raw_string(line, m.end(), state)
+        elif tok.endswith('"'):
             state.in_string = True
-            out.append(" " * skip)
-            i += skip
-            continue
-        if line[i] == "'":
-            m = _CHAR_LITERAL.match(line, i)
-            if m:
-                out.append(" " * (m.end() - i))
-                i = m.end()
-                continue
-        out.append(line[i])
-        i += 1
+            end = _scan_quoted_string(line, m.end(), state)
+        else:
+            end = m.end()
+        out.append(" " * (end - m.start()))
+        i = end
+        m = None
     return "".join(out)
 
-
-# Structural segmentation. `strip_line` blanks strings AND comments, so it
-# cannot answer "did the code change?" -- a literal edit would read as blank on
-# both sides. `lex_segments` keeps literal bytes and labels each run instead.
-
-# Char literal including escapes (`'\''`, `'\u{2F}'`) and the `b'x'` byte form.
-# Lifetimes (`'a`) do not match and fall through as ordinary code.
-_CHAR_LITERAL_FULL = re.compile(
-    r"b?'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^'\\\n])'"
-)
-
-# String openers, raw form first so `r#"` never degrades to `r` + `#"`.
-_STRING_OPEN_FULL = re.compile(r'b?r(?P<hashes>#*)"|b?"')
-
-# Only these can begin a literal or comment, so a code run skips the rest.
-_SPECIAL_STARTS = frozenset('/"\'rb')
 
 CODE = "code"
 LITERAL = "literal"
@@ -429,30 +394,19 @@ SPACE = "space"
 
 
 def _scan_block_comment(line: str, start: int, state: StripState) -> int:
-    i, n = start, len(line)
-    while i < n and state.block_depth > 0:
-        if line.startswith("/*", i):
-            state.block_depth += 1
-            i += 2
-        elif line.startswith("*/", i):
-            state.block_depth -= 1
-            i += 2
-        else:
-            i += 1
-    return i
+    for m in _BLOCK_MARK.finditer(line, start):
+        state.block_depth += 1 if m.group(0) == "/*" else -1
+        if state.block_depth == 0:
+            return m.end()
+    return len(line)
 
 
 def _scan_quoted_string(line: str, start: int, state: StripState) -> int:
-    i, n = start, len(line)
-    while i < n:
-        if line[i] == "\\":
-            i += 2
-            continue
-        if line[i] == '"':
+    for m in _STRING_MARK.finditer(line, start):
+        if m.group(0) == '"':
             state.in_string = False
-            return i + 1
-        i += 1
-    return n
+            return m.end()
+    return len(line)
 
 
 def _scan_raw_string(line: str, start: int, state: StripState) -> int:
@@ -472,7 +426,8 @@ def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
     string/raw-string/block-comment position, so callers feed lines in order.
     Concatenating every ``text`` reproduces the line exactly.
     """
-
+    if not (state.block_depth or state.in_string or state.raw_hashes is not None or _LEX_MARK.search(line)):
+        return [(SPACE if p.lastindex else CODE, p.group(0)) for p in _PLAIN_RUN.finditer(line)]
     segments: list[tuple[str, str]] = []
     i, n = 0, len(line)
     while i < n:
@@ -491,51 +446,41 @@ def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
             segments.append((LITERAL, line[i:end]))
             i = end
             continue
-        if line.startswith("//", i):
-            segments.append((COMMENT, line[i:]))
-            i = n
-            continue
-        if line.startswith("/*", i):
+        m = _LEX_OPEN.search(line, i)
+        if m is None:
+            segments.extend(
+                (SPACE if p.lastindex else CODE, p.group(0))
+                for p in _PLAIN_RUN.finditer(line, i)
+            )
+            break
+        if m.start() > i:
+            segments.extend(
+                (SPACE if p.lastindex else CODE, p.group(0))
+                for p in _PLAIN_RUN.finditer(line, i, m.start())
+            )
+        tok = m.group(0)
+        if tok == "//":
+            segments.append((COMMENT, line[m.start():]))
+            break
+        if tok == "/*":
             state.block_depth = 1
-            end = _scan_block_comment(line, i + 2, state)
-            segments.append((COMMENT, line[i:end]))
+            end = _scan_block_comment(line, m.end(), state)
+            segments.append((COMMENT, line[m.start():end]))
             i = end
             continue
-        opener = _STRING_OPEN_FULL.match(line, i)
-        if opener:
-            if opener.group("hashes") is None:
+        if tok.endswith('"'):
+            hashes = m.group("hashes")
+            if hashes is None:
                 state.in_string = True
-                end = _scan_quoted_string(line, opener.end(), state)
+                end = _scan_quoted_string(line, m.end(), state)
             else:
-                state.raw_hashes = len(opener.group("hashes"))
-                end = _scan_raw_string(line, opener.end(), state)
-            segments.append((LITERAL, line[i:end]))
+                state.raw_hashes = len(hashes)
+                end = _scan_raw_string(line, m.end(), state)
+            segments.append((LITERAL, line[m.start():end]))
             i = end
             continue
-        char_literal = _CHAR_LITERAL_FULL.match(line, i)
-        if char_literal:
-            segments.append((LITERAL, char_literal.group(0)))
-            i = char_literal.end()
-            continue
-        if line[i].isspace():
-            end = i
-            while end < n and line[end].isspace():
-                end += 1
-            segments.append((SPACE, line[i:end]))
-            i = end
-            continue
-        end = i + 1
-        while end < n and not line[end].isspace():
-            if line[end] in _SPECIAL_STARTS and (
-                line.startswith("//", end)
-                or line.startswith("/*", end)
-                or _STRING_OPEN_FULL.match(line, end)
-                or _CHAR_LITERAL_FULL.match(line, end)
-            ):
-                break
-            end += 1
-        segments.append((CODE, line[i:end]))
-        i = end
+        segments.append((LITERAL, tok))
+        i = m.end()
     return segments
 
 

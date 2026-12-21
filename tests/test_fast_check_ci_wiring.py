@@ -333,12 +333,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertIn("main", main[True]["push"]["branches"])
         self.assertEqual(main["jobs"].get("fake_e2e"), {"uses": "./.github/workflows/fake-e2e.yml"})
         jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        self.assertNotIn("needs", jobs["build"])
-        self.assertEqual(jobs["test"]["needs"], "build")
-        for job in jobs.values():
-            self.assertNotIn("if", job)
-            self.assertFalse(eval_expression(job["continue-on-error"], {"github.event_name": "push"}))
-        self.assertTrue(any("smoke_test::fake_discord::" in step.get("run", "") for step in jobs["test"]["steps"]))
+        self.assertEqual(list(jobs), ["test"])
+        job = jobs["test"]
+        for key in ("needs", "if", "continue-on-error"):
+            self.assertNotIn(key, job)
+        steps = job["steps"]
+        self.assertFalse([step for step in steps if "artifact" in step.get("uses", "") and "download" in step["uses"]])
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        run = next(i for i, step in enumerate(steps) if "smoke_test::fake_discord::" in step.get("run", ""))
+        self.assertLess(built, run)
+        self.assertEqual(steps[run]["timeout-minutes"], 5)
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -347,8 +351,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(call["needs"], "changes")
         self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
         self.assertTrue(eval_step_if(call["if"], context))
+        self.assertIn("fake_e2e", jobs["required_contexts"]["needs"])
         for job in yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
-            self.assertTrue(eval_expression(job["continue-on-error"], {"github.event_name": "pull_request"}))
+            self.assertNotIn("continue-on-error", job)
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -1522,6 +1527,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "relay_authority_mutations": RUST_REQUIRED_IF,
             "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
+            "fake_e2e": "${{ !github.event.pull_request.draft }}",
         }
         closure: set[str] = set()
         frontier = ["required_contexts"]
@@ -3102,6 +3108,7 @@ jobs:
                                                ("full", "skipped", True)):
             needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
                      for job in judged}
+            needs["fake_e2e"] = {"result": "success"}
             needs["scripts_contracts"] = {"result": outcome}
             needs["changes"] = {"result": "success", "outputs": {
                 "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",

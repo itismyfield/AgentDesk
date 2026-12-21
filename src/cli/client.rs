@@ -410,94 +410,47 @@ fn run_gh_capture(args: &[&str]) -> Result<String, String> {
     }
     String::from_utf8(output.stdout).map_err(|err| format!("gh stdout decode: {err}"))
 }
-fn collect_closed_issues(
-    repo: &str,
-    since: chrono::DateTime<chrono::Utc>,
-    until: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<ActivityEntry>, String> {
-    // `gh issue list --search closed:>=…` is the documented way to filter on
-    // close time. We rely on JSON output so we don't have to scrape pretty
-    // formatting.
-    let search = format!(
-        "is:issue closed:{}..{} sort:closed-desc",
-        since.format("%Y-%m-%dT%H:%M:%S%z"),
-        until.format("%Y-%m-%dT%H:%M:%S%z"),
-    );
-    let raw = run_gh_capture(&[
-        "issue",
-        "list",
-        "--repo",
-        repo,
-        "--state",
-        "closed",
-        "--limit",
-        "200",
-        "--search",
-        search.as_str(),
-        "--json",
-        "number,title,closedAt,author",
-    ])?;
-    let value: Value = serde_json::from_str(&raw).map_err(|err| format!("gh issue json: {err}"))?;
-    let arr = value.as_array().cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for item in arr {
-        let number = item.get("number").and_then(Value::as_i64).unwrap_or(0);
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let closed = item
-            .get("closedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|ts| ts.with_timezone(&chrono::Utc));
-        let Some(closed) = closed else { continue };
-        if closed < since || closed >= until {
-            // gh search rounds to date-precision — re-filter precisely.
-            continue;
-        }
-        let actor = item
-            .get("author")
-            .and_then(|a| a.get("login"))
-            .and_then(Value::as_str)
-            .unwrap_or("-")
-            .to_string();
-        out.push(ActivityEntry {
-            kind: "issue",
-            timestamp: closed,
-            ref_label: format!("#{number}"),
-            summary: shell_quote_simple(&title),
-            actor,
-        });
-    }
-    Ok(out)
+struct GhActivitySpec {
+    subcommand: &'static str,
+    state: &'static str,
+    search_prefix: &'static str,
+    sort_key: &'static str,
+    timestamp_field: &'static str,
+    kind: &'static str,
+    ref_prefix: &'static str,
+    error_label: &'static str,
 }
-fn collect_merged_prs(
+
+fn collect_gh_activity(
     repo: &str,
     since: chrono::DateTime<chrono::Utc>,
     until: chrono::DateTime<chrono::Utc>,
+    spec: GhActivitySpec,
 ) -> Result<Vec<ActivityEntry>, String> {
     let search = format!(
-        "is:pr is:merged merged:{}..{} sort:updated-desc",
+        "{}{}..{} {}",
+        spec.search_prefix,
         since.format("%Y-%m-%dT%H:%M:%S%z"),
         until.format("%Y-%m-%dT%H:%M:%S%z"),
+        spec.sort_key,
     );
+    let fields = format!("number,title,{},author", spec.timestamp_field);
     let raw = run_gh_capture(&[
-        "pr",
+        spec.subcommand,
         "list",
         "--repo",
         repo,
         "--state",
-        "merged",
+        spec.state,
         "--limit",
         "200",
         "--search",
         search.as_str(),
         "--json",
-        "number,title,mergedAt,author",
+        fields.as_str(),
     ])?;
-    let value: Value = serde_json::from_str(&raw).map_err(|err| format!("gh pr json: {err}"))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|err| format!("{}: {err}", spec.error_label))?;
     let arr = value.as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for item in arr {
@@ -507,13 +460,13 @@ fn collect_merged_prs(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let merged = item
-            .get("mergedAt")
+        let ts = item
+            .get(spec.timestamp_field)
             .and_then(Value::as_str)
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|ts| ts.with_timezone(&chrono::Utc));
-        let Some(merged) = merged else { continue };
-        if merged < since || merged >= until {
+        let Some(ts) = ts else { continue };
+        if ts < since || ts >= until {
             continue;
         }
         let actor = item
@@ -523,9 +476,9 @@ fn collect_merged_prs(
             .unwrap_or("-")
             .to_string();
         out.push(ActivityEntry {
-            kind: "pr",
-            timestamp: merged,
-            ref_label: format!("PR #{number}"),
+            kind: spec.kind,
+            timestamp: ts,
+            ref_label: format!("{}{number}", spec.ref_prefix),
             summary: shell_quote_simple(&title),
             actor,
         });
@@ -675,11 +628,39 @@ pub fn cmd_activity(
         Ok(mut commits) => entries.append(&mut commits),
         Err(err) => warnings.push(format!("git log failed: {err}")),
     }
-    match collect_closed_issues(&repo_full, since, until) {
+    match collect_gh_activity(
+        &repo_full,
+        since,
+        until,
+        GhActivitySpec {
+            subcommand: "issue",
+            state: "closed",
+            search_prefix: "is:issue closed:",
+            sort_key: "sort:closed-desc",
+            timestamp_field: "closedAt",
+            kind: "issue",
+            ref_prefix: "#",
+            error_label: "gh issue json",
+        },
+    ) {
         Ok(mut issues) => entries.append(&mut issues),
         Err(err) => warnings.push(format!("gh issue list failed: {err}")),
     }
-    match collect_merged_prs(&repo_full, since, until) {
+    match collect_gh_activity(
+        &repo_full,
+        since,
+        until,
+        GhActivitySpec {
+            subcommand: "pr",
+            state: "merged",
+            search_prefix: "is:pr is:merged merged:",
+            sort_key: "sort:updated-desc",
+            timestamp_field: "mergedAt",
+            kind: "pr",
+            ref_prefix: "PR #",
+            error_label: "gh pr json",
+        },
+    ) {
         Ok(mut prs) => entries.append(&mut prs),
         Err(err) => warnings.push(format!("gh pr list failed: {err}")),
     }

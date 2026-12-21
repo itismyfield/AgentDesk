@@ -29,7 +29,7 @@ interface AppMobileNavigationProps {
 }
 
 const TAB_CLASS =
-  "relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-[3px] px-1 text-[var(--fg-muted)] transition-colors data-[active]:text-[var(--accent-fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]";
+  "relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-[3px] px-1 text-[var(--fg-muted)] transition-colors data-[active]:text-[var(--accent-fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 const SHEET_SEPARATOR_STYLE = {
   "--ui-sepc-line": "var(--line-soft)",
@@ -44,7 +44,7 @@ const CLOSE_ICON_BUTTON_STYLE = {
   "--ui-icbc-ink": "var(--fg)",
   "--ui-icbc-wash": "color-mix(in oklch, var(--fg) 5%, transparent)",
   "--ui-icbc-pressed": "var(--bg-3)",
-  "--ui-icbc-focus": "var(--accent)",
+  "--ui-icbc-focus": "var(--th-focus-ring, var(--accent))",
 } as CSSProperties;
 
 export function AppMobileNavigation({

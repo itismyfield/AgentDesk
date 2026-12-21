@@ -874,6 +874,8 @@ export function TurnTraceViewsSection({
       colDuration: tr("소요", "DURATION"),
       colTokens: tr("토큰", "TOKENS"),
       colRun: tr("실행", "RUN"),
+      colActions: tr("작업", "Actions"),
+      tableAria: tr("도구 호출 목록", "Tool calls"),
       status: {
         running: tr("실행 중", "Running"),
         done: tr("완료", "Done"),
@@ -966,7 +968,7 @@ export function TurnTraceViewsSection({
                 data-testid={`turn-transcript-trace-tab-${tab.mode}`}
                 onClick={() => setView(tab.mode)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--accent) ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] ${
                   active
                     ? "bg-th-card-bg text-th-text-heading shadow-[0_1px_2px_rgb(0_0_0/0.08),inset_0_0_0_0.5px_var(--th-border-subtle)]"
                     : "text-th-text-secondary hover:bg-surface-light hover:text-th-text-primary"
