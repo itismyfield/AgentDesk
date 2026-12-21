@@ -109,6 +109,42 @@ fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {
     peer.is_some_and(|addr| addr.ip().is_loopback())
 }
 
+fn direct_collector_metadata(req: &axum::extract::Request) -> bool {
+    let headers = req.headers();
+    let hosts = headers.get_all(axum::http::header::HOST);
+    let mut hosts = hosts.iter();
+    let host = hosts.next();
+    let uri = req.uri().authority();
+    let local = |a: &axum::http::uri::Authority| {
+        !a.as_str().contains('@') && crate::utils::loopback_url::is_loopback_host(a.host())
+    };
+    (host.is_some() || uri.is_some())
+        && hosts.next().is_none()
+        && host.is_none_or(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .as_ref()
+                .is_some_and(local)
+        })
+        && uri.is_none_or(local)
+        && !headers.keys().any(|name| {
+            let key = name.as_str();
+            matches!(
+                key,
+                "authorization"
+                    | "origin"
+                    | "referer"
+                    | "forwarded"
+                    | "via"
+                    | "x-real-ip"
+                    | "x-agentdesk-forwarded-by"
+            ) || key.starts_with("x-forwarded-")
+                || key.starts_with("sec-fetch-")
+                || key.starts_with("tailscale-")
+        })
+}
+
 fn dashboard_auth_strength(
     config: &crate::config::Config,
     headers: &axum::http::HeaderMap,
@@ -173,8 +209,9 @@ pub async fn auth_middleware(
     let headers = req.headers().clone();
     let peer = peer_addr_from_request(&req);
 
-    if is_internal_loopback_path(path) {
-        if is_loopback_peer(peer) {
+    let ingest = req.method() == axum::http::Method::POST && path == "/rate-limits/ingest";
+    if is_internal_loopback_path(path) || ingest {
+        if is_loopback_peer(peer) && (!ingest || direct_collector_metadata(&req)) {
             return run_with_request_principal(req, next, AuthStrength::Loopback).await;
         }
         if let Some(expected_token) = state.config.server.auth_token.as_deref() {

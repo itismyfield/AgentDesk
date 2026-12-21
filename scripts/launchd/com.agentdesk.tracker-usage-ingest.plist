@@ -12,10 +12,8 @@
         <string>/absolute/path/to/home/Library/Containers/com.jocoding.aiLimitsTracker/Data/Library/Preferences/com.jocoding.aiLimitsTracker.plist</string>
         <string>--mapping</string>
         <string>/absolute/private/path/to/tracker-account-map.json</string>
-        <string>--token-file</string>
-        <string>/absolute/private/path/to/agentdesk-api-token</string>
         <string>--server</string>
-        <string>https://agentdesk.example.invalid</string>
+        <string>http://127.0.0.1:8791</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

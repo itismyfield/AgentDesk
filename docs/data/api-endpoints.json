@@ -4993,7 +4993,7 @@
   },
   {
     "category": "ops",
-    "description": "Report one Claude or Codex profile using the server bearer token. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. Returns 204 on acceptance or replay.",
+    "description": "Report one Claude or Codex profile from a direct loopback collector or with the server bearer token. Tokenless remote, forwarded, or browser requests are unauthorized. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. Returns 204 on acceptance or replay.",
     "method": "POST",
     "path": "/api/rate-limits/ingest",
     "subcategory": "analytics"

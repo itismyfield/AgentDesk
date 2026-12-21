@@ -18,6 +18,14 @@ fn request(method: &str, path: &str, bearer: bool) -> Request<Body> {
     request
 }
 
+fn ingest_request(body: &serde_json::Value, bearer: bool) -> Request<Body> {
+    let mut req = request("POST", "/rate-limits/ingest", bearer);
+    req.headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
+    *req.body_mut() = Body::from(body.to_string());
+    req
+}
+
 #[tokio::test]
 async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,18 +248,13 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
-        let mut query = request("POST", "/rate-limits/ingest", bearer);
+        let mut query = ingest_request(&body, bearer);
         query.extensions_mut().insert(super::auth::loopback_peer());
-        query.headers_mut().insert(
-            "origin",
-            format!("http://localhost:{}", config.server.port)
-                .parse()
-                .unwrap(),
-        );
+        let host = format!("localhost:{}", config.server.port);
+        query.headers_mut().insert("host", host.parse().unwrap());
         query
             .headers_mut()
-            .insert("content-type", "application/json".parse().unwrap());
-        *query.body_mut() = Body::from(body.to_string());
+            .insert("origin", format!("http://{host}").parse().unwrap());
         assert_eq!(app.oneshot(query).await.unwrap().status(), expected);
     }
 }
@@ -272,16 +275,9 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
         health_registry: None,
         cluster_instance_id: None,
     };
-    let app = compose_api_router(state.clone()).with_state(state);
+    let app = compose_api_router(state.clone()).with_state(state.clone());
     let now = chrono::Utc::now().timestamp_millis() - 2000;
-    let post = |body: serde_json::Value| {
-        let mut request = request("POST", "/rate-limits/ingest", true);
-        request
-            .headers_mut()
-            .insert("content-type", "application/json".parse().unwrap());
-        *request.body_mut() = Body::from(body.to_string());
-        request
-    };
+    let post = |body| ingest_request(&body, true);
     for (provider, profile, remaining, side_window) in [
         ("claude", "default", 0.25, "weekly_opus"),
         ("claude", "work", 98.125, "weekly_fable"),
@@ -407,6 +403,63 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
             assert_eq!(row["buckets"][0]["utilization"], 17);
         }
     }
+    assert_ingest_callers(&state, &report(now + 6, false, 0.0)).await;
     pool.close().await;
     fixture.drop().await;
+}
+
+async fn assert_ingest_callers(state: &AppState, body: &serde_json::Value) {
+    const LOCAL: &str = "127.0.0.1:1000";
+    for configured in [false, true] {
+        let mut state = state.clone();
+        Arc::make_mut(&mut state.config).server.auth_token =
+            configured.then(|| "profile-test-token".into());
+        let app = axum::Router::new()
+            .nest("/api", compose_api_router(state.clone()))
+            .with_state(state);
+        for (peer, header, accepted) in [
+            (Some(LOCAL), None, true),
+            (Some("[::1]:1000"), Some(("host", "[::1]:8791")), true),
+            (Some("100.64.0.5:1000"), None, false),
+            (Some("192.0.2.2:1000"), None, false),
+            (None, None, false),
+            (Some(LOCAL), Some(("forwarded", "for=192.0.2.2")), false),
+            (Some(LOCAL), Some(("x-forwarded-for", "192.0.2.2")), false),
+            (Some(LOCAL), Some(("referer", "http://localhost/")), false),
+            (Some(LOCAL), Some(("sec-fetch-site", "same-origin")), false),
+            (Some(LOCAL), Some(("host", "tailnet.example")), false),
+            (
+                Some(LOCAL),
+                Some(("authorization", "Bearer incorrect")),
+                false,
+            ),
+        ] {
+            let mut query = ingest_request(body, false);
+            *query.uri_mut() = "/api/rate-limits/ingest".parse().unwrap();
+            query
+                .headers_mut()
+                .insert("host", "127.0.0.1:8791".parse().unwrap());
+            query
+                .extensions_mut()
+                .remove::<ConnectInfo<std::net::SocketAddr>>();
+            if let Some(peer) = peer {
+                query
+                    .extensions_mut()
+                    .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+            }
+            if let Some((name, value)) = header {
+                query.headers_mut().insert(name, value.parse().unwrap());
+            }
+            let expected = if accepted {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            assert_eq!(
+                app.clone().oneshot(query).await.unwrap().status(),
+                expected,
+                "configured={configured} peer={peer:?} header={header:?}"
+            );
+        }
+    }
 }
