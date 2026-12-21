@@ -38,7 +38,6 @@ Serenity -> IntakeGate : handle_event(ctx, event, data)
 activate IntakeGate
 
 IntakeGate -> IntakeGate : Message-ID dedup check\n(intake_dedup DashMap)
-IntakeGate -> IntakeGate : should_process_turn_message()\n(Regular | InlineReply only)
 IntakeGate -> IntakeGate : Skip bot messages\n(unless allowed_bot_ids)
 IntakeGate -> IntakeGate : Skip human slash commands\n(known_slash_commands)
 IntakeGate -> IntakeGate : Filter @mention to other humans
@@ -49,7 +48,7 @@ IntakeGate -> IntakeGate : Auth check (token hash)
 IntakeGate -> IntakeGate : auto_restore_session()\n(from DB/settings)
 note right
   If no session exists:
-  - resolve_workspace() from role_map
+  - resolve_workspace() from agentdesk.yaml
   - create git worktree (for threads)
   - initialize DiscordSession
 end note
@@ -72,7 +71,6 @@ MsgHandler -> MsgHandler : load_session_runtime_state()\n(session_id, path, meme
 
 alt session_id is None && not force_new
   MsgHandler -> MsgHandler : fetch_provider_session_id()\n(from DB via internal API)
-  MsgHandler -> Discord : send_restore_notification()\n("Session restored: claude (abc12345)")
 end
 
 MsgHandler -> Discord : add_reaction(user_msg, hourglass)
@@ -117,7 +115,7 @@ note right
   - Working directory
   - Disabled tools notice
   - Skills notice
-  - Role prompt (from role_map)
+  - Role prompt (from agentdesk.yaml)
   - Shared prompt (cross-agent)
   - SAK (shared knowledge)
   - LTM catalog
@@ -178,8 +176,8 @@ loop Every ~1s while !done
     TurnBridge -> TurnBridge : Mark tool complete
   else StreamMessage::StatusUpdate
     TurnBridge -> TurnBridge : Track token counts
-  else StreamMessage::TmuxReady
-    TurnBridge -> TmuxWatcher : claim_or_reuse_watcher()\nspawn or reuse owner
+  else StreamMessage::RuntimeReady
+    TurnBridge -> TmuxWatcher : claim_or_reuse_watcher_for_host()\nspawn or reuse owner
     activate TmuxWatcher
   else StreamMessage::Done
     TurnBridge -> TurnBridge : done = true
@@ -196,18 +194,12 @@ loop Every ~1s while !done
   TurnBridge -> TurnBridge : ADK heartbeat (every 30s)
 end
 
-deactivate CLI
-deactivate Backend
 deactivate Provider
 
 == 11. Turn Completion ==
 
 TurnBridge -> TurnBridge : Extract API friction reports
 TurnBridge -> TurnBridge : Guard review dispatch completion
-
-alt Dispatch turn (impl/rework)
-  TurnBridge -> TurnBridge : complete_work_dispatch_on_turn_end()
-end
 
 TurnBridge -> TurnBridge : Post session status = "idle"
 

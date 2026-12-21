@@ -213,9 +213,9 @@ failure.
 
 ### 5.3 Automated rollback coverage
 
-Automatic rollback runs inside `execute_setup` via `RollbackAction::apply` in
-`src/server/routes/agents_setup.rs`. Automated coverage lives in the lib test
-suite (`src/server/routes/agents_setup_validation_tests.rs`):
+Automatic rollback runs inside `execute_setup` via `RollbackAction::apply` on
+the `POST /api/agents/setup` path. Automated coverage lives in the lib test
+suite:
 
 - `setup_dry_run_returns_ordered_plan_without_writing_pg` verifies dry-run
   planning without writing to disk or Postgres.
@@ -282,25 +282,23 @@ legacy CLI to unblock; otherwise fix the wizard.
 
 ## 8. Automated Test Coverage
 
-Lib tests for agent setup and CRUD live in:
+Lib tests for agent setup and CRUD cover:
 
-- `src/server/routes/agents_setup_validation_tests.rs` — prompt template path
-  validation, dry-run planning
+- Prompt template path validation, dry-run planning
   (`setup_dry_run_returns_ordered_plan_without_writing_pg`), and 5-step
   failure-injected rollback
   (`setup_failures_report_created_skipped_and_rollback_order_pg`) against
   Postgres.
-- `src/server/routes/agents_setup.rs` (`config_secret_tests`) and
-  `src/server/routes/agents_crud.rs` — config-secret handling across setup and
-  duplicate paths.
+- Config-secret handling (`config_secret_tests`) across setup and duplicate
+  paths.
 
 ```bash
-cargo test --lib -- server::routes::agents_setup:: server::routes::agents_crud::
+cargo test --lib -- setup_dry_run_returns_ordered_plan_without_writing_pg setup_failures_report_created_skipped_and_rollback_order_pg config_secret_tests
 ```
 
-The Postgres-backed tests (`*_pg` in `agents_setup_validation_tests.rs`) require
-the test Postgres database environment. All tests live in the lib target. A run
-that reports `running 0 tests` is a failure, not a pass.
+The Postgres-backed tests (`*_pg`) require the test Postgres database
+environment. All tests live in the lib target. A run that reports
+`running 0 tests` is a failure, not a pass.
 
 ---
 
