@@ -196,7 +196,6 @@ struct Live {
     unsettled: watch::Receiver<Option<usize>>,
     owed: OwedView,
     stopping: watch::Receiver<bool>,
-    unavailable: bool,
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
     clear_blocked: Option<mpsc::Sender<ClearReply>>,
@@ -304,7 +303,6 @@ impl Readiness {
             unsettled,
             owed,
             stopping,
-            unavailable: false,
             submission: None,
             transition: None,
             clear_blocked: None,
@@ -321,7 +319,9 @@ impl Readiness {
             _ if locked(&self.startup_failures).contains_key(&channel) => WriterState::Failed,
             None if hosted.contains_key(&channel) => WriterState::Starting,
             None => WriterState::Absent,
-            Some(live) if *live.stopping.borrow() || live.unavailable => WriterState::Down,
+            Some(live) if *live.stopping.borrow() || live.clear_blocked.is_some() => {
+                WriterState::Down
+            }
             Some(live)
                 if live.resumed.has_changed().is_ok()
                     && *live.resumed.borrow()
