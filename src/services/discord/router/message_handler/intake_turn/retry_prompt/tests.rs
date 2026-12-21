@@ -84,7 +84,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     }
 
     let mut context = RetryPromptContext::raw(Some(raw.into()));
-    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
+    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\n[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]\n\nquoted\r\n[WIP 리마인더] is user text\n";
     for attempt in 0..7 {
         let prepared = prepare(&shared, &provider, channel, context).await;
         assert_eq!(

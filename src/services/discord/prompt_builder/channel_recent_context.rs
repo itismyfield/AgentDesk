@@ -339,6 +339,9 @@ mod tests {
         channel_recent_context_manifest_layer, prompt_manifest_content_sha256,
     };
 
+    const END: &str =
+        "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
+
     fn pair(user: impl Into<String>, assistant: impl Into<String>) -> ChannelTranscriptPair {
         ChannelTranscriptPair {
             user_message: user.into(),
@@ -361,6 +364,16 @@ mod tests {
         let mid = context.rendered_context.find("mid-user").unwrap();
         let new = context.rendered_context.find("new-user").unwrap();
         assert!(old < mid && mid < new);
+        assert!(
+            context
+                .rendered_context
+                .ends_with(&format!("new-assistant\n\n{END}"))
+        );
+        assert!(
+            render_recent_context(&[], "cleared", None)
+                .rendered_context
+                .is_empty()
+        );
 
         let layer = channel_recent_context_manifest_layer(Some(&context));
         assert!(layer.enabled);
@@ -398,6 +411,26 @@ mod tests {
         assert!(!preview.contains("clear-private-transcript"));
         assert!(!preview.contains(&previous.session_id));
         assert!(layer.full_content.is_none());
+
+        assert_eq!(context.rendered_context.matches(END).count(), 1);
+        assert!(context.rendered_context.ends_with(END));
+        let mut long = previous.clone();
+        let only = render_recent_context(&[], "cleared", Some(&long));
+        assert!(only.rendered_context.ends_with(END));
+        long.session_id.push_str(
+            &"가".repeat(CHANNEL_RECENT_CONTEXT_MAX_CHARS - only.rendered_context.chars().count()),
+        );
+        let full = render_recent_context(&pairs, "cleared", Some(&long));
+        assert_eq!(
+            full.rendered_context.chars().count(),
+            CHANNEL_RECENT_CONTEXT_MAX_CHARS
+        );
+        assert_eq!(full.pair_count, 0);
+        assert!(full.rendered_context.ends_with(END));
+        long.session_id.push('나');
+        let over = render_recent_context(&[], "cleared", Some(&long));
+        assert!(over.rendered_context.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS);
+        assert!(over.rendered_context.ends_with(END));
 
         std::fs::remove_file(path).unwrap();
         let context = render_recent_context(&pairs, "cleared", Some(&previous));
@@ -448,6 +481,7 @@ mod tests {
             if let Some(input) = fallback {
                 let reference = format!("provider=claude session_id=native-id path={path:?}");
                 assert!(input.rendered_context.contains(&reference));
+                assert!(input.rendered_context.ends_with(END));
                 assert_eq!(input.pair_count, 0);
                 assert_eq!(input.pair_context_offset, input.rendered_context.len());
                 let layer = channel_recent_context_manifest_layer(Some(&input));
@@ -508,6 +542,7 @@ mod tests {
             assert_eq!(recent.pair_count, 3);
             assert!(recent.rendered_context.contains("q9 "));
             assert!(!recent.rendered_context.contains("q6 "));
+            assert!(recent.rendered_context.ends_with(END));
             assert!(recent.rendered_context.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS);
             assert_eq!(
                 layer.reason,
@@ -637,7 +672,7 @@ mod tests {
         std::fs::remove_file(path)?;
         let missing = load(&pool, true).await;
         let id_only = "[직전 세션 session_id=failed-native]\n\n";
-        assert_eq!(missing.rendered_context, id_only);
+        assert_eq!(missing.rendered_context, format!("{id_only}{END}"));
         let fresh = load(&pool, false).await;
         assert_eq!(fresh.pair_count, 1);
         assert!(fresh.rendered_context.starts_with(id_only));
