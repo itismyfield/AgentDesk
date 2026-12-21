@@ -62,14 +62,15 @@ pub fn transient_placement(
         let held = super::prelaunch_reserved(channel) && *route == super::writer_unready(channel);
         return (provider == "claude" && up && held).then_some(TransientIntake::WriterStarting);
     };
+    let unready = matches!(route, IntakeRoute::Hold(_)) && *route == super::writer_unready(channel);
     let mut reason = None;
     super::judge_with(provider, channel, kind, |channel| {
-        reason = super::writer_wait(provider, channel);
+        reason = super::writer_wait(provider, channel, unready);
         IntakeRoute::Gateway
     });
     match (reason, route) {
         (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => reason,
-        (Some(_), _) if *route == super::writer_unready(channel) => reason,
+        (Some(_), _) if unready => reason,
         (Some(TransientIntake::ExecutionRead), IntakeRoute::Hold(detail))
             if super::super::boot_snapshot()
                 .and_then(|s| s.execution(channel))

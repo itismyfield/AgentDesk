@@ -1397,6 +1397,32 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_first_input_after_writer_boot_pg() {
+        for provider in ["claude", "codex"] {
+            await_within(
+                async {
+                    let mut t = Scenario::start_for(provider, "first-drain-input", json!({
+                    "warm9879":{"answer":"ready9879"}, "first9879":{"answer":"delivered9879"}
+                })).await;
+                    let warm = t.send("warm9879");
+                    t.visible("ready9879").await;
+                    t.completed(&warm).await;
+                    t.until("warm completion", || t.summaries() == 1).await;
+                    t.restart_at_writer_boot().await;
+                    let event = t.send("first9879");
+                    t.visible("delivered9879").await;
+                    t.completed(&event).await;
+                    t.assert_inputs(&["warm9879", "first9879"]);
+                    assert_eq!(t.count("delivered9879"), 1);
+                    assert_eq!(t.count("turn을 시작하지 않았습니다"), 0);
+                },
+                WAIT_CAP,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_thread_reply_and_completion_pg() {
         await_within(Scenario::thread_smoke("claude", "thread"), WAIT_CAP).await;
     }
