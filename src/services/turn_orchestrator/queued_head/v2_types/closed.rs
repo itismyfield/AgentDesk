@@ -75,7 +75,7 @@ impl TryFrom<Records<TerminalIdentity, RefusedInput, UnkeyedAttempt>> for Closed
 }
 
 impl Closed {
-    pub(crate) fn terminals(&self) -> impl Iterator<Item = &TerminalIdentity> + Clone {
+    pub(crate) fn terminals(&self) -> impl Iterator<Item = &TerminalIdentity> {
         self.0.iter().filter_map(|entry| match entry {
             ClosedEntry::Terminal(t) => Some(t),
             _ => None,

@@ -220,17 +220,8 @@ impl Owner {
                 .then_some(())
                 .ok_or_else(|| "native retained originals changed".into());
         }
-        let stamped = self
-            .snapshot
-            .closed
-            .terminals()
-            .filter(|entry| entry.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_some() {
-            return stamped
-                .map(|entry| &entry.identity)
-                .eq(originals)
-                .then_some(())
-                .ok_or_else(|| "native settled originals changed".into());
+        if self.native_receipts_match(key, originals)? {
+            return Ok(());
         }
         let mut next = self.snapshot.clone();
         let input = next
@@ -287,28 +278,42 @@ impl Owner {
         self.settled_native(key, expected)
     }
 
-    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
-        let stamped = self
+    fn native_receipts_match(
+        &self,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<bool, String> {
+        let mut receipts = self
             .snapshot
             .closed
             .terminals()
-            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_none() {
+            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce))
+            .map(|terminal| &terminal.identity)
+            .peekable();
+        if receipts.peek().is_none() {
             return Ok(false);
         }
-        if expected.first() != Some(&key.identity)
-            || !stamped.map(|terminal| &terminal.identity).eq(expected)
-            || self
-                .snapshot
-                .head_injection
-                .iter()
-                .chain(
-                    self.snapshot
-                        .retained_inputs
-                        .iter()
-                        .map(|entry| &entry.input),
-                )
-                .any(|input| key.matches(input))
+        if expected.first() != Some(&key.identity) || !receipts.eq(expected) {
+            return Err("native completion durable original cohort changed".into());
+        }
+        Ok(true)
+    }
+
+    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
+        if !self.native_receipts_match(key, expected)? {
+            return Ok(false);
+        }
+        if self
+            .snapshot
+            .head_injection
+            .iter()
+            .chain(
+                self.snapshot
+                    .retained_inputs
+                    .iter()
+                    .map(|entry| &entry.input),
+            )
+            .any(|input| key.matches(input))
         {
             return Err("native completion durable original cohort changed".into());
         }
@@ -321,18 +326,8 @@ impl Owner {
         expected: &[QueueIdentity],
     ) -> Result<(), String> {
         self.recover()?;
-        let receipts = self
-            .snapshot
-            .closed
-            .terminals()
-            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if receipts.clone().next().is_none() {
+        if !self.native_receipts_match(key, expected)? {
             return Ok(());
-        }
-        if expected.first() != Some(&key.identity)
-            || !receipts.map(|terminal| &terminal.identity).eq(expected)
-        {
-            return Err("native completion original acknowledgement changed".into());
         }
         let mut next = self.snapshot.clone();
         for terminal in next
