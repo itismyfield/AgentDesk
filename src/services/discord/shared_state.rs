@@ -582,6 +582,7 @@ pub struct RestartLifecycle {
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
+    pub queue_transition_waiters: dashmap::DashSet<ChannelId>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
     /// Captured reconcile/recovery duration for the current boot in milliseconds.

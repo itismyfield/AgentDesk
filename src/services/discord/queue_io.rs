@@ -1,4 +1,24 @@
 use super::*;
+pub(in crate::services::discord) fn kick_after_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    reason: &'static str,
+) {
+    if !shared.restart.queue_transition_waiters.insert(channel) {
+        return;
+    }
+    let transition = shared.session_transition_locks.lock(channel);
+    let shared = Arc::clone(shared);
+    let provider = provider.clone();
+    super::task_supervisor::spawn_observed("queue_transition_released", async move {
+        let guard = transition.lock_owned().await;
+        shared.restart.queue_transition_waiters.remove(&channel);
+        drop(guard);
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+    });
+}
+
 pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
