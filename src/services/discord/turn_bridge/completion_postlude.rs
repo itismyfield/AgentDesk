@@ -204,17 +204,8 @@ pub(super) async fn run_completion_postlude(
         )
         .await;
 
-    let isolated_from_channel = channel_writeback::resolve_completion_scope(
-        &shared_owned,
-        channel_id,
-        &provider,
-        adk_session_key.as_deref(),
-        &inflight_state,
-    )
-    .await;
-    let replay_withheld = isolated_from_channel
-        || !completion_r0.permits_channel_effects()
-        || channel_writeback::replay_withheld(&shared_owned, &cancel_token, &inflight_state).await;
+    let replay_withheld =
+        channel_writeback::replay_withheld(&shared_owned, &cancel_token, &inflight_state).await;
     let completion_r1 = ownership.read("completion_r1").await;
     let not_submitted_status = input_not_submitted
         && !cancelled
@@ -299,8 +290,17 @@ pub(super) async fn run_completion_postlude(
     let mut reflect_request = None;
     let mut clear_provider_session = false;
     let capture_memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
+    let isolated_from_channel = channel_writeback::resolve_completion_scope(
+        &shared_owned,
+        channel_id,
+        &provider,
+        adk_session_key.as_deref(),
+        &inflight_state,
+    )
+    .await;
     let completion_r2 = ownership.read("completion_r2").await;
-    let channel_effects_suppressed = replay_withheld || !completion_r2.permits_channel_effects();
+    let channel_effects_suppressed =
+        isolated_from_channel || replay_withheld || !completion_r2.permits_channel_effects();
     // #5168: path-B reflect gate. Scanned once here and reused by the
     // tool_feedback analysis below, so the transcript is walked a single time.
     let memento_tool_call_observed =

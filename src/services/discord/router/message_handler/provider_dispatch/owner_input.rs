@@ -242,7 +242,7 @@ pub(in crate::services::discord) fn owner_drive(
             .await
             {
                 let id = ChannelId::new(channel);
-                let probe = writer_probe(runtime.as_ref(), &provider, channel, kept.as_ref()).await;
+                let probe = writer_probe(runtime.as_ref(), &provider, channel, kept.as_ref());
                 if let Some(probe) = probe {
                     held_watch::arm(channel, probe);
                 }
@@ -1149,15 +1149,12 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut writer = match typed {
-        Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady) => {
-            writer_probe(
-                Some(&shared),
-                &shared.provider,
-                channel.get(),
-                kept.as_ref(),
-            )
-            .await
-        }
+        Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady) => writer_probe(
+            Some(&shared),
+            &shared.provider,
+            channel.get(),
+            kept.as_ref(),
+        ),
         _ => None,
     };
     if let Some(refusal) = typed
@@ -1190,9 +1187,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
                 &shared.provider,
                 channel.get(),
                 kept.as_ref(),
-            )
-            .await
-            {
+            ) {
                 held_watch::arm(channel.get(), probe);
             }
             hold_start(&holder, channel, &held).await;
@@ -1221,7 +1216,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
 }
 
-async fn writer_probe(
+fn writer_probe(
     shared: Option<&Shared>,
     provider: &ProviderKind,
     channel: u64,
@@ -1232,21 +1227,28 @@ async fn writer_probe(
     if !canary && kept.is_none_or(|context| context["origin"] != "headless") {
         return None;
     }
-    let shared = shared?;
-    let id = ChannelId::new(channel);
-    let key = match kept {
-        Some(context) => {
-            let resolve = super::super::headless_turn::owner_start_session_key;
-            resolve(shared, id, context).await
-        }
-        None => crate::services::discord::adk_session::turn_session_key(shared, id, provider).await,
-    };
-    let (pool, provider) = (shared.pg_pool.clone(), provider.clone());
+    let shared = Arc::downgrade(shared?);
+    let kept = kept.cloned().map(Arc::new);
+    let provider = provider.clone();
     let runtime = tokio::runtime::Handle::current();
     Some(Box::new(move || {
-        let (pool, provider, key) = (pool.clone(), provider.clone(), key.clone());
+        let Some(shared) = shared.upgrade() else {
+            return Screen::Gone;
+        };
+        let (provider, kept) = (provider.clone(), kept.clone());
         let (sender, judged) = std::sync::mpsc::sync_channel(1);
         runtime.spawn(async move {
+            let id = ChannelId::new(channel);
+            let key = match kept.as_deref() {
+                Some(context) => {
+                    super::super::headless_turn::owner_start_session_key(&shared, id, context).await
+                }
+                None => {
+                    crate::services::discord::adk_session::turn_session_key(&shared, id, &provider)
+                        .await
+                }
+            };
+            let pool = &shared.pg_pool;
             let look = if canary {
                 held_look(pool.as_ref(), &provider, channel, key.as_deref()).await
             } else {

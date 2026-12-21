@@ -36,8 +36,7 @@ pub(super) async fn on_tx(
                FROM intake_outbox r
               WHERE r.id = $1 AND s.current_replay_receipt_id = r.id
                 AND s.replay_episode_nonce = r.replay_episode_nonce
-                AND s.session_key = r.replay_preserved #>> '{projection,binding,session_key}'
-                AND s.channel_id = r.channel_id AND s.provider = r.provider
+                AND s.channel_id = r.channel_id AND lower(btrim(s.provider)) = lower(btrim(r.provider))
                 AND s.active_dispatch_id IS NULL
                 AND NULLIF(r.replay_preserved #>> '{projection,binding,turn_nonce}', '') IS NOT NULL",
         )
