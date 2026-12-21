@@ -148,18 +148,30 @@ async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order() {
+#[test]
+fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let channel = 7_273_973;
+    let runtime = |paused| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(paused)
+            .build()
+            .unwrap()
+    };
+    let (queue, now) = runtime(true).block_on(watched_queue(channel));
+    runtime(false).block_on(deliver_after_restart(channel, queue, now));
+}
+
+async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::make_shared_data_for_tests;
-    use crate::services::discord::queue_io::input_owner::{held_watch, ingress, recovery};
+    use crate::services::discord::queue_io::input_owner::{held_watch, ingress};
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::services::turn_orchestrator::queued_head::v2::actor::v2_queue;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::ChannelId;
 
-    let _root = TestRuntimeRootGuard::with_isolated_config();
-    let channel = 7_273_973;
     test_clock::pin(channel, 10_000);
     let id = ChannelId::new(channel);
     let mut shared = make_shared_data_for_tests();
@@ -241,25 +253,36 @@ async fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order(
     )
     .await;
 
-    let stage = tempfile::tempdir().unwrap();
-    let copy = stage.path().join("queue.json");
-    let saved = cut
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap_or_else(|| std::fs::read(&path).unwrap());
-    std::fs::write(&copy, saved).unwrap();
+    let saved = cut.lock().unwrap().take();
+    let queue = if let Some(saved) = saved {
+        let copy = path.with_extension("crash.json");
+        std::fs::write(&copy, saved).unwrap();
+        copy
+    } else {
+        path
+    };
+    ((queue, namespace), wall_ms(channel))
+}
+
+async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String), now: u64) {
+    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+
+    test_clock::pin(channel, now);
+    let id = ChannelId::new(channel);
     let registry = ChannelMailboxRegistry::default();
     let restored = registry.handle(id);
-    recovery::recover_owner(
-        &restored,
-        (copy, namespace),
-        None,
-        None,
-        ("claude", channel, wall_ms(channel)),
-    )
-    .await
-    .unwrap();
+    recovery::recover_owner(&restored, queue, None, None, ("claude", channel, now))
+        .await
+        .unwrap();
+    let recovered = snapshot(&restored).await;
+    assert_eq!(recovered["head_injection"], json!(null), "{recovered}");
+    assert_eq!(
+        recovered["items"].as_array().unwrap().len(),
+        2,
+        "{recovered}"
+    );
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
         mailbox: restored.clone(),
