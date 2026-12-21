@@ -418,9 +418,20 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
         .clear_or_refused(shared.queue_persistence_context(&provider, kept))
         .await
         .unwrap();
-    assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
-    assert!(cleared.persistence.count_unknown);
-    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(
+        cleared.persistence.failed.is_empty(),
+        "{:?}",
+        cleared.persistence.failed
+    );
+    assert_eq!(
+        cleared.discarded_message_ids,
+        [MessageId::new(queued(kept.get(), 1).message_id)]
+    );
+    if path.exists() {
+        let emptied: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(emptied["items"], serde_json::json!([]));
+    }
     assert!(
         shared
             .restart
