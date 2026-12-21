@@ -132,7 +132,12 @@ pub(in crate::server::routes) async fn ingest(
     if !req
         .extensions()
         .get::<RequestPrincipal>()
-        .is_some_and(|principal| matches!(principal.auth_strength, AuthStrength::Loopback | AuthStrength::ServerAdmin))
+        .is_some_and(|principal| {
+            matches!(
+                principal.auth_strength,
+                AuthStrength::Loopback | AuthStrength::ServerAdmin
+            )
+        })
     {
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,

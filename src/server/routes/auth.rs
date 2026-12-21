@@ -120,12 +120,28 @@ fn direct_collector_metadata(req: &axum::extract::Request) -> bool {
     };
     (host.is_some() || uri.is_some())
         && hosts.next().is_none()
-        && host.is_none_or(|h| h.to_str().ok().and_then(|s| s.parse().ok()).as_ref().is_some_and(local))
+        && host.is_none_or(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .as_ref()
+                .is_some_and(local)
+        })
         && uri.is_none_or(local)
         && !headers.keys().any(|name| {
             let key = name.as_str();
-            matches!(key, "authorization" | "origin" | "referer" | "forwarded" | "via" | "x-real-ip" | "x-agentdesk-forwarded-by")
-                || key.starts_with("x-forwarded-") || key.starts_with("sec-fetch-") || key.starts_with("tailscale-")
+            matches!(
+                key,
+                "authorization"
+                    | "origin"
+                    | "referer"
+                    | "forwarded"
+                    | "via"
+                    | "x-real-ip"
+                    | "x-agentdesk-forwarded-by"
+            ) || key.starts_with("x-forwarded-")
+                || key.starts_with("sec-fetch-")
+                || key.starts_with("tailscale-")
         })
 }
 

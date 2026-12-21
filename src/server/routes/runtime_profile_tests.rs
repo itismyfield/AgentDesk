@@ -20,7 +20,8 @@ fn request(method: &str, path: &str, bearer: bool) -> Request<Body> {
 
 fn ingest_request(body: &serde_json::Value, bearer: bool) -> Request<Body> {
     let mut req = request("POST", "/rate-limits/ingest", bearer);
-    req.headers_mut().insert("content-type", "application/json".parse().unwrap());
+    req.headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
     *req.body_mut() = Body::from(body.to_string());
     req
 }
@@ -251,7 +252,9 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
         query.extensions_mut().insert(super::auth::loopback_peer());
         let host = format!("localhost:{}", config.server.port);
         query.headers_mut().insert("host", host.parse().unwrap());
-        query.headers_mut().insert("origin", format!("http://{host}").parse().unwrap());
+        query
+            .headers_mut()
+            .insert("origin", format!("http://{host}").parse().unwrap());
         assert_eq!(app.oneshot(query).await.unwrap().status(), expected);
     }
 }
@@ -409,8 +412,11 @@ async fn assert_ingest_callers(state: &AppState, body: &serde_json::Value) {
     const LOCAL: &str = "127.0.0.1:1000";
     for configured in [false, true] {
         let mut state = state.clone();
-        Arc::make_mut(&mut state.config).server.auth_token = configured.then(|| "profile-test-token".into());
-        let app = axum::Router::new().nest("/api", compose_api_router(state.clone())).with_state(state);
+        Arc::make_mut(&mut state.config).server.auth_token =
+            configured.then(|| "profile-test-token".into());
+        let app = axum::Router::new()
+            .nest("/api", compose_api_router(state.clone()))
+            .with_state(state);
         for (peer, header, accepted) in [
             (Some(LOCAL), None, true),
             (Some("[::1]:1000"), Some(("host", "[::1]:8791")), true),
@@ -422,20 +428,38 @@ async fn assert_ingest_callers(state: &AppState, body: &serde_json::Value) {
             (Some(LOCAL), Some(("referer", "http://localhost/")), false),
             (Some(LOCAL), Some(("sec-fetch-site", "same-origin")), false),
             (Some(LOCAL), Some(("host", "tailnet.example")), false),
-            (Some(LOCAL), Some(("authorization", "Bearer incorrect")), false),
+            (
+                Some(LOCAL),
+                Some(("authorization", "Bearer incorrect")),
+                false,
+            ),
         ] {
             let mut query = ingest_request(body, false);
             *query.uri_mut() = "/api/rate-limits/ingest".parse().unwrap();
-            query.headers_mut().insert("host", "127.0.0.1:8791".parse().unwrap());
-            query.extensions_mut().remove::<ConnectInfo<std::net::SocketAddr>>();
+            query
+                .headers_mut()
+                .insert("host", "127.0.0.1:8791".parse().unwrap());
+            query
+                .extensions_mut()
+                .remove::<ConnectInfo<std::net::SocketAddr>>();
             if let Some(peer) = peer {
-                query.extensions_mut().insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+                query
+                    .extensions_mut()
+                    .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
             }
             if let Some((name, value)) = header {
                 query.headers_mut().insert(name, value.parse().unwrap());
             }
-            let expected = if accepted { StatusCode::NO_CONTENT } else { StatusCode::UNAUTHORIZED };
-            assert_eq!(app.clone().oneshot(query).await.unwrap().status(), expected, "configured={configured} peer={peer:?} header={header:?}");
+            let expected = if accepted {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            assert_eq!(
+                app.clone().oneshot(query).await.unwrap().status(),
+                expected,
+                "configured={configured} peer={peer:?} header={header:?}"
+            );
         }
     }
 }
