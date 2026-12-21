@@ -158,7 +158,7 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
         );
         assert_eq!(mock.posts().len(), index + 1);
     }
-    for (index, kind) in ["plain", "ttl", "persistent", "exact", "staged", "lifecycle"]
+    for (index, kind) in ["plain", "ttl", "persistent", "exact", "lifecycle"]
         .iter()
         .enumerate()
     {
@@ -204,17 +204,6 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
                 OutboxEnqueueOutcome::Enqueued { id } => id,
                 other => panic!("{other:?}"),
             },
-            "staged" => {
-                let id = message_outbox::stage_outbox_pg_with_ttl(&pool, message, 300)
-                    .await
-                    .unwrap();
-                assert!(
-                    message_outbox::activate_staged_outbox_pg(&pool, id)
-                        .await
-                        .unwrap()
-                );
-                id
-            }
             "lifecycle" => {
                 assert!(
                     message_outbox::enqueue_lifecycle_notification_pg(

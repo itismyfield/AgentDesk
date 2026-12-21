@@ -1,11 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 const DEFAULT_RESOURCE_LOCK_TTL_SECS: i64 = 15 * 60;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ResourceLock {
     pub lock_key: String,
     pub holder_instance_id: String,
@@ -52,7 +52,7 @@ pub async fn acquire_resource_lock(
     let ttl_secs = normalized_ttl_secs(request.ttl_secs);
     let metadata = request.metadata.clone().unwrap_or_else(|| json!({}));
 
-    let row = sqlx::query(
+    let lock = sqlx::query_as::<_, ResourceLock>(
         r#"
         INSERT INTO resource_locks (
             lock_key, holder_instance_id, holder_job_id, metadata, expires_at,
@@ -84,10 +84,10 @@ pub async fn acquire_resource_lock(
     .await
     .map_err(|error| format!("acquire resource lock {}: {error}", request.lock_key))?;
 
-    if let Some(row) = row {
+    if lock.is_some() {
         return Ok(ResourceLockAcquireOutcome {
             acquired: true,
-            lock: Some(lock_from_row(row)?),
+            lock,
             current: None,
         });
     }
@@ -105,7 +105,7 @@ pub async fn heartbeat_resource_lock(
 ) -> Result<Option<ResourceLock>, String> {
     validate_request(request)?;
     let ttl_secs = normalized_ttl_secs(request.ttl_secs);
-    let row = sqlx::query(
+    sqlx::query_as::<_, ResourceLock>(
         r#"
         UPDATE resource_locks
            SET expires_at = NOW() + ($4 * INTERVAL '1 second'),
@@ -125,8 +125,7 @@ pub async fn heartbeat_resource_lock(
     .bind(ttl_secs)
     .fetch_optional(pool)
     .await
-    .map_err(|error| format!("heartbeat resource lock {}: {error}", request.lock_key))?;
-    row.map(lock_from_row).transpose()
+    .map_err(|error| format!("heartbeat resource lock {}: {error}", request.lock_key))
 }
 
 pub async fn release_resource_lock(
@@ -178,18 +177,17 @@ pub async fn list_resource_locks(
           WHERE expires_at > NOW()
           ORDER BY lock_key"
     };
-    let rows = sqlx::query(sql)
+    sqlx::query_as::<_, ResourceLock>(sql)
         .fetch_all(pool)
         .await
-        .map_err(|error| format!("list resource locks: {error}"))?;
-    rows.into_iter().map(lock_from_row).collect()
+        .map_err(|error| format!("list resource locks: {error}"))
 }
 
 pub async fn get_resource_lock(
     pool: &PgPool,
     lock_key: &str,
 ) -> Result<Option<ResourceLock>, String> {
-    let row = sqlx::query(
+    sqlx::query_as::<_, ResourceLock>(
         "SELECT lock_key, holder_instance_id, holder_job_id, metadata,
                 expires_at, heartbeat_at, created_at, updated_at
            FROM resource_locks
@@ -198,8 +196,7 @@ pub async fn get_resource_lock(
     .bind(lock_key)
     .fetch_optional(pool)
     .await
-    .map_err(|error| format!("get resource lock {lock_key}: {error}"))?;
-    row.map(lock_from_row).transpose()
+    .map_err(|error| format!("get resource lock {lock_key}: {error}"))
 }
 
 fn validate_request(request: &ResourceLockRequest) -> Result<(), String> {
@@ -219,19 +216,6 @@ fn normalized_ttl_secs(ttl_secs: Option<i64>) -> i64 {
     ttl_secs
         .unwrap_or(DEFAULT_RESOURCE_LOCK_TTL_SECS)
         .clamp(1, 24 * 60 * 60)
-}
-
-fn lock_from_row(row: sqlx::postgres::PgRow) -> Result<ResourceLock, String> {
-    Ok(ResourceLock {
-        lock_key: row.get("lock_key"),
-        holder_instance_id: row.get("holder_instance_id"),
-        holder_job_id: row.get("holder_job_id"),
-        metadata: row.get("metadata"),
-        expires_at: row.get("expires_at"),
-        heartbeat_at: row.get("heartbeat_at"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    })
 }
 
 #[cfg(test)]

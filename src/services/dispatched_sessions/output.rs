@@ -3,7 +3,6 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
-use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 
 pub(super) struct Capture {
     pub backend: &'static str,
@@ -89,21 +88,15 @@ pub async fn tmux_output<R>(
     let effective_lines = requested_lines.max(1).min(TMUX_OUTPUT_MAX_LINES);
 
     let Some(pool) = state.pg_pool_ref() else {
-        return (
+        return error_reply(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "postgres pool unavailable"})),
+            "postgres pool unavailable",
         );
     };
 
-    // Lookup session row. Prefer Postgres (authoritative) when available.
     let session_row = match dispatched_sessions_db::load_session_by_id_pg(pool, id).await {
         Ok(value) => value,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error})),
-            );
-        }
+        Err(error) => return error_reply(StatusCode::INTERNAL_SERVER_ERROR, error),
     };
 
     let Some((session_key, agent_id, provider, status, owner_instance_id)) = session_row else {
@@ -117,49 +110,32 @@ pub async fn tmux_output<R>(
     };
 
     let forward_context = ForwardCallerContext::from(&state);
-    if let Err(response) = session_forwarding::enforce_receiver_fence(
-        &headers,
-        owner_instance_id.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        return response;
-    }
-    if !session_forwarding::is_forwarded_request(&headers) {
-        match session_forwarding::resolve_forward_target(
-            &forward_context,
-            owner_instance_id.as_deref(),
-            pool,
-        )
-        .await
-        {
-            ForwardResolution::Local => {}
-            ForwardResolution::Forward(target) => {
-                if allow_hosted {
-                    let endpoint = format!("/api/sessions/{id}/output");
-                    let request = match session_forwarding::trusted_request(
-                        &forward_context,
-                        &target,
-                        reqwest::Method::GET,
-                        &endpoint,
-                    ) {
-                        Ok(request) => request.query(&[("lines", requested_lines)]),
-                        Err(response) => return response,
-                    };
-                    return session_forwarding::forward_json_response(request, "output", &target)
-                        .await;
-                }
-                return session_forwarding::forward_tmux_output(
-                    &forward_context,
-                    &target,
-                    id,
-                    effective_lines,
-                )
-                .await;
-            }
-            ForwardResolution::Unavailable { status, body } => {
-                return (status, Json(body));
-            }
+    let owner = owner_instance_id.as_deref();
+    match resolve_forwarded_session(&forward_context, &headers, owner, pool).await {
+        Ok(ForwardResolution::Forward(target)) if allow_hosted => {
+            let endpoint = format!("/api/sessions/{id}/output");
+            let request = match session_forwarding::trusted_request(
+                &forward_context,
+                &target,
+                reqwest::Method::GET,
+                &endpoint,
+            ) {
+                Ok(request) => request.query(&[("lines", requested_lines)]),
+                Err(response) => return response,
+            };
+            return session_forwarding::forward_json_response(request, "output", &target).await;
         }
+        Ok(ForwardResolution::Forward(target)) => {
+            return session_forwarding::forward_tmux_output(
+                &forward_context,
+                &target,
+                id,
+                effective_lines,
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(reply) => return reply,
     }
 
     let capture_clock = || {

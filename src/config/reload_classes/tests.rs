@@ -267,7 +267,7 @@ fn routines_config_values_preserve_public_contract() {
             max_consecutive_failures: 3,
         }
     );
-    assert!(defaults.is_default());
+    assert!(crate::config::is_default(&defaults));
 
     let configured: RoutinesConfig = serde_yaml::from_str(
         "additional_dirs:

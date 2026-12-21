@@ -58,9 +58,9 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | pending 설정 소비 | `src/services/discord/commands/control.rs:225`, `:246`, `:334` | herdr로 바뀐 relaunch는 해제/다음 기동 안내; guarded provider reset 호출. 후속 범위 |
 | `/stop` | `src/services/discord/commands/stop.rs:84`, `:91`, `:75` | Herdr stop 결과에 답한 뒤 별도 cancel/cleanup 안 함 |
 | Herdr stop | `src/services/discord/turn_stop/judged_stop.rs:310`, `:328` | interrupt intent + Escape. close 권한과 다름 |
-| 비강제 Cancel | `src/services/queue/herdr_stop.rs:13`, `:24`, `:42` | holder stop, provider End 대기; 완료나 inflight 삭제로 위조하지 않음 |
+| 비강제 Cancel | `src/services/queue.rs` | holder stop, provider End 대기; 완료나 inflight 삭제로 위조하지 않음 |
 | 강제 Cancel | `src/services/queue/http_force.rs:32`, `:86` | exact owner/dispatch/nonce terminate + **queue purge**, restart에 purge 재사용 금지 |
-| session force-kill | `src/services/dispatched_sessions/herdr_kill.rs:20`, `:60`, `:88` | 같은 terminate 서비스, queue 보존. retry dispatch 등 HTTP 후처리 전체는 가져오지 않음 |
+| session force-kill | `src/services/dispatched_sessions/herdr_kill.rs:17`, `:60`, `:88` | 같은 terminate 서비스, queue 보존. retry dispatch 등 HTTP 후처리 전체는 가져오지 않음 |
 | 명시 Terminate API | `src/server/routes/herdr_terminate.rs:40`, `:88`, `:93`, `:110` | 인증/switch, session_key+nonce, 선택한 pane proof, Retired만 HTTP 성공 |
 | exact 종료 서비스 | `src/services/discord/herdr_terminate.rs:400`, `:437` | owner/local node/location/nonce(`:453`), captured turn(`:477`), transition(`:482`), same actor/token(`:486`), fence(`:519`), row 재검사(`:548`), exact close(`:590`), end read(`:594`), retire CAS(`:596`), settlement(`:603`) |
 | 종료의 결과·postlude | `src/services/discord/herdr_terminate.rs:37`, `:61`, `:412`, `:224` | 기존 `after_retire`에서만 보유 exclusion 사용. retire CAS stale은 Indeterminate이며 성공 아님 |
@@ -97,7 +97,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | auto-queue·진단 | `src/services/auto_queue/runtime.rs:485`, `src/services/discord/commands/diagnostics/reports.rs:46` | herdr reset 건너뜀/화면 unsupported. 후속 조각에서 처리 |
 | 루틴 reset·runtime clear | `src/services/routines/session_control.rs:105`, `src/services/discord/health/recovery.rs:267` | 같은 managed guard를 소비. 큐를 clear하는 후처리도 있으므로 restart에서 통째 호출하지 않음 |
 | 에이전트 상태·출력 API | `src/services/agents/turn.rs:321`, `src/server/routes/agents.rs:186`, `src/services/dispatched_sessions/output.rs:171` | row/session-key guard로 tmux capture/probe를 거절하거나 unsupported로 표시. 이후 진단 조각 |
-| 에이전트 CRUD·auth | `src/server/routes/agents_crud.rs:1037`, `src/server/routes/provider_auth_profiles.rs:518` | legacy-tmux/auth-login target 가드. restart의 별도 경로가 이를 전역 개방하지 않음 |
+| 에이전트 CRUD·auth | `src/server/routes/agents_crud.rs`, `src/server/routes/provider_auth_profiles.rs:518` | legacy-tmux/auth-login target 가드. restart의 별도 경로가 이를 전역 개방하지 않음 |
 | 명시 resume rebind | `src/services/session_resume.rs:404` | herdr 설정이면 transcript 복사·binding·teardown 전에 HostUnsupported. restart 준비의 검증 포트와 구별 |
 | stale/relay 복구 | [stale_turn.rs · L191](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L191), `src/services/discord/relay_recovery/apply.rs:100` | turn release 거절 시 token/state 보존. 새 incarnation 때문에 old token을 무조건 삭제하지 않음 |
 | watcher·idle·inflight 복구 | `src/services/discord/tmux_watcher/host_gate.rs:153`, `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/inflight/host_recovery_guard.rs:103` | herdr 설정 채널의 이름 기반 teardown/clear 건너뜀. restart activation으로 이 보호를 약화하지 않음 |
@@ -183,7 +183,7 @@ owner original/ticket/receipt, 그리고 **owner의 기존 herdr 턴 경로**(Di
 `herdr_terminate.rs` = `src/services/discord/herdr_terminate.rs`, `retired_exclusion.rs` = `src/services/turn_orchestrator/retired_exclusion.rs`,
 `http_force.rs` = `src/db/dispatched_sessions/hosted_execution/http_force.rs`, `handoff.rs` = `src/services/claude/herdr_turn/handoff.rs`,
 `first_input.rs` = `src/services/codex/herdr_turn/first_input.rs`, `herdr_launch.rs` = `src/services/herdr_launch.rs`, `turn_host.rs` = `src/services/turn_host.rs`,
-`effects.rs` = `src/services/dispatched_sessions/herdr_kill/effects.rs`, `v2.rs`·`v2/…`·`v2_types.rs`·`compat.rs` = `src/services/turn_orchestrator/queued_head/` 아래.
+`effects.rs` = `src/services/dispatched_sessions/herdr_kill.rs`, `v2.rs`·`v2/…`·`v2_types.rs`·`compat.rs` = `src/services/turn_orchestrator/queued_head/` 아래.
 
 ### 3.0 방향 판정: owner 큐 seed 방향 채택
 
@@ -196,7 +196,7 @@ r1(현 방향)은 restart 명령이 exclusion 안에서 lower `launch_herdr_sess
 | 항목 | 현 방향(r1): restart가 직접 launch | 새 방향(채택): seed를 큐 head에, launch는 owner 턴 |
 |---|---|---|
 | 흐름 | 종료(`src/services/discord/herdr_terminate.rs:400`) → disconnect(`retired_exclusion.rs:102`) → exclusion 안에서 provider 준비·`launch_herdr_session`(`src/services/herdr_launch.rs:383`)·attach → seed permit → 해제·wake | seed 원본을 큐 head에 내구 적재 → 종료 → disconnect → 해제·wake. launch는 owner 턴이 한다: `owner_input.rs:835` start_idle → `provider_dispatch.rs:337` drive → `src/services/claude/herdr_turn.rs:277` 또는 `src/services/codex/herdr_turn.rs:217` → `src/services/herdr_launch.rs:383` |
-| 이미 있는 선례 | 없음. launch를 턴 밖에서 부르는 생산 호출자가 없다 | 세션 강제 종료가 같은 모양이다: 종료 + selector 보존 disconnect(`src/services/dispatched_sessions/herdr_kill/effects.rs`), 큐 보존, 해제 뒤 wake(`effects.rs`). 그 뒤 첫 입력이 Retired row 위에 successor를 띄운다(`src/services/herdr_launch.rs:439`~`:449`) |
+| 이미 있는 선례 | 없음. launch를 턴 밖에서 부르는 생산 호출자가 없다 | 세션 강제 종료가 같은 모양이다: 종료 + selector 보존 disconnect(`src/services/dispatched_sessions/herdr_kill.rs`), 큐 보존, 해제 뒤 wake(`effects.rs`). 그 뒤 첫 입력이 Retired row 위에 successor를 띄운다(`src/services/herdr_launch.rs:439`~`:449`) |
 | 새로 만들 것 | lower launch용 lease accessor, Claude `launched_source`(`handoff.rs:40`) 분해, Codex composer→seed→attach 순서 재현, V2 restart intent + 부팅 census 연결, seed permit | seed 적재·철회·gate·permit 작은 child 1개, typed 연결 3곳. launch·attach·unplaced 해결·Pending 재사용은 기존 경로 그대로(`src/services/codex/herdr_turn.rs:249`~`:296`, `src/services/claude/herdr_turn.rs:397`~`:427`) |
 | B 비용 추정 | 리뷰 P2 반영 뒤 prod 14~18파일, 순증 +1050~1400. +1200을 넘겨 2분할 필요. `herdr_terminate.rs`(949줄)에 held-guard 진입점을 더하면 giant 경계(1,000줄)를 넘는다 | prod 13~15파일, 순증 +480~620. 한 리뷰 단위 |
 | clear 경합 | exclusion이 launch·seed까지 길다. clear는 3초 뒤 지나가고(`control.rs:524`) 자기 종료는 `transition busy`로 거절된다(`herdr_terminate.rs:482`). successor가 clear 뒤에도 살아남는다(P2-1). 고치려면 restart가 자기 successor를 exact 종료하는 경로가 새로 필요하다 | exclusion은 종료와 disconnect 동안만이다. 해제 뒤에는 기존 clear가 Retired row를 직접 처리한다(`control/herdr_recovery.rs:58`, `:83`, `:115`). exclusion 중 clear가 지나가면 **seed가 폐기된 것**이 신호가 되어 postlude가 selector를 clear 뜻대로 지운다(3.4). successor가 아직 없으므로 종료할 대상이 없다 |

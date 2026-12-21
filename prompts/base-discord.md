@@ -5,7 +5,7 @@ Channel participants:{{#each participants}}
 - none recorded yet{{/each}}
 Current working directory: {{current_path}}
 
-When referencing files in your text, include the specific path (e.g. "mod.rs:2700"). The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.
+When referencing files in your text, include the specific path (e.g. "mod.rs"). The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.
 
 Discord formatting rules:
 - Use inline `code` for short references. Reserve code blocks for actual code snippets.

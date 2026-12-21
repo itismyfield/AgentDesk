@@ -132,7 +132,7 @@ function on a worker. We need a refactor that separates
 |---|---|---|
 | `worker_nodes` table (labels JSONB, last_heartbeat_at, status) | `migrations/postgres/0029_worker_nodes.sql` | Health + label match |
 | `lease_ttl_secs` staleness (default 180s) | `src/services/cluster/node_registry.rs` (`list_worker_nodes`) | Stale worker exclusion |
-| `cluster.dispatch_routing` policy shape | `src/config.rs:731-788` | Mirror for `intake_routing` |
+| `cluster.dispatch_routing` policy shape | `src/config.rs:728-785` | Mirror for `intake_routing` |
 | `RoutingEngine::route()` capability matching | `src/services/dispatches/outbox_claiming.rs:75-99` | Same label scoring fn |
 | `FOR UPDATE SKIP LOCKED` claim pattern | `src/db/dispatches/outbox/claim.rs:38,108` | Same SQL idiom |
 | Adaptive 500ms→5s polling backoff | `src/services/dispatches/outbox_queue.rs:397` | Same loop tempo |

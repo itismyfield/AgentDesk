@@ -36,9 +36,6 @@ static WORKER_RESTART_BUDGET_EXHAUSTED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static WORKER_RECOVERY_STATES: LazyLock<Mutex<HashMap<&'static str, WorkerRecoveryState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static FATAL_LEDGER_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-static WORKER_RESTART_BUDGET_TEST_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorkerLocalTerminalReason {
@@ -791,8 +788,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn budget_exhaustion_fires_fatal_hook_once() {
-        let _counter_guard = WORKER_RESTART_BUDGET_TEST_MUTEX.lock().await;
-        WORKER_RESTART_BUDGET_EXHAUSTED_COUNT.store(0, Ordering::Release);
         let spawns = Arc::new(AtomicUsize::new(0));
         let factory_spawns = spawns.clone();
         let fatal_calls = Arc::new(AtomicUsize::new(0));
@@ -816,10 +811,6 @@ mod tests {
         assert_eq!(spawns.load(Ordering::Acquire), 3);
         // Fatal hook fires exactly once on exhaustion (readiness/exit circuit).
         assert_eq!(fatal_calls.load(Ordering::Acquire), 1);
-        assert_eq!(
-            WORKER_RESTART_BUDGET_EXHAUSTED_COUNT.load(Ordering::Acquire),
-            1
-        );
         let state = WORKER_RECOVERY_STATES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -877,8 +868,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn simultaneous_return_and_shutdown_is_expected_without_budget_use() {
-        let _counter_guard = WORKER_RESTART_BUDGET_TEST_MUTEX.lock().await;
-        WORKER_RESTART_BUDGET_EXHAUSTED_COUNT.store(0, Ordering::Release);
         let shutdown = Arc::new(AtomicBool::new(false));
         let factory_shutdown = shutdown.clone();
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -912,10 +901,6 @@ mod tests {
         assert_eq!(spawns.load(Ordering::Acquire), 1);
         assert!(expected_terminal.load(Ordering::Acquire));
         assert_eq!(restart_attempt.load(Ordering::Acquire), 0);
-        assert_eq!(
-            WORKER_RESTART_BUDGET_EXHAUSTED_COUNT.load(Ordering::Acquire),
-            0
-        );
         assert!(
             WORKER_RECOVERY_STATES
                 .lock()

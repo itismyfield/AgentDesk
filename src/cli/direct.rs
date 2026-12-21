@@ -211,15 +211,13 @@ fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, Str
 }
 
 pub(super) fn maybe_infer_repo_from_git() -> Option<String> {
-    let repo_dir = crate::services::platform::resolve_repo_dir()?;
+    let repo_dir = crate::services::git::resolve_repo_dir()?;
     let output = GitCommand::new()
         .repo(repo_dir)
         .args(["config", "--get", "remote.origin.url"])
         .run_output()
         .ok()?;
-    crate::services::platform::shell::parse_github_repo_from_remote(&String::from_utf8_lossy(
-        &output.stdout,
-    ))
+    crate::services::git::parse_github_repo_from_remote(&String::from_utf8_lossy(&output.stdout))
 }
 
 async fn build_app_state(with_health_registry: bool) -> Result<AppState, String> {
@@ -684,7 +682,7 @@ fn maybe_restore_stash(main_worktree: &str, stash_created: bool) -> Result<Optio
 }
 
 pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), String> {
-    let repo_dir = crate::services::platform::resolve_repo_dir()
+    let repo_dir = crate::services::git::resolve_repo_dir()
         .ok_or_else(|| "could not resolve AgentDesk repo dir".to_string())?;
     let worktree_output = git_output(&repo_dir, &["worktree", "list", "--porcelain"])?;
     let worktrees = parse_worktree_list(&worktree_output);

@@ -1,26 +1,26 @@
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use futures::future::BoxFuture;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use super::query::{AgentQueryLookupError, pg_timestamp_to_rfc3339};
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
-use crate::services::agents::turn_active_sessions::active_sessions_json;
 use crate::services::session_activity::SessionActivityResolver;
 
 const TURN_CAPTURE_TAIL_LINES: usize = 60;
 const TURN_OUTPUT_MAX_CHARS: usize = 4000;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct InflightTurnSnapshot {
     pub started_at: Option<String>,
     pub updated_at: Option<String>,
@@ -94,18 +94,6 @@ impl AgentHerdrStop {
         .fetch_one(pool)
         .await
         .unwrap_or(false)
-    }
-}
-
-#[derive(Debug)]
-pub enum AgentTurnLookupError {
-    AgentNotFound,
-    Query(sqlx::Error),
-}
-
-impl From<sqlx::Error> for AgentTurnLookupError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Query(error)
     }
 }
 
@@ -195,10 +183,6 @@ struct ParsedTurnToolEvent {
     identity_value: String,
 }
 
-fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
-    value.map(|value| value.to_rfc3339())
-}
-
 /// The working session if any, else the most recent one.
 fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnSession> {
     sessions
@@ -279,11 +263,11 @@ pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     refusal: SnapshotRefusal,
-) -> Result<(serde_json::Value, AgentChannelBindings), AgentTurnLookupError> {
+) -> Result<(serde_json::Value, AgentChannelBindings), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
-        .ok_or(AgentTurnLookupError::AgentNotFound)?;
+        .ok_or(AgentQueryLookupError::AgentNotFound)?;
     let agent_lookup = started.elapsed();
     let query_started = Instant::now();
     let rows = load_agent_turn_rows_pg(pool, agent_id).await?;
@@ -356,8 +340,7 @@ pub async fn load_agent_turn_status_pg(
     let session_resolve = classify_started.elapsed().saturating_sub(host_check);
     let response_started = Instant::now();
     let session = sessions.get(selected.unwrap_or(0)).cloned();
-    let mut status = build_agent_turn_status(agent_id, session);
-    status["active_sessions"] = active_sessions_json(&sessions);
+    let status = json!(build_agent_turn_status(agent_id, session, &sessions));
     tracing::debug!(
         agent_id,
         session_rows = rows.len(),
@@ -373,94 +356,121 @@ pub async fn load_agent_turn_status_pg(
     Ok((status, bindings))
 }
 
-fn build_agent_turn_status(agent_id: &str, session: Option<AgentTurnSession>) -> serde_json::Value {
-    let Some(session) = session else {
-        return json!({
-            "agent_id": agent_id,
-            "status": "idle",
-            "started_at": serde_json::Value::Null,
-            "updated_at": serde_json::Value::Null,
-            "recent_output": serde_json::Value::Null,
-            "recent_output_source": "none",
-            "session_key": serde_json::Value::Null,
-            "tmux_session": serde_json::Value::Null,
-            "provider": serde_json::Value::Null,
-            "thread_channel_id": serde_json::Value::Null,
-            "active_dispatch_id": serde_json::Value::Null,
-            "last_heartbeat": serde_json::Value::Null,
-            "current_tool_line": serde_json::Value::Null,
-            "prev_tool_status": serde_json::Value::Null,
-            "tool_events": Vec::<TurnToolEvent>::new(),
-            "tool_count": 0,
-        });
-    };
+#[derive(Serialize)]
+struct AgentTurnStatusPayload<'a> {
+    agent_id: &'a str,
+    status: &'static str,
+    started_at: Option<String>,
+    updated_at: Option<String>,
+    recent_output: Option<String>,
+    recent_output_source: &'static str,
+    session_key: Option<String>,
+    tmux_session: Option<String>,
+    provider: Option<String>,
+    thread_channel_id: Option<String>,
+    active_dispatch_id: Option<String>,
+    last_heartbeat: Option<String>,
+    current_tool_line: Option<String>,
+    prev_tool_status: Option<String>,
+    tool_events: Vec<TurnToolEvent>,
+    tool_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_unsupported: Option<String>,
+    active_sessions: Vec<ActiveSessionPayload<'a>>,
+}
 
+#[derive(Serialize)]
+struct ActiveSessionPayload<'a> {
+    session_key: &'a str,
+    tmux_session: Option<String>,
+    provider: Option<&'a str>,
+    status: &'static str,
+    thread_channel_id: Option<&'a str>,
+    active_dispatch_id: Option<&'a str>,
+    session_created_at: Option<&'a str>,
+    last_heartbeat: Option<&'a str>,
+}
+
+fn build_agent_turn_status<'a>(
+    agent_id: &'a str,
+    session: Option<AgentTurnSession>,
+    sessions: &'a [AgentTurnSession],
+) -> AgentTurnStatusPayload<'a> {
+    let mut payload = AgentTurnStatusPayload {
+        agent_id,
+        status: "idle",
+        started_at: None,
+        updated_at: None,
+        recent_output: None,
+        recent_output_source: "none",
+        session_key: None,
+        tmux_session: None,
+        provider: None,
+        thread_channel_id: None,
+        active_dispatch_id: None,
+        last_heartbeat: None,
+        current_tool_line: None,
+        prev_tool_status: None,
+        tool_events: Vec::new(),
+        tool_count: 0,
+        host_unsupported: None,
+        active_sessions: sessions
+            .iter()
+            .filter(|session| session.is_working)
+            .map(|session| ActiveSessionPayload {
+                session_key: &session.session_key,
+                tmux_session: extract_tmux_name(&session.session_key),
+                provider: session.provider.as_deref(),
+                status: session.effective_status,
+                thread_channel_id: session.thread_channel_id.as_deref(),
+                active_dispatch_id: session.effective_active_dispatch_id.as_deref(),
+                session_created_at: session.created_at.as_deref(),
+                last_heartbeat: session.last_heartbeat.as_deref(),
+            })
+            .collect(),
+    };
+    let Some(session) = session else {
+        return payload;
+    };
+    payload.tmux_session = extract_tmux_name(&session.session_key);
+    payload.session_key = Some(session.session_key);
+    payload.provider = session.provider;
+    payload.thread_channel_id = session.thread_channel_id;
+    payload.last_heartbeat = session.last_heartbeat;
+    payload.host_unsupported = session.host_unsupported;
     if !session.is_working {
-        let mut status = json!({
-            "agent_id": agent_id,
-            "status": "idle",
-            "started_at": serde_json::Value::Null,
-            "updated_at": serde_json::Value::Null,
-            "recent_output": serde_json::Value::Null,
-            "recent_output_source": "none",
-            "session_key": session.session_key,
-            "tmux_session": extract_tmux_name(&session.session_key),
-            "provider": session.provider,
-            "thread_channel_id": session.thread_channel_id,
-            "active_dispatch_id": serde_json::Value::Null,
-            "last_heartbeat": session.last_heartbeat,
-            "current_tool_line": serde_json::Value::Null,
-            "prev_tool_status": serde_json::Value::Null,
-            "tool_events": Vec::<TurnToolEvent>::new(),
-            "tool_count": 0,
-        });
-        if let Some(reason) = session.host_unsupported {
-            status["host_unsupported"] = json!(reason);
-        }
-        return status;
+        return payload;
     }
 
-    let tmux_name = extract_tmux_name(&session.session_key);
-    let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
-    let started_at = inflight
-        .as_ref()
-        .and_then(|snapshot| snapshot.started_at.clone())
-        .or(session.created_at.clone());
-    let host_unsupported = session.host_unsupported.clone();
-    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
-    let recent_output_source = if recent_output.is_some() {
-        "inflight"
-    } else {
-        "none"
-    };
-    let tool_events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
-    let tool_count = tool_events
+    let inflight =
+        load_inflight_snapshot(payload.provider.as_deref(), payload.tmux_session.as_deref());
+    payload.status = session.effective_status;
+    payload.active_dispatch_id = session.effective_active_dispatch_id;
+    payload.recent_output = inflight.as_ref().and_then(inflight_recent_output);
+    if payload.recent_output.is_some() {
+        payload.recent_output_source = "inflight";
+    }
+    payload.tool_events =
+        collect_turn_tool_events(payload.recent_output.as_deref(), inflight.as_ref());
+    payload.tool_count = payload
+        .tool_events
         .iter()
         .filter(|event| event.kind == "tool")
         .count();
-
-    let mut status = json!({
-        "agent_id": agent_id,
-        "status": session.effective_status,
-        "started_at": started_at,
-        "updated_at": inflight.as_ref().and_then(|snapshot| snapshot.updated_at.clone()),
-        "recent_output": recent_output,
-        "recent_output_source": recent_output_source,
-        "session_key": session.session_key,
-        "tmux_session": tmux_name,
-        "provider": session.provider,
-        "thread_channel_id": session.thread_channel_id,
-        "active_dispatch_id": session.effective_active_dispatch_id,
-        "last_heartbeat": session.last_heartbeat,
-        "current_tool_line": inflight.as_ref().and_then(|snapshot| snapshot.current_tool_line.as_deref()).and_then(sanitize_status_line),
-        "prev_tool_status": inflight.as_ref().and_then(|snapshot| snapshot.prev_tool_status.as_deref()).and_then(sanitize_status_line),
-        "tool_events": tool_events,
-        "tool_count": tool_count,
-    });
-    if let Some(reason) = host_unsupported {
-        status["host_unsupported"] = json!(reason);
+    payload.started_at = session.created_at;
+    if let Some(inflight) = inflight {
+        payload.started_at = inflight.started_at.or(payload.started_at);
+        payload.updated_at = inflight.updated_at;
+        payload.current_tool_line = inflight
+            .current_tool_line
+            .as_deref()
+            .and_then(sanitize_status_line);
+        payload.prev_tool_status = inflight
+            .prev_tool_status
+            .as_deref()
+            .and_then(sanitize_status_line);
     }
-    status
+    payload
 }
 
 /// Why the row's session may not be probed or captured by its tmux name, if it may not.
@@ -601,32 +611,7 @@ pub fn load_inflight_snapshot(
             {
                 continue;
             }
-            return Some(InflightTurnSnapshot {
-                started_at: state
-                    .get("started_at")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                updated_at: state
-                    .get("updated_at")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                current_tool_line: state
-                    .get("current_tool_line")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                prev_tool_status: state
-                    .get("prev_tool_status")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                full_response: state
-                    .get("full_response")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-                task_notification_kind: state
-                    .get("task_notification_kind")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string),
-            });
+            return serde_json::from_value(state).ok();
         }
     }
 
