@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Offline native-stdin provider for the isolated T14 client acceptance fixture."""
+"""Offline native-stdin provider that replays recorded hook, transcript and screen events."""
 import base64
 import datetime
 import hashlib
@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import termios
+import threading
 import time
 import traceback
 import tty
@@ -23,6 +24,10 @@ ROOT = pathlib.Path(__ROOT__).resolve()
 CASE = pathlib.Path(__CASE__).resolve()
 PROVIDER = __PROVIDER__
 SCRIPT_PROVIDER = pathlib.Path(sys.argv[0]).name
+KINDS = ("create", "hook", "user", "absorbed", "tool", "stream", "join", "wait", "record", "answer",
+         "dialog", "mark", "move", "withhold", "ready", "background", "hold_tool", "thought", "release_after_thought")
+TURN = ["user", {"hook": "UserPromptSubmit"}, "answer", {"hook": "Stop"}, "ready"]
+START = ["create", {"hook": "SessionStart"}]
 
 def append(path, value):
     data = (json.dumps(value, separators=(",", ":")) + "\n").encode()
@@ -67,6 +72,22 @@ def record_input(prompt, **fields):
     append(CASE / "provider-inputs.jsonl", dict({"at": stamp()}, **fields, pid=os.getpid(), prompt=prompt, current=current))
     return current
 
+def parse(event):
+    if isinstance(event, str):
+        return event, {}
+    kind, = [key for key in event if key in KINDS]
+    return kind, event
+
+def plan(steps, prompt, default):
+    matched = [step for _, step in sorted(((prompt.index(marker), step) for marker, step in steps.items()
+        if marker in prompt), key=lambda item: item[0])]
+    step = matched[0] if matched else {}
+    assert set(step) <= {"answer", "events"}, f"unsupported step keys: {step}"
+    answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
+    if len(matched) > 1:
+        answer = "\n".join(item["answer"] for item in matched)
+    return step.get("events", default), answer
+
 if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")
@@ -82,6 +103,11 @@ if PROVIDER == "antigravity":
     steps = json.loads((CASE / "script.json").read_text())["steps"]
     session = str(uuid.uuid4())
     pending = None
+
+    def send_update(update):
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": session, "update": update}}), flush=True)
+
     for line in sys.stdin:
         frame = json.loads(line)
         method = frame["method"]
@@ -96,37 +122,30 @@ if PROVIDER == "antigravity":
             continue
         else:
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
-            prompt = frame["params"]["prompt"][0]["text"]
-            current = record_input(prompt)
-            step = next(step for marker, step in steps.items() if marker in current)
-            if "thought" in step:
-                update = {"sessionUpdate": "agent_thought_chunk",
-                          "content": {"type": "text", "text": step["thought"]}}
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                                  "params": {"sessionId": session, "update": update}}), flush=True)
-            if "release_after_thought" in step:
-                tool = {"sessionUpdate": "tool_call", "toolCallId": "fixture-inspection",
-                        "kind": "execute", "status": "in_progress", "title": "Inspect fixture"}
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                                  "params": {"sessionId": session, "update": tool}}), flush=True)
-                wait_file(CASE / step["release_after_thought"])
-                tool = {"sessionUpdate": "tool_call_update", "toolCallId": "fixture-inspection",
-                        "status": "completed"}
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                                  "params": {"sessionId": session, "update": tool}}), flush=True)
-            if "hold_tool" in step:
-                assert pending is None
-                pending = frame["id"]
-                update = {"sessionUpdate": "tool_call", "toolCallId": step["hold_tool"], "kind": "execute",
-                          "status": "in_progress", "title": step["hold_tool"]}
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                                  "params": {"sessionId": session, "update": update}}), flush=True)
-                atomic(CASE / step["hold_tool"], {"session": session, "prompt": pending})
+            events, answer = plan(steps, record_input(frame["params"]["prompt"][0]["text"]), ["answer"])
+            for kind, event in map(parse, events):
+                if kind == "thought":
+                    update = {"sessionUpdate": "agent_thought_chunk",
+                              "content": {"type": "text", "text": event["thought"]}}
+                elif kind == "release_after_thought":
+                    send_update({"sessionUpdate": "tool_call", "toolCallId": "fixture-inspection",
+                                 "kind": "execute", "status": "in_progress", "title": "Inspect fixture"})
+                    wait_file(CASE / event["release_after_thought"])
+                    update = {"sessionUpdate": "tool_call_update", "toolCallId": "fixture-inspection",
+                              "status": "completed"}
+                elif kind == "hold_tool":
+                    assert pending is None
+                    pending = frame["id"]
+                    update = {"sessionUpdate": "tool_call", "toolCallId": event["hold_tool"], "kind": "execute",
+                              "status": "in_progress", "title": event["hold_tool"]}
+                else:
+                    assert kind == "answer"
+                    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
+                send_update(update)
+                if kind == "hold_tool":
+                    atomic(CASE / event["hold_tool"], {"session": session, "prompt": pending})
+            if pending == frame["id"]:
                 continue
-            answer = step["answer"]
-            update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
-            print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
-                              "params": {"sessionId": session, "update": update}}), flush=True)
             result = {"stopReason": "end_turn"}
         print(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": result}), flush=True)
     raise SystemExit(0)
@@ -142,6 +161,7 @@ if SCRIPT_PROVIDER != PROVIDER:
     raise SystemExit(97)
 script_path = CASE / "script.json"
 scripted = script_path.is_file()
+resumed = False
 if scripted:
     script = json.loads(script_path.read_text())
     pane = os.environ[script["pane_env"]]
@@ -161,13 +181,12 @@ if scripted:
         assert source.resolve().is_relative_to(ROOT)
         source.parent.mkdir(parents=True, exist_ok=True)
     else:
-        flag = "--session-id" if "--session-id" in args else "--resume"
-        session = str(uuid.UUID(args[args.index(flag) + 1]))
+        resumed = "--resume" in args and "--session-id" not in args
+        session = str(uuid.UUID(args[args.index("--resume" if resumed else "--session-id") + 1]))
         project = "".join(c if c.isalnum() else "-" for c in os.getcwd())
         source = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
         assert source.resolve().is_relative_to(ROOT)
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.touch()
         settings = pathlib.Path(args[args.index("--settings") + 1]).resolve(strict=True)
         assert settings.is_relative_to(ROOT)
         hooks = json.loads(settings.read_text())["hooks"]
@@ -209,7 +228,6 @@ else:
     assert hashlib.sha256(context.read_bytes()).hexdigest() == seen["context_sha256"]
     context_data = json.loads(context.read_text())
     assert context_data["provider"] == PROVIDER
-    # BindingContext.host identifies the execution node; the actual pane proves its backend.
     assert context_data["host"] == control["execution_node"]
     assert context_data["launch_mode"] == "fresh"
     args = sys.argv[1:]
@@ -233,6 +251,15 @@ else:
     session = control["session_id"]
     logical = json.loads(context.read_text())["tmux_session"]
 
+    def t14_step(index, answer):
+        echo = [{"hook": "UserPromptSubmit"}] if index == 1 else []
+        opening = START if PROVIDER == "codex" and index == 0 else []
+        return {"answer": answer, "events": opening + ["user"] + echo
+                + [{"wait": "answer-" + str(index + 1) + ".release"}] + echo + ["answer", "ready"]}
+    script = {"startup": [] if PROVIDER == "codex" else START,
+              "steps": {prompt: t14_step(index, answer)
+                        for index, (prompt, answer) in enumerate(zip(control["prompts"], control["answers"]))}}
+
 def hook(event, extra):
     payload = {"hook_event_name": event, "session_id": session, "cwd": os.getcwd(), "transcript_path": str(source)}
     payload.update(extra)
@@ -249,23 +276,32 @@ def hook(event, extra):
     url = control["hook_url"].rstrip("/") + "/hooks/" + PROVIDER + "/" + event + "?session_id=" + urllib.parse.quote(logical)
     request = urllib.request.Request(url, json.dumps(payload).encode(),
         {"content-type": "application/json", "x-agentdesk-binding-context": control["binding_envelope"]}, method="POST")
-    # Empty proxies make the actual HTTP request local even if a caller's environment is unusual.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=10) as response:
         assert response.status == 202, "T14 actual hook ingress must accept"
         response.read()
     append(CASE / "hook-receipts.jsonl", {"event": event, "url": url, "payload": payload, "status": 202})
 
-def startup():
+def detached(name, fields):
+    failures = []
+    def deliver():
+        try:
+            hook(name, fields)
+        except BaseException as error:
+            failures.append(error)
+    thread = threading.Thread(target=deliver)
+    thread.start()
+    return thread, failures
+
+def create():
     if PROVIDER == "codex":
         append(source, {"timestamp": stamp(), "type": "session_meta", "payload": {
             "id": session, "session_id": session, "timestamp": stamp(), "cwd": os.getcwd(), "originator": "codex-tui",
             "cli_version": "0.160.0", "source": "cli"}})
-    else:
-        with open(source, "xb") as f:
-            f.flush()
-            os.fsync(f.fileno())
-    hook("SessionStart", {"source": "startup"})
+        return
+    with open(source, "ab") as f:
+        f.flush()
+        os.fsync(f.fileno())
 
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
@@ -342,24 +378,170 @@ def background_turn(modal):
     ready("done9884")
     atomic(CASE / "idle.json", {"turn": turn})
 
+state = {"turn": None, "prompt": "", "answer": ""}
+
+def hook_fields(name):
+    if name == "SessionStart":
+        return {"source": "resume" if resumed else "startup"}
+    if name == "UserPromptSubmit":
+        return {"prompt": state["prompt"], ("turn_id" if PROVIDER == "codex" else "prompt_id"): state["turn"]}
+    if name == "Stop":
+        return {"stop_hook_active": False, "last_assistant_message": state["answer"]}
+    return {}
+
+
+def user_rows(prompt, turn):
+    if PROVIDER == "claude":
+        return [{"type": "user", "uuid": turn, "message": {"role": "user", "content": prompt}}]
+    return [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "turn_context", "payload": {"turn_id": turn}},
+        {"type": "response_item", "payload": {"id": str(uuid.uuid4()),
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}],
+            "internal_chat_message_metadata_passthrough": {"turn_id": turn, "create_time": time.time(), "content_item_kinds": ["user.text"]}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage"}}},
+    ]
+
+def tool_rows(tool):
+    if PROVIDER == "codex":
+        return ({"type": "response_item", "payload": {"id": str(uuid.uuid4()), "type": "function_call",
+                    "name": "shell_command", "arguments": "{}", "call_id": tool}},
+                {"type": "response_item", "payload": {"id": str(uuid.uuid4()), "type": "function_call_output",
+                    "call_id": tool, "output": "fixture result"}})
+    return ({"type": "assistant", "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()),
+                "role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
+                "name": "Read", "input": {"file_path": "fixture.txt"}}]}},
+            {"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": tool, "content": "fixture result"}]}})
+
+def stream_row(text):
+    if PROVIDER == "codex":
+        return {"type": "response_item", "payload": {"id": str(uuid.uuid4()), "type": "message", "role": "assistant",
+                "phase": "commentary", "content": [{"type": "output_text", "text": text}]}}
+    return {"type": "assistant", "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()),
+            "role": "assistant", "stop_reason": None, "content": [{"type": "text", "text": text}]}}
+
+def answer_rows(answer, turn):
+    if PROVIDER == "codex":
+        return [{"type": "response_item", "payload": {"id": str(uuid.uuid4()), "type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": answer}]}},
+                {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}}]
+    return [{"type": "assistant", "uuid": "t14-" + str(uuid.uuid4()), "apiBlockIndex": 0, "message": {
+                "id": str(uuid.uuid4()), "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": answer}]}},
+            {"type": "system", "subtype": "stop_hook_summary", "hookCount": 1, "hasOutput": True},
+            {"type": "system", "subtype": "turn_duration"}]
+
+def stamped(record):
+    record = dict(record, timestamp=stamp())
+    if PROVIDER == "claude":
+        record["sessionId"] = session
+    return record
+
+def withhold(answer):
+    ready(answer)
+    wait_file(CASE / "withhold")
+    if PROVIDER == "claude":
+        append(source, stamped({"type": "system", "subtype": "init"}))
+    os.write(1, b"\x1b[2J\x1b[H")
+    atomic(CASE / "blocked.json", {"turn": state["turn"]})
+    wait_dialog_release(CASE / "release")
+    if PROVIDER == "claude":
+        append(source, stamped({"type": "progress"}))
+        append(source, stamped({"type": "system", "subtype": "turn_duration"}))
+    ready(answer)
+    atomic(CASE / "restored.json", {"turn": state["turn"]})
+
+def run(events):
+    origin = time.monotonic()
+    detached_hooks = []
+    for kind, event in map(parse, events):
+        deadline = origin + event.get("at_ms", 0) / 1000
+        while (remaining := deadline - time.monotonic()) > 0:
+            select.select([], [], [], remaining)
+        turn, answer = state["turn"], state["answer"]
+        if kind == "create":
+            create()
+        elif kind == "hook":
+            fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
+            if event.get("detached"):
+                detached_hooks.append(detached(event["hook"], fields))
+            else:
+                hook(event["hook"], fields)
+        elif kind == "user":
+            for row in user_rows(state["prompt"], state["turn"]):
+                append(source, stamped(row))
+        elif kind == "absorbed":
+            prompt = state["prompt"]
+            for row in [
+                {"type": "queue-operation", "operation": "enqueue", "content": prompt},
+                {"type": "queue-operation", "operation": "remove", "content": prompt, "reason": "absorbed_mid_turn"},
+                {"type": "attachment", "uuid": str(uuid.uuid4()), "attachment": {
+                    "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": "human"}}},
+            ]:
+                append(source, stamped(row))
+        elif kind == "tool":
+            call, result = map(stamped, tool_rows("toolu_" + uuid.uuid4().hex))
+            for row in [call, result] + [result] * bool((event.get("tool") or {}).get("duplicate")):
+                append(source, row)
+        elif kind == "stream":
+            append(source, stamped(stream_row(event["stream"])))
+            os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + DIALOG if event.get("modal") else "")).encode())
+            if event.get("modal"):
+                atomic(CASE / "blocked.json", {"turn": turn})
+            atomic(CASE / "streaming.json", {"turn": turn})
+        elif kind == "join":
+            joined_input(turn)
+        elif kind == "wait":
+            (wait_dialog_release if event.get("modal") else wait_file)(CASE / event["wait"])
+        elif kind == "record":
+            row = stamped(event["record"])
+            if PROVIDER == "claude" and row["type"] == "assistant":
+                row["parentUuid"] = turn
+            append(source, row)
+        elif kind == "answer":
+            rows = answer_rows(answer, turn)
+            if event.get("usage"):
+                if PROVIDER == "codex":
+                    usage = {"input_tokens": 25, "cached_input_tokens": 5, "output_tokens": 9}
+                    rows.insert(1, {"type": "event_msg", "payload": {
+                        "type": "token_count", "info": {"last_token_usage": usage}}})
+                else:
+                    rows[0]["message"]["usage"] = {"input_tokens": 17, "cache_read_input_tokens": 5,
+                                                   "cache_creation_input_tokens": 3, "output_tokens": 9}
+            for row in rows:
+                append(source, stamped(row))
+        elif kind == "dialog":
+            os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
+            atomic(CASE / "blocked.json", {"turn": turn})
+        elif kind == "mark":
+            atomic(CASE / event["mark"], {"turn": turn})
+        elif kind == "move":
+            destination = (ROOT / event["move"]).resolve(strict=True)
+            assert destination.is_relative_to(ROOT)
+            os.chdir(destination)
+            atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
+        elif kind == "withhold":
+            withhold(answer)
+        elif kind == "ready":
+            ready(event.get("ready", answer))
+        else:
+            assert kind == "background", kind
+            background_turn((event.get("background") or {}).get("modal"))
+    for thread, failures in detached_hooks:
+        thread.join()
+        if failures:
+            raise failures[0]
+
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)
 try:
-    if scripted and PROVIDER == "codex":
-        startup()
-    elif scripted:
-        if (CASE / "hold-session-start").is_file():
-            wait_dialog_release(CASE / "release")
-        hook("SessionStart", {"source": "resume" if flag == "--resume" else "startup"})
-    elif PROVIDER == "claude":
-        startup()
+    steps = script["steps"]
+    run(script.get("startup", START))
     ready("earlier output")
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
     seq = 0
-    bracket = False
-    absorbing = False
-    while scripted or seq < 3:
+    while scripted or seq < len(steps):
         if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
             prompt = args[-1]
         else:
@@ -367,172 +549,16 @@ try:
         seq += 1
         if scripted:
             current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
-            steps = [value for _, value in sorted((current.index(marker), value)
-                for marker, value in script["steps"].items() if marker in current)]
-            step = steps[0] if steps else {}
-            if len(steps) > 1:
-                step = dict(step, answer="\n".join(item["answer"] for item in steps))
         else:
-            assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
+            current = control["prompts"][seq - 1]
+            assert current in prompt, "T14 actual stdin carries the expected prompt"
             append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
         raw.clear()
-        if not scripted and PROVIDER == "codex" and seq == 1:
-            startup()
-        if absorbing:
-            for row in [
-                {"type": "queue-operation", "operation": "enqueue", "content": prompt},
-                {"type": "queue-operation", "operation": "remove", "content": prompt, "reason": "absorbed_mid_turn"},
-                {"type": "attachment", "uuid": str(uuid.uuid4()), "attachment": {
-                    "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": {"kind": "human"}}},
-            ]:
-                append(source, dict(row, timestamp=stamp(), sessionId=session))
-        else:
-            turn = str(uuid.uuid4())
-        if PROVIDER == "claude" and not absorbing:
-            append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": turn,
-                "message": {"role": "user", "content": prompt}})
-            direct = {"prompt": prompt, "prompt_id": turn}
-        elif PROVIDER == "codex":
-            for record in [
-                {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
-                {"type": "turn_context", "payload": {"turn_id": turn}},
-                {"timestamp": stamp(), "type": "response_item", "payload": {"id": str(uuid.uuid4()),
-                    "type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}],
-                    "internal_chat_message_metadata_passthrough": {"turn_id": turn, "create_time": time.time(), "content_item_kinds": ["user.text"]}}},
-                {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage"}}},
-            ]:
-                if scripted:
-                    record["timestamp"] = stamp()
-                append(source, record)
-            direct = {"prompt": prompt, "turn_id": turn}
-        if scripted:
-            if not absorbing:
-                if step.get("pause_before_hook"):
-                    wait_file(CASE / "release")
-                hook("UserPromptSubmit", direct)
-            absorbing = False
-            answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
-            if "exit" in step:
-                raise SystemExit(step["exit"])
-            if step.get("silent"):
-                wait_file(CASE / "release")
-            if step.get("tool"):
-                tool = "toolu_" + uuid.uuid4().hex
-                if PROVIDER == "codex":
-                    append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "id": str(uuid.uuid4()), "type": "function_call", "name": "shell_command", "arguments": "{}", "call_id": tool}})
-                    result = {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "id": str(uuid.uuid4()), "type": "function_call_output", "call_id": tool, "output": "fixture result"}}
-                    append(source, result)
-                    if step.get("duplicate_result"):
-                        append(source, result)
-                else:
-                    append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                        "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
-                        "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
-                        "name": "Read", "input": {"file_path": "fixture.txt"}}]}})
-                    result = {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": str(uuid.uuid4()),
-                        "message": {"role": "user", "content": [{"type": "tool_result",
-                        "tool_use_id": tool, "content": "fixture result"}]}}
-                    append(source, result)
-                    if step.get("duplicate_result"):
-                        append(source, result)
-            if "stream" in step:
-                if PROVIDER == "codex":
-                    append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "phase": "commentary",
-                        "content": [{"type": "output_text", "text": step["stream"]}]}})
-                else:
-                    append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                        "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
-                        "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
-                screen = step["stream"] + ("\r\n" + DIALOG if step.get("wait_dialog") else "")
-                os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
-                if step.get("wait_dialog"):
-                    atomic(CASE / "blocked.json", {"turn": turn})
-                atomic(CASE / "streaming.json", {"turn": turn})
-                if step.get("join"):
-                    joined_input(turn)
-                if step.get("absorb_next"):
-                    absorbing = True
-                    continue
-                (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
-        else:
-            if seq == 2:
-                hook("UserPromptSubmit", direct)
-            wait_file(CASE / ("answer-" + str(seq) + ".release"))
-            if seq == 2:
-                # Same actual hook identity replays after the live claim, before its answer is complete.
-                hook("UserPromptSubmit", direct)
-            answer = control["answers"][seq - 1]
-        if scripted and "replay" in step:
-            origin = time.monotonic()
-            for entry in step["replay"]:
-                deadline = origin + entry["at_ms"] / 1000
-                while (remaining := deadline - time.monotonic()) > 0:
-                    select.select([], [], [], remaining)
-                record = dict(entry["record"], sessionId=session, timestamp=stamp())
-                if record["type"] == "assistant":
-                    record["parentUuid"] = turn
-                append(source, record)
-        elif PROVIDER == "claude":
-            for record in [
-                {"type": "assistant", "uuid": "t14-" + str(uuid.uuid4()), "apiBlockIndex": 0,
-                    "message": {"id": str(uuid.uuid4()), "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": answer}]}},
-                {"type": "system", "subtype": "stop_hook_summary", "hookCount": 1, "hasOutput": True},
-                {"type": "system", "subtype": "turn_duration"},
-            ]:
-                if scripted and step.get("usage") and record["type"] == "assistant":
-                    record["message"]["usage"] = {"input_tokens": 17, "cache_read_input_tokens": 5,
-                                                   "cache_creation_input_tokens": 3, "output_tokens": 9}
-                record.update({"timestamp": stamp(), "sessionId": session})
-                append(source, record)
-        else:
-            append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]}})
-            if scripted and step.get("usage"):
-                usage = {"input_tokens": 25, "cached_input_tokens": 5, "output_tokens": 9}
-                append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {
-                    "type": "token_count", "info": {"last_token_usage": usage}}})
-            complete = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}}
-            if scripted:
-                complete["timestamp"] = stamp()
-            append(source, complete)
-        if scripted:
-            hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
-            if "move_after_stop" in step:
-                destination = (ROOT / step["move_after_stop"]).resolve(strict=True)
-                assert destination.is_relative_to(ROOT)
-                os.chdir(destination)
-                atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
-        if scripted and step.get("approval"):
-            os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
-            atomic(CASE / "blocked.json", {"turn": turn})
-            wait_dialog_release(CASE / "release")
-        if scripted and step.get("withhold"):
-            ready(answer)
-            wait_file(CASE / "withhold")
-            def readiness(subtype):
-                append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})
-            if PROVIDER == "claude":
-                readiness("init")
-            os.write(1, b"\x1b[2J\x1b[H")
-            atomic(CASE / "blocked.json", {"turn": turn})
-            wait_dialog_release(CASE / "release")
-            if PROVIDER == "claude":
-                append(source, {"timestamp": stamp(), "sessionId": session, "type": "progress"})
-                readiness("turn_duration")
-            ready(answer)
-            atomic(CASE / "restored.json", {"turn": turn})
-            continue
-        ready(answer)
-        if scripted and step.get("idle_init"):
-            wait_file(CASE / "release")
-            append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": "init"})
-            atomic(CASE / "idle.json", {"turn": turn})
-        if scripted and step.get("background"):
-            background_turn(step.get("background_dialog"))
-    # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
+        events, state["answer"] = plan(steps, current, TURN)
+        state["prompt"] = prompt
+        if events[:1] != ["absorbed"]:
+            state["turn"] = str(uuid.uuid4())
+        run(events)
     while True:
         extra = os.read(0, 1)
         if not extra:
