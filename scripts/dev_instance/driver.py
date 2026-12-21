@@ -178,7 +178,7 @@ def run_agy(admitted, deadline, client_factory, summary):
     return summary
 
 
-def herdr_launch_log(root, log, offset, start, channel, session_key):
+def herdr_launch_log(root, log, offset, start, provider, channel, session_key):
     log.seek(offset)
     data = log.read(8*1024*1024 + 1)
     if len(data) > 8*1024*1024:
@@ -186,15 +186,15 @@ def herdr_launch_log(root, log, offset, start, channel, session_key):
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode(errors='replace'))
     pattern = (r'(?m)^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
                r'(?:[\w]+::)+herdr::launch_host: (herdr launch evidence pane=[\w.:%-]+ probed=Ok\(ExpectedExecution '
-               r'\{ binding_provider: "claude", binding_nonce: "([0-9a-f]{32})")')
+               r'\{ binding_provider: "' + re.escape(provider) + r'", binding_nonce: "([0-9a-f]{32})")')
     matches = {}
     for match in re.finditer(pattern, text):
         nonce = match[2]
         try:
-            context = read_json(root / 'runtime/binding_contexts/claude' / (nonce + '.json'))
+            context = read_json(root / 'runtime/binding_contexts' / provider / (nonce + '.json'))
             created = datetime.fromisoformat(context['created_at'].replace('Z', '+00:00'))
             if (context.get('schema') == 1 and context.get('host') == root.name and start <= created <= datetime.now(timezone.utc)
-                    and context.get('execution_nonce') == nonce and context.get('provider') == 'claude'
+                    and context.get('execution_nonce') == nonce and context.get('provider') == provider
                     and context.get('owner_runtime_root') == str(root) and context.get('channel_id') == int(channel)
                     and session_key.rpartition(':')[1:] == (':', context.get('tmux_session'))):
                 matches[nonce] = re.sub(r'pane=[^ ]+', 'pane=<redacted>', match[1]) + ', … })'
@@ -303,7 +303,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
     direct = input_target == 'channel'
     if direct:
         summary['status'] = 'UNEVALUABLE(admission)'
-    require_launch = direct and provider == 'claude' and manifest['profile']['features'].get('herdr_claude')
+    require_launch = direct and manifest['profile']['features'].get(f'herdr_{provider}')
     try:
         with load_assertions(bots) as assertions, (open_instance_log(root) if require_launch else nullcontext()) as log:
             client = client_factory(admitted, deadline)
@@ -369,7 +369,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                         if direct and turn:
                             summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
                             if log:
-                                summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, target, turn['session_key'])
+                                summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, provider, target, turn['session_key'])
                             summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
                         if (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
                                 and (settled or (direct and provider != 'codex'))
