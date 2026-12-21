@@ -929,19 +929,17 @@ async fn start_reserved_headless_turn_admitted(
             &mut inflight_state,
             &turn_host,
         );
-        let registration = if http_input {
+        if http_input {
             inflight_state.followup_reply_context =
                 super::super::response_format::merge_reply_contexts(
                     reply_context.clone(),
                     build_headless_trigger_context(source, metadata.as_ref()),
                 );
             inflight_state.followup_preserve_on_cancel = true;
-            live_bridge::register_or_requeue(shared, &provider, &inflight_state, &cancel_token)
-                .await
-        } else {
-            live_bridge::register_without_requeue(shared, &provider, &inflight_state, &cancel_token)
-                .await
-        };
+        }
+        let registration = live_bridge::register_for_turn(
+            shared, &provider, &inflight_state, &cancel_token, http_input,
+        ).await;
         let original_registration = match registration {
             Ok(registration) => registration,
             Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),

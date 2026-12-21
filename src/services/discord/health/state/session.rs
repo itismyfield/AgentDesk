@@ -17,14 +17,11 @@ impl CoreState {
     }
 
     pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
-        if !self.sessions.contains_key(&channel_id)
-            && let Some(wake) = &self.session_attached
-        {
-            wake(channel_id);
-        }
-        self.sessions
-            .entry(channel_id)
-            .or_insert_with(|| EngineSession {
+        self.sessions.entry(channel_id).or_insert_with(|| {
+            if let Some(wake) = &self.session_attached {
+                wake(channel_id);
+            }
+            EngineSession {
                 session_id: None,
                 memento_context_loaded: false,
                 selector_generation: 0,
@@ -39,10 +36,12 @@ impl CoreState {
                 last_active: tokio::time::Instant::now(),
                 worktree: None,
                 born_generation: crate::services::discord::runtime_store::process_generation(),
-            })
+            }
+        })
     }
 }
 
+#[derive(Clone)]
 pub struct EngineSession {
     pub selector_generation: u64,
     pub session_id: Option<String>,
@@ -89,27 +88,6 @@ impl EngineSession {
         next_session_id: Option<&str>,
     ) -> bool {
         previous_loaded && previous_session_id == next_session_id && next_session_id.is_some()
-    }
-}
-
-impl Clone for EngineSession {
-    fn clone(&self) -> Self {
-        Self {
-            selector_generation: self.selector_generation,
-            session_id: self.session_id.clone(),
-            memento_context_loaded: self.memento_context_loaded,
-            memento_reflected: self.memento_reflected,
-            current_path: self.current_path.clone(),
-            history: self.history.clone(),
-            pending_uploads: self.pending_uploads.clone(),
-            cleared: self.cleared,
-            channel_id: self.channel_id,
-            channel_name: self.channel_name.clone(),
-            category_name: self.category_name.clone(),
-            last_active: self.last_active,
-            worktree: self.worktree.clone(),
-            born_generation: self.born_generation,
-        }
     }
 }
 

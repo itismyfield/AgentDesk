@@ -270,28 +270,26 @@ pub(super) async fn do_finalize_with_probe(
         } else {
             false
         };
-        if ctx.is_backstop_reconcile_path() {
-            tracing::debug!(
-                provider = %provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = key.user_msg_id,
-                active_user_message_id = active_user_message_id.unwrap_or(0),
-                generation = key.generation,
-                residue_recorded,
-                expected_idempotent = true,
-                "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
-            );
+        let expected_idempotent = ctx.is_backstop_reconcile_path();
+        macro_rules! log_guarded_miss {
+            ($level:expr) => {
+                tracing::event!(
+                    $level,
+                    provider = %provider.as_str(),
+                    channel_id = channel_id.get(),
+                    expected_user_msg_id = key.user_msg_id,
+                    active_user_message_id = active_user_message_id.unwrap_or(0),
+                    generation = key.generation,
+                    residue_recorded,
+                    expected_idempotent,
+                    "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
+                );
+            };
+        }
+        if expected_idempotent {
+            log_guarded_miss!(tracing::Level::DEBUG);
         } else {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = key.user_msg_id,
-                active_user_message_id = active_user_message_id.unwrap_or(0),
-                generation = key.generation,
-                residue_recorded,
-                expected_idempotent = false,
-                "TurnFinalizer identity-guarded mailbox release skipped; active mailbox owner did not match finalizer turn identity"
-            );
+            log_guarded_miss!(tracing::Level::WARN);
         }
     }
 
@@ -312,13 +310,9 @@ pub(super) async fn do_finalize_with_probe(
         // (D) trailing terminal side-effects that today follow
         //     `mailbox_finish_turn` inline at the bridge/watcher call-sites.
         //     Moved here so they cannot diverge between the routed paths.
-        super::cleanup::kick_thread_parents_after_turn_release(shared, &provider, channel_id).await;
-
-        if !finish.has_pending {
-            super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
-        }
-
-        finish.has_pending
+        super::cleanup::release_channel_routes(
+            shared, &provider, channel_id, finish.has_pending, owned_role_override,
+        )
     };
 
     // (F) relay-miss observability — emitted from inside the finalizer so the

@@ -66,7 +66,7 @@ pub async fn handle_idle_queue_guard_skip(
         } else {
             "active_turn_completion"
         },
-        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard; recovery remains armed"
+        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard; waiting for source release"
     );
 }
 
@@ -156,19 +156,8 @@ pub(super) async fn release(
         return false;
     };
 
-    if residue.allow_completion_cleanup && !residue.terminal_was_cancel {
-        token.mark_completion_cleanup();
-    }
-    token
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    super::super::saturating_decrement_global_active(shared);
-    super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
-        .await;
-
-    if !finish.has_pending {
-        super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
-    }
-
+    use super::cleanup::{release_channel_routes, signal_released_token};
+    signal_released_token(shared, token, residue.allow_completion_cleanup && !residue.terminal_was_cancel);
+    release_channel_routes(shared, &residue.provider, channel_id, finish.has_pending, owned_role_override);
     true
 }

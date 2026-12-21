@@ -125,7 +125,7 @@ pub fn snapshot_role_override(
         .map(|entry| *entry.value())
 }
 
-pub async fn kick_thread_parents_after_turn_release(
+pub fn kick_thread_parents_after_turn_release(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::model::id::ChannelId,
@@ -145,6 +145,32 @@ pub fn remove_owned_role_override(
             .role_overrides
             .remove_if(&channel_id, |_, current| *current == owned);
     }
+}
+
+pub(in crate::services::discord) fn signal_released_token(
+    shared: &SharedData,
+    token: &crate::services::provider::CancelToken,
+    completion_cleanup: bool,
+) {
+    if completion_cleanup {
+        token.mark_completion_cleanup();
+    }
+    token.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::services::discord::saturating_decrement_global_active(shared);
+}
+
+pub(super) fn release_channel_routes(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: serenity::model::id::ChannelId,
+    has_pending: bool,
+    owned_override: Option<serenity::model::id::ChannelId>,
+) -> bool {
+    kick_thread_parents_after_turn_release(shared, provider, channel);
+    if !has_pending {
+        remove_owned_role_override(shared, channel, owned_override);
+    }
+    has_pending
 }
 
 /// #3350 ②: pure verdict — must this finalize ENSURE the #3303 DeferredClaim

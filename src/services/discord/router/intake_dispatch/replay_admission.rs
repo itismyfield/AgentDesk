@@ -136,7 +136,6 @@ pub(crate) async fn legacy_start(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReplayDefer {
     IdentityUnknown,
-    LookupFailed,
     Transient(super::TransientIntake),
     UnknownDisposition,
     MixedSources,
@@ -179,11 +178,10 @@ pub(crate) async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> R
     {
         Ok(receipts) => receipts,
         Err(error) => {
-            return ReplayPreflight::Defer(if crate::db::retryable_pg_read(&error) {
-                ReplayDefer::Transient(super::TransientIntake::Postgres("replay receipt lookup"))
-            } else {
-                ReplayDefer::LookupFailed
-            });
+            tracing::warn!(%error, "replay receipt lookup unavailable");
+            return ReplayPreflight::Defer(ReplayDefer::Transient(
+                super::TransientIntake::Postgres("replay receipt lookup"),
+            ));
         }
     };
     if receipts

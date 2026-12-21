@@ -210,16 +210,7 @@ pub async fn register_or_requeue(
     register_for_turn(shared, provider, state, cancel, true).await
 }
 
-pub async fn register_without_requeue(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    state: &InflightTurnState,
-    cancel: &Arc<CancelToken>,
-) -> Result<Option<Arc<OriginalRegistration>>, bool> {
-    register_for_turn(shared, provider, state, cancel, false).await
-}
-
-async fn register_for_turn(
+pub async fn register_for_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
@@ -343,11 +334,7 @@ pub async fn defer_unstarted_turn(
         state.turn_nonce.clone(), std::time::Instant::now(), Some(cancel.clone()),
     ).await;
     if let Some(removed) = finish.removed_token {
-        removed.mark_completion_cleanup();
-        removed
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        super::saturating_decrement_global_active(shared);
+        super::turn_finalizer::cleanup::signal_released_token(shared, &removed, true);
     }
     if !requeue {
         tracing::warn!(

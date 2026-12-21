@@ -349,13 +349,8 @@ pub async fn kickoff_idle_queues_with_deps(
             channels_to_kick.push((channel_id, KickoffLane::Idle));
             continue;
         }
-        use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
-        let reason = "full_reconcile_queued_head";
-        match queued_reach(shared, provider, channel_id, &snapshot) {
-            QueuedReach::Ready => {
-                channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
-            }
-            QueuedReach::Closed | QueuedReach::NoCandidate => {}
+        if queue_io::auto_queue_eligibility::has_ready_queued_candidate(shared, provider, channel_id, &snapshot) {
+            channels_to_kick.push((channel_id, KickoffLane::QueuedOnly("full_reconcile_queued_head")));
         }
     }
 

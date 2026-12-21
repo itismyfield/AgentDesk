@@ -160,14 +160,6 @@ pub(super) async fn admit_after_remote_check(
             )) => {
                 return IntakeAdmission::Transient(reason, Vec::new());
             }
-            replay_admission::ReplayPreflight::Defer(
-                replay_admission::ReplayDefer::LookupFailed,
-            ) => {
-                return IntakeAdmission::Transient(
-                    TransientIntake::Postgres("replay receipt lookup"),
-                    Vec::new(),
-                );
-            }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
             }

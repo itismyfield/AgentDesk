@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 #[cfg(unix)]
-use std::sync::atomic::Ordering;
+use super::{release_channel_routes, signal_released_token, snapshot_role_override};
+#[cfg(unix)]
+use crate::services::discord::{inflight, mailbox_finish_turn_if_matches, turn_finalizer::{TurnKey, claim_normal_episode}};
 
 #[cfg(unix)]
 use serenity::model::id::MessageId;
@@ -16,7 +18,7 @@ use crate::services::provider::ProviderKind;
 pub(in crate::services::discord) async fn release_restored_watcher_active_turn_before_panel_edit(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    key: Option<crate::services::discord::turn_finalizer::TurnKey>,
+    key: Option<TurnKey>,
 ) -> bool {
     let Some(key) = key else {
         return false;
@@ -27,15 +29,10 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
         return false;
     }
     // This turn's Herdr row keeps its mailbox and token until its own end is proven.
-    let row = crate::services::discord::inflight::load_inflight_state_read_only(
-        provider,
-        channel_id.get(),
-    )
-    .filter(|row| row.effective_finalizer_turn_id() == finalizer_turn_id);
-    let logical = row.as_ref().and_then(|row| row.tmux_session_name.clone());
-    let logical = logical.unwrap_or_default();
-    if crate::services::discord::inflight::herdr_turn_held(shared, provider, row.as_ref(), &logical)
-        .await
+    let row = inflight::load_inflight_state_read_only(provider, channel_id.get())
+        .filter(|row| row.effective_finalizer_turn_id() == finalizer_turn_id);
+    let logical = row.as_ref().and_then(|row| row.tmux_session_name.as_deref()).unwrap_or_default();
+    if inflight::herdr_turn_held(shared, provider, row.as_ref(), logical).await
     {
         return false;
     }
@@ -46,40 +43,20 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     // counter-model follow-up can insert its OWN override (intake_turn.rs) even
     // before it claims the slot. A bare channel-keyed remove would clobber that;
     // remove_owned_role_override only drops the value we still own.
-    let pre_release_role_override =
-        crate::services::discord::turn_finalizer::cleanup::snapshot_role_override(
-            shared, channel_id,
-        );
+    let pre_release_role_override = snapshot_role_override(shared, channel_id);
 
     // Managed queued intake needs the completed episode's row retired before the
     // panel await; other sources retain their existing terminal cleanup order.
-    let clear_managed_inflight = crate::services::discord::inflight::load_inflight_state_read_only(
-        provider,
-        channel_id.get(),
-    )
-    .is_some_and(|row| row.turn_source == crate::services::discord::inflight::TurnSource::Managed);
-    let finish = match crate::services::discord::turn_finalizer::claim_normal_episode(
-        shared,
-        provider,
-        key,
-        clear_managed_inflight,
-        None,
-    )
-    .await
-    {
+    let clear_managed_inflight = inflight::load_inflight_state_read_only(provider, channel_id.get())
+        .is_some_and(|row| row.turn_source == inflight::TurnSource::Managed);
+    let finish = match claim_normal_episode(shared, provider, key, clear_managed_inflight, None).await {
         Ok(Some(captured)) => {
             captured.publish_release(shared, key);
             captured.finish
         }
-        Ok(None) => {
-            crate::services::discord::mailbox_finish_turn_if_matches(
-                shared,
-                provider,
-                channel_id,
-                MessageId::new(finalizer_turn_id),
-            )
-            .await
-        }
+        Ok(None) => mailbox_finish_turn_if_matches(
+            shared, provider, channel_id, MessageId::new(finalizer_turn_id),
+        ).await,
         Err(_) => return false,
     };
     let Some(token) = finish.removed_token.as_ref() else {
@@ -89,31 +66,8 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
         .turn_finalizer
         .note_mailbox_released(key, shared.clone());
 
-    // #4106 review-fix: cancel the removed token, decrement the counter, AND run
-    // the finalizer's D-side channel cleanup here. Hoisting the release ahead of
-    // the awaited panel edit makes the LATE do_finalize see removed_token=None
-    // and take the guarded-miss SKIP branch (finalize.rs), so without this the
-    // cleanup would be dropped on every normal completion. Running it here is
-    // safe: we release turn A into a still-idle channel (no newer turn has
-    // claimed yet, since a follow-up needs cancel_token.is_none() which this
-    // release just produced), so it cannot clobber a follow-up's channel state.
-    // Mirrors the finalizer non-miss branch (finalize.rs D-section) and the
-    // recovery release bundle (health/recovery.rs).
-    token.cancelled.store(true, Ordering::Relaxed);
-    crate::services::discord::saturating_decrement_global_active(shared);
-
-    crate::services::discord::turn_finalizer::cleanup::kick_thread_parents_after_turn_release(
-        shared, provider, channel_id,
-    )
-    .await;
-
-    if !finish.has_pending {
-        crate::services::discord::turn_finalizer::cleanup::remove_owned_role_override(
-            shared,
-            channel_id,
-            pre_release_role_override,
-        );
-    }
+    signal_released_token(shared, token, false);
+    release_channel_routes(shared, provider, channel_id, finish.has_pending, pre_release_role_override);
     true
 }
 

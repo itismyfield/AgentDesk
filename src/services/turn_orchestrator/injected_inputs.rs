@@ -151,20 +151,6 @@ pub(super) fn holds_order(state: &mut ChannelMailboxState) -> bool {
     state.injection_reserved.is_some()
 }
 
-/// `TakeNextSoft`'s answer while a reservation holds the order: no head leaves the queue.
-pub(super) fn head_withheld(state: &ChannelMailboxState) -> TakeNextSoftResult {
-    let queue = &state.intervention_queue;
-    TakeNextSoftResult {
-        selection_stale: false,
-        intervention: None,
-        dispatch_lease: None,
-        has_more: queue.iter().any(|item| item.mode == InterventionMode::Soft),
-        queue_len_after: queue.len(),
-        queue_exit_events: Vec::new(),
-        persistence_error: None,
-    }
-}
-
 pub(super) fn reserve(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,

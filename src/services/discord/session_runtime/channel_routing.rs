@@ -221,13 +221,8 @@ pub async fn validate_rest_channel_routing_with_parent(
     } else {
         None
     };
-    validate_bot_channel_routing_with_provider_channel(
-        settings,
-        provider,
-        parent.unwrap_or(channel_id),
-        channel_name.as_deref(),
-        parent_name.as_deref().or(channel_name.as_deref()),
-        is_dm,
+    IntakeRouteFacts { channel_name, parent_name, is_dm }.validate(
+        settings, provider, parent.unwrap_or(channel_id), None,
     )?;
     Ok(parent)
 }
@@ -236,6 +231,22 @@ struct IntakeRouteFacts {
     channel_name: Option<String>,
     parent_name: Option<String>,
     is_dm: bool,
+}
+
+impl IntakeRouteFacts {
+    fn validate(
+        &self,
+        settings: &DiscordBotSettings,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        is_dm_hint: Option<bool>,
+    ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
+        validate_bot_channel_routing_with_provider_channel(
+            settings, provider, channel, self.channel_name.as_deref(),
+            self.parent_name.as_deref().or(self.channel_name.as_deref()),
+            resolve_is_dm_channel(is_dm_hint, self.is_dm),
+        )
+    }
 }
 
 pub struct IntakeChannelObservation {
@@ -258,17 +269,7 @@ impl IntakeChannelObservation {
         is_dm_hint: Option<bool>,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
         match &self.facts {
-            Some(facts) => validate_bot_channel_routing_with_provider_channel(
-                settings,
-                provider,
-                self.effective_channel_id(),
-                facts.channel_name.as_deref(),
-                facts
-                    .parent_name
-                    .as_deref()
-                    .or(facts.channel_name.as_deref()),
-                resolve_is_dm_channel(is_dm_hint, facts.is_dm),
-            ),
+            Some(facts) => facts.validate(settings, provider, self.effective_channel_id(), is_dm_hint),
             None => validate_rest_channel_routing_with_parent(
                 http,
                 provider,
@@ -367,18 +368,8 @@ pub async fn validate_queued_channel_routing(
             settings::BotChannelRoutingGuardFailure::ChannelNotAllowed,
         ));
     }
-    Ok(validate_bot_channel_routing_with_provider_channel(
-        settings,
-        provider,
-        observed.effective_channel_id(),
-        facts.channel_name.as_deref(),
-        facts
-            .parent_name
-            .as_deref()
-            .or(facts.channel_name.as_deref()),
-        facts.is_dm,
-    )
-    .map(|_| observed.parent))
+    Ok(facts.validate(settings, provider, observed.effective_channel_id(), None)
+        .map(|_| observed.parent))
 }
 
 pub async fn validate_live_channel_routing(

@@ -54,7 +54,6 @@ pub(super) fn set_pending_user_dispatch(
     // scan re-recovers an absorbed id and runs its content a second time.
     state.pending_user_dispatch_source_ids = source_message_ids.to_vec();
     state.pending_user_dispatch_since = Some(Instant::now());
-    state.pending_user_dispatch_yield_count = 0;
     state.pending_user_dispatch_lease = Some(Arc::downgrade(&lease));
     // Only reached after this head's marker was written, so the marker file is this actor's own.
     if let Some(persistence) = &state.last_persistence {
@@ -79,7 +78,6 @@ pub(super) fn clear_pending_user_dispatch(state: &mut ChannelMailboxState) -> Op
     let cleared = state.pending_user_dispatch.take();
     state.pending_user_dispatch_source_ids.clear();
     state.pending_user_dispatch_since = None;
-    state.pending_user_dispatch_yield_count = 0;
     state.pending_user_dispatch_lease = None;
     cleared
 }
@@ -592,18 +590,7 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         .then(|| absorb_disk_queue(state, channel_id, persistence).persistence_error)
         .flatten();
     if state.pending_user_dispatch.is_some() || absorb_error.is_some() {
-        return Some(TakeNextSoftResult {
-            selection_stale: false,
-            intervention: None,
-            dispatch_lease: None,
-            has_more: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            queue_len_after: state.intervention_queue.len(),
-            queue_exit_events: Vec::new(),
-            persistence_error: absorb_error,
-        });
+        return Some(TakeNextSoftResult::withheld(&state.intervention_queue, absorb_error));
     }
 
     let marker = marker_trusted(state, persistence).then(|| {
@@ -671,18 +658,7 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         "take_next_soft_restore_marker",
     );
     if let Some(error) = marker_result.persistence_error {
-        return Some(TakeNextSoftResult {
-            selection_stale: false,
-            intervention: None,
-            dispatch_lease: None,
-            has_more: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            queue_len_after: state.intervention_queue.len(),
-            queue_exit_events: Vec::new(),
-            persistence_error: Some(error),
-        });
+        return Some(TakeNextSoftResult::withheld(&state.intervention_queue, Some(error)));
     }
     None
 }

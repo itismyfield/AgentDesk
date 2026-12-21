@@ -4,17 +4,6 @@ use super::*;
 use crate::services::discord::busy_followup_retry_store::input_class;
 use crate::services::turn_orchestrator::prefix::{self, Prefix};
 
-/// What one look at a channel found for the queued-only lane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueuedReach {
-    /// The switch or the channel gate is closed: nothing beyond the entry point's own rule runs.
-    Closed,
-    /// Nothing typable is ready to paste, or the channel is held by recovery or cleanup.
-    NoCandidate,
-    /// A typable first ready input stands behind nothing but parked ones.
-    Ready,
-}
-
 /// The holds every automatic lane keeps: recovery, a terminal cleanup retry and a pending
 /// synthetic start.
 fn held(provider: &ProviderKind, channel_id: ChannelId, snapshot: &ChannelMailboxSnapshot) -> bool {
@@ -37,22 +26,15 @@ pub fn first_ready(
     }
 }
 
-pub fn queued_reach(
+pub fn has_ready_queued_candidate(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel_id: ChannelId,
+    channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
-) -> QueuedReach {
-    if !(shared.router_ports.queued_head_ready)(provider, channel_id) {
-        return QueuedReach::Closed;
-    }
-    if !held(provider, channel_id, snapshot)
-        && first_ready(provider, channel_id, snapshot).is_some()
-    {
-        QueuedReach::Ready
-    } else {
-        QueuedReach::NoCandidate
-    }
+) -> bool {
+    (shared.router_ports.queued_head_ready)(provider, channel)
+        && !held(provider, channel, snapshot)
+        && first_ready(provider, channel, snapshot).is_some()
 }
 
 pub(in crate::services::discord) async fn run_queued_lane(
@@ -62,8 +44,7 @@ pub(in crate::services::discord) async fn run_queued_lane(
     snapshot: &ChannelMailboxSnapshot,
     reason: &'static str,
 ) {
-    let reach = queued_reach(shared, provider, channel_id, snapshot);
-    if reach == QueuedReach::Ready {
+    if has_ready_queued_candidate(shared, provider, channel_id, snapshot) {
         kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason).await;
     }
 }

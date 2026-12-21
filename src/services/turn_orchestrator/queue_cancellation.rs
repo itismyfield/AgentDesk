@@ -11,15 +11,15 @@ pub struct TakeNextSoftResult {
 }
 
 impl TakeNextSoftResult {
-    pub(super) fn stale(queue: &[Intervention]) -> Self {
+    pub(super) fn withheld(queue: &[Intervention], persistence_error: Option<String>) -> Self {
         Self {
-            selection_stale: true,
+            selection_stale: false,
             intervention: None,
             dispatch_lease: None,
             has_more: queue.iter().any(|item| item.mode == InterventionMode::Soft),
             queue_len_after: queue.len(),
             queue_exit_events: Vec::new(),
-            persistence_error: None,
+            persistence_error,
         }
     }
 }
