@@ -484,10 +484,10 @@ mod tests {
         let parsed: crate::config::RuntimeSettingsConfig =
             serde_yaml::from_str("stream_json_startup_output_timeout_secs: 300\n").unwrap();
         assert_eq!(parsed.stream_json_startup_output_timeout_secs, Some(300));
-        assert!(!parsed.is_empty());
+        assert_ne!(parsed, Default::default());
         let absent: crate::config::RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(absent.stream_json_startup_output_timeout_secs, None);
-        assert!(absent.is_empty());
+        assert_eq!(absent, Default::default());
     }
 
     #[test]

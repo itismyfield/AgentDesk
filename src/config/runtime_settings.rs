@@ -4,11 +4,11 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RuntimeSettingsConfig {
-    #[serde(default, skip_serializing_if = "is_legacy_execution_identity_mode")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub execution_identity_mode: ExecutionIdentityMode,
-    #[serde(default, skip_serializing_if = "is_legacy_publication_permit_mode")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub publication_permit_mode: PublicationPermitMode,
-    #[serde(default, skip_serializing_if = "is_structural_relay_verdict_source")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub relay_verdict_source: RelayVerdictSource,
     /// Heartbeat-absence TTL for stale dispatched debt; unset defaults to 1800 seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,42 +88,11 @@ pub struct RuntimeSettingsConfig {
     /// Live operator pane-close switch; unset or false sends no close.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_terminate_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub reset_overrides_on_restart: bool,
 }
 
 impl RuntimeSettingsConfig {
-    pub fn is_empty(&self) -> bool {
-        self.execution_identity_mode == ExecutionIdentityMode::Legacy
-            && self.publication_permit_mode == PublicationPermitMode::Legacy
-            && self.relay_verdict_source == RelayVerdictSource::Structural
-            && self.intake_delivery_sweep_dispatched_cutoff_secs.is_none()
-            && self.intake_delivery_sweep_spawned_cutoff_secs.is_none()
-            && self.intake_delivery_sweep_batch_limit.is_none()
-            && self.context_compact_percent.is_none()
-            && self.transcript_rotation_soft_bytes.is_none()
-            && self.context_compact_percent_codex.is_none()
-            && self.context_compact_percent_claude.is_none()
-            && self.context_compact_window_claude.is_none()
-            && self.context_compact_lower_bound_tokens.is_none()
-            && self.rate_limit_warning_pct.is_none()
-            && self.rate_limit_danger_pct.is_none()
-            && self.rate_limit_stale_sec.is_none()
-            && self.session_context_recent_pairs.is_none()
-            && self.stream_json_startup_output_timeout_secs.is_none()
-            && self.followup_prompt_ready_timeout_secs.is_none()
-            && self.queue_owner_pre_key_hold_enabled.is_none()
-            && self.tui_hook_buffer_ttl_secs.is_none()
-            && self.tui_unclaimed_stop_delay_ms.is_none()
-            && self.dispatch_rate_limit_gate_enabled.is_none()
-            && self.dispatch_rate_limit_gate_danger_pct.is_none()
-            && self.herdr_turn_enabled.is_none()
-            && self.herdr_codex_turn_enabled.is_none()
-            && self.herdr_cancel_enabled.is_none()
-            && self.herdr_terminate_enabled.is_none()
-            && !self.reset_overrides_on_restart
-    }
-
     pub fn intake_delivery_sweep_settings(&self) -> (u64, u64, i64) {
         (
             self.intake_delivery_sweep_dispatched_cutoff_secs
@@ -226,10 +195,6 @@ impl ExecutionIdentityMode {
     }
 }
 
-fn is_legacy_execution_identity_mode(mode: &ExecutionIdentityMode) -> bool {
-    *mode == ExecutionIdentityMode::Legacy
-}
-
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PublicationPermitMode {
@@ -247,10 +212,6 @@ impl PublicationPermitMode {
             Self::Observe => true,
         }
     }
-}
-
-fn is_legacy_publication_permit_mode(mode: &PublicationPermitMode) -> bool {
-    *mode == PublicationPermitMode::Legacy
 }
 
 /// Which verdict the relay health surface treats as authoritative — #5071 T4-B6
@@ -291,10 +252,6 @@ impl RelayVerdictSource {
     }
 }
 
-fn is_structural_relay_verdict_source(source: &RelayVerdictSource) -> bool {
-    *source == RelayVerdictSource::Structural
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProviderConfig {
@@ -332,12 +289,12 @@ mod herdr_terminate_tests {
     fn m0_terminate_switch_defaults_off_and_round_trips() {
         let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(absent.herdr_terminate_enabled, None);
-        assert!(absent.is_empty());
+        assert!(is_default(&absent));
         for value in [false, true] {
             let config: RuntimeSettingsConfig =
                 serde_yaml::from_str(&format!("herdr_terminate_enabled: {value}")).unwrap();
             assert_eq!(config.herdr_terminate_enabled, Some(value));
-            assert!(!config.is_empty());
+            assert!(!is_default(&config));
             assert_eq!(
                 serde_yaml::from_str::<RuntimeSettingsConfig>(
                     &serde_yaml::to_string(&config).unwrap()

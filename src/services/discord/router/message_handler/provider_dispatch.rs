@@ -10,7 +10,7 @@ use crate::services::discord::codex_absence::InflightObs;
 use crate::services::discord::inflight::{ManagedSubmission, SubmissionFailure};
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
-use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
+use crate::services::provider::{CancelToken, ProviderKind, StreamJsonDialectId};
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
 use crate::services::{claude, claude_tui, codex};
@@ -452,8 +452,8 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
     #[cfg(any(test, feature = "test-support"))]
     let _driver_setup =
         crate::services::discord::codex_absence::test_setup::enter(turn.channel_id, turn.prompt);
-    match turn.provider.legacy_streaming_dispatch_kind() {
-        LegacyDispatchKind::Claude => claude_tui::guarded_outcome::with_owner(
+    match turn.provider.clone() {
+        ProviderKind::Claude => claude_tui::guarded_outcome::with_owner(
             turn.submission.map(ManagedSubmission::observer),
             || {
                 claude_tui::submission_fence::with_scope(
@@ -499,7 +499,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 )
             },
         ),
-        LegacyDispatchKind::Codex => codex::execute_command_streaming_observed(
+        ProviderKind::Codex => codex::execute_command_streaming_observed(
             codex::CommandStreamingRequest {
                 prompt: turn.prompt,
                 session_id: turn.session_id,
@@ -521,10 +521,10 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             },
             turn.codex_observation,
         ),
-        LegacyDispatchKind::StreamJsonCli(dialect) => {
-            stream_json_turn::execute(dialect, &turn, sender)
+        ProviderKind::Antigravity => {
+            stream_json_turn::execute(StreamJsonDialectId::Agy, &turn, sender)
         }
-        LegacyDispatchKind::Unsupported(name) => {
+        ProviderKind::Unsupported(name) => {
             let _ = sender.send(StreamMessage::Error {
                 message: format!("Provider '{}' is not installed", name),
                 stdout: String::new(),

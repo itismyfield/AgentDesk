@@ -31,7 +31,6 @@ pub use registry::{
 };
 pub use session_probe::SessionProbe;
 
-pub use crate::domain::provider::LegacyDispatchKind;
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
 pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};

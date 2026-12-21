@@ -92,7 +92,7 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     }
 
     let empty = load(root.path(), "").unwrap();
-    assert!(empty.session_hosts.is_empty());
+    assert!(crate::config::is_default(&empty.session_hosts));
     let serialized = serde_json::to_value(&empty).unwrap();
     assert!(
         serialized.get("session_hosts").is_none(),

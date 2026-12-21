@@ -38,11 +38,6 @@
       "count": 1
     },
     {
-      "path": "src/services/agents/serialization.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/claude.rs",
       "lint": "too_many_arguments",
       "count": 5
@@ -571,11 +566,6 @@
       "path": "src/services/discord/watchers/lifecycle/output_policy.rs",
       "lint": "too_many_arguments",
       "count": 1
-    },
-    {
-      "path": "src/services/git/runner.rs",
-      "lint": "result_large_err",
-      "count": 4
     },
     {
       "path": "src/services/maintenance/jobs/worktree_orphan_sweep.rs",

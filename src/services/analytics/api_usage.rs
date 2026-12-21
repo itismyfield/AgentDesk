@@ -1,4 +1,4 @@
-use super::dto::RateLimitsResponse;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
@@ -33,6 +33,11 @@ pub async fn store_external_usage_pg(
     .execute(pool)
     .await?;
     Ok(result.rows_affected() != 0)
+}
+
+#[derive(Debug, Serialize)]
+pub struct RateLimitsResponse {
+    pub providers: Vec<Value>,
 }
 
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {

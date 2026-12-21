@@ -83,10 +83,6 @@ impl Default for RoutinesConfig {
 }
 
 impl RoutinesConfig {
-    pub fn is_default(&self) -> bool {
-        *self == RoutinesConfig::default()
-    }
-
     pub fn script_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = Vec::with_capacity(1 + self.additional_dirs.len());
         for dir in std::iter::once(&self.dir).chain(self.additional_dirs.iter()) {

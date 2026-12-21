@@ -4,7 +4,9 @@ pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
 pub mod channel_home_preferences;
-pub mod cluster;
+pub mod cluster {
+    pub mod task_semaphores;
+}
 pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]
@@ -15,12 +17,9 @@ pub mod discord_audit;
 pub mod dispatch_test_db;
 #[path = "dispatched_sessions/canonical_identity.rs"]
 pub mod dispatched_session_canonical_identity;
-#[path = "dispatched_sessions/rebind_override.rs"]
-pub mod dispatched_session_rebind_override;
 pub mod dispatched_sessions;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture_target;
-pub mod idempotency;
 pub mod imsg_reply;
 pub mod intake_outbox;
 pub mod intake_outbox_delivery_proof;
@@ -54,6 +53,13 @@ pub mod test_postgres_db;
 pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;
+
+pub(crate) fn normalized_opt(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
 
 /// A PostgreSQL observation can be repeated after pool, transport, or timeout failures.
 pub fn retryable_pg_read(error: &sqlx::Error) -> bool {

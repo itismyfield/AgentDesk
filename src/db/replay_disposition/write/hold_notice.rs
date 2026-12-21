@@ -1,6 +1,6 @@
 //! Commit a withheld request and its one notification without a partial handoff.
 
-use super::{ExactAttempt, settle};
+use super::{ExactAttempt, settle_on_tx};
 use super::{WriteError, commit, refused};
 use crate::db::replay_disposition::hold_notice::{self, HoldNotice, NoticeRouting, outbox};
 use crate::domain::outbound::outbox::OutboxMessage;
@@ -71,7 +71,7 @@ pub(crate) async fn withhold_and_notify(
         return Ok(notice);
     }
     if disposition.as_deref() != Some("withheld") {
-        settle::on_tx(&mut tx, attempt, "withheld", Some((reason, preserved))).await?;
+        settle_on_tx(&mut tx, attempt, "withheld", Some((reason, preserved))).await?;
     }
     let channel: String = row.try_get("channel_id").map_err(WriteError::Storage)?;
     let target = format!("channel:{channel}");

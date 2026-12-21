@@ -194,7 +194,7 @@ class GitGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_strip_preserves_api_limit_audit_marker(self) -> None:
-        name = "src/utils/api_limits.rs"
+        name = "src/utils/api.rs"
         source = (REPO_ROOT / name).read_text(encoding="utf-8")
         self.write(name, source)
         result = subprocess.run(

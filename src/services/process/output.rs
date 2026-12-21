@@ -1,7 +1,6 @@
 use std::{
     io::{self, Read},
-    process::{Child, ExitStatus, Output},
-    sync::mpsc,
+    process::{Child, Command, ExitStatus, Output},
     time::{Duration, Instant},
 };
 
@@ -208,7 +207,7 @@ impl Capture {
 #[cfg(not(unix))]
 struct BoundedReader {
     captured: std::sync::Arc<std::sync::Mutex<CapturedStream>>,
-    done: mpsc::Receiver<bool>,
+    done: std::sync::mpsc::Receiver<bool>,
 }
 
 #[cfg(not(unix))]
@@ -248,38 +247,28 @@ pub fn wait_with_output_timeout(
     timeout: Duration,
     label: &str,
 ) -> Result<Output, String> {
-    wait_for_output(child, timeout, label, Child::wait_with_output)
-        .map_err(|error| error.to_string())
+    output_within(child, timeout, label).map_err(|error| error.to_string())
 }
 
-fn wait_for_output(
-    child: Child,
-    timeout: Duration,
-    label: &str,
-    read_output: impl FnOnce(Child) -> io::Result<Output> + Send + 'static,
-) -> io::Result<Output> {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let _ = tx.send(read_output(child));
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            let _ = waiter.join();
-            result.map_err(|error| io::Error::other(format!("Failed to read output: {error}")))
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            super::kill_pid_tree(pid);
-            if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
-                let _ = waiter.join();
+pub fn status_within(mut command: Command, timeout: Duration) -> io::Result<ExitStatus> {
+    super::configure_child_process_group(&mut command);
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let error = match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
             }
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{label} timed out after {}s", timeout.as_secs()),
-            ))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
-            "{label} output waiter disconnected"
-        ))),
+            Ok(None) => io::ErrorKind::TimedOut.into(),
+            Err(error) => error,
+        };
+        super::kill_child_tree(&mut child);
+        return Err(error);
     }
+}
+
+pub fn output_within(child: Child, timeout: Duration, label: &str) -> io::Result<Output> {
+    super::reaping::output_within(child, timeout, label, super::kill_child_tree)
 }

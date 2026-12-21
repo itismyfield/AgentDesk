@@ -1,7 +1,6 @@
 //! The session reads and writes of a session force-kill.
 
-use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::resolve_session_locator_pg;
 use crate::db::agents::resolve_agent_channel_for_provider_pg;
@@ -22,8 +21,8 @@ pub async fn load_force_kill_session_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<(String, ForceKillSession)>, String> {
-    let selected = select(pool, session_key, |row| row.try_get("session_key")).await?;
-    Ok(selected.map(|(session, current)| (current, session)))
+    let selected = select(pool, session_key).await?;
+    Ok(selected.map(|(session, row)| (row.session_key, session)))
 }
 
 /// The selected row's own key, identity columns (provider, identity kind, token hash, channel)
@@ -40,43 +39,60 @@ pub async fn load_force_kill_session_hosted_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<(ForceKillSession, ForceKillHosted)>, String> {
-    select(pool, session_key, |row| {
-        Ok(ForceKillHosted {
+    let selected = select(pool, session_key).await?;
+    Ok(selected.map(|(session, row)| {
+        let hosted = ForceKillHosted {
             execution: KillExecution {
-                row_id: row.try_get("id")?,
-                primary: row.try_get("session_key")?,
-                owner: row.try_get("instance_id")?,
-                nonce: row.try_get("active_turn_nonce")?,
-                dispatch: row.try_get("active_dispatch_id")?,
-                status: row.try_get("status")?,
-                channel: row.try_get("thread_channel_id")?,
-                agent: row.try_get("agent_id")?,
-                provider: row.try_get("provider")?,
+                row_id: row.id,
+                primary: row.session_key.clone(),
+                owner: row.instance_id,
+                nonce: row.active_turn_nonce,
+                dispatch: row.active_dispatch_id,
+                status: row.status,
+                channel: row.thread_channel_id,
+                agent: row.agent_id,
+                provider: row.provider.clone(),
             },
-            session_key: row.try_get("session_key")?,
+            session_key: row.session_key,
             identity: [
-                row.try_get("provider")?,
-                row.try_get("identity_kind")?,
-                row.try_get("discord_token_hash")?,
-                row.try_get("channel_id")?,
+                row.provider,
+                row.identity_kind,
+                row.discord_token_hash,
+                row.channel_id,
             ],
-            hosted: row.try_get("hosted_execution")?,
-        })
-    })
-    .await
+            hosted: row.hosted_execution,
+        };
+        (session, hosted)
+    }))
 }
 
-async fn select<R>(
+#[derive(sqlx::FromRow)]
+struct ForceKillRow {
+    id: i64,
+    active_turn_nonce: Option<String>,
+    status: Option<String>,
+    active_dispatch_id: Option<String>,
+    agent_id: Option<String>,
+    thread_channel_id: Option<String>,
+    provider: Option<String>,
+    instance_id: Option<String>,
+    session_key: String,
+    identity_kind: Option<String>,
+    discord_token_hash: Option<String>,
+    channel_id: Option<String>,
+    hosted_execution: Option<serde_json::Value>,
+}
+
+async fn select(
     pool: &PgPool,
     session_key: &str,
-    read: impl Fn(&PgRow) -> Result<R, sqlx::Error>,
-) -> Result<Option<(ForceKillSession, R)>, String> {
+) -> Result<Option<(ForceKillSession, ForceKillRow)>, String> {
     let resolved_session_key =
         resolve_session_locator_pg(pool, session_key, "force-kill session").await?;
     let Some(resolved_session_key) = resolved_session_key else {
         return Ok(None);
     };
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, ForceKillRow>(
         "SELECT id, active_turn_nonce, status, active_dispatch_id, agent_id, thread_channel_id, provider, instance_id,
                 session_key, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
@@ -96,35 +112,18 @@ async fn select<R>(
         return Ok(None);
     };
 
-    let active_dispatch_id: Option<String> = row
-        .try_get("active_dispatch_id")
-        .map_err(|error| format!("decode active_dispatch_id for {session_key}: {error}"))?;
-    let agent_id: Option<String> = row
-        .try_get("agent_id")
-        .map_err(|error| format!("decode agent_id for {session_key}: {error}"))?;
-    let thread_channel_id: Option<String> = row
-        .try_get("thread_channel_id")
-        .map_err(|error| format!("decode thread_channel_id for {session_key}: {error}"))?;
-    let session_provider: Option<String> = row
-        .try_get("provider")
-        .map_err(|error| format!("decode provider for {session_key}: {error}"))?;
-    let instance_id: Option<String> = row
-        .try_get("instance_id")
-        .map_err(|error| format!("decode instance_id for {session_key}: {error}"))?;
-    let read = read(&row).map_err(|error| format!("decode row for {session_key}: {error}"))?;
-
     // The row's own provider, else what its current key records; the request names neither.
     let key_provider = crate::domain::session_identity::naming::recorded_provider(
         None,
         Some(&resolved_session_key),
     );
-    let effective_provider = (session_provider.as_deref())
+    let effective_provider = (row.provider.as_deref())
         .filter(|stored| !stored.trim().is_empty())
         .or(key_provider.as_ref().map(|provider| provider.as_str()));
     let runtime_channel_id =
-        if let Some(channel_id) = normalize_thread_channel_id(thread_channel_id.as_deref()) {
+        if let Some(channel_id) = normalize_thread_channel_id(row.thread_channel_id.as_deref()) {
             Some(channel_id)
-        } else if let Some(agent_id) = agent_id.as_deref() {
+        } else if let Some(agent_id) = row.agent_id.as_deref() {
             resolve_agent_channel_for_provider_pg(pool, agent_id, effective_provider)
             .await
             .map_err(|error| {
@@ -138,13 +137,13 @@ async fn select<R>(
         };
 
     let session = (
-        active_dispatch_id,
-        agent_id,
+        row.active_dispatch_id.clone(),
+        row.agent_id.clone(),
         runtime_channel_id,
-        session_provider,
-        instance_id,
+        row.provider.clone(),
+        row.instance_id.clone(),
     );
-    Ok(Some((session, read)))
+    Ok(Some((session, row)))
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

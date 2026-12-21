@@ -2,12 +2,13 @@ use anyhow::{Result, anyhow};
 use poise::serenity_prelude::MessageId;
 use sqlx::{PgPool, Postgres, Transaction};
 
+use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
 pub use event::{FinalMessage, headless_final_message};
-pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
+pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
 pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
@@ -152,39 +153,6 @@ pub async fn routine_attempt_owns_turn_pg(
         .fetch_all(pool)
         .await
         .is_ok_and(|rows| rows.len() == 1)
-}
-
-pub async fn persist_dispatch_evidence(
-    pool: &PgPool,
-    entry: PersistSessionTranscript<'_>,
-) -> Result<bool> {
-    let Some(row) = prepare_persist_entry_pg(pool, &entry).await? else {
-        return Ok(false);
-    };
-    let mut tx = pool.begin().await?;
-    let inserted = sqlx::query(
-        "INSERT INTO session_transcripts (turn_id, session_key, channel_id, agent_id, provider,
-            dispatch_id, user_message, assistant_message, events_json, channel_context)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]'::jsonb,false) ON CONFLICT (turn_id) DO NOTHING",
-    )
-    .bind(&row.turn_id)
-    .bind(&row.session_key)
-    .bind(&row.channel_id)
-    .bind(&row.agent_id)
-    .bind(&row.provider)
-    .bind(&row.dispatch_id)
-    .bind(&row.user_message)
-    .bind(&row.assistant_message)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    let confirmed = inserted == 1 || sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2
-            AND provider = $3 AND dispatch_id = $4 AND BTRIM(assistant_message) <> '')"
-    ).bind(&row.turn_id).bind(&row.channel_id).bind(&row.provider).bind(&row.dispatch_id)
-        .fetch_one(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(confirmed)
 }
 
 pub async fn persist_turn_db(
@@ -810,13 +778,6 @@ fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptE
             Some(normalized)
         })
         .collect()
-}
-
-fn normalized_opt(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
 }
 
 #[cfg(test)]
