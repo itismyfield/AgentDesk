@@ -1,6 +1,6 @@
 <!-- doc-path-refs: removed src/dispatch/dispatch_channel.rs src/dispatch/dispatch_status/review_skip.rs src/engine/ops/exec_ops.rs src/engine/transition.rs src/pipeline.rs src/services/auto_queue/phase_gate.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/idle_tmux.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs src/services/discord/tmux_watcher/stall_exit.rs src/services/discord/inflight/clear_store/operator_disposition.rs -->
 # Native input attribution — 진입점 전수표
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/watcher_respawn.rs src/services/discord/inflight/clear_store/abandon.rs -->
@@ -276,7 +276,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/clear_store/mod.rs:571` | `clear_inflight_state_if_matches_identity_generation_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/inflight/clear_store/mod.rs:603` | `clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/inflight/clear_store/mod.rs:672` | `clear_inflight_state_if_matches_identity_after_delivery_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/inflight/clear_store/mod.rs:767` | `clear_inflight_state_if_matches_tmux_response_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [mod.rs · L767](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/inflight/clear_store/mod.rs#L767) | `clear_inflight_state_if_matches_tmux_response_in_root` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/inflight/clear_store/mod.rs:831` | `refresh_inflight_last_offset_if_matches_identity_in_root` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/inflight/clear_store/reconcile_gate.rs:138` | `clear_inflight_state_for_reconcile` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/inflight/clear_store/reconcile_gate.rs:146` | `clear_inflight_state_for_reconcile` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
@@ -390,7 +390,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:45` | `reacquire_from_claude_transcript` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:98` | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tmux_watcher/no_result_exits.rs:447` | `handle_no_result_exits` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_watcher/stall_exit.rs:50` | `finalize_pinned_watcher_exit` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [stall_exit.rs · L50](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tmux_watcher/stall_exit.rs#L50) | `finalize_pinned_watcher_exit` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:309` | `run_terminal_commit_epilogue` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tmux_watcher/terminal_preflight.rs:524` | `run_terminal_preflight_prepare` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tmux_watcher/turn_identity.rs:24` | `emit_explicit_inflight_cleanup_signal` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
@@ -459,8 +459,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/clear_store/mod.rs:202` | `clear_inflight_state_for_snapshot` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/mod.rs:580` | `clear_inflight_state_if_matches_identity_generation_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/mod.rs:593` | `remove_row` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/clear_store/operator_disposition.rs:6` | `operator_disposition_remove_pinned` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/clear_store/operator_disposition.rs:33` | `remove_pinned_under_lock` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| [operator_disposition.rs · L6](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/inflight/clear_store/operator_disposition.rs#L6) | `operator_disposition_remove_pinned` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| [operator_disposition.rs · L33](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/inflight/clear_store/operator_disposition.rs#L33) | `remove_pinned_under_lock` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:14` | `for_snapshot_with_detail` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:21` | `for_snapshot_with_detail` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:83` | `clear_if_matches_generation_and_episode_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
@@ -708,7 +708,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/removal/boot_reaper.rs:95` | PrepareBoot→custody→Reap 순서 |
 | `src/services/discord/inflight/removal/boot_reaper.rs:131` | Reap: provider row census |
 | `src/services/discord/inflight/removal/boot_reaper.rs:218` | ProjectionClear: lock-held 직접 unlink |
-| `src/services/discord/inflight/circuit_removal.rs:55` `delete` | AdjacentEnd/ProjectionClear: circuit 제거 |
+| `src/services/discord/inflight/circuit_removal.rs` `delete` | AdjacentEnd/ProjectionClear: circuit 제거 |
 | `src/services/discord/inflight/rebind_reap.rs:311` | AdjacentEnd/ProjectionClear: abandoned rebind |
 | `src/services/discord/inflight/rebind_reap.rs:422` | AdjacentEnd/ProjectionClear: dead watcher rebind |
 

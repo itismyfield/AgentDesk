@@ -33,15 +33,11 @@ fn claim(
     channel: u64,
     name: &str,
     host: WatchHost,
-    replace: bool,
 ) -> Result<WatcherClaimAction, WatchWithheld> {
     let (channel, handle, provider) =
         (ChannelId::new(channel), handle(name), &ProviderKind::Claude);
-    let claim = if replace {
-        claim_or_replace_watcher_for_host(watchers, channel, handle, provider, "p8", None, host)
-    } else {
-        claim_or_reuse_watcher_for_host(watchers, channel, handle, provider, "p8", None, host)
-    };
+    let claim =
+        claim_or_reuse_watcher_for_host(watchers, channel, handle, provider, "p8", None, host);
     claim.map(|claim| claim.action)
 }
 
@@ -86,11 +82,7 @@ fn a_herdr_claim_commits_only_under_its_admission_and_keeps_the_incumbent() {
         ),
     ];
     for (channel, (name, host, expected)) in (53_401..).zip(cases) {
-        assert_eq!(
-            claim(&watchers, channel, name, host, false),
-            expected,
-            "{name}"
-        );
+        assert_eq!(claim(&watchers, channel, name, host), expected, "{name}");
         let installed = watchers.owner_channel_for_tmux_session(name).is_some();
         assert_eq!(
             installed,
@@ -118,10 +110,8 @@ fn a_herdr_claim_commits_only_under_its_admission_and_keeps_the_incumbent() {
     let (cancel, paused) = (incumbent.cancel.clone(), incumbent.paused.clone());
     drop(incumbent);
     withhold_herdr_execution(admitted_name, Some("p8-n1"));
-    for replace in [false, true] {
-        let again = claim(&watchers, 53_405, admitted_name, WatchHost::Herdr, replace);
-        assert_eq!(again, Err(WatchWithheld), "replace={replace}");
-    }
+    let again = claim(&watchers, 53_405, admitted_name, WatchHost::Herdr);
+    assert_eq!(again, Err(WatchWithheld));
     let kept = watchers
         .get(&ChannelId::new(53_405))
         .expect("incumbent stays installed");
@@ -144,7 +134,7 @@ fn a_withhold_waits_for_a_claim_that_read_the_admission() {
         let watchers = watchers.clone();
         std::thread::spawn(move || {
             CLAIM_PAUSE.set(Some((paused_tx, resume_rx)));
-            claim(&watchers, 534_011, name, WatchHost::Herdr, false)
+            claim(&watchers, 534_011, name, WatchHost::Herdr)
         })
     };
     paused_rx
@@ -172,7 +162,7 @@ fn a_withhold_waits_for_a_claim_that_read_the_admission() {
         1,
         "the claim that read the admission installed once"
     );
-    let next = claim(&watchers, 534_012, name, WatchHost::Herdr, true);
+    let next = claim(&watchers, 534_012, name, WatchHost::Herdr);
     assert_eq!(
         next,
         Err(WatchWithheld),
@@ -207,14 +197,8 @@ fn a_claim_takes_no_source_authority() {
         TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
     let mut results = Vec::new();
     let contended = source_authority_contention_key_for_tests(|| {
-        results.push(claim(
-            &watchers,
-            534_021,
-            admitted_name,
-            WatchHost::Herdr,
-            false,
-        ));
-        results.push(claim(&watchers, 534_022, withheld, WatchHost::Herdr, false));
+        results.push(claim(&watchers, 534_021, admitted_name, WatchHost::Herdr));
+        results.push(claim(&watchers, 534_022, withheld, WatchHost::Herdr));
     });
     release_tx.send(()).unwrap();
     holder.join().unwrap();

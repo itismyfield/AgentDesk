@@ -323,24 +323,6 @@ pub fn commit_live_direct_resume_fallback(
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn commit_codex_watcher_restore_for_tests(
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    candidate: Option<TuiRuntimeBinding>,
-    watcher_output: &str,
-    claim_watcher: impl FnOnce() -> bool,
-) -> bool {
-    commit_live_direct_resume_fallback(
-        tmux_session_name,
-        channel_id,
-        None,
-        candidate,
-        watcher_output,
-        claim_watcher,
-    )
-}
-
 #[cfg(unix)]
 fn watcher_output_matches(tmux: &str, output: &str, binding: &TuiRuntimeBinding) -> bool {
     let output = std::path::Path::new(output);
@@ -457,55 +439,6 @@ mod codex_direct_resume_args_tests {
             None
         );
     }
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn commit_codex_watcher_restore_to_empty_registry_for_tests(
-    tmux: &str,
-    channel: ChannelId,
-    candidate: Option<TuiRuntimeBinding>,
-    output: &str,
-) -> (bool, usize, Option<u64>) {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicI64, AtomicU64},
-    };
-    let registry = crate::services::discord::TmuxWatcherRegistry::new_with_coords(
-        std::sync::Arc::new(dashmap::DashMap::new()),
-    );
-    let handle = crate::services::discord::TmuxWatcherHandle {
-        tmux_session_name: tmux.to_owned(),
-        output_path: output.to_owned(),
-        paused: Arc::new(AtomicBool::new(false)),
-        resume_offset: Arc::new(std::sync::Mutex::new(None)),
-        cancel: Arc::new(AtomicBool::new(false)),
-        pause_epoch: Arc::new(AtomicU64::new(0)),
-        turn_delivered: Arc::new(AtomicBool::new(false)),
-        last_heartbeat_ts_ms: Arc::new(AtomicI64::new(
-            crate::services::discord::tmux_watcher_now_ms(),
-        )),
-    };
-    let mut attempts = 0;
-    let committed =
-        commit_live_direct_resume_fallback(tmux, channel, None, candidate, output, || {
-            attempts += 1;
-            super::try_claim_watcher_for_host(
-                &registry,
-                channel,
-                handle,
-                Some(&ProviderKind::Codex),
-                None,
-                super::WatchHost::Legacy,
-            )
-            .unwrap_or(false)
-        });
-    (
-        committed,
-        attempts,
-        registry
-            .owner_channel_for_tmux_session(tmux)
-            .map(|owner| owner.get()),
-    )
 }
 
 #[cfg(test)]

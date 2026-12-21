@@ -18,21 +18,6 @@ pub fn idle_tmux_repair_ready_for_input(
     )
 }
 
-pub fn idle_tmux_repair_state_ready_for_input(
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_session: &str,
-    state: &InflightTurnState,
-) -> bool {
-    idle_tmux_repair_snapshot_ready_for_input(
-        provider,
-        channel_id,
-        tmux_session,
-        state,
-        idle_tmux_repair_pane_ready_for_input,
-    )
-}
-
 pub fn idle_tmux_repair_pane_ready_for_input(tmux_session: &str, provider: &ProviderKind) -> bool {
     // Used only for providers without structured turn-state evidence.
     crate::services::platform::tmux::capture_pane(tmux_session, -80)

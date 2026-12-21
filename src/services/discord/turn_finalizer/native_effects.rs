@@ -459,14 +459,19 @@ impl<'a> NativeEffectPorts<'a> {
                 .await
                 .map_err(|error| error.to_string())??;
             }
-            let receipt = claim.step() == EffectStep::TerminalReceipt;
-            channel
-                .lock()
-                .await
-                .ack_effect(claim, result)
-                .await
-                .map_err(|error| format!("{error:?}"))?;
-            if receipt
+            let can_receive = matches!(
+                claim.step(),
+                EffectStep::TerminalReceipt | EffectStep::ObserveAck
+            );
+            let drain = {
+                let mut state = channel.lock().await;
+                state
+                    .ack_effect(claim, result)
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                can_receive && state.has_pending_reactions()
+            };
+            if drain
                 && let Some(owner) = self
                     .shared
                     .restart

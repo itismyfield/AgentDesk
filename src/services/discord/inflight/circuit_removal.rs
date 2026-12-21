@@ -38,53 +38,17 @@ pub(super) fn handoff_before_discard_locked(
     Ok(())
 }
 
-// Preserve the bool API while returning its exact lock-held decision to cleanup callers.
-pub struct InflightDeleteRequest<'a> {
-    pub(super) provider: &'a ProviderKind,
-    pub(super) result: Option<&'a std::cell::Cell<InflightDeleteOutcome>>,
-}
-impl<'a> From<&'a ProviderKind> for InflightDeleteRequest<'a> {
-    fn from(provider: &'a ProviderKind) -> Self {
-        Self {
-            provider,
-            result: None,
-        }
+pub(super) fn delete(provider: &ProviderKind, channel: u64) -> bool {
+    let Some(root) = inflight_runtime_root() else {
+        return false;
+    };
+    let path = inflight_state_path(&root, provider, channel);
+    let Ok(lock) = lock_inflight_state_path(&path) else {
+        return false;
+    };
+    if receipt_protected_path(&path) || handoff_before_discard_locked(&lock).is_err() {
+        return false;
     }
-}
-
-impl InflightDeleteRequest<'_> {
-    pub(super) fn delete(self, channel_id: u64) -> bool {
-        let request = self;
-        let provider = request.provider;
-        let channel = channel_id;
-        let outcome = 'decision: {
-            let Some(root) = inflight_runtime_root() else {
-                break 'decision InflightDeleteOutcome::Failed;
-            };
-            let path = inflight_state_path(&root, provider, channel);
-            let Ok(_lock) = lock_inflight_state_path(&path) else {
-                break 'decision InflightDeleteOutcome::Failed;
-            };
-            if receipt_protected_path(&path) {
-                break 'decision InflightDeleteOutcome::ProtectedReceipt;
-            }
-            if handoff_before_discard_locked(&_lock).is_err() {
-                break 'decision InflightDeleteOutcome::Failed;
-            }
-            log_inflight_remove_for_path(provider, channel, "delete_inflight_state_file", &path);
-            match crate::services::discord::inflight::row_removed::unlink(&path, || {
-                fs::remove_file(&path)
-            }) {
-                Ok(()) => InflightDeleteOutcome::Deleted,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    InflightDeleteOutcome::AlreadyAbsent
-                }
-                _ => InflightDeleteOutcome::Failed,
-            }
-        };
-        if let Some(result) = request.result {
-            result.set(outcome);
-        }
-        outcome == InflightDeleteOutcome::Deleted
-    }
+    log_inflight_remove_for_path(provider, channel, "delete_inflight_state_file", &path);
+    super::row_removed::unlink(&path, || fs::remove_file(&path)).is_ok()
 }

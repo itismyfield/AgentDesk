@@ -223,8 +223,6 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
         "archive",
         "zero",
         "delivery",
-        "tmux",
-        "operator",
     ] {
         for protected in [true, false] {
             f.row = original.clone();
@@ -236,9 +234,6 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
             }
             if op == "reconcile" {
                 f.row.born_generation = 0;
-            }
-            if op == "tmux" {
-                f.row.tmux_session_name = Some("fixture-no-live".into());
             }
             let before = f.seed(protected.then(|| receipt("pending")));
             let row = f.loaded();
@@ -303,21 +298,6 @@ async fn s3act_b3b_clear_entrypoint_matrix_pg() {
                         &row.full_response,
                         row.full_response.len(),
                         row.last_offset,
-                    )
-                    .0
-                }
-                "tmux" => clear_store::clear_inflight_state_if_matches_tmux_response_in_root(
-                    &f.dir,
-                    provider,
-                    CHANNEL,
-                    "fixture-no-live",
-                    &row.full_response,
-                ),
-                "operator" => {
-                    let lock = lock_inflight_state_path(&f.path).unwrap();
-                    clear_store::operator_disposition_remove_pinned(
-                        &lock,
-                        &InflightEpisodePin::from_state(&row),
                     )
                     .0
                 }

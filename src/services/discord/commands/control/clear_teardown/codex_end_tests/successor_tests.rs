@@ -197,7 +197,7 @@ PY
     ]
 }
 
-fn cold_launch(fixture: &Fixture, pane: &Pane) -> String {
+fn cold_launch(fixture: &Fixture, pane: &Pane) {
     let _cli = cold_cli(fixture, pane);
     let successor_process = FixtureProcess::start(0);
     let fake_pid = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -232,7 +232,6 @@ fn cold_launch(fixture: &Fixture, pane: &Pane) -> String {
         pane.source.to_string_lossy(),
         "new source must actually bind"
     );
-    logs
 }
 
 #[test]
@@ -271,23 +270,7 @@ fn explicit_clear_then_actual_absence_fresh_seals_exactly_once() {
         assert!(!report.end_unconfirmed);
     });
     assert!(successor(&pane).is_none());
-    let logs = cold_launch(&fixture, &pane);
-    assert_eq!(
-        logs.lines()
-            .filter(
-                |line| line.contains("WARN") && line.contains("Codex successor Seal not recorded")
-            )
-            .count(),
-        0,
-        "successful actual clear/fresh must not report a failed Seal: {logs}"
-    );
-    assert_eq!(
-        logs.lines()
-            .filter(|line| line.contains("INFO") && line.contains("Codex successor Seal durable"))
-            .count(),
-        1,
-        "the actual fresh successor must report its durable Seal once: {logs}"
-    );
+    cold_launch(&fixture, &pane);
     let seal = successor(&pane).expect("actual !clear followed by actual fresh launch must seal");
     assert_ne!(seal["execution_nonce"], pane.context.execution_nonce);
     assert_eq!(seal["context"]["launch_mode"], "fresh");

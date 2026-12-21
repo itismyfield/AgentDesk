@@ -686,6 +686,21 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_clear_after_native_receipt_pg() {
+        await_within(Scenario::clear_after_receipt("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_restart_clear_native_held_pg() {
+        await_within(Scenario::clear_after_receipt("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_restart_http_clear_native_held_pg() {
+        await_within(Scenario::clear_after_receipt("codex", true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn i9935_clear_restarts_blocked_writer_pg() {
         await_within(Scenario::clear_rejected(false), WAIT_CAP).await;
     }
@@ -1390,6 +1405,8 @@ mod fake_discord {
                 .await;
                 let warm = t.send("warm9379");
                 t.completed(&warm).await;
+                t.visible("warmed9379").await;
+                t.until("warm summary", || t.summaries() == 1).await;
                 t.release();
                 t.until("idle provider", || t.evidence.join("idle.json").is_file())
                     .await;
