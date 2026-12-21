@@ -58,7 +58,7 @@ impl Owner {
     /// what a settlement checks against the events PG already closed.
     pub fn decision_tickets(&self) -> Vec<String> {
         let tag = format!("{}-", crate::db::decisions::TICKET_TAG);
-        let held = (self.snapshot.admission_binds.iter())
+        let held = (self.snapshot.binds())
             .filter(|bind| !matches!(bind.at, BindAt::Settled { .. }))
             .filter_map(|bind| bind.receipt.strip_prefix("tk:")?.split(':').next())
             .filter(|ticket| ticket.starts_with(&tag));

@@ -22,8 +22,11 @@ const START_UNPROVEN: &str = "start_unproven";
 
 /// Whether the staged pre-key hold policy governs `original`'s channel: its due retains, not refuses.
 pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
-    use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
-    original.channel_id.is_some_and(pre_key_hold_enabled)
+    original.channel_id.is_some_and(uncapped_channel)
+}
+
+pub(super) fn uncapped_channel(channel: u64) -> bool {
+    crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel)
 }
 
 fn queued_executions<'a>(
@@ -31,10 +34,9 @@ fn queued_executions<'a>(
     index: usize,
     member: &'a RefusedMember,
 ) -> impl Iterator<Item = (&'a AdmissionBind, Option<&'a Value>)> {
-    let binds = snapshot.admission_binds.iter().filter(move |bind| {
-        matches!(&bind.at, BindAt::Queued { index: at, item }
-            if *at == index && *item == member.fingerprint)
-    });
+    let binds = snapshot.queued_binds(index).filter(
+        move |bind| matches!(&bind.at, BindAt::Queued { item } if *item == member.fingerprint),
+    );
     binds.map(|bind| {
         (
             bind,
@@ -360,7 +362,6 @@ impl Owner {
         }
         for item in &unit {
             next.items.remove(0);
-            next.unbind_item(0);
             next.handoff_input_left(&sources::identity(item));
         }
         next.cancel_refused_continuation(&unit);
@@ -477,17 +478,7 @@ impl Owner {
                 },
             });
         }
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index, .. } = &mut bind.at {
-                if *index < unit.len() {
-                    // The receipt still names the retained original and carries its execution context.
-                    bind.at = BindAt::Opaque;
-                } else {
-                    *index -= unit.len();
-                }
-            }
-        }
-        next.items.drain(..unit.len());
+        next.retain_unattempted(unit.len());
         let dropped = super::effort_continue::Dropped::Only(&unit);
         super::effort_continue::close_dropped(&mut next, dropped);
         for item in &unit {

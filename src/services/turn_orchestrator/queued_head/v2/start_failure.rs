@@ -16,12 +16,9 @@ impl Owner {
             .position(|i| sources::identity(i) == identity)
             .and_then(|index| {
                 self.snapshot
-                    .admission_binds
-                    .iter()
-                    .find_map(|b| match &b.at {
-                        BindAt::Queued { index: at, .. } if *at == index => Some(b.receipt.clone()),
-                        _ => None,
-                    })
+                    .queued_binds(index)
+                    .next()
+                    .map(|b| b.receipt.clone())
             });
         receipt
             .or_else(|| {
@@ -132,16 +129,7 @@ impl Owner {
                     },
                 });
             }
-            for bind in &mut next.admission_binds {
-                if let BindAt::Queued { index, .. } = &mut bind.at {
-                    if *index < members.len() {
-                        bind.at = BindAt::Opaque;
-                    } else {
-                        *index -= members.len();
-                    }
-                }
-            }
-            next.items.drain(..members.len());
+            next.retain_unattempted(members.len());
             next.handoff_fronts_left();
             // A continuation refused before any key is retained, not retried: its barrier closes.
             let dropped = super::effort_continue::Dropped::Only(members);

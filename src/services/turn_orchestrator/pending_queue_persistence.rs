@@ -29,6 +29,8 @@ const RECOVERY_LOG_TARGET: &str = module_path!();
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
+    #[serde(skip)]
+    pub(crate) entry: super::queued_head::v2_types::QueueEntry,
     pub author_id: u64,
     #[serde(default)]
     pub author_is_bot: bool,
@@ -387,6 +389,7 @@ pub(super) fn pending_queue_item_from_intervention(
         Vec::new()
     };
     PendingQueueItem {
+        entry: Default::default(),
         author_id: intervention.author_id.get(),
         author_is_bot: intervention.author_is_bot,
         message_id: intervention.message_id.get(),

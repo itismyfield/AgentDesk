@@ -442,8 +442,7 @@ impl Owner {
         now: u64,
         wait: HeldWait,
     ) -> Result<(), String> {
-        let pre_key_hold =
-            crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
+        let pre_key_hold = super::readiness_hold::uncapped_channel(proof.channel());
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
@@ -627,6 +626,7 @@ impl Owner {
         Ok(())
     }
     pub(crate) fn project_slots(&self) {
+        #[cfg(any(test, feature = "test-support"))]
         if self.fault == Fault::BeforeProjection {
             return;
         }
@@ -837,18 +837,15 @@ impl SnapshotV2 {
             };
             if let Some(attempt) = attempt {
                 let identity = sources::identity(item);
-                for bind in &mut self.admission_binds {
-                    if matches!(bind.at, BindAt::Queued { index, .. } if index == at) {
-                        bind.at = BindAt::Attempt {
-                            identity: identity.clone(),
-                            attempt: (*attempt).clone(),
-                        };
-                    }
+                for mut bind in self.items[at].entry.binds.drain(..) {
+                    bind.at = BindAt::Attempt {
+                        identity: identity.clone(),
+                        attempt: attempt.clone(),
+                    };
+                    self.admission_binds.push(bind);
                 }
             }
             self.items.remove(at);
-            // Without an exact attempt, an old retained row keeps only its own bind.
-            self.unbind_item(at);
         }
         self.items.len() != before
     }
@@ -896,7 +893,6 @@ pub(super) fn remove_members(
     }
     for _ in input.members() {
         snapshot.items.remove(0);
-        snapshot.unbind_item(0);
     }
     Ok(())
 }

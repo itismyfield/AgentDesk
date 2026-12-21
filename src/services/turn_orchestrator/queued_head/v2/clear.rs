@@ -249,6 +249,9 @@ impl Owner {
             removed.push(pending.original.clone());
         }
         // An armed, protected input keeps all members and their exact attempt for late settlement.
+        if active == ActivePolicy::Release {
+            next.admission_binds = next.stored_binds();
+        }
         next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
@@ -263,7 +266,7 @@ impl Owner {
         }
         next.admission_binds.retain(|bind| match &bind.at {
             BindAt::Settled { .. } => true,
-            BindAt::Queued { .. } => active == ActivePolicy::Release,
+            BindAt::Slot { index, .. } => active == ActivePolicy::Release && *index >= kept,
             BindAt::Attempt { identity, attempt } => {
                 next.head_injection.as_ref().is_some_and(|head| {
                     head.members()
@@ -459,7 +462,6 @@ impl Owner {
         for index in indices.into_iter().rev() {
             next.owe_queued(index..index + 1, TerminalOutcome::Cancelled, at);
             next.items.remove(index);
-            next.unbind_item(index);
         }
         for (key, members) in &expected.retained {
             let held = settled.contains(&key.attempt.nonce);

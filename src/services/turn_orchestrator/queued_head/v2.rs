@@ -33,6 +33,7 @@ pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
 pub use attempt::{EffectPermit, WriterLease};
+#[cfg(any(test, feature = "test-support"))]
 pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
@@ -51,6 +52,7 @@ pub struct Owner {
     pub path: PathBuf,
     pub bytes: Option<String>,
     pub(crate) pending: Option<(String, SnapshotV2)>,
+    #[cfg(any(test, feature = "test-support"))]
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -152,7 +154,7 @@ impl Owner {
         let ticket = Ticket::new(raw)?;
         let prefix = format!("tk:{raw}:");
         let snapshots = std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, s)| s));
-        let saved = snapshots.flat_map(|s| &s.admission_binds).find_map(|b| {
+        let saved = snapshots.flat_map(SnapshotV2::binds).find_map(|b| {
             b.receipt
                 .starts_with(&prefix)
                 .then_some(b.context.as_ref()?.original.as_ref()?)
@@ -183,10 +185,9 @@ impl Owner {
         };
         let mut contexts = self
             .snapshot
-            .admission_binds
-            .iter()
+            .queued_binds(index)
             .filter_map(|bind| match &bind.at {
-                BindAt::Queued { index: at, item } if *at == index && *item == digest => {
+                BindAt::Queued { item } if *item == digest => {
                     Some(bind.context.as_ref().and_then(|c| c.execution.as_ref()))
                 }
                 _ => None,
@@ -209,15 +210,6 @@ impl Owner {
         };
         let mut next = self.snapshot.clone();
         next.items[..=index].rotate_right(1);
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index: at, .. } = &mut bind.at {
-                if *at == index {
-                    *at = 0;
-                } else if *at < index {
-                    *at += 1;
-                }
-            }
-        }
         self.commit(next)?;
         self.revoke_front();
         self.held = None;
@@ -271,6 +263,7 @@ impl Owner {
             path,
             bytes,
             pending: None,
+            #[cfg(any(test, feature = "test-support"))]
             fault: Fault::None,
             native_reservation: None,
             unacknowledged: Vec::new(),
@@ -324,8 +317,7 @@ impl Owner {
             return Err(AdmitError::Full);
         }
         let mut next = self.snapshot.clone();
-        next.prune_binds();
-        next.items.push(item.clone());
+        next.push_item(item.clone());
         self.admit_commit(next, None)?;
         Ok(true)
     }

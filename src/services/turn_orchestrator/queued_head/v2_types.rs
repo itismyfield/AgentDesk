@@ -29,6 +29,7 @@ pub(crate) mod retry_wait;
 pub mod rotation;
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {
     pub(crate) version: u32,
     pub items: Vec<PendingQueueItem>,
@@ -64,6 +65,7 @@ pub struct SnapshotV2 {
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(getter = "SnapshotV2::stored_binds")]
     pub(crate) admission_binds: Vec<AdmissionBind>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) routine_withdrawals: std::collections::BTreeMap<String, RoutineWithdrawal>,
@@ -111,8 +113,10 @@ pub(crate) struct AdmissionBind {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BindAt {
-    /// The queued item at `index`, whose canonical digest is `item`.
-    Queued { index: usize, item: String },
+    #[serde(rename = "queued")]
+    Slot { index: usize, item: String },
+    #[serde(skip)]
+    Queued { item: String },
     /// A retained input that was never attempted.
     Opaque,
     Attempt {
@@ -409,5 +413,69 @@ impl RefusedFront {
             let id = &member.identity;
             id.primary == message || id.sources.iter().any(|s| s.message_id == message)
         })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct QueueEntry {
+    pub(crate) binds: Vec<AdmissionBind>,
+}
+
+impl SnapshotV2 {
+    pub(super) fn push_item(&mut self, item: PendingQueueItem) {
+        self.admission_binds
+            .retain(|bind| !matches!(bind.at, BindAt::Slot { .. }));
+        self.items.push(item);
+    }
+
+    pub(crate) fn binds(&self) -> impl Iterator<Item = &AdmissionBind> {
+        self.items
+            .iter()
+            .flat_map(|item| &item.entry.binds)
+            .chain(&self.admission_binds)
+    }
+
+    pub(crate) fn queued_binds(&self, at: usize) -> impl Iterator<Item = &AdmissionBind> {
+        self.items
+            .get(at)
+            .into_iter()
+            .flat_map(|item| &item.entry.binds)
+    }
+
+    pub(crate) fn stored_binds(&self) -> Vec<AdmissionBind> {
+        let mut binds = Vec::new();
+        for (index, entry) in self.items.iter().enumerate() {
+            for mut bind in entry.entry.binds.iter().cloned() {
+                if let BindAt::Queued { item } = bind.at {
+                    bind.at = BindAt::Slot { index, item };
+                }
+                binds.push(bind);
+            }
+        }
+        binds.extend(self.admission_binds.iter().cloned());
+        binds
+    }
+}
+
+impl Serialize for SnapshotV2 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SnapshotV2 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut snapshot = Self::deserialize(deserializer)?;
+        for mut bind in std::mem::take(&mut snapshot.admission_binds) {
+            if let BindAt::Slot { index, ref item } = bind.at
+                && let Some(entry) = snapshot.items.get_mut(index)
+            {
+                bind.at = BindAt::Queued { item: item.clone() };
+                entry.entry.binds.push(bind);
+            } else {
+                snapshot.admission_binds.push(bind);
+            }
+        }
+        Ok(snapshot)
     }
 }

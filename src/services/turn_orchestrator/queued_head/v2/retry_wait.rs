@@ -297,8 +297,8 @@ impl SnapshotV2 {
     /// The ticket bound to the queue front's slot; a migrated or partly admitted front has none.
     pub(super) fn front_ticket(&self) -> Option<String> {
         let item = self.queued_digest(0)?;
-        self.admission_binds.iter().find_map(|b| match &b.at {
-            BindAt::Queued { index: 0, item: at } if *at == item => Some(
+        self.queued_binds(0).find_map(|b| match &b.at {
+            BindAt::Queued { item: at } if *at == item => Some(
                 b.receipt
                     .strip_prefix("tk:")?
                     .rsplit_once(':')?

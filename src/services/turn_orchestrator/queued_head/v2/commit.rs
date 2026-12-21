@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 const ADMISSION_RECEIPT_CAP: usize = 256;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     None,
     Before,
-    #[cfg(any(test, feature = "test-support"))]
     AfterRename,
     Third,
     Read,
@@ -46,38 +46,9 @@ impl Owner {
             return Ok(());
         }
         let mut sync_unconfirmed = false;
-        let result = if self.fault == Fault::Before {
-            Err("before publish".into())
-        } else {
-            if !removed_receipts.is_empty() {
-                tracing::warn!(
-                    queue = %self.path.display(),
-                    count = removed_receipts.len(),
-                    receipts = ?removed_receipts,
-                    "removing queued input v2 admission receipts over the cap"
-                );
-            }
-            runtime_store::durable_publish::critical_publish_status(
-                &self.path,
-                &candidate,
-                runtime_store::AtomicWriteContext::new("queued_input_v2"),
-            )
-            .and_then(|status| {
-                if matches!(
-                    status,
-                    runtime_store::durable_publish::FlushStatus::SyncFailed { .. }
-                ) {
-                    sync_unconfirmed = true;
-                    return Err("directory sync unconfirmed".into());
-                }
-                if self.fault != Fault::None {
-                    Err("after publish".into())
-                } else {
-                    Ok(())
-                }
-            })
-        };
+        let result = self.publish(&candidate, &removed_receipts, &mut sync_unconfirmed);
         if result.is_err() {
+            #[cfg(any(test, feature = "test-support"))]
             if self.fault == Fault::Third {
                 std::fs::write(&self.path, b"third state").map_err(|e| e.to_string())?;
             }
@@ -96,16 +67,54 @@ impl Owner {
         Ok(())
     }
 
+    fn publish(
+        &self,
+        candidate: &str,
+        removed_receipts: &[String],
+        sync_unconfirmed: &mut bool,
+    ) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fault == Fault::Before {
+            return Err("before publish".into());
+        }
+        if !removed_receipts.is_empty() {
+            tracing::warn!(
+                queue = %self.path.display(),
+                count = removed_receipts.len(),
+                receipts = ?removed_receipts,
+                "removing queued input v2 admission receipts over the cap"
+            );
+        }
+        let status = runtime_store::durable_publish::critical_publish_status(
+            &self.path,
+            candidate,
+            runtime_store::AtomicWriteContext::new("queued_input_v2"),
+        )?;
+        if matches!(
+            status,
+            runtime_store::durable_publish::FlushStatus::SyncFailed { .. }
+        ) {
+            *sync_unconfirmed = true;
+            return Err("directory sync unconfirmed".into());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fault != Fault::None {
+            return Err("after publish".into());
+        }
+        Ok(())
+    }
+
     pub fn recover(&mut self) -> Result<(), String> {
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };
-        let actual = if self.fault == Fault::Read {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fault == Fault::Read {
             return Err("commit read unavailable".into());
-        } else {
-            read(&self.path)?
-        };
+        }
+        let actual = read(&self.path)?;
         if actual.as_ref() == Some(candidate) {
+            #[cfg(any(test, feature = "test-support"))]
             if self.fault == Fault::Sync {
                 return Err("candidate sync unavailable".into());
             }
@@ -219,22 +228,22 @@ impl SnapshotV2 {
             .chain(retained.map(|entry| &entry.input))
             .filter_map(|input| input.attempt.as_ref().map(|attempt| &attempt.nonce))
             .collect();
-        let bound: HashSet<_> = self
-            .admission_binds
-            .iter()
+        let binds = || {
+            self.items
+                .iter()
+                .flat_map(|item| &item.entry.binds)
+                .chain(&self.admission_binds)
+        };
+        let bound: HashSet<_> = binds()
             .filter_map(|bind| match &bind.at {
-                BindAt::Queued { index, .. } if *index < self.items.len() => Some(&bind.receipt),
+                BindAt::Queued { .. } => Some(&bind.receipt),
                 BindAt::Attempt { attempt, .. } if attempts.contains(&attempt.nonce) => {
                     Some(&bind.receipt)
                 }
                 _ => None,
             })
             .collect();
-        let named: HashSet<_> = self
-            .admission_binds
-            .iter()
-            .map(|bind| &bind.receipt)
-            .collect();
+        let named: HashSet<_> = binds().map(|bind| &bind.receipt).collect();
         let mut removed = Vec::new();
         self.admission_receipts.retain(|receipt| {
             if overflow == 0

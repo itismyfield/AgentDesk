@@ -261,7 +261,6 @@ impl SnapshotV2 {
             super::effort_continue::Dropped::Only(std::slice::from_ref(&item)),
         );
         self.handoff_input_left(&sources::identity(&item));
-        self.unbind_item(index);
         item
     }
 }
@@ -393,7 +392,6 @@ impl Owner {
         next.owe_queued(0..taken, outcome, super::origin::now_ms());
         for _ in 0..taken {
             next.items.remove(0);
-            next.unbind_item(0);
         }
         self.commit(next)?;
         self.revoke_front();

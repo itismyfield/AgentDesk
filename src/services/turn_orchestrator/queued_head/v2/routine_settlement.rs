@@ -76,12 +76,6 @@ impl Owner {
         }
         let receipt = ticket.receipt(original);
         let context_digest = admission::digest(context);
-        let binds = || {
-            self.snapshot
-                .admission_binds
-                .iter()
-                .filter(|bind| bind.receipt == receipt)
-        };
         if let Some(saved) = self.snapshot.routine_withdrawals.get(&receipt) {
             if saved.context_digest != context_digest {
                 return Err("withdrawal context mismatch".into());
@@ -119,14 +113,7 @@ impl Owner {
             return Ok(Disposition::Submitted);
         }
 
-        let queued = binds().find_map(|bind| match &bind.at {
-            BindAt::Queued { index, item }
-                if self.snapshot.queued_digest(*index).as_ref() == Some(item) =>
-            {
-                Some(*index)
-            }
-            _ => None,
-        });
+        let queued = self.snapshot.queued_index(&receipt);
         let matches = |head: &InputAttempt| admission::same_original(&head.original, original);
         if let Some(head) = self
             .snapshot
@@ -327,7 +314,6 @@ impl ChannelMailboxHandle {
             let mut next = owner.snapshot.clone();
             next.owe_queued([0], TerminalOutcome::Failed, origin::now_ms());
             next.items.remove(0);
-            next.unbind_item(0);
             let rejection = (admission::digest(&context), false, Some(reason));
             owner.finish_routine_withdrawal(next, receipt, rejection, true)
         })
