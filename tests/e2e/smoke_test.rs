@@ -1337,6 +1337,8 @@ mod fake_discord {
                 .await;
                 let warm = t.send("warm9379");
                 t.completed(&warm).await;
+                t.visible("warmed9379").await;
+                t.until("warm summary", || t.summaries() == 1).await;
                 t.release();
                 t.until("idle provider", || t.evidence.join("idle.json").is_file())
                     .await;
