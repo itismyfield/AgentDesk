@@ -937,7 +937,7 @@ mod fake_discord {
                 let mut test = Scenario::start_with(
                     "claude",
                     name,
-                    json!({"before-upgrade":{"stream":"upgrade-started","answer":"upgrade-finished"}}),
+                    json!({"steps":{"before-upgrade":{"answer":"upgrade-finished","events":["user",{"hook":"UserPromptSubmit"},{"stream":"upgrade-started"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]}}}),
                     executable().with_file_name("previous").join("agentdesk"),
                 )
                 .await;
@@ -964,7 +964,7 @@ mod fake_discord {
             async {
                 let mut t = Scenario::start(
                     "restart-join",
-                    json!({"first8705":{"stream":"working8705","join":true,"answer":"finished8705"}}),
+                    json!({"first8705":{"answer":"finished8705","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working8705"},"join",{"wait":"release"},"answer",{"hook":"Stop"},"ready"]}}),
                 )
                 .await;
                 let first = t.send("first8705");
@@ -1025,7 +1025,7 @@ mod fake_discord {
                 let mut test = Scenario::start_for(provider,
                     "restart",
                     json!({
-                        "first9379":{"stream":"working9379","wait_dialog":true,"answer":"result-one9379"},
+                        "first9379":{"answer":"result-one9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
                     }),
@@ -1082,7 +1082,7 @@ mod fake_discord {
                 let t = Scenario::start(
                     "background9884",
                     json!({
-                        "warm9884":{"answer":"ready9884","background":true,"background_dialog":modal},
+                        "warm9884":{"answer":"ready9884","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"background":{"modal":modal}}]},
                         "next9884":{"answer":"fresh9884"}
                     }),
                 )
@@ -1180,7 +1180,7 @@ mod fake_discord {
     async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
         await_within(async{
             let t=Scenario::start_for(provider,"duplicate",json!({
-                "repeat9379":{"stream":"running","wait_dialog":true,"tool":true,"duplicate_result":true,"answer":"original9379"},
+                "repeat9379":{"answer":"original9379","events":["user",{"hook":"UserPromptSubmit"},{"tool":{"duplicate":true}},{"stream":"running","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                 "busy9379":{"answer":"finished9379"}
             })).await;
             let event=t.send("repeat9379");
@@ -1208,8 +1208,8 @@ mod fake_discord {
                 let t = Scenario::start(
                     "join9284",
                     json!({
-                        "open9284":{"stream":"working9284","absorb_next":true},
-                        "follow9284":{"stream":"joined9284","answer":"merged9284"}
+                        "open9284":{"events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9284"}]},
+                        "follow9284":{"answer":"merged9284","events":["absorbed",{"stream":"joined9284"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]}
                     }),
                 )
                 .await;
@@ -1259,11 +1259,11 @@ mod fake_discord {
             async {
                 let (opening, notice) = match provider {
                     "codex" => (
-                        json!({"stream":"approval9379","wait_dialog":true,"answer":"started9379"}),
+                        json!({"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"approval9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]}),
                         "큐에 들어갔습니다",
                     ),
                     _ => (
-                        json!({"answer":"started9379","approval":true}),
+                        json!({"answer":"started9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"dialog",{"wait":"release","modal":true},"ready"]}),
                         "큐에 들어갔습니다 · 승인 창 응답 대기",
                     ),
                 };
@@ -1302,7 +1302,7 @@ mod fake_discord {
                     "codex",
                     "timeout",
                     json!({
-                        "warm9379":{"answer":"warmed9379","withhold":true},
+                        "warm9379":{"answer":"warmed9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"withhold"]},
                         "next9379":{"answer":"recovered9379"}
                     }),
                 )
@@ -1399,7 +1399,7 @@ mod fake_discord {
                 let mut t = Scenario::start(
                     "idle-restart",
                     json!({
-                        "warm9379":{"answer":"warmed9379","idle_init":true},
+                        "warm9379":{"answer":"warmed9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
                         "next9379":{"answer":"recovered9379"}
                     }),
                 )
@@ -1509,7 +1509,7 @@ mod fake_discord {
         let t = Scenario::start_for(
             provider,
             "clear",
-            json!({"native9901":{"stream":"working","wait_dialog":true,"answer":"delivered9901"}}),
+            json!({"native9901":{"answer":"delivered9901","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]}}),
         )
         .await;
         let event = t.send("native9901");
@@ -1636,8 +1636,8 @@ mod fake_discord {
                     "antigravity",
                     "agy-clear",
                     json!({
-                        "first9802":{"hold_tool":"stoppable9802"},
-                        "second9802":{"hold_tool":"clearable9802"},
+                        "first9802":{"events":[{"hold_tool":"stoppable9802"}]},
+                        "second9802":{"events":[{"hold_tool":"clearable9802"}]},
                         "after9802":{"answer":"accepted9802"}
                     }),
                 )
@@ -1694,12 +1694,16 @@ mod fake_discord {
 
         await_within(
             async {
-                let t = Scenario::start(
+                let t = Scenario::start_with(
+                    "claude",
                     "start-timeout",
-                    json!({"first9379":{"answer":"first-ok9379"},"next9379":{"answer":"next-ok9379"}}),
+                    json!({
+                        "startup": [{"wait": "release", "modal": true}, "create", {"hook": "SessionStart"}],
+                        "steps": {"first9379": {"answer": "first-ok9379"}, "next9379": {"answer": "next-ok9379"}}
+                    }),
+                    executable(),
                 )
                 .await;
-                std::fs::write(t.evidence.join("hold-session-start"), "").unwrap();
                 let first = t.send("first9379");
                 let hash = discord_token_hash("fake-claude");
                 let queue = t.root.path().join(format!(
@@ -1763,11 +1767,43 @@ mod fake_discord {
     async fn fake_discord_replay_duplicate_excerpt_once_pg() {
         await_within(
             async {
-                let t = Scenario::replay_excerpt().await;
+                let (t, _) = Scenario::replay_bundle(
+                    "claude",
+                    "replay",
+                    include_str!("../fixtures/e2e_replay/duplicate_excerpt_9379.json"),
+                )
+                .await;
                 t.visible("replayed9379").await;
                 t.until("one replay summary", || t.summaries() == 1).await;
                 t.assert_inputs(&["excerpt9379"]);
                 assert_eq!(t.count("replayed9379"), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_replay_incident_20261220_native_receipt_settles_pg() {
+        await_within(
+            async {
+                let bundle = include_str!(
+                    "../fixtures/e2e_replay/incident_20261220_2343_native_receipt.json"
+                );
+                let (t, inputs) = Scenario::replay_bundle("claude", "incident9969", bundle).await;
+                t.visible("out1-9969").await;
+                t.assert_observed_binding(bundle);
+                t.completed(&inputs[0]).await;
+                t.visible("out2-9969").await;
+                t.completed(&inputs[1]).await;
+                t.assert_injection_delay(&inputs[1], "in2-9969");
+                t.until("settled without inflight", || {
+                    !t.inflight_path().try_exists().unwrap()
+                })
+                .await;
+                t.assert_inputs(&["in1-9969", "in2-9969"]);
+                assert_eq!(t.count("out1-9969"), 1);
+                assert_eq!(t.count("out2-9969"), 1);
             },
             WAIT_CAP,
         )

@@ -543,8 +543,8 @@ agentdesk는 같은 잡에서 일반 프로필로 한 번 만든다. 빌드 시�
 PG 컨테이너에서 브리지를 분리한 다음 그 네트워크 네임스페이스에서 권한을 낮춰
 시험을 실행한다. dcserver만 재기동할 수 있도록 시험 프로세스가 Discord REST와
 Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나, 부모 채널 둘과
-스레드를 모델링한다. 대본형 Claude와 Codex는 실제 터미널에서 입력을 읽어 transcript와
-훅을 생성한다. 판정에는 Discord에 남은 메시지와 반응, 시작 및 입력 영수증을 쓴다.
+스레드를 모델링한다. 가짜 Claude와 Codex는 실제 터미널에서 입력을 읽고 재생 묶음의 사건
+목록대로 transcript와 훅을 낸다. 판정에는 Discord에 남은 메시지와 반응, 시작 및 입력 영수증을 쓴다.
 
 | 실기 대응 | 관찰할 결과 | 현재 한계 |
 | --- | --- | --- |
@@ -573,21 +573,57 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 프로바이더 시작·입력 영수증, dcserver 표준 출력·오류와 Herdr 화면을 7일간 보존한다.
 실제 Discord 권한이나 공급자 업데이트는 #8120 실기에서, 야간 재생은 #8324에서 다룬다.
 
-### 기록 발췌 재생과 입력 지연
+### 운영 기록 재생 묶음 (#9969)
 
-`tests/fixtures/claude_replay_9379.jsonl`의 한 줄은 `at_ms`와 `record`를 갖는다.
-`at_ms`는 대본이 해당 입력을 처리하기 시작한 뒤의 누적 밀리초다. 증가하는 순서로
-기록한다. `record`는 Claude transcript 한 줄이다. 현재 시험의 세션, 부모 입력 UUID와
-현재 시각을 넣어 기록하고 나머지 메시지 정체성은 유지한다. 예제의 assistant 행은
-`tests/fixtures/hook_payload/claude-2.1.316.transcript-prefix.jsonl`의 첫 출력에서
-필요한 필드를 발췌했다. 가려진 본문과 종료 사유, 시각은 시험값이며 종료 행 둘은
-대본이 보충했다. 실제 사고 시간 간격을 복원한 표본은 아니다.
+가짜 프로바이더(`tests/fixtures/herdr_t14_fake_provider.py`)는 손으로 쓴 분기 없이
+재생 묶음의 사건 목록 하나만 해석한다. 시나리오의 `script.json`과
+`tests/fixtures/e2e_replay/*.json` 묶음은 같은 형식이다(`schema`는 `agentdesk.e2e_replay.v1`).
 
-`tests/fixtures/claude_replay_9379.inputs.json`은 Discord 주입 시작 기준의
-`at_ms`와 `message`를 담은 배열이다. 같은 이벤트를 재전송할 때에는
-`message` 대신 원래 메시지의 0부터 시작하는 인덱스 `redeliver`를 준다.
-예제는 90ms 뒤 첫 입력을 재전송한다. `fake_discord_replay_duplicate_excerpt_once_pg`는
-공급자 입력과 Discord 답변, 요약의 중복을 감지한다. 사고 수리 전후에 같은 두 파일을 쓴다.
+| 키 | 뜻 |
+| --- | --- |
+| `startup` | 실행 직후 사건 목록. 없으면 `["create", {"hook":"SessionStart"}]` |
+| `steps` | Discord 표식별 `{"answer", "events"}`. `events`가 없으면 `user`·UserPromptSubmit·`answer`·Stop·`ready` |
+| `inputs` | Discord 입력 시각표. `at_ms`는 직전 입력 뒤 밀리초, `redeliver`는 같은 이벤트 재전송, `after_text`는 그 답이 보인 뒤 보낸다는 뜻 |
+| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다. 기록에 hook_event가 없는 행은 대상 종류와 cause만 맞춘다 |
+| `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
+
+사건은 `at_ms`(그 목록 시작 뒤 누적 밀리초)를 가질 수 있고 기록된 순서대로 실행된다.
+`create`(transcript 파일 생성), `hook`(`detached`면 기다리지 않고 목록 끝에서 결과 확인),
+`user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
+`mark`, `move`, `withhold`, `ready`, `background`, `hold_tool`(agy)이 있다. 여러 표식이 한 입력에 합쳐지면
+첫 표식의 사건 목록과 각 답을 줄바꿈으로 이은 답을 쓴다. T14 격리 시험의 `control.json`도 같은 사건 목록으로 바뀌어 실행된다.
+
+새 사고는 명령 한 번으로 묶음을 만든다. 운영 호스트에서 해당 채널의 `binding_events/<채널>.log`,
+그 세션 transcript, dcserver 로그를 받아 다음을 돌린다.
+
+```bash
+python3 scripts/e2e/extract_replay_bundle.py --channel <채널 ID> \
+  --since 2026-12-20T14:43:00Z --until 2026-12-20T14:55:00Z \
+  --binding-events binding_events/<채널 ID>.log --transcript <세션>.jsonl --dcserver-log dcserver.log \
+  --incident "<사고 한 줄>" --tag <이슈 번호 4자리> --out tests/fixtures/e2e_replay/<이름>.json
+```
+
+추출기는 구간 안 훅 발행 시각(`published_at`)과 transcript 줄 시각으로 사건 순서를 정한다.
+첫 사용자 입력 전 SessionStart 훅과 transcript 생성은 `startup`이고 각 사용자 입력부터 다음 입력 전까지가 한 단계다.
+UserPromptSubmit·Stop 훅은 그 턴의 Discord 입력 시각과 transcript 사용자 줄 중 이른 쪽부터 다음 턴의 같은 시각 전까지에 속한다. 그래서 사용자 줄보다 먼저 발행된 UserPromptSubmit도 자기 턴에서 `user` 앞에 재생된다. 가짜 프로바이더는 `absorbed`로 시작하지 않는 단계에 들어설 때 턴 ID를 먼저 정한다.
+transcript 생성 시각은 startup 구간 `resolved` 행의 기록 시각이고, 그런 행이 없으면 첫 transcript 줄 시각이다.
+Discord 입력은 dcserver 로그에서 그 채널 `msg_id`의 snowflake 생성 시각으로 잡는다.
+2초 넘는 간격은 2초로 줄인다. 기록에 Stop 훅이 없으면 마지막 줄 뒤에 `synthesized`로 넣는다.
+입력 본문은 `in<n>-<tag>`, 마지막 답은 `out<n>-<tag>`, 나머지 글은 `note<n>-<tag>` 표식으로 바꾼다.
+도구 입력은 비우고 도구 결과와 다른 사용자 글은 `⟦redacted:…⟧`로 바꾼다. cwd·세션·경로 필드는 버린다.
+결과에 토큰 모양 문자열, `/home/<이름>`·`/Users/<이름>`·`C:\Users\<이름>` 개인 경로, 표식이 아닌 대화 글이나 도구 입력 글, 표식이 아닌 단계 키가 있거나 `source.provider`·`source.cli_version`이 없으면 쓰지 않고 실패한다. 그 뒤
+`tests/e2e/smoke_test.rs`에 `Scenario::replay_bundle`로 묶음을 돌리고 결과를 단언하는 시험 하나를 더한다.
+Discord 입력 없이 provider가 스스로 연 턴은 아직 재생하지 못해 추출이 실패한다.
+
+`scripts/e2e/tui_relay/test_replay_bundles.py`는 저장소의 모든 묶음에 토큰과 대화 원문이 없음을 검사하고,
+심은 토큰과 대화 글을 검사가 잡는지와 추출기가 사고 묶음을 그대로 다시 만드는지 확인한다.
+
+| 묶음 | 시험 | 내용 |
+| --- | --- | --- |
+| `duplicate_excerpt_9379.json` | `fake_discord_replay_duplicate_excerpt_once_pg` | `claude-2.1.316` transcript 앞부분에서 뽑은 응답 줄과 90ms 뒤 같은 입력 재전송. 간격은 시험값 |
+| `incident_20261220_2343_native_receipt.json` | `fake_discord_replay_incident_20261220_native_receipt_settles_pg` | 12-20 23:45 메인 채널. SessionStart가 transcript 생성 약 0.6초 전에 도착해 Pending→Resolved→Bound(session_start)→Bound(user_prompt_submit) 사슬이 생긴다. `4aaa33f621`에서는 영수증이 `native receipt source differs`로 고정돼 첫 턴 ✅와 유휴 후속 입력이 막히고, #9054 수리(`5282d2531c`) 뒤에는 둘 다 끝난다 |
+
+사고 묶음은 원자료를 받기 전 `binding_events` 비식별 발췌(seq 95~98)로 만든 것이다. 그래서 transcript 줄 내용은 재구성했고 CLI 버전은 `unrecorded`로 남는다.
 
 두 공급자 모두 첫 사람 메시지와 중복 주입 시험의 작업 중 메시지 각각에 대해 전송부터 입력 영수증까지 임시 상한은 10초다.
 대기 중인 여러 입력이 한 프롬프트로 합쳐져도 각 표식은 FIFO로 한 번씩 나타나야 한다.

@@ -5,6 +5,7 @@ if run_check e2e "TUI relay e2e harness unit tests (#5065/#5997)"; then
 [[ ${GFP_EVENT_NAME:-} == pull_request ]] || "$PYTHON" scripts/e2e/generate_continuous_catalog.py --check
 "$PYTHON" -m unittest \
   scripts.e2e.tui_relay.test_assertions \
+  scripts.e2e.tui_relay.test_replay_bundles \
   scripts.e2e.tui_relay.test_bulk_assertions \
   scripts.e2e.tui_relay.test_source_compare \
   scripts.e2e.tui_relay.test_cell_resolution \
