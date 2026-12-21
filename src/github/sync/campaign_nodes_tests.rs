@@ -977,7 +977,7 @@ async fn postgres_every_out_of_window_linked_issue_is_fetched_in_one_sync_pg() {
     fixture.drop().await;
 }
 
-const ANNOUNCEMENT_TEST_REPO: &str = "itismyfield/agentdesk-announcement-test";
+const ANNOUNCEMENT_TEST_REPO: &str = "owner/agentdesk-announcement-test";
 
 fn closed_announcement_issue(number: i64, title: &str, pr: Option<(i64, &str)>) -> GhIssue {
     GhIssue {
@@ -1225,7 +1225,6 @@ async fn zero_open_announcements_skips_git_scan_and_runs_single_select() {
     let pool = db.connect_and_migrate_with_max_connections(1).await;
     seed_github_repo(&pool, ANNOUNCEMENT_TEST_REPO).await;
 
-    // Seed a real temporary git repo with 120 historical #<number> commits.
     let commit_issues: Vec<i64> = (1..=120).collect();
     let repo_dir = create_temp_git_repo_with_issue_commits(&commit_issues);
     let repo_dir_str = repo_dir.path().to_str().expect("utf8 path").to_string();
@@ -1295,9 +1294,6 @@ async fn completes_closed_and_mainline_announcements_without_querying_non_announ
     let pool = db.connect_and_migrate_with_max_connections(1).await;
     seed_github_repo(&pool, ANNOUNCEMENT_TEST_REPO).await;
 
-    // Seed two open announcements:
-    // - #201 will match a closed GhIssue with a linked PR
-    // - #202 is only referenced in mainline git commits (not in fetched GhIssues)
     seed_open_announcement(
         &pool,
         ANNOUNCEMENT_TEST_REPO,
@@ -1317,7 +1313,6 @@ async fn completes_closed_and_mainline_announcements_without_querying_non_announ
     )
     .await;
 
-    // Seed a temp git repo with 120 non-announced commits plus #201 and #202.
     let mut commit_issues: Vec<i64> = (1001..=1120).collect();
     commit_issues.push(201);
     commit_issues.push(202);
@@ -1536,7 +1531,6 @@ async fn single_issue_complete_issue_announcement_pg_still_works() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
 
-    // Miss returns Ok(false).
     let missed = complete_issue_announcement_pg(
         &pool,
         IssueCompletionEvent {
@@ -1552,7 +1546,6 @@ async fn single_issue_complete_issue_announcement_pg_still_works() {
     .expect("miss should not error");
     assert!(!missed);
 
-    // Hit returns Ok(true) and completes the row.
     seed_open_announcement(
         &pool,
         ANNOUNCEMENT_TEST_REPO,
