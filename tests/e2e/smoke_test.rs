@@ -319,6 +319,16 @@ pub(super) fn get_free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+#[test]
+fn get_free_port_returns_distinct_non_ephemeral_ports() {
+    let mut ports = std::collections::HashSet::new();
+    for _ in 0..32 {
+        let port = get_free_port();
+        assert!((20000..32000).contains(&port), "unexpected port {port}");
+        assert!(ports.insert(port), "reused port {port}");
+    }
+}
+
 fn read_child_pipe(pipe: &mut Option<impl Read>) -> String {
     let mut output = String::new();
     if let Some(pipe) = pipe.as_mut() {
