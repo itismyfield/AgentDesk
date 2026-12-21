@@ -5034,7 +5034,7 @@ mod persistence_tests {
                 .replace_queue(vec![reserved.clone()], persistence.clone())
                 .await;
             let mut taken = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = taken
+            let _dispatch_lease = taken
                 .dispatch_lease
                 .take()
                 .expect("reserved dispatch should carry a lease");

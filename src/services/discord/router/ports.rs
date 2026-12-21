@@ -12,7 +12,7 @@ use crate::services::discord::shared_state::{
     PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdentity};
+use crate::services::turn_orchestrator::QueueIdentity;
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
@@ -93,7 +93,6 @@ fn admit_and_finish_queued<'a>(
             request_owner_name,
             defer_watcher_resume,
             wait_for_completion,
-            backstop_reason,
             dispatch_lease,
         } = admission;
         let admitted = match super::admit_queued_intake(
@@ -105,7 +104,6 @@ fn admit_and_finish_queued<'a>(
             request_owner_name,
             defer_watcher_resume,
             wait_for_completion,
-            backstop_reason,
             dispatch_lease,
         )
         .await

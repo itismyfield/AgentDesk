@@ -197,7 +197,7 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
-pub(crate) fn watch_route(pool: &PgPool, channel: &str, scope: &str) -> Option<Subscription> {
+pub fn watch_route(pool: &PgPool, channel: &str, scope: &str) -> Option<Subscription> {
     let hub = hub(pool);
     let (signal, created) = hub.intake_signal(IntakeKey::Route(channel.into(), scope.into()));
     created.then(|| Subscription::new(hub, SubscriptionSource::Intake(signal)))

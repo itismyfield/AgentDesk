@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct OpenRouteWait {
     pub(super) id: Option<i64>,
     pub(super) stale_after_secs: Option<u64>,

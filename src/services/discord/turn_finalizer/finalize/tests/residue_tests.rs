@@ -7,8 +7,8 @@ use serenity::model::id::{ChannelId, MessageId, UserId};
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::turn_finalizer::{
-    FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
-    finalize::do_finalize, handle_idle_queue_guard_skip, reconcile,
+    CompletionAdmissionPlan, FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot,
+    TerminalEvent, TurnKey, finalize::do_finalize, handle_idle_queue_guard_skip, reconcile,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -68,21 +68,13 @@ fn seed_inflight_row(channel_id: ChannelId) -> std::path::PathBuf {
 }
 
 async fn reconcile_once(shared: &Arc<SharedData>) {
-    reconcile_with_ledger(shared, &mut HashMap::new()).await;
-}
-
-async fn reconcile_with_ledger(
-    shared: &Arc<SharedData>,
-    ledger: &mut HashMap<
-        crate::services::discord::turn_finalizer::LedgerKey,
-        crate::services::discord::turn_finalizer::LedgerEntry,
-    >,
-) {
     #[cfg(unix)]
     let tmp = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     let _tmux = crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
-    reconcile::reconcile(ledger, &mut HashMap::new(), shared).await;
+    let mut ledger = HashMap::new();
+    let mut pending_admission = HashMap::new();
+    reconcile::reconcile(&mut ledger, &mut pending_admission, shared).await;
 }
 
 async fn seed_active_with_queue(
@@ -345,7 +337,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearms_queue() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
         || async move {
@@ -364,24 +356,30 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
             let terminal_snapshot = terminal_snapshot(terminal_user_msg_id, &nonce);
             let key = TurnKey::new(channel_id, terminal_user_msg_id, 0).with_episode_nonce(Some(&nonce));
-            use crate::services::discord::turn_finalizer::{COMPLETION_ADMISSION_TTL, CompletionAdmissionPlan, LedgerEntry, Phase, publish_claimed_queue_eligible};
-            let mut entry = LedgerEntry::registered(key, ProviderKind::Claude, RelayOwnerKind::None, None,
-                CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled, None);
-            entry.completion_admission.note_terminal_projection_settled(true);
-            entry.phase = Phase::Finalized;
-            entry.finalized_at = Some(tokio::time::Instant::now() - COMPLETION_ADMISSION_TTL);
-            let mut ledger = HashMap::from([(key.exact_key(), entry)]);
-            let mut events = crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-
-            let outcome = do_finalize(
+            let tmp = tempfile::tempdir().unwrap();
+            let _tmux =
+                crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
+            let finalizer = &shared.turn_finalizer;
+            finalizer.register_start_with_completion_admission(
                 key,
                 ProviderKind::Claude,
-                &TerminalEvent::Complete,
-                FinalizeContext::bridge(),
-                Some(&terminal_snapshot),
+                RelayOwnerKind::None,
+                CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
                 &shared,
-            )
-            .await;
+            );
+            finalizer.note_terminal_projection_settled(key, true, shared.clone());
+            let mut events = crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
+
+            let outcome = finalizer
+                .submit_terminal_with_claim_snapshot(
+                    key,
+                    ProviderKind::Claude,
+                    TerminalEvent::Complete,
+                    FinalizeContext::bridge(),
+                    Some(terminal_snapshot),
+                    shared.clone(),
+                )
+                .await;
             assert!(matches!(
                 outcome,
                 FinalizeOutcome::Finalized {
@@ -408,7 +406,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
 
             let tmux_name = token.tmux_session_name().unwrap();
             *token.tmux_binding.lock().unwrap() = None;
-            reconcile_with_ledger(&shared, &mut ledger).await;
+            tokio::time::sleep(std::time::Duration::from_secs(11 * 60)).await;
             let held = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(
                 held.cancel_token
@@ -423,7 +421,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                     .contains_key(&channel_id)
             );
             token.bind_unmanaged_session_name(&tmux_name);
-            reconcile_with_ledger(&shared, &mut ledger).await;
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(
@@ -443,13 +441,13 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             assert_eq!(raw.phase, crate::services::discord::turn_completion_events::TurnCompletionPhase::MailboxReleased);
             assert_eq!(raw.turn_id, Some(residual_user_msg_id));
             assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
-            let admission = ledger.get_mut(&key.exact_key()).expect("exact terminal ledger entry");
-            admission.completion_admission.note_terminal_disposition_settled(true);
-            assert!(publish_claimed_queue_eligible(&shared, admission));
-            assert!(!publish_claimed_queue_eligible(&shared, admission));
+            finalizer.note_terminal_disposition_settled(key, true, shared.clone());
+            finalizer.note_terminal_disposition_settled(key, true, shared.clone());
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let eligible = events.try_recv().expect("one eligible completion after disposition");
             assert!(eligible.queue_is_eligible());
             assert_eq!((eligible.channel_id, eligible.turn_id), (channel_id, Some(terminal_user_msg_id)));
+            assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
             assert!(
                 !shared
                     .turn_finalizer

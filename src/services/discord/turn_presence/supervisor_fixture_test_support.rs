@@ -104,7 +104,7 @@ pub mod recovery {
     use tokio::sync::{Notify, oneshot};
     use tokio::task::JoinHandle;
 
-    use super::{Arc, Duration, Instant, LiveSupervisor, Mutex};
+    use super::{Arc, Instant, LiveSupervisor, Mutex};
 
     pub struct RecoveryDriver {
         task: Option<JoinHandle<()>>,
