@@ -927,18 +927,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 2
+        timeout-minutes: 3
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
         with:
@@ -963,18 +963,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 2
+        timeout-minutes: 3
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
       - name: Run script checks
@@ -1036,18 +1036,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 2
+        timeout-minutes: 3
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
         with:

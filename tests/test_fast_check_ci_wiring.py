@@ -2200,7 +2200,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
             ("test_non_lib", "Build uncached after setup timeout", None, "", "must retain exactly one"),
         ))
-        for path, job_id, minutes in ((MAIN_WORKFLOW, "scripts_guards", 2), (PR_WORKFLOW, "test_non_lib", 2)):
+        for path, job_id, minutes in ((MAIN_WORKFLOW, "scripts_guards", 3), (PR_WORKFLOW, "test_non_lib", 2)):
             self.assert_hardening_workflow_edits_rejected(path, (
                 (job_id, None, f"        timeout-minutes: {minutes}\n", "", checkout_error),
                 (job_id, retry_name, "        timeout-minutes: 3\n",

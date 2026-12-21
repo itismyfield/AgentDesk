@@ -475,6 +475,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             guards = job_block(workflow, "scripts_guards")
             extra = guards.replace("guards", "fresh42")
             extra = re.sub(r"\n        with:\n          quality-tools: \"true\"\n          apt-tool: shellcheck\n", "\n", extra)
+            extra = extra.replace("fetch-depth: 0", "fetch-depth: 2").replace("timeout-minutes: 3\n        continue-on-error: true", "timeout-minutes: 2\n        continue-on-error: true")
             return workflow.replace(guards, guards + extra, 1)
 
         pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)
