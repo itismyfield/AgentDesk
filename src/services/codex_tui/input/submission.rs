@@ -65,7 +65,10 @@ pub(super) enum SnapshotKind {
 
 fn read(raw: &str, judge: impl FnOnce(&Composer<'_>) -> bool) -> (bool, String) {
     let plain = strip_ansi_escape_sequences(raw);
-    (judge(&Composer::parse(&plain)), prompt_ready_debug_tail(&plain))
+    (
+        judge(&Composer::parse(&plain)),
+        prompt_ready_debug_tail(&plain),
+    )
 }
 
 pub(crate) fn prompt_readiness_from_ansi_pane(pane: &str) -> (bool, String) {
@@ -73,20 +76,33 @@ pub(crate) fn prompt_readiness_from_ansi_pane(pane: &str) -> (bool, String) {
 }
 
 pub(super) fn snapshot_with_pane(
-    session_name: &str, kind: SnapshotKind,
+    session_name: &str,
+    kind: SnapshotKind,
 ) -> (PromptReadinessSnapshot, Option<String>) {
     let observe = match kind {
         SnapshotKind::Readiness => host_input::observe_legacy,
-        SnapshotKind::Submission | SnapshotKind::AfterEnter => host_input::observe_prompt_submission,
+        SnapshotKind::Submission | SnapshotKind::AfterEnter => {
+            host_input::observe_prompt_submission
+        }
     };
     let (raw, tmux_pane_alive) = observe(session_name, PROMPT_READY_CAPTURE_SCROLLBACK);
     let judge = match kind {
         SnapshotKind::Submission => submission_readiness_from_ansi_pane,
         SnapshotKind::Readiness | SnapshotKind::AfterEnter => prompt_readiness_from_ansi_pane,
     };
-    let (composer_marker_detected, pane_tail) = raw.as_deref().map(judge)
+    let (composer_marker_detected, pane_tail) = raw
+        .as_deref()
+        .map(judge)
         .unwrap_or_else(|| (false, "<capture unavailable>".to_string()));
-    (PromptReadinessSnapshot { composer_marker_detected, tmux_pane_alive, capture_available: raw.is_some(), pane_tail }, raw)
+    (
+        PromptReadinessSnapshot {
+            composer_marker_detected,
+            tmux_pane_alive,
+            capture_available: raw.is_some(),
+            pane_tail,
+        },
+        raw,
+    )
 }
 
 pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, String) {

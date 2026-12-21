@@ -213,13 +213,47 @@ fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
 fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
     let status = "gpt-5.4 · Fast off · Context 100% left";
     for (capture, launch, submit, display) in [
-        (String::from("╰────────╯\nCtrl+J newline"), true, false, false),
-        (format!("Earlier output says sign in\n\n› draft\n\n{status}"), true, true, true),
-        (format!("Approval required\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel\n\n{status}"), false, false, true),
-        (format!("──────────\n› draft\n  • Working (esc to interrupt)\n──────────\n{status}"), false, true, false),
+        (
+            String::from("╰────────╯\nCtrl+J newline"),
+            true,
+            false,
+            false,
+        ),
+        (
+            format!("Earlier output says sign in\n\n› draft\n\n{status}"),
+            true,
+            true,
+            true,
+        ),
+        (
+            format!(
+                "Approval required\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel\n\n{status}"
+            ),
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("──────────\n› draft\n  • Working (esc to interrupt)\n──────────\n{status}"),
+            false,
+            true,
+            false,
+        ),
     ] {
-        assert_eq!(prompt_readiness_from_ansi_pane(&capture).0, launch, "{capture}");
-        assert_eq!(submission_readiness_from_ansi_pane(&capture).0, submit, "{capture}");
-        assert_eq!(crate::services::codex_tui::busy_inject::screen::read(&capture).modal, display, "{capture}");
+        assert_eq!(
+            prompt_readiness_from_ansi_pane(&capture).0,
+            launch,
+            "{capture}"
+        );
+        assert_eq!(
+            submission_readiness_from_ansi_pane(&capture).0,
+            submit,
+            "{capture}"
+        );
+        assert_eq!(
+            crate::services::codex_tui::busy_inject::screen::read(&capture).modal,
+            display,
+            "{capture}"
+        );
     }
 }

@@ -181,7 +181,10 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
         .busy_property(pane, query)
         .ok_or(Veto::PaneUnavailable)?;
     screen::admit(&capture, owned)?;
-    tracing::debug!(native_queue = screen::queued(&capture), "Codex composer admission");
+    tracing::debug!(
+        native_queue = screen::queued(&capture),
+        "Codex composer admission"
+    );
     let unread = Veto::PaneUnavailable;
     let fields: Vec<_> = after.trim().split('|').collect();
     let [id, pid, width, height, _, _, mode] = fields.as_slice() else {

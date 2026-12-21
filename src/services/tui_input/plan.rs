@@ -64,13 +64,8 @@ impl MutationGate for LegacyTmuxGate {
 pub enum InputRun {
     Applied,
     Refused(InputRefusal),
-    Cancelled {
-        confirmed: usize,
-    },
-    Indeterminate {
-        confirmed: usize,
-        cause: StopCause,
-    },
+    Cancelled { confirmed: usize },
+    Indeterminate { confirmed: usize, cause: StopCause },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

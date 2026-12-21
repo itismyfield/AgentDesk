@@ -5,7 +5,9 @@ const SERVICE_TIER_SLOTS: [&str; 3] = ["Fast on", "Fast off", "Standard"];
 
 fn tier_first(parts: &[&str]) -> Option<bool> {
     match parts {
-        [tier, model, context] if SERVICE_TIER_SLOTS.contains(tier) => Some(!model.is_empty() && context_percent(context).is_some()),
+        [tier, model, context] if SERVICE_TIER_SLOTS.contains(tier) => {
+            Some(!model.is_empty() && context_percent(context).is_some())
+        }
         _ => None,
     }
 }
@@ -48,9 +50,7 @@ fn strip_warning_notice(line: &str) -> &str {
         None => (notice, None),
     };
     let notice: Vec<&str> = notice.split_ascii_whitespace().collect();
-    let counted = notice
-        .first()
-        .is_some_and(|count| digits(count))
+    let counted = notice.first().is_some_and(|count| digits(count))
         && ((notice.len() == 2 && matches!(notice[1], "warning" | "warnings"))
             || (notice.len() == 1 && hint == Some("f2")));
     if counted { status } else { line }
@@ -150,7 +150,9 @@ fn identifier(value: &str) -> bool {
 
 fn model_label(label: &str) -> bool {
     let mut words = label.split_ascii_whitespace();
-    words.next().is_some_and(identifier) && words.next().is_none_or(identifier) && words.next().is_none()
+    words.next().is_some_and(identifier)
+        && words.next().is_none_or(identifier)
+        && words.next().is_none()
 }
 
 fn digits(value: &str) -> bool {
@@ -170,9 +172,7 @@ fn quota(value: &str) -> bool {
     let parts: Vec<&str> = value.split_ascii_whitespace().collect();
     parts.len() == 3
         && identifier(parts[0])
-        && parts[1]
-            .strip_suffix('%')
-            .is_some_and(percentage)
+        && parts[1].strip_suffix('%').is_some_and(percentage)
         && parts[2] == "left"
 }
 
@@ -225,7 +225,11 @@ fn short_footer(parts: &[&str]) -> bool {
 
 pub(super) fn recent<'a>(rows: &[&'a str]) -> impl Iterator<Item = &'a str> {
     let mut shown = rows
-        .iter().rev().copied().map(str::trim).filter(|line| !line.is_empty())
+        .iter()
+        .rev()
+        .copied()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
         .peekable();
     if shown
         .peek()
@@ -253,11 +257,20 @@ impl Footer {
         if short_footer(&parts) {
             return Some(Self::Short);
         }
-        let default = line.trim().strip_suffix("% context left").is_some_and(|digits| {
-            percentage(digits.strip_prefix("? for shortcuts  ").map_or(digits, |n| n.trim_start_matches(' ')))
-        });
-        let full = default || line_is_codex_compact_status_line(line)
-            || model_first_status(&parts) || tier_first(&parts) == Some(true);
+        let default = line
+            .trim()
+            .strip_suffix("% context left")
+            .is_some_and(|digits| {
+                percentage(
+                    digits
+                        .strip_prefix("? for shortcuts  ")
+                        .map_or(digits, |n| n.trim_start_matches(' ')),
+                )
+            });
+        let full = default
+            || line_is_codex_compact_status_line(line)
+            || model_first_status(&parts)
+            || tier_first(&parts) == Some(true);
         full.then_some(Self::Complete)
     }
 }

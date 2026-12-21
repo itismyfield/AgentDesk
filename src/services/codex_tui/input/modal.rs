@@ -15,11 +15,7 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
 
     pub(in crate::services::codex_tui) fn ready_header(&self) -> bool {
         let recent: Vec<_> = recent(self.rows).take(6).collect();
-        if !recent
-            .iter()
-            .take(3)
-            .any(|line| modal_header_status(line))
-        {
+        if !recent.iter().take(3).any(|line| modal_header_status(line)) {
             return false;
         }
         recent
@@ -38,7 +34,9 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
             .take(2)
             .any(|line| {
                 line.contains("esc to dismiss")
-                    || BLOCKING_ACTION_HINTS.iter().any(|hint| line.starts_with(hint))
+                    || BLOCKING_ACTION_HINTS
+                        .iter()
+                        .any(|hint| line.starts_with(hint))
             })
     }
 
@@ -82,7 +80,8 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
             .skip_while(|row| row.trim().is_empty())
             .take_while(|row| !row.trim().is_empty())
             .any(|row| {
-                row.starts_with("› /") || row.trim_start().starts_with("enter/tab insert · esc close")
+                row.starts_with("› /")
+                    || row.trim_start().starts_with("enter/tab insert · esc close")
             })
     }
 
@@ -116,7 +115,9 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
             Some(start) => start,
             None if self.ready_header() => return true,
             None => match composer_footer(lines.iter().copied().enumerate().rev()) {
-                Some((_, line)) if line.to_ascii_lowercase().ends_with(CONTINUE_HINT) => return true,
+                Some((_, line)) if line.to_ascii_lowercase().ends_with(CONTINUE_HINT) => {
+                    return true;
+                }
                 Some((at, status)) if Footer::read(status).is_some() => at,
                 _ => return false,
             },
@@ -131,8 +132,9 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
         }
         .unwrap_or_default();
         let last = controls.last().copied().unwrap_or_default();
-        let choice =
-            |line: &str| selected_choice(line) || (!padded && numbered_choice(line, true).is_some());
+        let choice = |line: &str| {
+            selected_choice(line) || (!padded && numbered_choice(line, true).is_some())
+        };
         let has_choice = controls.iter().any(|line| choice(line));
         (if padded {
             has_choice
@@ -177,11 +179,8 @@ pub(crate) fn pane_shows_codex_interactive_modal(pane: &str) -> bool {
     legacy_anywhere(pane.lines())
 }
 
-
 fn bottom<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
-    rows.rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
+    rows.rev().map(str::trim).filter(|line| !line.is_empty())
 }
 
 fn legacy_anywhere<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {

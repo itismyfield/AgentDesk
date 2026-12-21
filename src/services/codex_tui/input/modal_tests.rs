@@ -42,7 +42,10 @@ fn overlay_variants_do_not_change_display_or_completion_scopes() {
     assert!(!completion.owned_overlay(false));
     assert!(!completion.display());
 
-    let rows = ["enter select · esc back", "  ← for agents · ? for shortcuts"];
+    let rows = [
+        "enter select · esc back",
+        "  ← for agents · ? for shortcuts",
+    ];
     let footer = ModalJudge::new(&rows);
     assert!(footer.display());
     assert!(footer.owned_overlay(true));
@@ -63,8 +66,12 @@ fn overlay_variants_do_not_change_display_or_completion_scopes() {
 
 #[test]
 fn startup_requires_selected_numbered_menu_in_last_forty_physical_rows() {
-    let menu = "Update available\n\x1b[32m❯\x1b[0m 1. Update now (runs npm install)\n2. Skip for now";
-    assert_eq!(startup_modal(menu).map(|(reason, _)| reason), Some("update"));
+    let menu =
+        "Update available\n\x1b[32m❯\x1b[0m 1. Update now (runs npm install)\n2. Skip for now";
+    assert_eq!(
+        startup_modal(menu).map(|(reason, _)| reason),
+        Some("update")
+    );
     assert!(startup_modal(&menu.replace("1.", "1)")).is_none());
     assert!(startup_modal(&format!("{menu}{}", "\n".repeat(39))).is_none());
     assert!(startup_modal(&format!("{menu}\n> draft")).is_none());

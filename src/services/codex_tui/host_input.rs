@@ -10,7 +10,9 @@ use crate::services::session_host::{AuthorizedHostTarget, HostKey, SubmitPayload
 pub(crate) use crate::services::tui_input::plan::{
     InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
 };
-use crate::services::tui_input::plan::{PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute};
+use crate::services::tui_input::plan::{
+    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute,
+};
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 
 #[cfg(any(test, feature = "test-support"))]

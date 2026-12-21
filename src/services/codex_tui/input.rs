@@ -100,22 +100,22 @@ pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
+#[cfg(test)]
+pub(crate) use submission::prompt_readiness_from_ansi_pane;
+use submission::{SnapshotKind, snapshot_with_pane};
 pub use submission::{
     owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
 };
-use submission::{SnapshotKind, snapshot_with_pane};
-#[cfg(test)]
-pub(crate) use submission::prompt_readiness_from_ansi_pane;
 mod composer_status;
-pub(super) mod modal;
 mod herdr_cancel;
+pub(super) mod modal;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
+use composer_content::Composer;
 pub use composer_content::{
     BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
     submission_modal_in_pane,
 };
-use composer_content::Composer;
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
@@ -897,16 +897,21 @@ pub(crate) fn admit_codex_prompt_under_lock(
             .map_err(|refused| refused.map_or_else(|prompt| prompt, |veto| format!("{veto:?}")));
     }
     // The warm-flow post-wait probe cannot make the send atomic with tmux.
-    let (mut final_snapshot, mut before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
+    let (mut final_snapshot, mut before) =
+        snapshot_with_pane(session_name, SnapshotKind::Submission);
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
-        && Composer::parse(&final_snapshot.pane_tail).modal().dismissible_banner()
+        && Composer::parse(&final_snapshot.pane_tail)
+            .modal()
+            .dismissible_banner()
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
         (final_snapshot, before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
     }
     if !snapshot_allows_guarded_submission(&final_snapshot)
-        || Composer::parse(&final_snapshot.pane_tail).modal().dismissible_banner()
+        || Composer::parse(&final_snapshot.pane_tail)
+            .modal()
+            .dismissible_banner()
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
     }

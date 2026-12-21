@@ -15,8 +15,8 @@ use super::input::{
 use super::startup_dialog::detect_claude_startup_dialog;
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::provider::CancelToken;
+use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
     HostKind, SubmitPayload, TmuxHost,
