@@ -14,12 +14,20 @@ fn child(name: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+enum Reader {
+    Done,
+    Broken,
+}
+
+type IdleReport = (Option<String>, bool);
+
 pub(crate) struct Host {
     pub(crate) shared: Arc<SharedData>,
     pub(crate) registry: Arc<health::HealthRegistry>,
     pub(crate) pool: sqlx::PgPool,
     pub(crate) mock: discord_mock::DiscordMockState,
-    terminal_ack: Arc<std::sync::Mutex<Option<String>>>,
+    terminal_ack: Arc<std::sync::Mutex<Option<IdleReport>>>,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -125,8 +133,8 @@ impl Host {
                         let channel = body.channel_id.clone();
                         let fenced = query.expected_turn_nonce.is_some();
                         let result = hook_session_with_query(state, query, body).await;
-                        if terminal && fenced && result.is_ok() {
-                            *confirmed.lock().unwrap() = channel;
+                        if terminal {
+                            *confirmed.lock().unwrap() = Some((channel, fenced && result.is_ok()));
                         }
                         if terminal
                             && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
@@ -321,7 +329,17 @@ impl Host {
         channel: ChannelId,
         phase: &str,
     ) -> impl Future<Output = (String, Option<String>)> {
+        self.capture_with_reader(channel, phase, None)
+    }
+
+    fn capture_with_reader(
+        &self,
+        channel: ChannelId,
+        phase: &str,
+        reader: Option<Reader>,
+    ) -> impl Future<Output = (String, Option<String>)> {
         use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
+        use crate::services::discord::replay_policy::live::{Seen, TerminalKind};
         use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
         let response = format!("fixture answer {channel} {phase}");
         let answer = input_result::set_result(channel.get(), response.clone());
@@ -338,6 +356,25 @@ impl Host {
                 .expect("provider dispatch")
                 .unwrap();
             let input = submitted.await.unwrap();
+            if let Some(reader) = reader {
+                let token = self
+                    .shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .unwrap();
+                let live = token.replay_attempt().unwrap();
+                match reader {
+                    Reader::Done => {
+                        live.record(Seen::Terminal(TerminalKind::Done));
+                        live.record(Seen::StdoutEof);
+                        live.record(Seen::Exited { waited: true });
+                        live.record(Seen::StderrDrained);
+                    }
+                    Reader::Broken => live.record(Seen::Broken),
+                }
+            }
             release.send(()).unwrap();
             tokio::time::timeout(wait, bridge_completed)
                 .await
@@ -358,7 +395,8 @@ impl Host {
             assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
             assert_eq!(
                 self.terminal_ack.lock().unwrap().take(),
-                Some(channel.to_string()),
+                (!matches!(reader, Some(Reader::Broken)))
+                    .then(|| (Some(channel.to_string()), true)),
                 "unconfirmed terminal session update for {response}"
             );
             (input.prompt, input.session_id)
@@ -599,6 +637,20 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
     if !child(name) {
         return;
     }
+    protected_reentry(Reader::Done);
+}
+
+#[test]
+fn protected_http_reentry_with_broken_reader_withholds_idle_pg() {
+    if child(concat!(
+        module_path!(),
+        "::protected_http_reentry_with_broken_reader_withholds_idle_pg"
+    )) {
+        protected_reentry(Reader::Broken);
+    }
+}
+
+fn protected_reentry(reader: Reader) {
     intake_replay_rt().block_on(async {
         use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
         use crate::services::discord::{inflight, mailbox_try_start_turn};
@@ -661,7 +713,11 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
         occupied.replay_receipt_id = None;
         inflight::save_inflight_state_create_new(&occupied).unwrap();
         Host::count_dispatches(channel);
-        let capture = host.capture_turn(channel, "successor");
+        let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+            Arc::new(host.pool.clone()),
+            Some(host.registry.clone()),
+        ));
+        let capture = host.capture_with_reader(channel, "successor", Some(reader));
         let mut reentry = gateway.schedule_exact_retry_with_history(
             channel,
             ExactRetry {
@@ -712,6 +768,20 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
         assert!(prompt.contains(text));
         assert!(session.is_none());
         assert_eq!(Host::dispatches(channel), 1);
+        let disposition: String =
+            sqlx::query_scalar("SELECT replay_disposition FROM intake_outbox WHERE id=$1")
+                .bind(receipt)
+                .fetch_one(&host.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            disposition,
+            match reader {
+                Reader::Done => "classified_normal",
+                Reader::Broken => "withheld",
+            }
+        );
+        outbox.abort();
         host.close().await;
     });
 }
