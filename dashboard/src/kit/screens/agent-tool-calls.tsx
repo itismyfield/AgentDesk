@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Activity, Bot, Folder, Pause, Play, Plus, Search, Settings, SquareStack, Wrench } from 'lucide-react';
 
 // Clean-room screen. Layout follows the reference renders; names are AgentDesk's, not the marketing sample.
@@ -25,6 +25,8 @@ export interface AgentToolCallsLabels {
   colDuration: string;
   colTokens: string;
   colRun: string;
+  colActions: string;
+  tableAria: string;
   status: Record<CallStatus, string>;
   open: string;
   close: string;
@@ -52,6 +54,8 @@ export const agentToolCallsDefaultLabels: AgentToolCallsLabels = {
   colDuration: 'DURATION',
   colTokens: 'TOKENS',
   colRun: 'RUN',
+  colActions: 'Actions',
+  tableAria: '도구 호출 목록',
   status: { running: 'Running', done: 'Done', failed: 'Failed', waiting: 'Needs you' },
   open: '열기',
   close: '닫기',
@@ -110,7 +114,9 @@ const styles = `
 .aui-agent-tool-calls-table { width:100%; border-collapse:collapse; }
 .aui-agent-tool-calls-table th { height:34px; padding:0 10px; color:var(--muted); font-size:11px; font-weight:600; letter-spacing:.04em; text-align:left; }
 .aui-agent-tool-calls-table td { height:34px; padding:0 10px; border-top:1px solid var(--line); overflow-wrap:anywhere; vertical-align:middle; }
-.aui-agent-tool-calls-table button { min-height:0; height:22px; padding:0 8px; }
+.aui-agent-tool-calls-table button { min-height:24px; min-width:24px; height:auto; padding:2px 8px; }
+.aui-agent-tool-calls-actions { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; }
+.aui-agent-tool-calls-sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
 @media (pointer: coarse), (max-width: 900px) {
   .aui-agent-tool-calls-table button, .aui-agent-tool-calls-table-wrap > button { height:auto; min-height:44px; min-width:44px; }
 }
@@ -143,13 +149,52 @@ export function AgentToolCalls({ workspace = 'AgentDesk', agent = '운영 에이
   const [paused, setPaused] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [nav, setNav] = useState(false);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { setOpen(null); setNav(false); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const filterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
   const visible = empty ? [] : callList.filter((call) => !failedOnly || call.status === 'failed');
   const chosen = callList.find((call) => call.id === open);
+  const chosenId = chosen?.id ?? null;
+  useEffect(() => {
+    if (!chosenId && !nav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (chosenId) setOpen(null);
+      if (nav) setNav(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chosenId, nav]);
+  useEffect(() => {
+    if (chosenId) {
+      wasOpenRef.current = true;
+      (closeButtonRef.current ?? detailRef.current)?.focus();
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    if (trigger && document.contains(trigger)) {
+      trigger.focus();
+    } else if (filterButtonRef.current && document.contains(filterButtonRef.current)) {
+      filterButtonRef.current.focus();
+    } else if (tableWrapRef.current && document.contains(tableWrapRef.current)) {
+      tableWrapRef.current.focus();
+    }
+  }, [chosenId]);
+  const toggleDetail = (id: string, trigger: HTMLButtonElement) => {
+    if (open === id) {
+      setOpen(null);
+    } else {
+      triggerRef.current = trigger;
+      setOpen(id);
+    }
+  };
+  const MainContainer = embedded ? 'div' : 'main';
   return (
     <div className={`aui-agent-tool-calls ${className}`} data-embedded={embedded ? 'true' : undefined} style={{ containerType: 'inline-size', containerName: 'aui-tools', ...style }}>
       <style>{styles}</style>
@@ -164,7 +209,7 @@ export function AgentToolCalls({ workspace = 'AgentDesk', agent = '운영 에이
           <button type="button"><Settings size={16} aria-hidden="true" />Settings</button>
         </nav>
       )}
-      <main className="aui-agent-tool-calls-main">
+      <MainContainer className="aui-agent-tool-calls-main">
         <header>
           {embedded ? <h3>{agent}</h3> : <h1>{agent}</h1>}
           {live && <span className="aui-agent-tool-calls-live">{text.liveBadge}</span>}
@@ -172,7 +217,7 @@ export function AgentToolCalls({ workspace = 'AgentDesk', agent = '운영 에이
           {!embedded && <button type="button" style={{ marginLeft: 'auto' }}><Plus size={16} aria-hidden="true" />{text.connectTool}</button>}
           {(!embedded || onPause) && <button type="button" style={embedded ? { marginLeft: 'auto' } : undefined} onClick={() => { setPaused((value) => !value); onPause?.(!paused); }}>{paused ? <Play size={16} aria-hidden="true" /> : <Pause size={16} aria-hidden="true" />}{paused ? text.resume : text.pause}</button>}
         </header>
-        {loading && <p aria-busy="true">{text.loading}</p>}
+        <div role="status" aria-live="polite" aria-atomic="true" aria-busy={loading || undefined}>{loading ? <p>{text.loading}</p> : null}</div>
         {!loading && empty && <p>{text.empty}</p>}
         {!loading && !empty && (
           <div className="aui-agent-tool-calls-canvas">
@@ -185,23 +230,23 @@ export function AgentToolCalls({ workspace = 'AgentDesk', agent = '운영 에이
           </div>
         )}
         {!loading && !empty && (
-          <div className="aui-agent-tool-calls-table-wrap">
-            <table className="aui-agent-tool-calls-table">
-              <thead><tr><th>{text.colTime}</th><th>{text.colTool}</th><th>{text.colInput}</th><th>{text.colStatus}</th><th>{text.colDuration}</th><th>{text.colTokens}</th><th>{text.colRun}</th><th /></tr></thead>
-              <tbody>{visible.map((call) => <tr key={call.id}><td>{call.at}</td><td>{toolList.find((tool) => tool.id === call.toolId)?.name ?? call.toolId}</td><td>{call.input}</td><td><span className="aui-agent-tool-calls-status" data-status={call.status}>{text.status[call.status]}</span></td><td>{call.duration ?? '—'}</td><td>{call.tokens ?? '—'}</td><td>{call.run}</td><td><button type="button" onClick={() => setOpen(open === call.id ? null : call.id)}>{text.open}</button>{call.status === 'waiting' && (onApprove || onReject) && <>{onApprove && <button type="button" onClick={() => onApprove(call.id)}>{text.approve}</button>}{onReject && <button type="button" onClick={() => onReject(call.id)}>{text.reject}</button>}</>}</td></tr>)}</tbody>
+          <div ref={tableWrapRef} tabIndex={-1} className="aui-agent-tool-calls-table-wrap">
+            <table className="aui-agent-tool-calls-table" aria-label={text.tableAria}>
+              <thead><tr><th scope="col">{text.colTime}</th><th scope="col">{text.colTool}</th><th scope="col">{text.colInput}</th><th scope="col">{text.colStatus}</th><th scope="col">{text.colDuration}</th><th scope="col">{text.colTokens}</th><th scope="col">{text.colRun}</th><th scope="col"><span className="aui-agent-tool-calls-sr-only">{text.colActions}</span></th></tr></thead>
+              <tbody>{visible.map((call) => <tr key={call.id}><td>{call.at}</td><td>{toolList.find((tool) => tool.id === call.toolId)?.name ?? call.toolId}</td><td>{call.input}</td><td><span className="aui-agent-tool-calls-status" data-status={call.status}>{text.status[call.status]}</span></td><td>{call.duration ?? '—'}</td><td>{call.tokens ?? '—'}</td><td>{call.run}</td><td><div className="aui-agent-tool-calls-actions"><button type="button" onClick={(event) => toggleDetail(call.id, event.currentTarget)}>{text.open}</button>{call.status === 'waiting' && (onApprove || onReject) && <>{onApprove && <button type="button" onClick={() => onApprove(call.id)}>{text.approve}</button>}{onReject && <button type="button" onClick={() => onReject(call.id)}>{text.reject}</button>}</>}</div></td></tr>)}</tbody>
             </table>
-            <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly((value) => !value)}>{text.failedOnly(callList.filter((call) => call.status === 'failed').length)}</button>
+            <button ref={filterButtonRef} type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly((value) => !value)}>{text.failedOnly(callList.filter((call) => call.status === 'failed').length)}</button>
           </div>
         )}
         {chosen && (
-          <aside className="aui-agent-tool-calls-detail" role="dialog" aria-label={text.detailAria}>
+          <div ref={detailRef} className="aui-agent-tool-calls-detail" role="dialog" aria-modal="false" aria-label={text.detailAria} tabIndex={-1}>
             <p>{text.status[chosen.status]} · {chosen.at}</p>
             <p>{chosen.input}</p>
-            <button type="button" onClick={() => setOpen(null)}>{text.close}</button>
+            <button ref={closeButtonRef} type="button" onClick={() => setOpen(null)}>{text.close}</button>
             {chosen.status === 'waiting' && (onApprove || onReject) && <>{onApprove && <button type="button" onClick={() => onApprove(chosen.id)}>{text.approve}</button>}{onReject && <button type="button" onClick={() => onReject(chosen.id)}>{text.reject}</button>}</>}
-          </aside>
+          </div>
         )}
-      </main>
+      </MainContainer>
     </div>
   );
 }

@@ -117,7 +117,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-11 w-11 items-center justify-center rounded-md border border-th-border-subtle text-th-text-muted transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-[var(--th-accent-primary)]"
+        className="flex h-11 w-11 items-center justify-center rounded-md border border-th-border-subtle text-th-text-muted transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
       >
         <MoreHorizontal size={16} aria-hidden />
       </button>

@@ -53,7 +53,7 @@ export interface RoutineRowView {
   switchPending: boolean;
 }
 
-const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]";
+const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 /**
  * Kit schedule rows: name and repeat, next run, latest result, then the thread link and the on/off switch.

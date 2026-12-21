@@ -87,7 +87,6 @@ class MessageOutboxInsertAuditTests(unittest.TestCase):
             root = Path(directory)
             for relative in (
                 "src/services/message_outbox.rs",
-                "src/services/message_outbox_circuit_authority.rs",
             ):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)

@@ -774,6 +774,24 @@ fn a_lost_create_reply_is_resolved_by_the_next_turn_which_launches_once_pg() {
     assert_ne!(fresh.execution_nonce, pending.execution_nonce);
 }
 
+#[test]
+fn a_fresh_start_redelivered_before_its_transcript_exists_is_acknowledged_pg() {
+    let fx = Fixture::new("start-redelivered", None);
+    let launcher = Arc::new(Launcher::default());
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        if let Some(started) = fx.start_provider(&launcher, true) {
+            assert!(!started.path.exists());
+            let payload = json!({"session_id": started.session, "source": "startup",
+                "transcript_path": started.path});
+            assert_eq!(started.hook(&fx, "SessionStart", &payload), 202);
+            fx.answer(&started);
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+}
+
 #[path = "provider_dispatch_herdr_reconnect_tests.rs"]
 mod reconnect;
 
