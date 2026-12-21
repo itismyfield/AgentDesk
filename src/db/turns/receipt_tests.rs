@@ -357,3 +357,42 @@ async fn receipt_instants_survive_non_utc_host_and_session_zones_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+async fn store_completed_receipt(pool: &PgPool, turn: &str, stored_origins: &[String]) {
+    let mut legacy = receipt(turn, stored_origins, TerminalOutcome::Completed, now_us());
+    legacy.session_key = Some("claude/legacy-tmux-session");
+    legacy.started_at = Some("2026-12-20T02:34:00Z");
+    record_turn_receipt(pool, &legacy).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
+    let (db, pool) = database("turn_receipt_legacy_clear").await;
+    let turn = "discord:7340:24";
+    store_completed_receipt(&pool, turn, &[]).await;
+    let before = stored(&pool, "turns", turn).await;
+    let ids = origins(&["G-clear"]);
+    let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
+    cancel.started_at = Some("2026-12-21T01:00:00Z");
+    record_native_turn_receipt(&pool, &cancel).await.unwrap();
+    record_native_turn_receipt(&pool, &cancel).await.unwrap();
+    assert_eq!(stored(&pool, "turns", turn).await, before);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_cancel_still_conflicts_with_a_completed_row_that_consumed_origins_pg() {
+    let (db, pool) = database("turn_receipt_native_conflict").await;
+    let turn = "discord:7340:25";
+    store_completed_receipt(&pool, turn, &origins(&["origin-1"])).await;
+    let mut cancel = receipt(turn, &[], TerminalOutcome::Cancelled, now_us());
+    cancel.started_at = Some("2026-12-21T01:00:00Z");
+    let error = record_native_turn_receipt(&pool, &cancel)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "native turn receipt conflicts with stored execution");
+    pool.close().await;
+    db.drop().await;
+}

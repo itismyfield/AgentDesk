@@ -808,8 +808,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let warm = t.send("warm9884");
             t.completed(&warm).await;
-            t.until("warm turn closed", || !t.inflight_path().exists())
-                .await;
+            t.until("warm turn closed", || {
+                t.summaries() == 1 && !t.inflight_path().exists()
+            })
+            .await;
             t.restart_with(executable()).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
@@ -846,7 +848,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 1
             );
 
-            let log_before = t.runtime_log();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
             let reply = client
@@ -862,10 +863,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let accepted: Value = reply.json().await.unwrap();
             assert!(status.is_success(), "{status} {accepted}");
             t.visible("idle-done9884").await;
-            t.until("HTTP turn completed", || {
-                t.summaries() == 2 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("HTTP turn completed", || t.summaries() == 2).await;
             let queued = client
                 .get(format!(
                     "{endpoint}/api/channels/{}/queued-inputs?provider=claude",
@@ -886,12 +884,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let inputs = t.receipts("inputs");
             assert_eq!(inputs.len(), 2);
             assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
-            let log = t.runtime_log();
-            let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
-            assert!(
-                since_request.contains("retaining current session"),
-                "{since_request}"
-            );
+            assert_eq!(inputs[0]["session_id"], session);
+            assert_eq!(inputs[1]["session_id"], session);
             pool.close().await;
         }
 
@@ -1297,6 +1291,60 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.channel = THREAD_ID;
             }
             test
+        }
+
+        pub(crate) async fn clear_after_receipt(provider: &'static str, via_api: bool) {
+            let mut test = Self::start_for(
+                provider,
+                "clear",
+                json!({
+                    "held9054":{"stream":"running9054","answer":"old9054"},
+                    "next9054":{"answer":"fresh9054"}
+                }),
+            )
+            .await;
+            test.send("held9054");
+            test.until("streaming", || {
+                test.evidence.join("streaming.json").is_file()
+            })
+            .await;
+            test.restart().await;
+            if via_api {
+                let origin = test.health_url.strip_suffix("/api/health").unwrap();
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .post(format!("{origin}/api/channels/{}/clear", test.channel))
+                    .header(reqwest::header::ORIGIN, origin)
+                    .json(&json!({"provider":provider,"reason":"restart clear regression"}))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body: Value = response.json().await.unwrap();
+                assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+                assert_eq!(body["cleared"], true, "{body}");
+            } else {
+                test.send("!clear");
+            }
+            test.visible("세션을 초기화했어요.").await;
+            assert!(
+                !test
+                    .runtime_log()
+                    .contains("native turn receipt conflicts with stored execution")
+            );
+            test.send("next9054");
+            test.visible("fresh9054").await;
+            test.assert_inputs(&["held9054", "next9054"]);
+            let inputs = test.receipts("inputs");
+            let [prior, fresh] = inputs.as_slice() else {
+                panic!("expected one input per session, got {inputs:?}");
+            };
+            assert_ne!(prior["session_id"], fresh["session_id"]);
+            assert_eq!(fresh["seq"], 1);
+            assert_eq!(test.count("fresh9054"), 1);
+            assert_eq!(test.count("old9054"), 0);
         }
 
         async fn expect_writer(&self, blocked: bool) {

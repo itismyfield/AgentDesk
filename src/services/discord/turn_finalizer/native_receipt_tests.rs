@@ -44,7 +44,7 @@ fn slot_rows(transcript: &mut File) {
     }
 }
 
-fn absorption_rows(transcript: &mut File, text: &str) {
+fn absorption_before_close(transcript: &mut File, text: &str) {
     for row in [
         json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":text}),
         json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":text,
@@ -54,6 +54,10 @@ fn absorption_rows(transcript: &mut File, text: &str) {
     ] {
         writeln!(transcript, "{row}").unwrap();
     }
+}
+
+fn absorption_rows(transcript: &mut File, text: &str) {
+    absorption_before_close(transcript, text);
     writeln!(transcript, "{CLOSE}").unwrap();
 }
 
@@ -237,6 +241,97 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     db.drop().await;
 }
 
+#[tokio::test]
+async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
+    use std::collections::BTreeSet;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+
+    for (channel, expected) in [
+        (940_000_000_008_310, ResultKind::Executed),
+        (940_000_000_008_320, ResultKind::Cancelled),
+    ] {
+        let message = channel + 1;
+        let observed = || {
+            let mut reactions = BTreeSet::new();
+            let mut confirmations = 0;
+            for op in shared.turn_view_reconciler.ops().into_iter().filter(|op| {
+                op.target.channel_id.get() == channel && op.target.message_id.get() == message
+            }) {
+                if op.add {
+                    confirmations += usize::from(op.emoji == '✅');
+                    reactions.insert(op.emoji);
+                } else {
+                    reactions.remove(&op.emoji);
+                }
+            }
+            (reactions, confirmations)
+        };
+        let joined = (BTreeSet::from(['➕']), 0);
+        let consumed = (BTreeSet::from(['✅']), 1);
+        let (f, id, owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/ownerless-{channel}.json")),
+            channel,
+            false,
+            target(&root, "fixture-pane", "incarnation-1"),
+        )
+        .await;
+        let mut transcript = File::options()
+            .append(true)
+            .open(&f.ticket.source.as_ref().unwrap().transcript)
+            .unwrap();
+        slot_rows(&mut transcript);
+        absorption_before_close(&mut transcript, &pasted_frame());
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
+        native_poll(&mut capture, &shared).await;
+        assert_eq!(observed(), joined);
+
+        if expected == ResultKind::Executed {
+            writeln!(transcript, "{CLOSE}").unwrap();
+        } else {
+            let interrupt = user("interrupt", "[Request interrupted by user]");
+            writeln!(transcript, "{interrupt}").unwrap();
+        }
+        native_poll(&mut capture, &shared).await;
+        retired(&owner, &id, expected).await;
+        if expected == ResultKind::Executed {
+            poll_within(
+                async || {
+                    let reactions = observed();
+                    (reactions == consumed)
+                        .then_some(())
+                        .ok_or_else(|| format!("ownerless join reactions: {reactions:?}"))
+                },
+                WAIT_CAP,
+                "terminal effect drains reactions for ownerless Discord join",
+            )
+            .await
+            .unwrap();
+        }
+        crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+        assert_eq!(
+            observed(),
+            if expected == ResultKind::Executed {
+                consumed
+            } else {
+                joined
+            }
+        );
+    }
+
+    pool.close().await;
+    db.drop().await;
+}
+
 fn target(root: &Path, logical: &str, execution: &str) -> Value {
     json!({"host":"herdr", "root":root, "owner":logical, "execution_nonce":execution})
 }
@@ -393,6 +488,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     let mut file = File::create(&source.transcript).unwrap();
     writeln!(file, "{}", user("own", FRAME)).unwrap();
     source.offset = file.metadata().unwrap().len();
+    let mut attempts = Vec::new();
     for (offset, body) in [(2, "joined paste"), (3, "not consumed")] {
         let (attempt, key) = r3_reserve_at(
             &shared,
@@ -413,10 +509,31 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &key).await;
+        attempts.push(attempt);
     }
-    absorption_rows(&mut file, "joined paste");
+    let peer = &attempts[0];
+    absorption_before_close(&mut file, "joined paste");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
+    assert_eq!(owned_receipts(&owner, peer).await, ["own-command"]);
+    writeln!(file, "{CLOSE}").unwrap();
+    let through = file.metadata().unwrap().len();
+    let (ticket, revision) = {
+        let mut store = owner.lock().await;
+        let ticket = store.native_ticket(peer).unwrap();
+        let before = store.settlement().revision();
+        store.advance_source(peer, &ticket, through).await.unwrap();
+        assert!(store.settlement().revision() > before);
+        (ticket, store.settlement().revision())
+    };
+    assert!(receipts(&pool, turn).await.is_empty());
+    {
+        let mut store = owner.lock().await;
+        store.advance_source(peer, &ticket, through).await.unwrap();
+        assert_eq!(store.settlement().revision(), revision);
+    }
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, peer, ResultKind::Executed).await;
     let mut saved = receipts(&pool, turn).await;
     assert_eq!(
         saved.len(),
@@ -451,6 +568,18 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
         .collect::<Vec<_>>();
     completed.sort_unstable();
     assert_eq!(completed, [(channel, channel + 1), (channel, channel + 2)]);
+    let queue = shared
+        .mailbox(turn.channel_id)
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let retained: Vec<_> = queue["retained_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["input"]["identity"]["primary"].as_u64().unwrap())
+        .collect();
+    assert_eq!(retained, [channel + 3]);
     pool.close().await;
     db.drop().await;
 }

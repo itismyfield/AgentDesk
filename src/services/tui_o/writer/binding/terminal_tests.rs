@@ -203,6 +203,39 @@ fn codex_rollout_accepts_the_verified_resume_origin() {
 }
 
 #[test]
+fn codex_native_index_reuse_does_not_bypass_current_launch_authority() {
+    let f = Fixture::new();
+    let (anchor, _) = f.settle();
+    let bindings = ChannelBindingLog::new(CHANNEL, ShadowProvider::Codex);
+    let origin = (
+        anchor,
+        f.context.tmux_session.as_str(),
+        f.context.execution_nonce.as_str(),
+        &f.source,
+    );
+    bindings.verify_native_origin(CHANNEL, origin).unwrap();
+    let first = bindings.native_bindings(CHANNEL).unwrap();
+    let second = bindings.native_bindings(CHANNEL).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(bindings.native_bindings(CHANNEL + 1).is_err());
+    assert!(
+        ChannelBindingLog::new(CHANNEL, ShadowProvider::Claude)
+            .native_bindings(CHANNEL)
+            .is_err()
+    );
+
+    let before = fs::read(f.log_path()).unwrap();
+    Fixture::install(&BindingContext {
+        execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
+        launch_mode: "fresh".into(),
+        expected_native_session_id: None,
+        ..f.context.clone()
+    });
+    assert_eq!(fs::read(f.log_path()).unwrap(), before);
+    assert!(bindings.verify_native_origin(CHANNEL, origin).is_err());
+}
+
+#[test]
 fn native_index_keeps_the_first_original_for_each_execution_and_first_resolution() {
     let source = SourceId {
         session_id: "original".into(),

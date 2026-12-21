@@ -49,6 +49,42 @@ pub(in crate::services::discord) fn watcher_outcome(
     }
 }
 
+pub(in crate::services::discord) async fn legacy_receipt_allowed(
+    provider: &ProviderKind,
+    token: &str,
+    channel: u64,
+    message: u64,
+) -> bool {
+    #[cfg(unix)]
+    if provider.is_supported() {
+        let provider = provider.as_str().to_owned();
+        let Some(runtime) = super::runtime_store::runtime_root() else {
+            return false;
+        };
+        let token = token.to_owned();
+        return matches!(
+            tokio::task::spawn_blocking(move || {
+                crate::services::turn_orchestrator::native_settlement::boot::claims_input(
+                    &runtime,
+                    &provider,
+                    &token,
+                    channel,
+                    |attr| {
+                        attr.owning_episode
+                            .as_ref()
+                            .is_some_and(|episode| episode.user_message_id == message)
+                    },
+                )
+            })
+            .await,
+            Ok(Ok(false))
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = (provider, token, channel, message);
+    true
+}
+
 /// Commits the terminal of the managed execution `state` ran, retrying briefly. True once it is
 /// durable or there is nothing to commit (no database, or a message-less execution).
 pub async fn record(
@@ -57,24 +93,41 @@ pub async fn record(
     outcome: TerminalOutcome,
     confirmed_at: DateTime<Utc>,
 ) -> bool {
-    commit_terminal(pool, state, outcome, confirmed_at)
-        .await
-        .unwrap_or(true)
+    commit_terminal(
+        pool,
+        state,
+        TerminalReceiptStamp {
+            outcome,
+            confirmed_at,
+        },
+        false,
+    )
+    .await
+    .is_some()
 }
 
-/// None when there is nothing to commit, otherwise whether the receipt became durable.
 async fn commit_terminal(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
-    outcome: TerminalOutcome,
-    confirmed_at: DateTime<Utc>,
+    stamp: TerminalReceiptStamp,
+    mark_failure: bool,
 ) -> Option<bool> {
     let (Some(pool), Some(provider)) = (pool, state.provider_kind()) else {
-        return None;
+        return Some(false);
     };
     if state.user_msg_id == 0 {
+        return Some(false);
+    }
+    #[cfg(unix)]
+    if let Some(token) = inflight::row_removed::projection_token(state)
+        && !legacy_receipt_allowed(&provider, token, state.channel_id, state.user_msg_id).await
+    {
         return None;
     }
+    let TerminalReceiptStamp {
+        outcome,
+        confirmed_at,
+    } = stamp;
     let (turn_id, channel) = execution_key(state);
     let receipt = TurnReceipt {
         turn_id: &turn_id,
@@ -87,7 +140,11 @@ async fn commit_terminal(
         outcome,
         confirmed_at,
     };
-    Some(commit(pool, &receipt).await)
+    if commit(pool, &receipt, RECORD_RETRY_DELAYS).await {
+        Some(true)
+    } else {
+        (mark_failure && !keep_marked(state, stamp)).then_some(false)
+    }
 }
 
 #[cfg(unix)]
@@ -193,9 +250,13 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
+pub(in crate::services::discord) async fn commit(
+    pool: &PgPool,
+    receipt: &TurnReceipt<'_>,
+    delays: [Duration; 3],
+) -> bool {
     let turn_id = receipt.turn_id;
-    for delay in RECORD_RETRY_DELAYS {
+    for delay in delays {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -246,14 +307,17 @@ pub(in crate::services::discord) async fn retry_owns(
 
 /// A same-id retry that will never run fails the execution whose origins it carries.
 pub(in crate::services::discord) async fn retry_refused(
-    pool: Option<&PgPool>,
+    shared: &SharedData,
     provider: &ProviderKind,
     channel_id: u64,
     user_msg_id: u64,
 ) {
-    let Some(pool) = pool else {
+    let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
+    if !legacy_receipt_allowed(provider, &shared.token_hash, channel_id, user_msg_id).await {
+        return;
+    }
     let turn_id = format!("discord:{channel_id}:{user_msg_id}");
     if !crate::db::turns::turn_origins_carried(pool, &turn_id, &[])
         .await
@@ -273,7 +337,7 @@ pub(in crate::services::discord) async fn retry_refused(
         outcome: TerminalOutcome::Failed,
         confirmed_at: Utc::now(),
     };
-    commit(pool, &receipt).await;
+    commit(pool, &receipt, RECORD_RETRY_DELAYS).await;
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the
@@ -296,11 +360,7 @@ pub(in crate::services::discord) async fn settle_terminal(
         outcome,
         confirmed_at: Utc::now(),
     });
-    match commit_terminal(pool, state, stamp.outcome, stamp.confirmed_at).await {
-        Some(true) => Some(true),
-        None => Some(false),
-        Some(false) => (!keep_marked(state, stamp)).then_some(false),
-    }
+    commit_terminal(pool, state, stamp, true).await
 }
 
 /// After a failed commit: marks the row so it stays until its receipt is recorded. True keeps

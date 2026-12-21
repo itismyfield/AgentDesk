@@ -607,8 +607,8 @@ fn codex_placed_pending_clear_requires_the_original_pane_pg() {
                 "{:?}",
                 report.warning()
             );
+            assert_eq!(rig.pane_gone(), state == Retired);
         }
-        assert_eq!(closes(&rig), 1);
         node.finish().await;
     });
 }

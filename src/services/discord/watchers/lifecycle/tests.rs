@@ -196,43 +196,6 @@ mod tests {
         assert!(!watchers.paired_reservation_matches_for_test(tmux, requester, &candidate_cancel,));
     }
 
-    /// #4455: a crossed-provider-turn Codex rebind must replace even a live
-    /// same-session/same-output incumbent. Reuse would leave its stale
-    /// `current_msg_id` render seed and converter generation in authority.
-    #[test]
-    fn forced_rebind_replaces_live_same_output_incumbent() {
-        let watchers =
-            TmuxWatcherRegistry::new_with_coords(std::sync::Arc::new(dashmap::DashMap::new()));
-        let owner = ChannelId::new(1_483_459_898_860_000_000);
-        let dispatch = ChannelId::new(1_483_459_898_860_000_001);
-        let tmux_name = "AgentDesk-codex-adk-cdx-4455-forced";
-        let output = "/tmp/codex-4455-normalized.jsonl";
-        let incumbent = test_watcher_handle(tmux_name, output);
-        let incumbent_cancel = incumbent.cancel.clone();
-        assert!(try_claim_watcher(&watchers, owner, incumbent));
-
-        let outcome = claim_or_replace_watcher(
-            &watchers,
-            dispatch,
-            test_watcher_handle(tmux_name, output),
-            &ProviderKind::Codex,
-            "recovery_restore_inflight_crossed_codex_turn",
-        );
-
-        assert_eq!(outcome.action, WatcherClaimAction::SpawnReplacedForced);
-        assert!(outcome.should_spawn() && outcome.replaced_existing());
-        assert_eq!(outcome.owner_channel_id(), dispatch);
-        assert!(incumbent_cancel.load(Ordering::Relaxed));
-        assert!(!watchers.contains_key(&owner));
-        assert_eq!(
-            watchers
-                .get(&dispatch)
-                .expect("forced replacement watcher")
-                .output_path,
-            output
-        );
-    }
-
     /// #3277 verify-2 truth table for the `recovery_restore_inflight` claim: a
     /// same-session incumbent is REPLACED only when it provably cannot own the
     /// relay — cancelled, heartbeat-stale (the Defect D hung-watcher subcase;

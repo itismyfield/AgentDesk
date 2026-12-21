@@ -274,17 +274,21 @@ pub(crate) async fn record_turn_receipt_checked(
         return Err(anyhow!("native turn receipt lacks start identity"));
     }
     let started_at = started_at.unwrap_or(receipt.confirmed_at);
-    let stored: Option<(Option<String>, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
-        "INSERT INTO turns (
+    let stored: Option<(Option<String>, chrono::DateTime<chrono::Utc>, String, i32)> =
+        sqlx::query_as(
+            "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7)
          ON CONFLICT(turn_id) DO UPDATE SET
-            consumed_origin_ids = ARRAY(
+            consumed_origin_ids = CASE WHEN $10 AND turns.terminal_outcome = 'completed'
+                AND cardinality(turns.consumed_origin_ids) = 0
+                AND EXCLUDED.terminal_outcome = 'cancelled'
+            THEN turns.consumed_origin_ids ELSE ARRAY(
                 SELECT DISTINCT origin
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
-            ),
+            ) END,
             started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
                 THEN EXCLUDED.started_at ELSE turns.started_at END,
             finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
@@ -293,33 +297,46 @@ pub(crate) async fn record_turn_receipt_checked(
             terminal_confirmed_at =
                 COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
          WHERE NOT $10::boolean OR (
-            turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
-            AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
-            AND (turns.terminal_outcome IS NULL OR (
-                turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
-                AND turns.consumed_origin_ids @> EXCLUDED.consumed_origin_ids
+            turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
+            AND ((
+                turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
+                AND (turns.terminal_outcome IS NULL OR (
+                    turns.started_at = EXCLUDED.started_at
+                    AND turns.terminal_outcome = EXCLUDED.terminal_outcome
+                    AND turns.consumed_origin_ids @> EXCLUDED.consumed_origin_ids
+                ))
+            ) OR (
+                turns.terminal_outcome = 'completed'
+                AND cardinality(turns.consumed_origin_ids) = 0
+                AND EXCLUDED.terminal_outcome = 'cancelled'
             ))
          )
-         RETURNING session_key, started_at, terminal_outcome",
-    )
-    .bind(turn_id)
-    .bind(&session_key)
-    .bind(channel_id)
-    .bind(normalized_opt(receipt.agent_id))
-    .bind(receipt.provider)
-    .bind(started_at)
-    .bind(receipt.confirmed_at)
-    .bind(receipt.consumed_origin_ids)
-    .bind(receipt.outcome.as_str())
-    .bind(exact)
-    .fetch_optional(conn)
-    .await
-    .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
+         RETURNING session_key, started_at, terminal_outcome, cardinality(consumed_origin_ids)",
+        )
+        .bind(turn_id)
+        .bind(&session_key)
+        .bind(channel_id)
+        .bind(normalized_opt(receipt.agent_id))
+        .bind(receipt.provider)
+        .bind(started_at)
+        .bind(receipt.confirmed_at)
+        .bind(receipt.consumed_origin_ids)
+        .bind(receipt.outcome.as_str())
+        .bind(exact)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
+    let legacy_completed = |outcome: &str, origins: i32| {
+        receipt.outcome == TerminalOutcome::Cancelled
+            && outcome == TerminalOutcome::Completed.as_str()
+            && origins == 0
+    };
     if exact
-        && !stored.is_some_and(|(session, start, outcome)| {
-            session == session_key
+        && !stored.is_some_and(|(session, start, outcome, origins)| {
+            (session == session_key
                 && start.timestamp_micros() == started_at.timestamp_micros()
-                && outcome == receipt.outcome.as_str()
+                && outcome == receipt.outcome.as_str())
+                || legacy_completed(&outcome, origins)
         })
     {
         return Err(anyhow!(
