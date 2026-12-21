@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -133,8 +133,15 @@ pub trait BindingEvents: Send + Sync + 'static {
         self.binding_events_since(channel, 0)
     }
     #[cfg(unix)]
+    fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
+        let events = self.binding_events_since(channel, 0)?;
+        Ok(Arc::new(NativeBindings::new(channel, events, None)))
+    }
+    #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?)
+        let index = self.binding_events_snapshot(channel)?;
+        index.validate()?;
+        Ok(index)
     }
     #[cfg(unix)]
     fn verify_native_origin(
@@ -244,12 +251,22 @@ impl BindingEvents for BindingLog {
     }
 
     #[cfg(unix)]
-    fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        let index = Self::claude_cached(channel)?;
-        if index.foreign.is_none() {
-            return Ok(index);
+    fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
+        let projection = p5::project_binding_history(channel, |history| {
+            let events = || history.iter().flat_map(|history| history.since(0));
+            Ok(BindingProjection {
+                codex: events().any(|(event, _)| event.provider == "codex"),
+                foreign_channel: events().any(|(event, _)| event.channel_id != channel),
+                history,
+                index: Mutex::default(),
+            })
+        })
+        .map_err(|error| error.to_string())?;
+        if projection.foreign_channel {
+            let events = self.binding_events_since(channel, 0)?;
+            return Ok(Arc::new(NativeBindings::new(channel, events, None)));
         }
-        NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?)
+        projection.index(channel)
     }
 
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64> {
@@ -258,39 +275,37 @@ impl BindingEvents for BindingLog {
 }
 
 #[cfg(unix)]
-impl BindingLog {
-    fn claude_cached(channel: u64) -> Result<Arc<NativeBindings>, String> {
-        p5::project_binding_history(channel, |history| {
-            static REVISION: AtomicU64 = AtomicU64::new(0);
-            let (mut events, mut foreign) = (Vec::new(), None);
-            let mut seen = std::collections::HashSet::new();
-            for (event, reclaims) in history.iter().flat_map(|history| history.since(0)) {
-                if !seen.insert(event.seq) {
-                    return Err(std::io::Error::other(
-                        "native binding sequence is ambiguous",
-                    ));
-                }
-                if event.provider != "claude" {
-                    if event.provider != "codex" {
-                        return Err(std::io::Error::other(format!(
-                            "binding event {} names provider {:?}",
-                            event.seq, event.provider
-                        )));
-                    }
-                    foreign.get_or_insert((event.seq, event.channel_id, ShadowProvider::Codex));
-                    continue;
-                }
-                if event.channel_id != channel {
-                    foreign.get_or_insert((event.seq, event.channel_id, ShadowProvider::Claude));
-                }
-                events.push(judged_from_p5(event, reclaims, true).map_err(std::io::Error::other)?);
-            }
-            let version = REVISION.fetch_add(1, Ordering::Relaxed);
-            let mut index = NativeBindings::new(channel, events, Some(version));
-            index.foreign = foreign;
-            Ok(index)
-        })
-        .map_err(|e| e.to_string())
+struct BindingProjection {
+    history: Option<Arc<p5::claude_fold::JudgedHistory>>,
+    codex: bool,
+    foreign_channel: bool,
+    index: Mutex<Option<(Vec<bool>, Arc<NativeBindings>)>>,
+}
+
+#[cfg(unix)]
+impl BindingProjection {
+    fn index(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
+        let rows = || self.history.iter().flat_map(|history| history.since(0));
+        let allowed = if self.codex {
+            let events: Vec<_> = rows().map(|(event, _)| event).collect();
+            crate::services::tui_prompt_dedupe::codex_verified_events_allowed(&events)
+        } else {
+            Vec::new()
+        };
+        let mut cached = self.index.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((previous, index)) = &*cached
+            && *previous == allowed
+        {
+            return Ok(index.clone());
+        }
+        let events = rows().enumerate().map(|(position, (event, reclaims))| {
+            judged_from_p5(event, reclaims, allowed.get(position).copied().unwrap_or(!self.codex))
+        }).collect::<Result<_, _>>()?;
+        static REVISION: AtomicU64 = AtomicU64::new(0);
+        let version = REVISION.fetch_add(1, Ordering::Relaxed);
+        let index = Arc::new(NativeBindings::new(channel, events, Some(version)));
+        *cached = Some((allowed, index.clone()));
+        Ok(index)
     }
 }
 
@@ -306,11 +321,12 @@ impl ChannelBindingLog {
         Self { channel, provider }
     }
 
-    fn own(
+    fn own<T>(
         &self,
         channel: u64,
-        read: impl FnOnce() -> Result<Vec<BindingEvent>, String>,
-    ) -> Result<Vec<BindingEvent>, String> {
+        read: impl FnOnce() -> Result<T, String>,
+        foreign: impl FnOnce(&T) -> Option<&BindingEvent>,
+    ) -> Result<T, String> {
         if channel != self.channel {
             return Err(format!(
                 "channel {}'s binding log read for {channel}",
@@ -318,10 +334,7 @@ impl ChannelBindingLog {
             ));
         }
         let events = read()?;
-        let foreign = events
-            .iter()
-            .find(|event| event.channel_id != channel || event.provider != self.provider);
-        match foreign {
+        match foreign(&events) {
             Some(event) => Err(format!(
                 "binding event {} names channel {} {:?}",
                 event.seq, event.channel_id, event.provider
@@ -329,15 +342,24 @@ impl ChannelBindingLog {
             None => Ok(events),
         }
     }
+
+    fn foreign<'a>(&self, events: &'a [BindingEvent]) -> Option<&'a BindingEvent> {
+        events.iter().find(|event| event.channel_id != self.channel || event.provider != self.provider)
+    }
 }
 
 impl BindingEvents for ChannelBindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(channel, || BindingLog.binding_events_since(channel, after))
+        self.own(channel, || BindingLog.binding_events_since(channel, after), |events| self.foreign(events))
     }
 
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        self.own(channel, || BindingLog.binding_history(channel))
+        self.own(channel, || BindingLog.binding_history(channel), |events| self.foreign(events))
+    }
+
+    #[cfg(unix)]
+    fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
+        self.own(channel, || BindingLog.binding_events_snapshot(channel), |index| index.foreign(self.provider))
     }
 
     #[cfg(unix)]
@@ -345,15 +367,8 @@ impl BindingEvents for ChannelBindingLog {
         if channel != self.channel || self.provider == ShadowProvider::Antigravity {
             return Err("native bindings requested outside the owning channel".into());
         }
-        if self.provider == ShadowProvider::Codex {
-            return NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?);
-        }
-        let index = BindingLog::claude_cached(channel)?;
-        if let Some((seq, actual, provider)) = &index.foreign {
-            return Err(format!(
-                "binding event {seq} names channel {actual} {provider:?}"
-            ));
-        }
+        let index = self.binding_events_snapshot(channel)?;
+        index.validate()?;
         Ok(index)
     }
 
@@ -484,25 +499,32 @@ pub struct NativeBindings {
     refreshes: HashMap<String, HashMap<FileKey, Refreshes>>,
     latest_bound: Option<usize>,
     version: Option<u64>,
-    foreign: Option<(u64, u64, ShadowProvider)>,
+    foreign: [Option<usize>; 2],
 }
 
 #[cfg(unix)]
 impl NativeBindings {
-    fn from_log(channel: u64, events: Vec<BindingEvent>) -> Result<Arc<Self>, String> {
-        let provider = events.first().map(|event| event.provider);
-        if let Some(event) = events.iter().find(|event| {
-            event.channel_id != channel
-                || Some(event.provider) != provider
-                || event.provider == ShadowProvider::Antigravity
-        }) {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(event) = self.events.first().and_then(|first| self.foreign(first.provider)) {
             return Err(format!("foreign native binding event {}", event.seq));
         }
-        let index = Self::new(channel, events, None);
-        if index.at.len() != index.events.len() {
+        if self.at.len() != self.events.len() {
             return Err("native binding sequence is ambiguous".into());
         }
-        Ok(Arc::new(index))
+        Ok(())
+    }
+
+    fn foreign(&self, provider: ShadowProvider) -> Option<&BindingEvent> {
+        let index = match provider {
+            ShadowProvider::Claude => self.foreign[0]?,
+            ShadowProvider::Codex => self.foreign[1]?,
+            ShadowProvider::Antigravity => 0,
+        };
+        self.events.get(index)
+    }
+
+    pub fn events(&self) -> &[BindingEvent] {
+        &self.events
     }
 
     fn new(channel: u64, events: Vec<BindingEvent>, version: Option<u64>) -> Self {
@@ -514,7 +536,13 @@ impl NativeBindings {
         );
         let (mut refreshes, mut latest_bound) =
             (HashMap::<String, HashMap<FileKey, Refreshes>>::new(), None);
+        let mut foreign = [None; 2];
         for (index, event) in events.iter().enumerate() {
+            for (found, provider) in foreign.iter_mut().zip([ShadowProvider::Claude, ShadowProvider::Codex]) {
+                if !own(event) || event.provider != provider {
+                    found.get_or_insert(index);
+                }
+            }
             at.entry(event.seq).or_insert(index);
             if let BindingRecord::Resolved {
                 resolves_seq,
@@ -581,7 +609,7 @@ impl NativeBindings {
             refreshes,
             latest_bound,
             version,
-            foreign: None,
+            foreign,
         }
     }
 
