@@ -437,6 +437,7 @@ fn scan_local(
                             piece_index,
                             payload,
                             posted_payload_nonblank: false,
+                            posted_payload_thinking: false,
                             anchor_id,
                             epoch,
                             prepared_at: parsed.at,

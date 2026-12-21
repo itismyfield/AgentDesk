@@ -517,7 +517,7 @@ impl LedgerState {
     }
 
     pub(super) fn apply(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
-        self.apply_with_posted_payload(at, entry, false);
+        self.apply_with_posted_payload(at, entry, false, false);
     }
 
     fn apply_with_posted_payload(
@@ -525,6 +525,7 @@ impl LedgerState {
         at: DateTime<Utc>,
         entry: LedgerEntry,
         posted_payload_nonblank: bool,
+        posted_payload_thinking: bool,
     ) {
         match entry {
             LedgerEntry::ToolCard { entry } => tool_cards::apply(self, *entry),
@@ -650,6 +651,7 @@ impl LedgerState {
                     piece_index,
                     payload,
                     posted_payload_nonblank,
+                    posted_payload_thinking,
                     anchor_id,
                     epoch,
                     prepared_at: at,
