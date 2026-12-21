@@ -96,11 +96,6 @@ git commit -m "chore(ci): refresh giant-file issue snapshot"
 Snapshots older than 30 days warn. Stale issue state, overdue deadlines and
 missing planning fields do not require bookkeeping changes for CI to pass.
 
-Manually maintained (not emitted by `generate_inventory_docs.py`):
-
-- [`docs/generated/db-file-duplication-audit.md`](../generated/db-file-duplication-audit.md)
-  — cross-file duplication audit (dated snapshot).
-
 ## Freshness Gate
 
 Run `python3 scripts/check_agent_maintenance_docs.py` before landing changes
