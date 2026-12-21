@@ -59,6 +59,7 @@ jobs:
       # (`lint`, whose clippy compiles the `relay_state_contract_refs` blocks)
       # even for doc-only contract changes (#4268).
       relay_contract: ${{ steps.filter.outputs.relay_contract }}
+      relay_authority_mutations: ${{ ((steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true') || (steps.filter.outputs.relay_authority_mutation_sources == 'false' && steps.mutation_wiring.outputs.wiring_changed == 'false')) && 'false' || 'true' }}
       landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
@@ -499,6 +500,20 @@ jobs:
               - 'defaults.json'
               - 'routines/**'
             win32_build_token: ['scripts/build_token.py', 'scripts/build_token_win32.py', 'tests/test_build_token_win32_5663.py', '.github/workflows/ci-pr.yml']
+            relay_authority_mutation_sources:
+              - 'src/services/discord/session_relay_sink.rs'
+              - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
+              - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
+              - 'src/services/discord/session_relay_sink/tests.rs'
+              - 'src/services/discord/health/relay_state.rs'
+              - 'src/services/discord/tmux_watcher_registry.rs'
+              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
+              - 'src/services/discord/destructive_cancel_gate.rs'
+              - 'src/services/discord/tui_direct_pending_start.rs'
+              - 'src/services/discord/tui_direct_pending_start/foreign_recovery.rs'
+              - 'src/services/discord/tui_direct_pending_start/tests.rs'
+              - 'scripts/run_relay_authority_mutations.sh'
+              - 'scripts/relay_mutation_wiring_digest.py'
       - name: Comment-only gate
         id: comment_only
         if: github.event_name == 'pull_request'
@@ -512,6 +527,11 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
           python3 scripts/ci/comment_only_gate.py
+      - name: Detect relay-authority mutation wiring
+        id: mutation_wiring
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml || echo "::warning::PyYAML unavailable; the wiring digest reports true"
+          python3 scripts/relay_mutation_wiring_digest.py
       - name: Select sweep and evidence policy
         id: sweep_policy
         shell: bash
@@ -1307,8 +1327,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py e86ba281920aa37be165d7bf2064bc0ddcf48c7ca589dc95717513a21ffa2eff
-          pin scripts/check-ci-runner-hardening.sh 2d4423e56cfc7e0d0d4b9e4d101e22db3fcbbc9bf4adc3000063f75afc79f225
+          pin scripts/ci/nextest_required.py ce75fde5c42d93bb105de557954a024c294317b83261b87452b7b7a3e1f2ee5d
+          pin scripts/check-ci-runner-hardening.sh 160af207007873bb2b008233829802257b5a53c07c9ef91f63209b1cefeb41d4
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -2098,12 +2118,9 @@ jobs:
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
   relay_authority_mutations:
-    permissions:
-      contents: read
-      pull-requests: read
     name: Relay authority mutations (${{ matrix.shard }})
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
@@ -2120,11 +2137,9 @@ jobs:
         # #8162: one mutant per shard, so no runner rebuilds incrementally under swap pressure.
         shard: [0, 1, 2, 3, 4, 5, 6]
     steps:
-      # Depth 2 keeps HEAD^1, the base side the wiring digest compares against.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
 
       # A lost runner skips the always() upload below; only the mid-build copies of RUNNER_MEMORY_EXPORT_* remain.
       - name: Start runner memory sampler
@@ -2134,47 +2149,15 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
 
-      # Filter mutation setup and execution; a missing output still runs the gate.
-      - name: Detect relay-authority mutation sources
-        id: mutation_paths
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          filters: |
-            mutation_sources:
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
-              - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
-              - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/discord/health/relay_state.rs'
-              - 'src/services/discord/tmux_watcher_registry.rs'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
-              - 'src/services/discord/destructive_cancel_gate.rs'
-              - 'src/services/discord/tui_direct_pending_start.rs'
-              - 'src/services/discord/tui_direct_pending_start/foreign_recovery.rs'
-              - 'src/services/discord/tui_direct_pending_start/tests.rs'
-              - 'scripts/run_relay_authority_mutations.sh'
-              - 'scripts/relay_mutation_wiring_digest.py'
-
-      # ci-pr.yml counts only when the relay jobs' resolved YAML changed; doubt reports true.
-      # PyYAML is installed only if missing, and a failed install leaves the digest to report true.
-      - name: Detect relay-authority mutation wiring
-        id: mutation_wiring
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml || echo "::warning::PyYAML unavailable; the wiring digest reports true"
-          python3 scripts/relay_mutation_wiring_digest.py
-
       - name: Install Rust toolchain
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
 
       - name: Setup sccache
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: ./.github/actions/sccache-or-nothing
 
       - name: Cache Cargo dependencies
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
@@ -2183,13 +2166,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Ensure swap for the lib test build
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         uses: ./.github/actions/ensure-swap
         # #8162: lib test builds peak near 16G RAM + 19G swap; rebuilding per mutant lost the runner twice.
         with: {size-gb: "24"}
 
       - name: Fetch Cargo dependencies
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         env:
           BASH_ENV: /dev/null
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -2199,7 +2180,6 @@ jobs:
         run: cargo fetch --locked
 
       - name: Begin runner memory step
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         continue-on-error: true
         shell: bash
         env:
@@ -2208,7 +2188,6 @@ jobs:
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
 
       - name: Require relay-authority mutations to be killed
-        if: steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'
         env:
           BASH_ENV: /dev/null
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -2225,7 +2204,7 @@ jobs:
         run: bash scripts/ci/runner-memory.sh end
 
       - name: sccache stats
-        if: always() && (steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false')
+        if: always()
         run: sccache --show-stats || true
       - name: Summarize runner memory
         if: always()

@@ -35,7 +35,7 @@ NESTED_CHECKER_STUB = "import sys\nassert sys.argv[1:] == ['check'], 'nested che
 MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
 JUDGE_IF = "${{ always() }}"
 JUDGE_IF_LINE = f"    if: {JUDGE_IF}\n"
-RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 _LINT_FILTER = (
     "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || "
     "needs.changes.outputs.relay_contract == 'true') }}"
@@ -493,10 +493,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name]["needs"], needs)
                 self.assertEqual(jobs[name]["if"], RUST_REQUIRED_IF)
-                for skip in ("true", "false", "", None):
+                for selected in ("true", "false", "", None):
                     self.assertEqual(eval_step_if(jobs[name]["if"], {
-                        "cancelled()": False, "github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests_skip": skip,
-                    }), skip != "true")
+                        "cancelled()": False, "github.event.pull_request.draft": False, "needs.changes.outputs.relay_authority_mutations": selected,
+                    }), selected == "true")
 
     def test_rust_comment_skip_retains_compile_and_lint_checks(self) -> None:
         outputs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
@@ -1165,8 +1165,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(mutation["timeout-minutes"], 80)
         self.assertEqual(mutation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0")
         self.assertEqual(mutation["env"]["CARGO_PROFILE_TEST_DEBUG"], "0")
-        setup = [step for step in mutation["steps"] if "uses" in step and step.get("id") != "mutation_paths"]
-        self.assertEqual(setup[0], {"uses": action_pin(setup, "actions/checkout"), "with": {"fetch-depth": 2, "persist-credentials": False}})
+        setup = [step for step in mutation["steps"] if "uses" in step]
+        self.assertEqual(setup[0], {"uses": action_pin(setup, "actions/checkout"), "with": {"persist-credentials": False}})
         self.assertEqual(setup[1]["with"]["toolchain"], "1.94.1")
         self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}})
         self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_INDEX"], "${{ matrix.shard }}")
@@ -1174,8 +1174,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertRegex(
             job_block(workflow, "relay_authority_mutations"),
             r"(?m)^      - name: Require relay-authority mutations to be killed\n"
-            r"        if: steps\.mutation_paths\.outputs\.mutation_sources != 'false'"
-            r" \|\| steps\.mutation_wiring\.outputs\.wiring_changed != 'false'\n"
             r"        env:\n"
             r"          BASH_ENV: /dev/null\n"
             r'          CARGO_PROFILE_DEV_DEBUG: "0"\n'
@@ -1186,24 +1184,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
 
     def assert_mutation_dependency_preparation(self, job: dict) -> None:
-        condition = (
-            "steps.mutation_paths.outputs.mutation_sources != 'false'"
-            " || steps.mutation_wiring.outputs.wiring_changed != 'false'"
-        )
         self.assertEqual(job["if"], RUST_REQUIRED_IF)
         self.assertEqual(job["needs"], "changes")
         self.assertNotIn("continue-on-error", job)
         steps = job["steps"]
-        self.assertEqual(steps[0], {"uses": action_pin(steps, "actions/checkout"), "with": {"fetch-depth": 2, "persist-credentials": False}})
-        path_filter_index = next(i for i, step in enumerate(steps) if step.get("id") == "mutation_paths")
-        path_filter = steps[path_filter_index]
-        self.assertEqual(path_filter.get("id"), "mutation_paths")
-        self.assertTrue(pinned_action(path_filter.get("uses"), "dorny/paths-filter"))
-        self.assertNotIn("if", path_filter)
-        self.assertNotIn("continue-on-error", path_filter)
+        self.assertEqual(steps[0], {"uses": action_pin(steps, "actions/checkout"), "with": {"persist-credentials": False}})
         names = [step.get("name") for step in steps]
         mutation_index = names.index("Require relay-authority mutations to be killed")
-        self.assertEqual(steps[mutation_index].get("if"), condition)
+        self.assertNotIn("if", steps[mutation_index])
         preparation = (
             "Install Rust toolchain",
             "Setup sccache",
@@ -1213,9 +1201,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in preparation:
             self.assertIn(name, names, f"missing mutation preparation step: {name}")
             index = names.index(name)
-            self.assertGreater(index, path_filter_index, f"{name} must follow the path filter")
             self.assertLess(index, mutation_index, f"{name} must precede mutations")
-            self.assertEqual(steps[index].get("if"), condition, name)
+            self.assertNotIn("if", steps[index], name)
             self.assertNotIn("continue-on-error", steps[index], name)
         fetch = steps[names.index("Fetch Cargo dependencies")]
         self.assertEqual(fetch.get("run", "").strip(), "cargo fetch --locked")
@@ -1813,8 +1800,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         relay_job = job_block(workflow, "relay_authority_mutations")
         mutated_relay_job = relay_job.replace(
-            "          fetch-depth: 2\n\n",
-            "          fetch-depth: 2\n\n"
+            "          persist-credentials: false\n\n",
+            "          persist-credentials: false\n\n"
             "      - name: Unregistered forbidden env\n"
             "        env:\n"
             '          CARGO_PROFILE_DEV_DEBUG: "1"\n'
@@ -2580,7 +2567,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         cases = (
             (relay, fetch, "        run: cargo fetch --locked\n", "        run: false\n", '"Fetch Cargo dependencies" must use a shell run block'),
             (relay, fetch, "        shell: bash\n", "        shell: sh\n", '"Fetch Cargo dependencies" must use explicit bash'),
-            (relay, fetch, "        if: steps.mutation_paths", "        if: false # steps.mutation_paths", '"Fetch Cargo dependencies" must retain exact if policy'),
+            (relay, fetch, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Fetch Cargo dependencies" must retain exact if policy'),
             (relay, fetch, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Fetch Cargo dependencies" must retain exact continue-on-error policy'),
             (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 11\n", '"Fetch Cargo dependencies" must retain exact timeout policy'),
             (relay, fetch, "        timeout-minutes: 10\n", "        timeout-minutes: 012\n", '"Fetch Cargo dependencies" must retain exact raw timeout policy'),
@@ -3120,7 +3107,7 @@ jobs:
             needs["scripts_contracts"] = {"result": outcome}
             needs["changes"] = {"result": "success", "outputs": {
                 "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",
-                    "high_risk_recovery", "dashboard", "cross_os_rust"), "false"), "rust_tests_skip": "true"}}
+                    "high_risk_recovery", "dashboard", "cross_os_rust", "relay_authority_mutations"), "false"), "rust_tests_skip": "true"}}
             with self.subTest(sweep_cache=sweep_cache, contracts=outcome):
                 self.assertEqual(nextest_required.gate_verdict(needs, "success")[0], expected)
 

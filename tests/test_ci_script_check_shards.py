@@ -364,12 +364,12 @@ class ActionsSupplyChainTests(unittest.TestCase):
         jobs = load_jobs()
         for job_id, step_id, permissions in (
             ("changes", "filter", {"actions": "read", "contents": "read", "pull-requests": "read"}),
-            ("relay_authority_mutations", "mutation_paths", {"contents": "read", "pull-requests": "read"}),
         ):
             job = jobs[job_id]
             self.assertEqual(job["permissions"], permissions)
             step = next(step for step in job["steps"] if step.get("id") == step_id)
             self.assertTrue(pinned_action(step["uses"], "dorny/paths-filter"))
+        self.assertNotIn("permissions", jobs["relay_authority_mutations"])
 
         release = load_jobs(workflow_root / "release.yml")
         native = release["native"]
@@ -444,7 +444,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         if job.get("if") != "${{ always() }}":
             raise AssertionError(f"unmodelled judge condition: {job.get('if')}")
         outputs = dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
-                                 "dashboard", "cross_os_rust"), "true") | {"rust_tests_skip": "false"}
+                                 "dashboard", "cross_os_rust", "relay_authority_mutations"), "true") | {"rust_tests_skip": "false"}
         needs = {name: {"result": results[name], "outputs": outputs if name == "changes" else {}} for name in job["needs"] if results.get(name) is not None}
         step = next(step for step in job["steps"] if step.get("name") == "Judge required checks")
         env = {key: str(value) for key, value in step["env"].items()}
