@@ -277,7 +277,7 @@ async fn secretary_worker_opens_the_verified_child_and_accepts_only_in_parent() 
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::agents::delegation::{Delegation, DelegationOrigin};
     use crate::services::discord::{
-        delegation_card::post_accept_card,
+        delegation_card::attach_accept_card,
         gateway_context_for_test, make_shared_data_for_tests,
         test_fixtures::discord_http::{MockDiscord, message_json},
         tui_prompt_relay::relay_e2e::discord_mock,
@@ -352,9 +352,17 @@ async fn secretary_worker_opens_the_verified_child_and_accepts_only_in_parent() 
         origin: DelegationOrigin::parse("dlg:837600:0123456789abcdef:sec").unwrap(),
         requester_provider: ProviderKind::Claude,
     };
-    await_within(post_accept_card(&registry, &delegation, CHILD), WAIT_CAP)
-        .await
-        .unwrap();
+    let mut response = json!({});
+    await_within(
+        attach_accept_card(&registry, &delegation, CHILD, &mut response),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(response["origin_id"], delegation.origin.id());
+    assert_eq!(
+        response["accept_card"]["message_id"],
+        (PARENT + 10).to_string()
+    );
     let posts = mock.requests_for(PARENT);
     let cards: Vec<_> = posts
         .iter()

@@ -1,6 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::*;
+use crate::services::agents::delegation::Delegation;
 use crate::services::agents::delegation::thread_worker::{
     Claim, WorkerStarted, claim, parent_provider,
 };
@@ -41,7 +42,7 @@ pub(crate) async fn run(
     registry: &HealthRegistry,
     pool: &PgPool,
     request: Request<'_>,
-) -> Result<Value, AgentHandoffError> {
+) -> Result<(Value, Option<(Delegation, u64)>), AgentHandoffError> {
     let Request {
         agent,
         bindings,
@@ -88,7 +89,9 @@ pub(crate) async fn run(
             .map_err(AgentHandoffError::turn_unavailable)?;
     let admission = match claim(pool, agent, (parent, &provider), origin_id, prompt).await {
         Ok(Claim::Fresh(admission)) => admission,
-        Ok(Claim::Replay(Some(started))) => return Ok(response(agent, kind, origin_id, started)),
+        Ok(Claim::Replay(Some(started))) => {
+            return Ok((response(agent, kind, origin_id, started), None));
+        }
         Ok(Claim::Replay(None)) => {
             return Err(AgentHandoffError::upstream(
                 StatusCode::CONFLICT,
@@ -131,15 +134,11 @@ pub(crate) async fn run(
         Some(crate::services::agents::delegation::thread_worker::SOURCE.into()),
         Some(metadata),
     )
-    .await
-    .map_err(worker_start_error)?;
-    let evaluation = start.start(
-            format!(
-                "{prompt}\n\nReturn the result in this worker thread. Delegation cards report back; do not create another handoff. Keep the original request's approvals and scope."
-            ),
-        )
-        .await
-        .map_err(worker_start_error)?;
+    .await?;
+    let task = format!(
+        "{prompt}\n\nReturn the result in this worker thread. Delegation cards report back; do not create another handoff. Keep the original request's approvals and scope."
+    );
+    let evaluation = start.start(task).await?;
     let started = WorkerStarted {
         channel: child.get(),
         turn_id: evaluation.turn_id,
@@ -148,18 +147,10 @@ pub(crate) async fn run(
     if let Err(error) = admission.store_started(pool, &started).await {
         tracing::warn!(channel_id = child.get(), %error, "worker handoff start response not saved");
     }
-    let mut value = response(agent, kind, origin_id, started);
-    value["accept_card"] = match super::super::delegation_card::post_accept_card(
-        registry,
-        &admission.delegation,
-        child.get(),
-    )
-    .await
-    {
-        Ok(message) => json!({"message_id": message.to_string()}),
-        Err(error) => json!({"error": error}),
-    };
-    Ok(value)
+    Ok((
+        response(agent, kind, origin_id, started),
+        Some((admission.delegation, child.get())),
+    ))
 }
 
 fn response(
@@ -173,13 +164,4 @@ fn response(
         "channel_kind": kind.as_str(), "turn_id": started.turn_id, "status": started.status,
         "origin_id": origin,
     })
-}
-
-fn worker_start_error(error: HeadlessTurnStartError) -> AgentHandoffError {
-    match error {
-        HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error) => {
-            AgentHandoffError::conflict(error)
-        }
-        HeadlessTurnStartError::Internal(error) => AgentHandoffError::turn_unavailable(error),
-    }
 }

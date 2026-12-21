@@ -23,6 +23,7 @@ use crate::services::agents::turn::{
     inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
     parse_local_timestamp_to_unix,
 };
+use crate::services::discord::delegation_card::attach_accept_card;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -32,7 +33,6 @@ use crate::utils::api::bad_request;
 
 mod message;
 pub use message::agent_message;
-mod thread_worker;
 
 // ── Query types ──────────────────────────────────────────────
 
@@ -732,6 +732,90 @@ pub async fn agent_transcripts(
     }
 }
 
+async fn worker_handoff(
+    state: &AppState,
+    agent: &str,
+    body: &AgentHandoffBody,
+    parent: &str,
+    (headers, peer): (&axum::http::HeaderMap, Option<std::net::SocketAddr>),
+) -> (StatusCode, Json<Value>) {
+    use super::agents_turn_target::target_error as fail;
+    use crate::domain::agent_handoff::AgentHandoffChannelKind;
+    use crate::services::discord::agent_handoff::thread_worker::{self, Request};
+    let parent =
+        match super::agents_turn_deliver::verified_worker_parent(state, parent, headers, peer) {
+            Ok(parent) => parent,
+            Err(response) => return response,
+        };
+    if agent.trim() != body.from_agent_id.trim() || body.delegation != Some(true) {
+        return fail(StatusCode::FORBIDDEN, "thread_worker_context_mismatch");
+    }
+    if body.metadata.is_some()
+        || body.source.is_some()
+        || body.expect_reply.is_some()
+        || body.prefix.is_some()
+    {
+        return fail(StatusCode::BAD_REQUEST, "thread_worker_options_invalid");
+    }
+    let origin_id = body.origin_id.as_deref().unwrap_or_default().trim();
+    if origin_id.is_empty() {
+        return fail(StatusCode::BAD_REQUEST, "thread_worker_origin_required");
+    };
+    let kind = match body
+        .channel_kind
+        .as_deref()
+        .map(|kind| AgentHandoffChannelKind::parse(Some(kind)))
+        .transpose()
+    {
+        Ok(kind) => kind,
+        Err(error) => return fail(StatusCode::BAD_REQUEST, error),
+    };
+    let Some(pool) = state.pg_pool_ref() else {
+        return pg_required_response();
+    };
+    let unavailable = |error: &str| fail(StatusCode::SERVICE_UNAVAILABLE, error);
+    let Some(registry) = state.health_registry.as_ref() else {
+        return unavailable("thread_worker_runtime_unavailable");
+    };
+    let agent = agent.trim();
+    let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, agent).await {
+        Ok(Some(bindings)) => bindings,
+        Ok(None) => return fail(StatusCode::FORBIDDEN, "thread_worker_parent_forbidden"),
+        Err(_) => return unavailable("thread_worker_bindings_unavailable"),
+    };
+    let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
+        pool,
+        registry,
+        Some(&bindings),
+        agent,
+        body.parent_turn_id.as_deref(),
+    )
+    .await;
+    match thread_worker::run(
+        registry,
+        pool,
+        Request {
+            agent,
+            bindings: &bindings,
+            parent_turn_id: parent_turn_id.as_deref(),
+            parent: poise::serenity_prelude::ChannelId::new(parent),
+            origin_id,
+            prompt: &body.prompt,
+            channel_kind: kind,
+        },
+    )
+    .await
+    {
+        Ok((mut value, card)) => {
+            if let Some((delegation, channel)) = card {
+                attach_accept_card(registry, &delegation, channel, &mut value).await;
+            }
+            (StatusCode::OK, Json(value))
+        }
+        Err(error) => (error.status(), Json(error.body())),
+    }
+}
+
 /// POST /api/agents/{id}/handoff
 /// #3556 — agent-to-agent turn-trigger handoff. Resolves the target's cc/cdx
 /// mailbox and reserves a headless turn directly on it. Unlike
@@ -750,7 +834,7 @@ pub async fn agent_handoff(
 ) -> (StatusCode, Json<serde_json::Value>) {
     if let Some(parent) = body.thread_parent_id.as_deref() {
         let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(peer))| peer);
-        return thread_worker::run(&state, &to_agent_id, &body, parent, (&headers, peer)).await;
+        return worker_handoff(&state, &to_agent_id, &body, parent, (&headers, peer)).await;
     }
     let declared = (body.source.as_deref(), body.metadata.as_ref());
     if let Some(refused) =
@@ -869,13 +953,8 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
-                value["origin_id"] = json!(delegation.origin.id());
-                value["accept_card"] = match card {
-                    Ok(message_id) => json!({"message_id": message_id.to_string()}),
-                    Err(error) => json!({"error": error}),
-                };
+                attach_accept_card(registry, &delegation, response.channel_id_num, &mut value)
+                    .await;
             }
             (StatusCode::OK, Json(value))
         }

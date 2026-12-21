@@ -10,6 +10,20 @@ use crate::services::agents::delegation::{
     Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
 };
 
+pub(crate) async fn attach_accept_card(
+    registry: &HealthRegistry,
+    delegation: &Delegation,
+    channel: u64,
+    value: &mut Value,
+) {
+    use serde_json::json;
+    value["origin_id"] = json!(delegation.origin.id());
+    value["accept_card"] = match post_accept_card(registry, delegation, channel).await {
+        Ok(message_id) => json!({"message_id": message_id.to_string()}),
+        Err(error) => json!({"error": error}),
+    };
+}
+
 /// Posts the accept card into the requesting channel through the bot that runs that channel,
 /// whatever its provider, so the clicks come back to this server's handler.
 pub(crate) async fn post_accept_card(
