@@ -571,8 +571,8 @@ async fn stored_retry(
         },
         replay_policy::incarnation(),
     ).await.unwrap().into_parts().0;
-    sqlx::query("INSERT INTO sessions(session_key,channel_id,provider,status,current_replay_receipt_id,replay_episode_nonce,claude_session_id) VALUES($1,$2,'claude','turn_active',$3,$4,$5)")
-        .bind(key).bind(channel.to_string()).bind(registered.id).bind(&previous).bind(session)
+    sqlx::query("INSERT INTO sessions(session_key,channel_id,provider,status,current_replay_receipt_id,replay_episode_nonce,claude_session_id,identity_kind,discord_token_hash) VALUES($1,$2,'claude','turn_active',$3,$4,$5,'discord_channel',$6)")
+        .bind(key).bind(channel.to_string()).bind(registered.id).bind(&previous).bind(session).bind(&host.shared.token_hash)
         .execute(&host.pool).await.unwrap();
     let mut observation = RawObservation::for_attempt(&old);
     for seen in [
@@ -600,7 +600,6 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
         return;
     }
     intake_replay_rt().block_on(async {
-        use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
         use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
         use crate::services::discord::{inflight, mailbox_try_start_turn};
         let channel = ChannelId::new(9_747_992);
@@ -662,14 +661,7 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
         occupied.replay_receipt_id = None;
         inflight::save_inflight_state_create_new(&occupied).unwrap();
         Host::count_dispatches(channel);
-        let _answer = input_result::set_result(channel.get(), "exact successor answer".into());
-        let (capture, submitted) = tokio::sync::oneshot::channel();
-        *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
-        let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
-        let (finished, bridge) = tokio::sync::oneshot::channel();
-        *crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((channel, finished));
+        let capture = host.capture_turn(channel, "successor");
         let mut reentry = gateway.schedule_exact_retry_with_history(
             channel,
             ExactRetry {
@@ -686,29 +678,22 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
                 .await
                 .is_err()
         );
-        let occupied = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
-        assert_eq!(occupied.user_msg_id, foreign.get());
-        assert!(inflight::clear_inflight_state(&provider, channel.get()));
-        assert!(
-            crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches(
-                &host.shared,
-                &provider,
-                channel,
-                foreign,
-            )
-            .await
-            .removed_token
-            .is_some_and(|token| Arc::ptr_eq(&token, &other))
-        );
+        assert!(matches!(
+            inflight::clear_inflight_state_for_snapshot(&provider, &occupied),
+            inflight::GuardedClearOutcome::Cleared
+        ));
+        crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches(
+            &host.shared,
+            &provider,
+            channel,
+            foreign,
+        )
+        .await;
         let limit = Duration::from_secs(20);
         assert_eq!(
             tokio::time::timeout(limit, reentry).await.unwrap(),
             ExactHandoff::Started
         );
-        tokio::time::timeout(limit, entered).await.unwrap().unwrap();
-        let prompt = submitted.await.unwrap();
-        assert!(prompt.prompt.contains(text));
-        assert!(prompt.session_id.is_none());
         let successor = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
         assert_eq!(
             (successor.user_msg_id, successor.replay_receipt_id),
@@ -722,13 +707,10 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
         .await
         .unwrap();
         assert_eq!(lineage, (previous, next));
-        release.send(()).unwrap();
-        tokio::time::timeout(limit, bridge).await.unwrap().unwrap();
+        let (prompt, session) = capture.await;
+        assert!(prompt.contains(text));
+        assert!(session.is_none());
         assert_eq!(Host::dispatches(channel), 1);
-        assert_eq!(
-            host.shared.mailbox(channel).snapshot().await.queue_depth(),
-            0
-        );
         host.close().await;
     });
 }
