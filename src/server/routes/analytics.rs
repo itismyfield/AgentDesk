@@ -23,7 +23,7 @@ const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 #[derive(Clone)]
 pub(super) struct CachedJson {
     cached_at: Instant,
-    body: Bytes,
+    payload: Bytes,
     etag: Arc<str>,
 }
 
@@ -45,7 +45,7 @@ fn write_analytics_cache(key: String, body: String) -> CachedJson {
     let entry = CachedJson {
         cached_at: Instant::now(),
         etag: super::etag::json_etag(&body).into(),
-        body: Bytes::from(body),
+        payload: Bytes::from(body),
     };
     if let Ok(mut cache) = analytics_response_cache().lock() {
         prune_expired_analytics_cache_entries(&mut cache);
@@ -83,7 +83,7 @@ pub(super) fn build_analytics_response(
         (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
-            entry.body.clone(),
+            entry.payload.clone(),
         )
             .into_response()
     });

@@ -10,9 +10,11 @@ use crate::services;
 
 use super::VERSION;
 pub(crate) const AGENTDESK_DCSERVER_LAUNCHD_LABEL: &str = "com.agentdesk.release";
+#[cfg(target_os = "macos")]
 pub(crate) const AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION: &str =
     "AgentDesk-dcserver-release-manual";
 pub(crate) const AGENTDESK_DCSERVER_LABEL_ENV: &str = "AGENTDESK_DCSERVER_LABEL";
+#[cfg(target_os = "macos")]
 const AGENTDESK_RELEASE_TMUX_SESSION_ENV: &str = "AGENTDESK_RELEASE_TMUX_SESSION";
 const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
@@ -93,6 +95,7 @@ pub fn is_launchd_job_loaded(_label: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn current_dcserver_tmux_fallback_session() -> String {
     trimmed_env(AGENTDESK_RELEASE_TMUX_SESSION_ENV)
         .unwrap_or_else(|| AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION.to_string())

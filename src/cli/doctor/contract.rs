@@ -14,18 +14,15 @@ enum_labels!(
     pub(crate) fn as_str(self) -> &'static str
 );
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-    #[serde(rename_all = "snake_case")]
-    pub(crate) enum SecurityExposure {
-        None => "none",
-        LocalPath => "local_path",
-        OperationalMetadata => "operational_metadata",
-        CredentialMetadata => "credential_metadata",
-        PublicSurface => "public_surface",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SecurityExposure {
+    None,
+    LocalPath,
+    OperationalMetadata,
+    CredentialMetadata,
+    PublicSurface,
+}
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
