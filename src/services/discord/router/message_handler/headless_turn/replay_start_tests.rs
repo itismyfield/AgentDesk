@@ -678,6 +678,7 @@ fn protected_http_reentry_after_independent_release_executes_its_successor_once_
                 .await
                 .is_err()
         );
+        let occupied = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
         assert!(matches!(
             inflight::clear_inflight_state_for_snapshot(&provider, &occupied),
             inflight::GuardedClearOutcome::Cleared
