@@ -1327,8 +1327,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py ce75fde5c42d93bb105de557954a024c294317b83261b87452b7b7a3e1f2ee5d
-          pin scripts/check-ci-runner-hardening.sh 160af207007873bb2b008233829802257b5a53c07c9ef91f63209b1cefeb41d4
+          pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
+          pin scripts/check-ci-runner-hardening.sh a8e2d6bab491cff96063515690b9622426abd85841798608fea1eab67416f496
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1595,7 +1595,7 @@ jobs:
 
   fake_e2e:
     needs: changes
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}
     uses: ./.github/workflows/fake-e2e.yml
 
   lint:

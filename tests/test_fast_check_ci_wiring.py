@@ -352,16 +352,55 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertLess(built, run)
         self.assertEqual(steps[run]["timeout-minutes"], 5)
 
-    def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
+    def test_fake_discord_gates_on_rust_changes_and_caches_cargo_and_previous_binary(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        context = {"github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests": "false"}
         call = jobs["fake_e2e"]
         self.assertEqual(call["needs"], "changes")
         self.assertEqual(call["uses"], "./.github/workflows/fake-e2e.yml")
-        self.assertTrue(eval_step_if(call["if"], context))
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "",
+            "needs.changes.outputs.rust_tests": "false",
+        }))
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "full",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
+        self.assertFalse(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "sweep",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
+        self.assertTrue(eval_step_if(call["if"], {
+            "github.event.pull_request.draft": False,
+            "needs.changes.outputs.sweep_cache": "",
+            "needs.changes.outputs.rust_tests": "true",
+        }))
         self.assertIn("fake_e2e", jobs["required_contexts"]["needs"])
-        for job in yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
+        fake_jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        for job in fake_jobs.values():
             self.assertNotIn("continue-on-error", job)
+        steps = fake_jobs["test"]["steps"]
+        rust_cache = next(step for step in steps if pinned_action(step.get("uses"), "Swatinem/rust-cache"))
+        self.assertEqual(rust_cache["with"], {
+            "cache-targets": False,
+            "cache-bin": False,
+            "shared-key": "cargo-dependencies-v2",
+            "save-if": "${{ github.ref == 'refs/heads/main' }}",
+        })
+        prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
+        self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
+        self.assertEqual(prev_cache["with"], {
+            "path": "${{ runner.temp }}/fake-e2e-bin/previous/agentdesk",
+            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-44bc6b327ceee8a058fff958788834de8cadf295",
+        })
+        prev_checkout = next(step for step in steps if step.get("with", {}).get("path") == "previous")
+        prev_build = next(step for step in steps if step.get("working-directory") == "previous")
+        for step in (prev_checkout, prev_build):
+            self.assertEqual(step["if"], "steps.prev_bin_cache.outputs.cache-hit != 'true'")
+            self.assertFalse(eval_step_if(step["if"], {"steps.prev_bin_cache.outputs.cache-hit": "true"}))
+            self.assertTrue(eval_step_if(step["if"], {"steps.prev_bin_cache.outputs.cache-hit": ""}))
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -1522,7 +1561,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "relay_authority_mutations": RUST_REQUIRED_IF,
             "lint": _LINT_FILTER, "dashboard": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}",
             "check_fast_cross_os": cross_os, "check_fast_cross_os_targets": cross_os,
-            "fake_e2e": "${{ !github.event.pull_request.draft }}",
+            "fake_e2e": "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}",
         }
         closure: set[str] = set()
         frontier = ["required_contexts"]
@@ -3101,9 +3140,8 @@ jobs:
         judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
         for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
                                                ("full", "skipped", True)):
-            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
+            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test", "fake")) else "success"}
                      for job in judged}
-            needs["fake_e2e"] = {"result": "success"}
             needs["scripts_contracts"] = {"result": outcome}
             needs["changes"] = {"result": "success", "outputs": {
                 "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",

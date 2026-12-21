@@ -136,14 +136,17 @@ module PrNextestWiring
 
   FAKE_WORKFLOW = ".github/workflows/fake-e2e.yml"
   MAIN_FAKE = {"uses" => "./#{FAKE_WORKFLOW}"}.freeze
-  PR_FAKE = MAIN_FAKE.merge("needs" => "changes", "if" => "${{ !github.event.pull_request.draft }}").freeze
+  PR_FAKE = MAIN_FAKE.merge(
+    "needs" => "changes",
+    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}",
+  ).freeze
 
   def self.check_fake_e2e(main_jobs, pr_jobs, workflow, errors)
     errors << "CI Main must require fake E2E" unless main_jobs["fake_e2e"] == MAIN_FAKE
-    errors << "CI PR must run fake E2E on non-drafts" unless pr_jobs["fake_e2e"] == PR_FAKE
+    errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "9d020aadf2c60fe0760be77499fa1ec6e31ab92b47c04fa0aa218c12ede23d61",
+      "test" => "a8117ea46f21735a0d9aab403f9239b6e51f3aa32570c8e4649343df7582b68c",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
