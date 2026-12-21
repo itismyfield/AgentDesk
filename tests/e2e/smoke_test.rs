@@ -1324,6 +1324,60 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_during_first_reply_post_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start(
+                    "midpost-restart",
+                    json!({
+                        "warm9997":{"answer":"first-body9997","idle_init":true},
+                        "next9997":{"answer":"next-body9997"}
+                    }),
+                )
+                .await;
+                t.mock.hold_next_note.store(true, Ordering::SeqCst);
+                let warm = t.send("warm9997");
+                t.mock.note_held.notified().await;
+                assert!(
+                    t.mock
+                        .channel_posts
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .unwrap()
+                        .1
+                        .contains("first-body9997")
+                );
+                t.completed(&warm).await;
+                t.release();
+                t.until("idle provider", || t.evidence.join("idle.json").is_file())
+                    .await;
+                assert!(
+                    t.mock
+                        .visible_texts(crate::discord_mock::CHANNEL_ID)
+                        .is_empty()
+                );
+                t.restart().await;
+                let start = std::time::Instant::now();
+                let next = t.send("next9997");
+                t.visible("next-body9997").await;
+                let delay = start.elapsed();
+                t.completed(&next).await;
+                t.until("both turn summaries", || t.summaries() >= 2).await;
+                t.assert_inputs(&["warm9997", "next9997"]);
+                assert_eq!(
+                    (t.count("first-body9997"), t.count("next-body9997")),
+                    (1, 1),
+                    "next reply took {delay:?}"
+                );
+                assert!(delay < Duration::from_secs(10), "next reply took {delay:?}");
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_idle_followup_after_restart_pg() {
         await_within(
             async {
