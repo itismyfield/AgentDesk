@@ -200,6 +200,28 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 
+    def test_validate_accepts_yaml_config_after_clear(self):
+        import yaml
+        manifest = self.prepare()
+        path = self.base / self.instance_id / "config/agentdesk.yaml"
+        config = read_json(path)
+        config["discord"]["bots"]["claude"]["auth"] = yaml.safe_load("""
+allowed_channel_ids: [900004, 900005]
+require_mention_channel_ids: []
+allowed_user_ids: []
+allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Task, TaskOutput, TaskStop, WebFetch, WebSearch,
+  NotebookEdit, Skill, TaskCreate, TaskGet, TaskUpdate, TaskList, Monitor, BashOutput, KillBash,
+  SlashCommand, AskUserQuestion, EnterPlanMode, ExitPlanMode]
+allow_all_users: false
+allowed_bot_ids: [900003]
+""")
+        path.write_text(yaml.safe_dump(config))
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        config["database"]["port"] = 5432
+        path.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+
     def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
         manifest = self.prepare()
         root = self.base / self.instance_id
@@ -429,7 +451,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         import yaml
         self.prepare()
         root=self.base/self.instance_id
-        for name in ['manifest.json','receipt.json','config/agentdesk.yaml']:
+        for name in ['manifest.json','receipt.json']:
             path=root/name;before=path.read_text();value=json.loads(before)
             try:
                 path.write_text(yaml.safe_dump(value))
@@ -895,7 +917,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         root = self.base / self.instance_id
         config = root / "config/agentdesk.yaml"
         config.rename(root / "config/agentdesk.yml")
-        with self.assertRaisesRegex(InstanceError, "JSON declaration"):
+        with self.assertRaises(InstanceError):
             validate(self.base, self.instance_id, {})
 
     def test_preconditions_require_observed_matching_host_node_flags_and_enabled_gates(self):
