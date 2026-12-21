@@ -144,7 +144,7 @@ class UserFeatureMapStatic(unittest.TestCase):
         self.assertEqual(run["env"]["SCRIPT_CHECK_SHARD"], shard)
         self.assertTrue(run["env"].get("TEST_LANE_BASELINE_REF") or run["env"].get("GFP_BASE_SHA"))
         self.assertIn(job_id, jobs["required_contexts"]["needs"])
-        self.assertTrue(any("pyyaml" in str(step.get("run", "")) for step in job["steps"]))
+        self.assertTrue(any("pyyaml" in str(step.get("run", "")) or step.get("uses") == "./.github/actions/script-checks-setup" for step in job["steps"]))
 
     def test_ci_jobs_select_registered_shards_and_supply_explicit_base(self) -> None:
         for job_id, shard, title in (("scripts_guards", "guards", GUARD_TITLE),

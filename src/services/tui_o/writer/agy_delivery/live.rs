@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -115,7 +116,7 @@ impl<'a> LiveReplay<'a> {
         root: &Path,
         output: &TurnOutput,
         terminal: Option<&(u64, RecordedTerminal)>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<ThoughtPiece>, Error> {
         let finished = matches!(
             terminal,
             Some((
@@ -127,7 +128,7 @@ impl<'a> LiveReplay<'a> {
         );
         let cards = output.render_activity(finished);
         if cards.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let visible = |display: Display| {
             tool_card_switch::effective(
@@ -137,6 +138,7 @@ impl<'a> LiveReplay<'a> {
         };
         let tools = visible(Display::Tool);
         let thoughts = visible(Display::Thinking);
+        let previous = self.slots();
         for card in cards {
             let show = match &output.activity[card.ordinal].1 {
                 Activity::Thought(_) => thoughts,
@@ -144,7 +146,80 @@ impl<'a> LiveReplay<'a> {
             };
             self.queue(card, show)?;
         }
-        Ok(())
+        let live = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .expect("open live journal");
+        Ok(live.cards[previous..]
+            .iter()
+            .filter_map(|card| {
+                if !matches!(&output.activity[card.ordinal].1, Activity::Thought(_)) {
+                    return None;
+                }
+                Some((
+                    card.ordinal,
+                    card.piece,
+                    card.pending.as_ref()?.payload.clone(),
+                ))
+            })
+            .collect())
+    }
+
+    pub(super) fn apply_translations(
+        &mut self,
+        translations: &mut Translations,
+    ) -> Result<bool, Error> {
+        let mut changed = false;
+        while let Some((ordinal, piece, text)) = translations.next_ready() {
+            match self.apply_translation(ordinal, piece, text) {
+                Ok(applied) => changed |= applied,
+                Err(Error::Authority) => return Err(Error::Authority),
+                Err(error) => tracing::warn!(?error, "agy thinking edit remains in custody"),
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn apply_translation(
+        &mut self,
+        ordinal: usize,
+        piece: usize,
+        translated: String,
+    ) -> Result<bool, Error> {
+        if self.journal.state().sealed() {
+            return Ok(false);
+        }
+        let live = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .expect("open live journal");
+        let Some(index) = live
+            .cards
+            .iter()
+            .position(|card| card.ordinal == ordinal && card.piece == piece)
+        else {
+            return Ok(false);
+        };
+        if live.cards[index].translated_payload.is_some() {
+            return Ok(false);
+        }
+        self.commit(|state| {
+            let card = &mut state.live.as_mut().expect("open live journal").cards[index];
+            card.translated_payload = Some(translated.clone());
+            if let Some(pending) = &card.pending {
+                card.desired = (pending.payload != translated).then_some(translated);
+            } else if card.payload != translated {
+                card.pending = Some(CardWrite {
+                    payload: translated,
+                    attempt: Attempt::Prepared,
+                });
+            }
+        })?;
+        Ok(true)
     }
 
     pub(super) fn queue(
@@ -186,7 +261,9 @@ impl<'a> LiveReplay<'a> {
             }
         }
         let write = CardWrite {
-            payload: activity.payload,
+            payload: card
+                .and_then(|index| live.cards[index].translated_payload.clone())
+                .unwrap_or(activity.payload),
             attempt: Attempt::Prepared,
         };
         if let Some(index) = card {
@@ -219,6 +296,7 @@ impl<'a> LiveReplay<'a> {
                     receipt: None,
                     pending: Some(write),
                     desired: None,
+                    translated_payload: None,
                 }),
             }
         })

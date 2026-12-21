@@ -1,0 +1,49 @@
+name: Setup script checks environment
+description: Install Python 3.11, PyYAML, optional quality tools, and optional apt tool for script-check shards.
+inputs:
+  quality-tools:
+    description: Install pinned Python quality tools for the guards shard
+    required: false
+    default: "false"
+  apt-tool:
+    description: Optional apt package to install (shellcheck or zsh)
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Setup Python for script checks
+      if: inputs.quality-tools != 'true'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: "3.11"
+    - name: Setup Python for script checks (guards)
+      if: inputs.quality-tools == 'true'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: "3.11"
+        cache: pip
+        cache-dependency-path: scripts/ci/python-quality-requirements.txt
+    - name: Install script-test Python deps
+      shell: bash
+      env:
+        QUALITY_TOOLS: ${{ inputs.quality-tools }}
+      run: |
+        if [ "$QUALITY_TOOLS" = true ]; then
+          python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
+        else
+          python3 -m pip install --disable-pip-version-check pyyaml
+        fi
+    - name: Install apt tool
+      if: inputs.apt-tool != ''
+      shell: bash
+      env:
+        APT_TOOL: ${{ inputs.apt-tool }}
+      run: |
+        if ! command -v "$APT_TOOL" >/dev/null; then
+          sources=()
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y "$APT_TOOL"
+        fi

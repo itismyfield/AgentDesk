@@ -4,6 +4,8 @@ pub mod boot_recovery;
 #[cfg(unix)]
 mod live;
 pub(crate) mod plan;
+#[cfg(unix)]
+mod translate;
 
 #[cfg(unix)]
 pub use live::{LiveReplay, LiveTransport};
