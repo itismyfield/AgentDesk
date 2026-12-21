@@ -34,8 +34,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
-        | M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrentWithReason { .. }
+        | M::CancelActiveTurn { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. }
         | M::CancelActiveBackgroundTurnIfCurrent { .. }
         | M::TryStartTurn { .. }
@@ -56,8 +55,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         M::PurgeQueueIfUnchanged(request) => request.run_v2(state, channel_id),
         #[cfg(unix)]
         M::CaptureOwnQueue(request) => request.refuse_v2(),
-        #[cfg(any(test, feature = "test-support"))]
-        M::CancelActiveTurnIfUserMessageWithReason { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::HardStop { .. } | M::TurnFixture(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]

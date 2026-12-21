@@ -15,6 +15,7 @@ mod actor_lifetime;
 mod claim_observation;
 mod clear_channel;
 mod clear_fence;
+mod clear_purge;
 mod closed_verdict;
 mod dispatch_cleanup;
 mod dispatch_reservation;
@@ -372,6 +373,7 @@ impl ChannelMailboxSnapshot {
     }
 }
 
+#[derive(Default)]
 pub struct FinishTurnResult {
     pub removed_token: Option<Arc<CancelToken>>,
     pub has_pending: bool,
@@ -397,6 +399,7 @@ pub struct ClearChannelResult {
     pub removed_inputs: Vec<Intervention>,
 }
 
+#[derive(Default)]
 pub struct CancelActiveTurnResult {
     pub token: Option<Arc<CancelToken>>,
     pub already_stopping: bool,
@@ -527,86 +530,37 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    /// #2374 — atomic "set cancel reason + flip cancelled" performed by
-    /// the mailbox actor. PR #2373 (#2335) set `cancel_source` from the
-    /// caller task before sending the actor a `CancelActiveTurn`; that
-    /// kept the writes ordered for the common path but left a small
-    /// reorder window where two concurrent cancellers could both fetch
-    /// the same `cancel_token`, race to call `set_cancel_source`, then
-    /// have the actor flip `cancelled` based on whichever message it
-    /// dequeued first. Moving the reason write INTO the actor makes the
-    /// reason-then-flip sequence genuinely sequential per channel and
-    /// eliminates the small ordering window the previous design left.
-    ///
-    /// Semantics:
-    ///  - If the active token is already cancelled (`already_stopping`),
-    ///    the reason is NOT overwritten — earlier attribution wins, the
-    ///    same protection PR #2373 added to the caller-side write.
-    ///  - If no active token exists, this is a no-op (returns
-    ///    `token: None`).
-    pub async fn cancel_active_turn_with_reason(&self, reason: String) -> CancelActiveTurnResult {
-        self.request(|reply| ChannelMailboxMsg::CancelActiveTurnWithReason { reason, reply })
-            .await
-            .unwrap_or(CancelActiveTurnResult {
-                token: None,
-                already_stopping: false,
-            })
+    async fn cancel_turn(&self, target: CancelTarget, reason: String) -> CancelActiveTurnResult {
+        self.request(|reply| ChannelMailboxMsg::CancelActiveTurn {
+            target,
+            reason,
+            reply,
+        })
+        .await
+        .unwrap_or_default()
     }
 
-    /// #2374 — see [`Self::cancel_active_turn_with_reason`]. This variant
-    /// preserves the `if_current` guard so a stale caller cannot cancel
-    /// a freshly-restarted turn that happens to live on the same channel.
+    pub async fn cancel_active_turn_with_reason(&self, reason: String) -> CancelActiveTurnResult {
+        self.cancel_turn(CancelTarget::Active, reason).await
+    }
+
     pub async fn cancel_active_turn_if_current_with_reason(
         &self,
         expected_token: Arc<CancelToken>,
         reason: String,
     ) -> CancelActiveTurnResult {
-        self.request(
-            |reply| ChannelMailboxMsg::CancelActiveTurnIfCurrentWithReason {
-                expected_token,
-                reason,
-                herdr_user_stop: false,
-                reply,
-            },
-        )
-        .await
-        .unwrap_or(CancelActiveTurnResult {
-            token: None,
-            already_stopping: false,
-        })
+        self.cancel_turn(CancelTarget::Current(expected_token), reason)
+            .await
     }
 
-    /// #2374 Codex round-1 fix (HIGH-1) — actor-owned guarded cancel
-    /// keyed by `user_message_id`. The handoff cancel-tombstone retry
-    /// path must only cancel the target-channel turn that was actually
-    /// started by the original handoff prompt; an unguarded cancel
-    /// would also kill an unrelated turn that happened to start on the
-    /// same target channel after the original handoff turn finalized.
-    /// The actor performs the identity check inline so the read of
-    /// `active_user_message_id` and the cancel flip are observed as a
-    /// single per-channel transition.
-    ///
-    /// Returns `token: None` when the active turn's `user_message_id`
-    /// does not match `expected_user_message_id` (or no active turn
-    /// exists at all).
     #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_active_turn_if_user_message_with_reason(
         &self,
         expected_user_message_id: MessageId,
         reason: String,
     ) -> CancelActiveTurnResult {
-        self.request(
-            |reply| ChannelMailboxMsg::CancelActiveTurnIfUserMessageWithReason {
-                expected_user_message_id,
-                reason,
-                reply,
-            },
-        )
-        .await
-        .unwrap_or(CancelActiveTurnResult {
-            token: None,
-            already_stopping: false,
-        })
+        self.cancel_turn(CancelTarget::Message(expected_user_message_id), reason)
+            .await
     }
 
     /// #3167 — atomically cancel the active turn IFF it is a *background* turn
@@ -790,38 +744,20 @@ impl ChannelMailboxHandle {
     pub async fn finish_turn(&self, persistence: QueuePersistenceContext) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurn { persistence, reply })
             .await
-            .unwrap_or(FinishTurnResult {
-                removed_token: None,
-                has_pending: false,
-                mailbox_online: false,
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            })
+            .unwrap_or_default()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn hard_stop(&self) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::HardStop { reply })
             .await
-            .unwrap_or(FinishTurnResult {
-                removed_token: None,
-                has_pending: false,
-                mailbox_online: false,
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            })
+            .unwrap_or_default()
     }
 
     pub async fn finish_cancelled_turn(&self) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishCancelledTurn { reply })
             .await
-            .unwrap_or(FinishTurnResult {
-                removed_token: None,
-                has_pending: false,
-                mailbox_online: false,
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            })
+            .unwrap_or_default()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1011,6 +947,14 @@ impl ChannelMailboxRegistry {
     }
 }
 
+enum CancelTarget {
+    Active,
+    Current(Arc<CancelToken>),
+    HerdrStop(Arc<CancelToken>),
+    #[cfg(any(test, feature = "test-support"))]
+    Message(MessageId),
+}
+
 enum ChannelMailboxMsg {
     Snapshot {
         reply: oneshot::Sender<ChannelMailboxSnapshot>,
@@ -1025,18 +969,9 @@ enum ChannelMailboxMsg {
     CancelToken {
         reply: oneshot::Sender<Option<Arc<CancelToken>>>,
     },
-    /// #2374 — atomic reason-write + cancel flip performed by the actor.
-    CancelActiveTurnWithReason {
+    CancelActiveTurn {
+        target: CancelTarget,
         reason: String,
-        reply: oneshot::Sender<CancelActiveTurnResult>,
-    },
-    /// #2374 — see `CancelActiveTurnWithReason`. Variant that also matches
-    /// `expected_token` so a stale caller cannot cancel a restarted turn.
-    CancelActiveTurnIfCurrentWithReason {
-        expected_token: Arc<CancelToken>,
-        reason: String,
-        /// A Herdr user stop records its intent instead of cancelling the token.
-        herdr_user_stop: bool,
         reply: oneshot::Sender<CancelActiveTurnResult>,
     },
     /// A user stop's cancel while `expected_token` is current, decided under its Herdr slot.
@@ -1044,15 +979,6 @@ enum ChannelMailboxMsg {
         expected_token: Arc<CancelToken>,
         reason: String,
         reply: oneshot::Sender<StopCancel>,
-    },
-    /// #2374 Codex round-1 fix (HIGH-1) — identity-guarded cancel by
-    /// active `user_message_id`. See
-    /// `ChannelMailboxHandle::cancel_active_turn_if_user_message_with_reason`.
-    #[cfg(any(test, feature = "test-support"))]
-    CancelActiveTurnIfUserMessageWithReason {
-        expected_user_message_id: MessageId,
-        reason: String,
-        reply: oneshot::Sender<CancelActiveTurnResult>,
     },
     /// #3167 — atomic, kind-guarded cancel of a *background* active turn. The
     /// idle-queue dequeue gate uses this to supersede a background relay/loop
@@ -1363,6 +1289,55 @@ struct ChannelMailboxState {
     queued_head: queued_head::HeadLedger,
 }
 
+impl ChannelMailboxState {
+    fn cancel_active(&self, target: CancelTarget, reason: String) -> CancelActiveTurnResult {
+        let token = match target {
+            CancelTarget::Active => self.cancel_token.clone(),
+            CancelTarget::Current(expected) => matching_cancel_token(self, &expected),
+            CancelTarget::HerdrStop(expected) => {
+                return herdr_user_stop::herdr_user_stop_intent(
+                    matching_cancel_token(self, &expected),
+                    &reason,
+                );
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            CancelTarget::Message(message) => self
+                .cancel_token
+                .clone()
+                .filter(|_| self.active_user_message_id == Some(message)),
+        };
+        let already_stopping = token
+            .as_ref()
+            .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(token) = &token
+            && !already_stopping
+        {
+            token.publish_cancel(reason);
+        }
+        CancelActiveTurnResult {
+            token,
+            already_stopping,
+        }
+    }
+
+    fn active_cancelled(&self) -> bool {
+        self.cancel_token
+            .as_ref()
+            .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn finish_status(&self) -> FinishTurnResult {
+        FinishTurnResult {
+            has_pending: self
+                .intervention_queue
+                .iter()
+                .any(|item| item.mode == InterventionMode::Soft),
+            mailbox_online: true,
+            ..Default::default()
+        }
+    }
+}
+
 fn finalize_turn_state(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -1374,48 +1349,29 @@ fn finalize_turn_state(
         channel_id,
         persistence.map(|context| &context.provider),
     );
-    if preserve_queue {
+    if preserve_queue || state.intervention_queue.is_empty() {
         return FinishTurnResult {
             removed_token,
-            has_pending: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            mailbox_online: true,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
+            ..state.finish_status()
         };
     }
-    let previous_len = state.intervention_queue.len();
-    let previous_queue = state.intervention_queue.clone();
-    let pending_result = has_soft_intervention(&mut state.intervention_queue);
-    if let Some(persistence) = persistence {
-        if state.intervention_queue.len() != previous_len || !state.intervention_queue.is_empty() {
-            if let Err(error) = persist_queue_or_restore(
-                state,
-                channel_id,
-                persistence,
-                previous_queue,
-                "finish_turn",
-            ) {
-                return FinishTurnResult {
-                    removed_token,
-                    has_pending: state
-                        .intervention_queue
-                        .iter()
-                        .any(|item| item.mode == InterventionMode::Soft),
-                    mailbox_online: true,
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                };
-            }
-        }
+    let previous = persistence.map(|_| state.intervention_queue.clone());
+    let pending = has_soft_intervention(&mut state.intervention_queue);
+    if let Some((context, queue)) = persistence.zip(previous)
+        && let Err(error) =
+            persist_queue_or_restore(state, channel_id, context, queue, "finish_turn")
+    {
+        return FinishTurnResult {
+            removed_token,
+            persistence_error: Some(error),
+            ..state.finish_status()
+        };
     }
     FinishTurnResult {
         removed_token,
-        has_pending: pending_result.has_pending,
+        has_pending: pending.has_pending,
         mailbox_online: true,
-        queue_exit_events: pending_result.queue_exit_events,
+        queue_exit_events: pending.queue_exit_events,
         persistence_error: None,
     }
 }
@@ -1542,57 +1498,12 @@ fn input_mailbox_step(
         ChannelMailboxMsg::CancelToken { reply } => {
             let _ = reply.send(state.cancel_token.clone());
         }
-        ChannelMailboxMsg::CancelActiveTurnWithReason { reason, reply } => {
-            // #2374 — atomic, actor-serialized "reason then flip"
-            // (full race rationale on the
-            // `cancel_active_turn_with_reason` handle doc). Guard
-            // mirrors #2373: never overwrite a reason once
-            // `cancelled` is set — earlier attribution wins.
-            let token = state.cancel_token.clone();
-            let already_stopping = token
-                .as_ref()
-                .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-            if let Some(token) = token.as_ref()
-                && !already_stopping
-            {
-                token.publish_cancel(reason.clone());
-            }
-            let _ = reply.send(CancelActiveTurnResult {
-                token,
-                already_stopping,
-            });
-        }
-        ChannelMailboxMsg::CancelActiveTurnIfCurrentWithReason {
-            expected_token,
+        ChannelMailboxMsg::CancelActiveTurn {
+            target,
             reason,
-            herdr_user_stop: true,
             reply,
         } => {
-            let token = matching_cancel_token(&state, &expected_token);
-            let _ = reply.send(herdr_user_stop::herdr_user_stop_intent(token, &reason));
-        }
-        ChannelMailboxMsg::CancelActiveTurnIfCurrentWithReason {
-            expected_token,
-            reason,
-            herdr_user_stop: false,
-            reply,
-        } => {
-            // #2374 — atomic reason-then-flip with the
-            // `if_current` guard preserved. See the unguarded
-            // variant above for the broader rationale.
-            let token = matching_cancel_token(&state, &expected_token);
-            let already_stopping = token
-                .as_ref()
-                .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-            if let Some(token) = token.as_ref()
-                && !already_stopping
-            {
-                token.publish_cancel(reason.clone());
-            }
-            let _ = reply.send(CancelActiveTurnResult {
-                token,
-                already_stopping,
-            });
+            let _ = reply.send(state.cancel_active(target, reason));
         }
         ChannelMailboxMsg::CancelActiveTurnIfCurrentUnlessHerdr {
             expected_token,
@@ -1602,59 +1513,13 @@ fn input_mailbox_step(
             let token = matching_cancel_token(&state, &expected_token);
             let _ = reply.send(StopCancel::decide(token, reason));
         }
-        #[cfg(any(test, feature = "test-support"))]
-        ChannelMailboxMsg::CancelActiveTurnIfUserMessageWithReason {
-            expected_user_message_id,
-            reason,
-            reply,
-        } => {
-            // #2374 Codex round-1 fix (HIGH-1): identity check +
-            // cancel as one serialized step, keyed by
-            // `user_message_id` (full rationale on the
-            // `cancel_active_turn_if_user_message_with_reason`
-            // handle doc).
-            let identity_matches = state
-                .active_user_message_id
-                .is_some_and(|id| id == expected_user_message_id);
-            let token = if identity_matches {
-                state.cancel_token.clone()
-            } else {
-                None
-            };
-            let already_stopping = token
-                .as_ref()
-                .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-            if let Some(token) = token.as_ref()
-                && !already_stopping
-            {
-                token.publish_cancel(reason.clone());
-            }
-            let _ = reply.send(CancelActiveTurnResult {
-                token,
-                already_stopping,
-            });
-        }
         ChannelMailboxMsg::CancelActiveBackgroundTurnIfCurrent { reply } => {
-            // #3167 — atomic kind-guarded supersede: cancel ONLY a
-            // background-held slot (reason+flip mirror
-            // `CancelActiveTurnWithReason`; slot release stays with the
-            // turn's own finalizer). #3167 BLOCKER-1: reply `true` only
-            // for a NEW cancel — `true` on an already-cancelling slot
-            // would hot-loop the caller's immediate re-kick. Full
-            // rationale on the handle + enum variant docs.
-            let is_background_active =
-                state.cancel_token.is_some() && state.active_turn_kind.is_background();
-            let newly_cancelled = if is_background_active {
-                match state.cancel_token.as_ref() {
-                    Some(token) if !token.cancelled.load(std::sync::atomic::Ordering::Relaxed) => {
-                        token.publish_cancel("idle_queue_user_supersede_background".to_string());
-                        true
-                    }
-                    // Already cancelling (or, defensively, no token): no-op.
-                    _ => false,
-                }
-            } else {
-                false
+            let newly_cancelled = state.active_turn_kind.is_background() && {
+                let result = state.cancel_active(
+                    CancelTarget::Active,
+                    "idle_queue_user_supersede_background".into(),
+                );
+                result.token.is_some() && !result.already_stopping
             };
             let _ = reply.send(newly_cancelled);
         }
@@ -2074,33 +1939,7 @@ fn input_mailbox_step(
             let _ = reply.send(cancel_result);
         }
         ChannelMailboxMsg::FinishTurn { persistence, reply } => {
-            if let Err(error) = policy_close::permit_ordinary_release(&state) {
-                let _ = reply.send(FinishTurnResult {
-                    removed_token: None,
-                    has_pending: false,
-                    mailbox_online: true,
-                    queue_exit_events: vec![],
-                    persistence_error: Some(error),
-                });
-                return state;
-            }
-            state.last_persistence = Some(persistence.clone());
-            let finished_user_message_id = state.active_user_message_id;
-            let _ = reply.send(finalize_turn_state(
-                &mut state,
-                channel_id,
-                Some(&persistence),
-                false,
-            ));
-            if let Some(user_message_id) = finished_user_message_id {
-                consume_pending_dispatch_marker_if_matches(
-                    &mut state,
-                    channel_id,
-                    user_message_id,
-                    "finish_turn",
-                );
-            }
-            mark_turn_finished_signal_done(channel_id);
+            episode_identity::finish_turn(&mut state, channel_id, Some(persistence), reply);
         }
         ChannelMailboxMsg::FinishTurnIfToken {
             expected,
@@ -2128,22 +1967,27 @@ fn input_mailbox_step(
             mark_turn_finished_signal_done(channel_id);
         }
         ChannelMailboxMsg::FinishCancelledTurn { reply } => {
-            episode_identity::finish_cancelled(&mut state, channel_id, reply);
+            episode_identity::finish_turn(&mut state, channel_id, None, reply);
         }
         ChannelMailboxMsg::Clear {
             persistence,
             active,
             reply,
         } => {
-            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
+            let _ = reply.send(clear_purge::clear_and_signal(
+                &mut state,
+                channel_id,
+                persistence,
+                active,
+            ));
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,
             clear_cancelled_active_anchor,
             reply,
         } => {
-            state = checked_purge::purge_queue(
-                state,
+            clear_purge::purge_queue(
+                &mut state,
                 channel_id,
                 persistence,
                 clear_cancelled_active_anchor,

@@ -11,7 +11,7 @@ use super::pending_queue_persistence::{
 };
 use super::{
     ChannelMailboxState, ClearChannelResult, QueueExitEvent, QueueExitKind,
-    QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
+    QueuePersistenceContext, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 
@@ -19,33 +19,6 @@ use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publi
 pub(super) enum ActivePolicy {
     Release,
     Preserve,
-}
-
-pub(super) fn dispatch(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: QueuePersistenceContext,
-    active: ActivePolicy,
-    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
-) {
-    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
-}
-
-/// Clears the state and frees turn-finished waiters when the active turn is released.
-fn clear_and_signal(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: QueuePersistenceContext,
-    active: ActivePolicy,
-) -> ClearChannelResult {
-    let result = clear_channel_state(state, channel_id, persistence, active);
-    if active == ActivePolicy::Release
-        && !result.persistence.failed.contains(&"queue_read_only")
-        && !result.persistence.failed.contains(&"native_input")
-    {
-        super::mark_turn_finished_signal_done(channel_id);
-    }
-    result
 }
 
 /// What a clear could not write: each write runs again once after a failure.
@@ -197,22 +170,11 @@ pub(super) fn clear_channel_state(
         (None, false)
     };
     discarded_message_ids.extend(injected);
-    let waiting: Vec<_> = discarded_message_ids
-        .iter()
-        .copied()
-        .filter(|id| !protected.contains(id))
-        .collect();
     if active == ActivePolicy::Preserve {
-        state.remint_fence.note_discarded(&waiting);
+        discarded_message_ids.retain(|id| !protected.contains(id));
+        state.remint_fence.note_discarded(&discarded_message_ids);
     }
-    if active == ActivePolicy::Preserve {
-        discarded_message_ids = waiting;
-    }
-    clear_pending_user_dispatch(state);
-    state.recently_valve_cleared_dispatch = None;
-    // An explicit clear discards the queued head too, whatever its phase.
-    queued_head::release_for_clear(state, &persistence);
-    state.remint_fence.begin_clear();
+    state.begin_queue_clear(&persistence);
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
@@ -412,6 +374,7 @@ impl super::ChannelMailboxRegistry {
 
 #[cfg(all(test, unix))]
 mod merge_tests {
+    use super::super::clear_purge::clear_and_signal;
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};
     use futures::FutureExt;

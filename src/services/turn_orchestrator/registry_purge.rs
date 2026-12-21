@@ -91,11 +91,8 @@ pub(super) fn gate_closed_arm(
         M::ClaimPolicyTail(claim) => claim.closed(),
         // Reply dropped: the handle's offline fallback is the refusal, and what an idle closed
         // actor would answer anyway; finish wrappers read `mailbox_online: false` and stop.
-        M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrentWithReason { .. }
+        M::CancelActiveTurn { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => "CancelActiveTurn",
-        #[cfg(any(test, feature = "test-support"))]
-        M::CancelActiveTurnIfUserMessageWithReason { .. } => "CancelActiveTurn",
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",
         M::HasPendingSoftQueue { .. } => "HasPendingSoftQueue",
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",

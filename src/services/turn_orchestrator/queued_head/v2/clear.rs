@@ -6,7 +6,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::{ActivePolicy, refused},
-    clear_pending_user_dispatch, pending_queue_item_to_intervention,
+    pending_queue_item_to_intervention,
     pending_queue_persistence::{
         capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
         remove_channel_pending_dispatch_marker,
@@ -63,11 +63,10 @@ fn clear_with_owner(
     if slot.as_ref().is_some_and(Owner::needs_native_clear) {
         return Some(refused("native_input"));
     }
-    let protected: Vec<_> = state
-        .active_user_message_id
-        .into_iter()
-        .chain(state.active_absorbed_source_ids.iter().copied())
-        .collect();
+    let protected = crate::services::turn_orchestrator::clear_channel::running_turn_ids(
+        state.active_user_message_id,
+        &state.active_absorbed_source_ids,
+    );
     result.persistence.not_waiting = protected.clone();
     if active == ActivePolicy::Release {
         let pending = state
@@ -119,8 +118,6 @@ fn clear_with_owner(
             }
             discarded.extend(state.pending_user_dispatch);
             discarded.extend(state.pending_user_dispatch_source_ids.iter().copied());
-            clear_pending_user_dispatch(state);
-            state.recently_valve_cleared_dispatch = None;
             discarded.sort_unstable();
             discarded.dedup();
             if active == ActivePolicy::Preserve {
@@ -146,8 +143,7 @@ fn clear_with_owner(
             });
             result.removed_inputs = removed;
             result.discarded_message_ids = discarded;
-            super::super::release_for_clear(state, persistence);
-            state.remint_fence.begin_clear();
+            state.begin_queue_clear(persistence);
             let namespace =
                 crate::services::turn_orchestrator::remint_fence::namespace(persistence);
             state.remint_fence.trust_queue(&namespace);

@@ -119,13 +119,7 @@ impl ChannelMailboxHandle {
             reply,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
+        .unwrap_or_default()
     }
 
     /// Operator recovery preserves queue payloads, ordering and pending claims.
@@ -295,16 +289,7 @@ pub(super) fn finish_turn_if_matches(
         &turn_nonce_guard,
     );
     if !matches || (commit.is_some() && state.cancel_token.is_none()) {
-        let has_pending =
-            (state.intervention_queue.iter()).any(|item| item.mode == InterventionMode::Soft);
-        let unchanged = FinishTurnResult {
-            removed_token: None,
-            has_pending,
-            mailbox_online: true,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        };
-        let _ = reply.send(unchanged);
+        let _ = reply.send(state.finish_status());
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
@@ -340,14 +325,8 @@ pub(super) fn finish_turn_if_matches(
     };
     if let Err(error) = allowed {
         let _ = reply.send(FinishTurnResult {
-            removed_token: None,
-            has_pending: state
-                .intervention_queue
-                .iter()
-                .any(|i| i.mode == InterventionMode::Soft),
-            mailbox_online: true,
-            queue_exit_events: vec![],
             persistence_error: Some(error),
+            ..state.finish_status()
         });
         return;
     }
@@ -730,44 +709,37 @@ mod tests {
     }
 }
 
-pub(super) fn finish_cancelled(
+pub(super) fn finish_turn(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
+    persistence: Option<QueuePersistenceContext>,
     reply: oneshot::Sender<FinishTurnResult>,
 ) {
-    let should_finish = state
-        .cancel_token
-        .as_ref()
-        .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-    if should_finish && let Err(error) = super::policy_close::permit_ordinary_release(state) {
+    if persistence.is_none() && !state.active_cancelled() {
+        let _ = reply.send(state.finish_status());
+        return;
+    }
+    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
         let _ = reply.send(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
             mailbox_online: true,
-            queue_exit_events: vec![],
             persistence_error: Some(error),
+            ..Default::default()
         });
         return;
     }
-    if should_finish {
-        let persistence = state.last_persistence.clone();
-        let _ = reply.send(finalize_turn_state(
-            state,
-            channel_id,
-            persistence.as_ref(),
-            false,
-        ));
-        mark_turn_finished_signal_done(channel_id);
-    } else {
-        let _ = reply.send(FinishTurnResult {
-            removed_token: None,
-            has_pending: state
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
-            mailbox_online: true,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        });
+    let marker = persistence.as_ref().and(state.active_user_message_id);
+    if let Some(context) = persistence {
+        state.last_persistence = Some(context);
     }
+    let persistence = state.last_persistence.clone();
+    let _ = reply.send(finalize_turn_state(
+        state,
+        channel_id,
+        persistence.as_ref(),
+        false,
+    ));
+    if let Some(message) = marker {
+        consume_pending_dispatch_marker_if_matches(state, channel_id, message, "finish_turn");
+    }
+    mark_turn_finished_signal_done(channel_id);
 }
