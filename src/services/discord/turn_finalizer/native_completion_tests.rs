@@ -782,8 +782,8 @@ mod work_dispatch {
                 .v2_request(move |slot| {
                     slot.as_mut()
                         .unwrap()
-                        .capture_native_clear(&persistence, channel_id)
-                        .map(|queue| queue.originals())
+                        .capture_native_clear(&persistence, channel_id, |_| false)
+                        .map(|(queue, _)| queue.originals())
                 })
                 .await
                 .unwrap()

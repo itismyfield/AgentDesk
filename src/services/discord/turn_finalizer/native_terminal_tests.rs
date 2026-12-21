@@ -1463,8 +1463,8 @@ async fn waiting_originals(shared: &SharedData, channel: u64) -> std::collection
         .v2_request(move |slot| {
             slot.as_mut()
                 .unwrap()
-                .capture_native_clear(&persistence, channel)
-                .map(|q| q.originals())
+                .capture_native_clear(&persistence, channel, |_| false)
+                .map(|(q, _)| q.originals())
         })
         .await
         .unwrap()
