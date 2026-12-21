@@ -322,9 +322,11 @@ impl Readiness {
             Some(live) if *live.stopping.borrow() || live.resumed.has_changed().is_err() => {
                 WriterState::Down
             }
-            Some(live) if !*live.resumed.borrow() => WriterState::Starting,
-            Some(live) if !owned_now(&live.gate) => WriterState::Down,
-            Some(_) if self.is_ready(channel) => WriterState::Ready,
+            Some(live)
+                if *live.resumed.borrow() && owned_now(&live.gate) && self.is_ready(channel) =>
+            {
+                WriterState::Ready
+            }
             Some(_) => WriterState::Starting,
         }
     }

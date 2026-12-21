@@ -192,7 +192,7 @@ fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() 
                     claim,
                 };
                 let entitled = gateway != Lost
-                    && writer != WriterState::Failed
+                    && !matches!(writer, WriterState::Down | WriterState::Failed)
                     && matches!(
                         claim,
                         Claim::Home
@@ -201,11 +201,7 @@ fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() 
                             | Claim::Permitted(Owned { .. } | ExecutionOwned { .. } | Unknown)
                     );
                 let (wait, hold) = (seen.wait(), seen.hold());
-                let retried = wait.is_some() || writer == WriterState::Down;
-                if hold.is_ok() != entitled
-                    || (entitled && !retried)
-                    || (wait.is_some() && !entitled)
-                {
+                if hold.is_ok() != entitled || wait.is_some() != entitled {
                     wrong.push(format!("{seen:?} wait={wait:?} hold={hold:?}"));
                 }
             }

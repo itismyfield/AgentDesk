@@ -367,9 +367,9 @@ impl Observed {
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),
+            (_, WriterState::Down, _) => Err("writer_stopped"),
             (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(Some(ExecutionRead)),
             (Unknown, ..) => Ok(Some(GatewayLease)),
-            (_, WriterState::Down, Claim::Home | Claim::Permitted(_)) => Ok(None),
             _ => Ok(Some(WriterStarting)),
         }
     }

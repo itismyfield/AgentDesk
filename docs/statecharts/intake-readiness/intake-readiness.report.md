@@ -14,7 +14,7 @@
 |---|---|---|
 | Resume → Publish | `writer/actor/publishing.rs::run_publishing` → `writer/host.rs::publish` | actor의 재개 통지는 writer가 입력을 받겠다는 공개와 별개다. |
 | ObservePlacement → ClassifyInput | `cutover/intake_route/input.rs::transient_placement`, `cutover/intake_route.rs::Observed::judge`, `writer/host.rs::writer_state` | 유효한 로컬 writer의 준비 대기를 관측한 입력은 공개 시점 전후 모두 보류 가능하다. |
-| WakeInput | `writer/host.rs::publish`의 `input_ready`, `intake_dispatch/boot_custody.rs`의 보관·다시 보기 | 소유권을 유지한 경우 준비되면 하나만 전달한다. 영구 차단은 `Observed::judge`가 시작 실패·소유 상실·신원 불일치로 판정한 관측에만 한다. |
+| WakeInput | `writer/host.rs::publish`의 `input_ready`, `intake_dispatch/boot_custody.rs`의 보관·다시 보기 | 소유권을 유지한 경우 준비되면 하나만 전달한다. 영구 차단은 `Observed::judge`가 시작 실패·writer 정지·소유 상실·신원 불일치로 판정한 관측에만 한다. |
 
 | cfg | TLC 결과 (1 worker) |
 |---|---|

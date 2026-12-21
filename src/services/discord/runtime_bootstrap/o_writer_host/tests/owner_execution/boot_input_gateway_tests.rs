@@ -118,6 +118,48 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
+    scenario(
+        "boot_input_gateway_tests::stopping_writer_refuses_gateway_input_without_custody_pg",
+        73_369_880,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                let (resumed, publish) =
+                    host::process_readiness().pause_publication_for_test(f.channel);
+                f.release.add_permits(1);
+                tokio::time::timeout(Duration::from_secs(5), resumed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+                let stopped = f.handles.pop().unwrap().stop_and_join();
+                let event = gateway_message(f);
+                assert_route_reason(
+                    f.message,
+                    "writer_blocked",
+                    "writer_stopped",
+                    deliver_gateway(f, &event),
+                )
+                .await;
+                assert!(f.disk().is_empty());
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .any(|text| text.starts_with("⛔"))
+                );
+                drop(home);
+                publish.send(()).unwrap();
+                stopped.await.unwrap();
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
     use crate::config::Config;
     use crate::services::cluster::{
