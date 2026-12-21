@@ -38,7 +38,7 @@ fn standard_tier_and_banner_fixtures_use_synthetic_author_id() {
 #[test]
 fn standard_tier_status_row_under_dim_composer_is_input_ready() {
     for pane in [DELETES_TAIL, WORKED_TAIL] {
-        let (ready, _) = prompt_readiness_from_ansi_pane(pane);
+        let (ready, _) = submission::prompt_readiness_from_ansi_pane(pane);
         assert!(ready, "{pane}");
         assert!(submission_readiness_from_ansi_pane(pane).0, "{pane}");
     }
@@ -46,19 +46,19 @@ fn standard_tier_status_row_under_dim_composer_is_input_ready() {
 
 #[test]
 fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
-    use crate::services::codex_tui::busy_inject::owned_veto;
+    use crate::services::codex_tui::busy_inject::admit;
 
     assert!(submission_readiness_from_ansi_pane("› \n\n  Fast off · Standard · Con…").0);
     let footer = "\n\n  gpt-5.4 · Fast off · Context 100% left";
     let draft = format!("\n› sign in to see this plain draft{footer}");
     assert!(pane_shows_codex_interactive_modal(&draft));
     assert!(!submission_modal_in_pane(&draft));
-    assert_eq!(owned_veto(&draft), Ok(()));
+    assert_eq!(admit(&draft, true), Ok(()));
 
     let menu = format!("Approval required\n› 1. Yes{footer}");
     assert!(submission_modal_in_pane(&menu));
     assert_eq!(
-        owned_veto(&menu),
+        admit(&menu, true),
         Err(crate::services::codex_tui::busy_inject::Veto::Modal)
     );
 }
@@ -207,4 +207,53 @@ fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
     assert!(!submission_modal_in_pane(&format!(
         "Enter to confirm\n\n{idle}"
     )));
+}
+
+#[test]
+fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
+    let status = "gpt-5.4 · Fast off · Context 100% left";
+    for (capture, launch, submit, display) in [
+        (
+            String::from("╰────────╯\nCtrl+J newline"),
+            true,
+            false,
+            false,
+        ),
+        (
+            format!("Earlier output says sign in\n\n› draft\n\n{status}"),
+            true,
+            true,
+            true,
+        ),
+        (
+            format!(
+                "Approval required\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel\n\n{status}"
+            ),
+            false,
+            false,
+            true,
+        ),
+        (
+            format!("──────────\n› draft\n  • Working (esc to interrupt)\n──────────\n{status}"),
+            false,
+            true,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            submission::prompt_readiness_from_ansi_pane(&capture).0,
+            launch,
+            "{capture}"
+        );
+        assert_eq!(
+            submission_readiness_from_ansi_pane(&capture).0,
+            submit,
+            "{capture}"
+        );
+        assert_eq!(
+            crate::services::codex_tui::busy_inject::screen::read(&capture).modal,
+            display,
+            "{capture}"
+        );
+    }
 }

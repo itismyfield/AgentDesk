@@ -6,6 +6,27 @@ use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    Retained,
+    Refused,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitCause {
+    NoSource,
+    Observed,
+    SourceMoved,
+    StampRace,
+    Running,
+    Fenced,
+    Pending,
+    Compact,
+    Modal,
+    OwnTurn,
+}
+
 /// One re-evaluation window, and how many a single wait may open.
 pub const WINDOW: Duration = Duration::from_secs(2);
 const WINDOWS: u8 = 3;
@@ -55,17 +76,6 @@ pub fn running_turn(session: &str) -> Option<(PathBuf, String)> {
     running_source(session).map(|source| (source.path, source.native))
 }
 
-/// How a wait that no later look can clear ends its input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unproven {
-    /// The source sat idle and unmoved all along: the input is retained with its resend ask.
-    Retained,
-    /// Its transcript moved and the windows ended without evidence: the input is refused for good.
-    Refused,
-    /// An execution older than this run lost its source: retained with its resend ask.
-    Lost,
-}
-
 /// What a budget that ended without a proof says of its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expiry {
@@ -76,32 +86,6 @@ pub enum Expiry {
     /// A turn, a fence, a clear or another source may still supply the evidence; the cause says
     /// which, so a hold that never clears names its branch.
     Waits(WaitCause),
-}
-
-/// The open cause of a `Waits`, in `expired`'s branch order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitCause {
-    /// The wait's first look found no source and nothing settles it: a launch may still
-    /// publish one.
-    NoSource,
-    /// The source proves readiness; the caller's screen or reservation refused it.
-    Observed,
-    /// Another source, clear evidence or file replaced the one this wait watched.
-    SourceMoved,
-    /// The transcript changed under this look.
-    StampRace,
-    /// Non-idle transcript evidence with no confirmed turn on this execution.
-    Running,
-    /// A Stop continuation, unread or not, still fences the file.
-    Fenced,
-    /// Our reservation or a submitted prompt awaits its turn.
-    Pending,
-    /// Our compact control is open or awaits its completion.
-    Compact,
-    /// A dialog, such as a permission prompt, covers the composer until it is dismissed.
-    Modal,
-    /// The Herdr first input's unproven wait saw the session's own turn; its end proves the source.
-    OwnTurn,
 }
 
 impl Watched {
