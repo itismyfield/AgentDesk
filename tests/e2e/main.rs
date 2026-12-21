@@ -800,7 +800,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             } else {
                 assert!(spaces.iter().all(|w| w["workspace_id"] != workspace));
             }
-            t.restart().await;
             let follow = t.send("again8118");
             t.visible("follow-ok8118").await;
             t.completed(&follow).await;
@@ -810,6 +809,41 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count("follow-ok8118"), 1);
             assert_eq!(t.receipts("starts").len(), starts.len());
             t.assert_no_tmux();
+            let prior = t.receipts("inputs");
+            let last = prior.len() - 1;
+            assert_eq!(prior[last]["session_id"], prior[last - 1]["session_id"]);
+            let idle = "중지할 활성 턴이 없어요.";
+            let refused = "호스트를 확인하지 못해 중지하지 않았어요.";
+            t.send("!stop");
+            t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
+                .await;
+            t.send("!clear");
+            let cleared = "세션을 초기화했어요.";
+            let held = "세션 정리를 아직 확인하지 못했어요.";
+            t.until("thread clear reply", || {
+                t.count(cleared) + t.count(held) > 0
+            })
+            .await;
+            assert_eq!(
+                (
+                    t.count(idle),
+                    t.count(refused),
+                    t.count(cleared),
+                    t.count(held)
+                ),
+                (1, 0, 1, 0)
+            );
+            let fresh = t.send("fresh8118");
+            t.visible("fresh-ok8118").await;
+            t.completed(&fresh).await;
+            inputs.push("fresh8118");
+            t.assert_inputs(&inputs);
+            let turns = t.receipts("inputs");
+            let last = turns.len() - 1;
+            assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
+            assert_eq!(t.count("fresh-ok8118"), 1);
+            assert_eq!(t.receipts("starts").len(), starts.len() + 1);
+            t.restart().await;
             t.send("halt8118");
             t.blocked().await;
             t.send("!stop");
@@ -820,17 +854,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.visible("halt-ok8118").await;
             t.until("stopped turn settled", || !t.inflight_path().exists())
                 .await;
-            t.send("!clear");
-            t.visible("세션을 초기화했어요.").await;
-            let fresh = t.send("fresh8118");
-            t.visible("fresh-ok8118").await;
-            t.completed(&fresh).await;
-            inputs.extend(["halt8118", "fresh8118"]);
+            inputs.push("halt8118");
             t.assert_inputs(&inputs);
-            let turns = t.receipts("inputs");
-            let last = turns.len() - 1;
-            assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
-            assert_eq!(t.count("fresh-ok8118"), 1);
+            let resumed = t.receipts("inputs");
+            assert_eq!(resumed[last + 1]["session_id"], turns[last]["session_id"]);
             assert_eq!(t.receipts("starts").len(), starts.len() + 1);
             t.assert_no_tmux();
         }
