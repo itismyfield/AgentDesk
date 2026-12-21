@@ -15,6 +15,7 @@ mod adoption;
 
 const BODY: &str = "동일한 응답 본문 — delivered by O";
 const TURN_DONE: &str = "-# ✅ 완료";
+const OMITTED: &str = "응답 복구 중 이미 끝난 턴의 진행 표시 1건을 생략했습니다.";
 const CHILD: &str = "ADK_O_DELIVERY_E2E_CHILD";
 
 fn isolated(name: &str) -> bool {
@@ -332,12 +333,12 @@ async fn run(turn: Turn) {
     let expected = if codex {
         vec![BODY]
     } else {
-        vec![BODY, TURN_DONE]
+        vec![BODY, OMITTED]
     };
     assert_eq!(
         writer.posts(),
         expected,
-        "O delivers the exact consumed body and only its eligible turn summary once"
+        "O posts the consumed body once and reports omitted progress for closed turns"
     );
     assert_eq!(paths.each_ref().map(|p| snapshot(p)), before);
 }
