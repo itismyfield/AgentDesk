@@ -639,6 +639,12 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             .join(" ");
         assert_eq!(actual, snapshot);
         assert_eq!(
+            built
+                .system_prompt
+                .contains("</adk:longterm-memory>\n- note.md"),
+            snapshot.contains("longterm_memory_contract")
+        );
+        assert_eq!(
             manifest.total_input_bytes,
             i64::try_from(built.system_prompt.len()).unwrap()
         );
@@ -656,5 +662,91 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             "{provider:?} name={name:?} profile={profile:?} thread={thread} queued={queued} prompt_manifest.total_input_bytes={}",
             manifest.total_input_bytes
         );
+    }
+}
+
+#[test]
+fn moved_rule_templates_match_pre_move_bodies() {
+    use crate::services::discord::prompt_builder::runtime_guide::{Bindings, render_section};
+    use crate::services::discord::response_sanitizer::PromptSection;
+
+    let _root = runtime_with_prompt_templates();
+    let values = Bindings::default()
+        .value("guidance", Some("Synthetic review guidance.".to_owned()))
+        .value("rules", Some("Synthetic shared rules.".to_owned()));
+    for (section, before, intended) in [
+        (
+            PromptSection::ReviewRules,
+            "[Review Rules]\n- 한국어로 소통한다\n- 리뷰 결과는 GitHub issue 코멘트로 남긴다",
+            &[
+                ("한국어로 소통한다", "Communicate in Korean."),
+                (
+                    "리뷰 결과는 GitHub issue 코멘트로 남긴다",
+                    "Leave review results as comments on the GitHub issue.",
+                ),
+            ][..],
+        ),
+        (
+            PromptSection::ReviewTuning,
+            "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\nSynthetic review guidance.",
+            &[(
+                "과거 리뷰 정확도 기반 가이던스",
+                "Guidance Based on Past Review Accuracy",
+            )],
+        ),
+        (
+            PromptSection::LiteChannelRules,
+            "[Lite Channel Rules]\n- 한국어로 간결하게 소통한다\n- 현재 요청에 필요한 범위만 확인하고 불필요한 파일 탐색을 피한다\n- 큰 변경이나 장시간 작업이 필요하면 먼저 범위와 다음 행동을 짧게 확인한다",
+            &[
+                (
+                    "한국어로 간결하게 소통한다",
+                    "Communicate concisely in Korean.",
+                ),
+                (
+                    "현재 요청에 필요한 범위만 확인하고 불필요한 파일 탐색을 피한다",
+                    "Inspect only what the current request requires and avoid unnecessary file exploration.",
+                ),
+                (
+                    "큰 변경이나 장시간 작업이 필요하면 먼저 범위와 다음 행동을 짧게 확인한다",
+                    "If the task requires a large change or prolonged work, briefly confirm the scope and next action first.",
+                ),
+            ],
+        ),
+        (
+            PromptSection::SharedAgentRules,
+            "[Shared Agent Rules]\nSynthetic shared rules.",
+            &[],
+        ),
+        (
+            PromptSection::RoleBinding,
+            "[Channel Role Binding]\n\
+             The following role definition is authoritative for this Discord channel.\n\
+             You MUST answer as this role, stay within its scope, and follow its response contract.\n\
+             Do NOT override it with a generic assistant persona or by inferring a different role from repository files,\n\
+             unless the user explicitly asks you to audit or compare role definitions.",
+            &[],
+        ),
+        (
+            PromptSection::LongtermMemory,
+            "[Long-term Memory]\n\
+             Available memory files for this agent. Use the Read tool to load full content when needed:",
+            &[],
+        ),
+        (
+            PromptSection::QueuedTurnRules,
+            "[Queued Turn Rules]\n\
+             This user message was queued while another turn was running.\n\
+             Treat ONLY the latest queued user message in this turn as actionable.\n\
+             Do NOT repeat, combine, or continue prior queued messages unless the latest user message explicitly asks for that.\n\
+             If the latest user message asks for an exact literal output, return exactly that literal output and nothing else.",
+            &[],
+        ),
+    ] {
+        let after = intended.iter().fold(before.to_owned(), |text, (old, new)| {
+            assert!(text.contains(old), "{old}");
+            text.replace(old, new)
+        });
+        let rendered = render_section(section, &values).expect("registered template");
+        assert_eq!(rendered.text, section.frame(&after));
     }
 }

@@ -12,11 +12,13 @@ const TUI_IDLE_RESPONSE_CHROME_PREFIXES: &[&str] = &[
     "Continue from where you left off.",
 ];
 
+pub const RUNTIME_GUIDE_HEADER: &str = "[AgentDesk Runtime Guide]";
+
 const HIDDEN_HEADERS: &[&str] = &[
     "[Authoritative Instructions]",
     "[Tool Policy]",
     "[Shared Agent Rules]",
-    "[AgentDesk Runtime Guide]",
+    RUNTIME_GUIDE_HEADER,
     "[Channel Role Binding]",
     "[Agent Performance", // Existing sessions can still echo the retired prompt block.
     "[Secretary Delegation]",
@@ -65,6 +67,7 @@ pub enum PromptSection {
     RoleBinding,
     LongtermMemory,
     QueuedTurnRules,
+    SecretaryDelegation,
 }
 
 impl PromptSection {
@@ -83,6 +86,9 @@ impl PromptSection {
             Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
             Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
             Self::QueuedTurnRules => ("<adk:queued-turn-rules>", "</adk:queued-turn-rules>"),
+            Self::SecretaryDelegation => {
+                ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
+            }
         }
     }
 
@@ -91,7 +97,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -105,6 +111,7 @@ impl PromptSection {
         Self::RoleBinding,
         Self::LongtermMemory,
         Self::QueuedTurnRules,
+        Self::SecretaryDelegation,
     ];
 
     fn closing_marker(line: &str) -> Option<&'static str> {

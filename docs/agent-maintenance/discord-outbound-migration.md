@@ -1,12 +1,12 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs -->
 
-> Last refreshed: 2026-12-17 (manual: #8813 removed DM delivery from the API, CLI and outbound transport.)
+> Last refreshed: 2026-12-21 (against `main` @ `209cb443c3`).
+>
+> 2026-12-17 (manual: #8813 removed DM delivery from the API, CLI and outbound transport.)
 > Stall alerts still mention the owner in the original channel or thread.
 
-> Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response
-> tails; #8710 retired the scheduled outbox producer).
+> Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response tails; #8710 retired the scheduled outbox producer).
 >
 > `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
 > `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
@@ -123,13 +123,6 @@ through the existing exact-source recovery and delivery receipt checks.
 > removed, so `quality_regression_alerter`, the meeting notifications and the
 > voice producers no longer exist. Older notes below keep their history.)
 
-> Last refreshed: 2026-07-11 (#4448 review follow-up — quality regression
-> cooldowns and terminal auto-queue entry failures now commit their
-> `message_outbox` obligation in the same PostgreSQL transaction as the owning
-> state change. The shell monitor persists an action ID before submission and
-> uses the protected `/api/message-outbox/monitor-alerts` durable enqueue route,
-> so a crash before its local commit retries the same obligation.)
-
 > Last refreshed: 2026-07-11 (manual: scheduled-message source registration and touch gate).
 
 > Last refreshed: 2026-07-11 (#4247 S0 review follow-up — removing the sole
@@ -155,10 +148,9 @@ through the existing exact-source recovery and delivery receipt checks.
 > Existing outbox target identity and bot selection remain intact.
 
 > Implementation refresh for #1457 / #2368 / #2533 / #2535: v3 delivery now
-> covers dispatch outbox, review followups, issue announcements, monitoring
-> status, meeting notifications, short manual notifications, gateway
-> placeholder sends, routine Discord logs, and dispatch completion summaries
-> directly. `OutboundDeduper` has an in-flight reservation primitive for atomic
+> covers issue announcements, monitoring status, short manual notifications,
+> gateway placeholder sends, and routine Discord logs directly.
+> `OutboundDeduper` has an in-flight reservation primitive for atomic
 > lookup/send/record/release behavior, and migrated producers can share one
 > process-wide in-memory deduper after building their outbound delivery key.
 > Turn-owned delivery paths can pass a `CancelToken` so post-cancel sends,
@@ -437,8 +429,8 @@ button hits the manual outbound API, which is covered under §3.A
    gateway/turn-bridge, and short manual text.**
    These callsites now build v3 envelopes directly.
 3. **Landed in #2535 — final legacy bridge removal.**
-   Issue announcements, monitoring status, meeting notifications, routine
-   Discord logs, and the CLI text helper now build v3 envelopes directly.
+   Issue announcements, monitoring status, routine Discord logs, and the CLI
+   text helper now build v3 envelopes directly.
    `outbound/legacy.rs` (removed) was deleted; `transport.rs` owns the shared
    `DiscordOutboundClient`, `HttpOutboundClient`, fingerprint helper, and
    in-memory deduper.

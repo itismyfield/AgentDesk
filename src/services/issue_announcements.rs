@@ -1,6 +1,8 @@
 use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use chrono::{DateTime, Utc};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::{
@@ -168,8 +170,79 @@ pub async fn complete_issue_announcement_pg(
         return Ok(false);
     };
 
+    complete_loaded_issue_announcement_pg(pool, &row, &event).await?;
+    Ok(true)
+}
+
+pub(crate) async fn complete_open_issue_announcements_pg<C, F>(
+    pool: &PgPool,
+    repo: &str,
+    closed_events: C,
+    mainline_scanner: F,
+) where
+    C: FnOnce() -> Vec<IssueCompletionEvent>,
+    F: FnOnce(&str) -> Vec<i64>,
+{
+    let mut open_announcements = match load_open_announcements_for_repo_pg(pool, repo).await {
+        Ok(announcements) => announcements,
+        Err(error) => {
+            tracing::warn!(
+                "[github-sync] {repo}: failed to load open issue announcements: {error}"
+            );
+            return;
+        }
+    };
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for event in closed_events() {
+        let Some(row) = open_announcements.remove(&event.issue_number) else {
+            continue;
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{}: issue announcement completion edit failed: {error}",
+                event.issue_number
+            );
+        }
+    }
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for issue_number in mainline_scanner(repo) {
+        let Some(row) = open_announcements.remove(&issue_number) else {
+            continue;
+        };
+        let event = IssueCompletionEvent {
+            repo: repo.to_string(),
+            issue_number,
+            title: None,
+            kind: IssueCompletionKind::Merged,
+            pr_number: None,
+            pr_url: None,
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{issue_number}: mainline issue announcement completion edit failed: {error}"
+            );
+        }
+        if open_announcements.is_empty() {
+            break;
+        }
+    }
+}
+
+async fn complete_loaded_issue_announcement_pg(
+    pool: &PgPool,
+    row: &IssueAnnouncementRow,
+    event: &IssueCompletionEvent,
+) -> Result<(), String> {
     let title = event.title.as_deref().unwrap_or(&row.title);
-    let content = render_completed_card(title, &row, &event);
+    let content = render_completed_card(title, row, event);
     let log_key = format!("issue_announcement:{}:{}", event.repo, event.issue_number);
     let edit_result = match crate::credential::read_bot_token(
         crate::domain::bot_role::UtilityBotRole::Notify.alias(),
@@ -212,7 +285,7 @@ pub async fn complete_issue_announcement_pg(
                     event.repo, event.issue_number
                 )
             })?;
-            Ok(true)
+            Ok(())
         }
         Err(error) => {
             sqlx::query(
@@ -239,6 +312,33 @@ pub async fn complete_issue_announcement_pg(
             Err(error)
         }
     }
+}
+
+async fn load_open_announcements_for_repo_pg(
+    pool: &PgPool,
+    repo: &str,
+) -> Result<HashMap<i64, IssueAnnouncementRow>, String> {
+    let rows = sqlx::query(
+        "SELECT issue_number, title, channel_id, message_id, created_at
+         FROM issue_announcements
+         WHERE repo = $1
+           AND completed_at IS NULL
+           AND invalid_at IS NULL
+         ORDER BY issue_number ASC",
+    )
+    .bind(repo)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("load open issue announcements for {repo}: {error}"))?;
+
+    let mut announcements = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let issue_number: i64 = row
+            .try_get("issue_number")
+            .map_err(|error| format!("read issue announcement issue_number: {error}"))?;
+        announcements.insert(issue_number, parse_issue_announcement_row(&row)?);
+    }
+    Ok(announcements)
 }
 
 async fn resolve_announcement_channel_pg(
@@ -284,23 +384,24 @@ async fn load_open_announcement_pg(
     .await
     .map_err(|error| format!("load issue announcement {repo}#{issue_number}: {error}"))?;
 
-    row.map(|row| {
-        Ok(IssueAnnouncementRow {
-            title: row
-                .try_get("title")
-                .map_err(|error| format!("read issue announcement title: {error}"))?,
-            channel_id: row
-                .try_get("channel_id")
-                .map_err(|error| format!("read issue announcement channel_id: {error}"))?,
-            message_id: row
-                .try_get("message_id")
-                .map_err(|error| format!("read issue announcement message_id: {error}"))?,
-            created_at: row
-                .try_get("created_at")
-                .map_err(|error| format!("read issue announcement created_at: {error}"))?,
-        })
+    row.as_ref().map(parse_issue_announcement_row).transpose()
+}
+
+fn parse_issue_announcement_row(row: &PgRow) -> Result<IssueAnnouncementRow, String> {
+    Ok(IssueAnnouncementRow {
+        title: row
+            .try_get("title")
+            .map_err(|error| format!("read issue announcement title: {error}"))?,
+        channel_id: row
+            .try_get("channel_id")
+            .map_err(|error| format!("read issue announcement channel_id: {error}"))?,
+        message_id: row
+            .try_get("message_id")
+            .map_err(|error| format!("read issue announcement message_id: {error}"))?,
+        created_at: row
+            .try_get("created_at")
+            .map_err(|error| format!("read issue announcement created_at: {error}"))?,
     })
-    .transpose()
 }
 
 pub fn render_active_card(

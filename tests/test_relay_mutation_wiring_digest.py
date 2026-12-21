@@ -33,6 +33,22 @@ jobs:
     env: &shared
       RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "3"
     steps: [{run: "true"}]
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      relay_authority_mutations: "true"
+      rust_tests_skip: "false"
+    steps:
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          filters: |
+            relay_authority_mutation_sources:
+              - 'scripts/run_relay_authority_mutations.sh'
+      - id: comment_only
+        run: "true"
+      - id: mutation_wiring
+        run: python3 scripts/relay_mutation_wiring_digest.py
   relay_authority_mutations:
     runs-on: ubuntu-latest
     env: *shared
@@ -45,6 +61,22 @@ jobs:
 SCALAR = """\
 on: pull_request
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      relay_authority_mutations: "true"
+      rust_tests_skip: "false"
+    steps:
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          filters: |
+            relay_authority_mutation_sources:
+              - 'scripts/run_relay_authority_mutations.sh'
+      - id: comment_only
+        run: "true"
+      - id: mutation_wiring
+        run: python3 scripts/relay_mutation_wiring_digest.py
   relay_authority_mutations:
     runs-on: ubuntu-latest
     env:
@@ -133,6 +165,20 @@ class WiringDigestTests(unittest.TestCase):
         head = edit(REAL_WORKFLOW, "    name: Changed paths", "    name: Changed paths renamed")
         self.assertEqual(self.judge(REAL_WORKFLOW, head), "wiring_changed=false\n")
 
+    def test_changes_relay_gate_edit_runs_the_gate(self) -> None:
+        relay_out = next(line for line in REAL_WORKFLOW.split("\n")
+                         if line.startswith("      relay_authority_mutations: "))
+        for old, new in self.fresh_cases((
+            (relay_out, "      relay_authority_mutations: 'false'"),
+            ("              - 'scripts/run_relay_authority_mutations.sh'",
+             "              - 'scripts/other.sh'"),
+            ("          python3 scripts/relay_mutation_wiring_digest.py",
+             "          python3 scripts/relay_mutation_wiring_digest.py || true"),
+        )):
+            with self.subTest(edit=old.strip()):
+                self.assertEqual(self.judge(REAL_WORKFLOW, edit(REAL_WORKFLOW, old, new)),
+                                 "wiring_changed=true\n")
+
     def test_mutation_job_step_edit_runs_the_gate(self) -> None:
         line = "        run: bash scripts/run_relay_authority_mutations.sh"
         head = edit(REAL_WORKFLOW, line, line + " || true")
@@ -180,7 +226,7 @@ class WiringDigestTests(unittest.TestCase):
         """Run the step's own `run:` block under bash -e, as Actions does, after an unrelated
         edit: with PyYAML it says false; with PyYAML unimportable and its install failing
         it must still exit 0 and say true."""
-        step = next(s for s in yaml.safe_load(REAL_WORKFLOW)["jobs"]["relay_authority_mutations"]["steps"]
+        step = next(s for s in yaml.safe_load(REAL_WORKFLOW)["jobs"]["changes"]["steps"]
                     if s.get("id") == "mutation_wiring")
         self.merge_pr(REAL_WORKFLOW, edit(REAL_WORKFLOW, "    name: Changed paths",
                                           "    name: Changed paths renamed"))
