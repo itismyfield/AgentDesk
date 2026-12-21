@@ -18,11 +18,10 @@ use super::pieces::{Derived, ImageAttachment, PieceWork};
 use super::{AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::admission::OriginalGate;
-use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
-use crate::services::tui_o::repost::identity::{PieceKey, marker};
+use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter, ids_for_key};
+use crate::services::tui_o::repost::o_piece_delivery::PieceKey;
 use crate::services::tui_o::repost::projection::ReceiptOverlay;
 use crate::services::tui_o::repost::runner::{RepostHook, TurnWriter};
-use crate::services::tui_o::repost::send::RepostIds;
 use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 use crate::services::tui_o::store::ChannelStore;
@@ -602,7 +601,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
         let nonce = if attachment.is_none() && port.enforces_nonce() {
             PieceKey::new(piece.unit_key.clone(), piece.index)
-                .and_then(|key| RepostIds::for_piece(&marker(&key)))
+                .and_then(|key| ids_for_key(&key))
                 .map(|ids| ids.nonce().to_owned())
         } else {
             None
