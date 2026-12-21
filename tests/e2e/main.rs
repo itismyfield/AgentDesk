@@ -969,7 +969,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let t = Self::start(
                 name,
                 json!({
-                    "cold9747":{"answer":"started9284","idle_init":true},
+                    "cold9747":{"answer":"started9284","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
                     "followup9284":{"answer":"delivered9284"}
                 }),
             )
@@ -1096,37 +1096,66 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count("herdr turn refused"), 0);
         }
 
-        pub(crate) async fn replay_excerpt() -> Self {
-            let rows: Vec<Value> = include_str!("../fixtures/claude_replay_9379.jsonl")
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            let t = Self::start(
-                "replay",
-                json!({"excerpt9379":{"answer":"replayed9379","replay":rows}}),
-            )
-            .await;
-            t.replay(include_str!("../fixtures/claude_replay_9379.inputs.json"))
-                .await;
-            t
-        }
-
-        async fn replay(&self, timeline: &str) {
-            let schedule: Vec<Value> = serde_json::from_str(timeline).unwrap();
-            let start = tokio::time::Instant::now();
+        pub(crate) async fn replay_bundle(
+            kind: &'static str,
+            name: &str,
+            bundle: &str,
+        ) -> (Self, Vec<Value>) {
+            let bundle: Value = serde_json::from_str(bundle).unwrap();
+            let t = Self::start_with(kind, name, bundle.clone(), executable()).await;
             let mut events: Vec<Value> = Vec::new();
-            for row in schedule {
+            let mut start = tokio::time::Instant::now();
+            for row in bundle["inputs"].as_array().unwrap() {
+                if let Some(text) = row["after_text"].as_str() {
+                    t.visible(text).await;
+                    start = tokio::time::Instant::now();
+                }
                 let at = Duration::from_millis(row["at_ms"].as_u64().unwrap());
                 tokio::time::sleep_until(start + at).await;
                 if let Some(index) = row["redeliver"].as_u64() {
-                    self.mock
+                    t.mock
                         .dispatch
                         .send(events[index as usize].clone())
                         .unwrap();
                 } else {
-                    events.push(self.send(row["message"].as_str().unwrap()));
+                    events.push(t.send(row["message"].as_str().unwrap()));
                 }
+                start = tokio::time::Instant::now();
             }
+            (t, events)
+        }
+
+        pub(crate) fn assert_observed_binding(&self, bundle: &str) {
+            let bundle: Value = serde_json::from_str(bundle).unwrap();
+            let observed = bundle["observed_binding"].as_array().unwrap();
+            let name = format!("{}.log", self.channel);
+            let log = ["binding_events", "runtime/binding_events"]
+                .iter()
+                .find_map(|dir| fs::read_to_string(self.root.path().join(dir).join(&name)).ok())
+                .unwrap_or_default();
+            let replayed: Vec<Value> = log
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .map(|row| {
+                    let kind = row["new"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .next()
+                        .unwrap()
+                        .clone();
+                    json!([kind, row["cause"], row["evidence"]["hook_event"]])
+                })
+                .collect();
+            assert!(
+                replayed.len() >= observed.len()
+                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
+                        seen[0] == recorded[0]
+                            && seen[1] == recorded[1]
+                            && (recorded[2].is_null() || seen[2] == recorded[2])
+                    }),
+                "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
+            );
         }
 
         pub(crate) fn reactions(&self, event: &Value) -> std::collections::BTreeSet<String> {
@@ -1272,27 +1301,27 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             Self::start_for("claude", name, script).await
         }
 
-        pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
-            Self::start_with(kind, name, script, executable()).await
+        pub(crate) async fn start_for(kind: &'static str, name: &str, steps: Value) -> Self {
+            Self::start_with(kind, name, json!({"steps":steps}), executable()).await
         }
 
         pub(crate) async fn start_with(
             kind: &'static str,
             name: &str,
-            script: Value,
+            control: Value,
             binary: PathBuf,
         ) -> Self {
-            Self::start_configured(kind, name, script, binary, None).await
+            Self::start_configured(kind, name, control, binary, None).await
         }
 
         pub(crate) async fn start_agy_translation(
-            script: Value,
+            steps: Value,
             endpoint: std::net::SocketAddr,
         ) -> Self {
             Self::start_configured(
                 "antigravity",
                 "agy-thinking-translate",
-                script,
+                json!({"steps":steps}),
                 executable(),
                 Some(endpoint),
             )
@@ -1302,7 +1331,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         async fn start_configured(
             kind: &'static str,
             name: &str,
-            script: Value,
+            mut control: Value,
             binary: PathBuf,
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
@@ -1313,8 +1342,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             } else {
                 "HERDR_PANE_ID"
             };
-            let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
-                "agentdesk":binary.canonicalize().unwrap()});
+            control["pane_env"] = json!(pane_env);
+            control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
+            control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart_with(binary).await;
             if matches!(
@@ -1331,7 +1361,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 provider,
                 "clear",
                 json!({
-                    "held9054":{"stream":"running9054","answer":"old9054"},
+                    "held9054":{"answer":"old9054","events":["user",{"hook":"UserPromptSubmit"},{"stream":"running9054"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},
                     "next9054":{"answer":"fresh9054"}
                 }),
             )
@@ -1387,7 +1417,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "codex",
                 "clear",
                 json!({
-                    "held9054":{"stream":"working9054","wait_dialog":true,"answer":"old9054"},
+                    "held9054":{"answer":"old9054","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9054","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                     "next9054":{"answer":"fresh9054"}
                 }),
             )
@@ -1716,8 +1746,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap(),
                 "steps":{
-                    "before9804":{"answer":"old-worktree9804","move_after_stop":relative},
-                    "after9804":{"answer":"same-execution9804","pause_before_hook":true}
+                    "before9804":{"answer":"old-worktree9804","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},{"move":relative},"ready"]},
+                    "after9804":{"answer":"same-execution9804","events":["user",{"wait":"release"},{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready"]}
                 }
             });
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
