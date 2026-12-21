@@ -166,7 +166,7 @@ pub(crate) async fn run(
             ))
         };
     }
-    worker_registry.run_boot_only_steps().await?;
+    refresh_memory_health_for_startup().await;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
     if let Some(pool) = pg_pool.clone() {

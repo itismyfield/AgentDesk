@@ -262,8 +262,8 @@
   startup staging, and supervision, including the `dispatch_outbox_loop` worker
   arm. `src/server/worker_registry/status.rs` owns read-only active-worker status.
   `src/server/mod.rs` (`run`) creates the registry
-  (`SupervisedWorkerRegistry::new`), runs boot-only steps
-  (`run_boot_only_steps`), and starts workers after boot reconcile
+  (`SupervisedWorkerRegistry::new`), primes memory health
+  (`refresh_memory_health_for_startup`), and starts workers after boot reconcile
   (`start_after_boot_reconcile`).
 - legacy_modules: none. Workers are centrally registered, but most entries still
   assume that every server process may start its local loop.
