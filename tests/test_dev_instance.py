@@ -147,6 +147,32 @@ class InstanceDeclarationTests(unittest.TestCase):
         with self.assertRaises(InstanceError):
             validate_profile(other)
 
+    def test_herdr_codex_binds_only_enabled_tui_channels(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        for claude in (False, True):
+            with self.subTest(claude=claude):
+                selected["features"].update(herdr_codex=True, herdr_claude=claude)
+                validate_profile(selected)
+                config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+                expected = selected["channels"] if claude else [selected["channels"][1]]
+                self.assertEqual(config["session_hosts"]["herdr"]["channels"],
+                                 dict.fromkeys(expected, "test-" + self.instance_id))
+                self.assertIs(config["runtime"]["herdr_turn_enabled"], True)
+
+    def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
+        for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}):
+            with self.subTest(overrides=overrides), self.assertRaises(InstanceError):
+                selected = profile()
+                selected["features"]["herdr_codex"] = True
+                selected["features"].update(overrides)
+                validate_profile(selected)
+        other = agy_profile()
+        other["features"]["herdr_codex"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)
