@@ -46,7 +46,7 @@ mod runtime {
                 request: &DecisionRequest,
                 body: &Value,
                 budget: Duration,
-            ) -> Result<DecisionResult, NoAnswerReason> {
+            ) -> Result<(DecisionResult, Option<u64>), NoAnswerReason> {
                 let client = self
                     .client
                     .as_ref()
@@ -77,7 +77,7 @@ mod runtime {
                 if let Some(tokens) = tokens {
                     self.input_tokens.fetch_add(tokens, Ordering::Relaxed);
                 }
-                parse_response(&request.question, &data)
+                Ok((parse_response(&request.question, &data)?, tokens))
             }
 
             async fn fetch(
@@ -260,170 +260,8 @@ mod runtime {
         #[path = "key_initial_env.rs"]
         mod initial_env;
     }
-    mod parser {
-        use super::super::types::{DecisionResult, DecisionValue, NoAnswerReason, Question};
-        use serde_json::Value;
-        use std::collections::{BTreeMap, BTreeSet};
-
-        pub(in crate::services::decision_gate) fn parse_response(
-            question: &Question,
-            data: &Value,
-        ) -> Result<DecisionResult, NoAnswerReason> {
-            let answer = match data.get("answers").and_then(|answers| answers.get("q")) {
-                Some(answer) if !answer.is_null() => answer,
-                _ if data
-                    .get("prompt_feedback")
-                    .or_else(|| data.get("promptFeedback"))
-                    .is_some_and(|feedback| !feedback.is_null()) =>
-                {
-                    return Err(NoAnswerReason::Blocked);
-                }
-                _ => return Err(NoAnswerReason::MissingAnswer),
-            };
-            let confidence = probability(&answer["confidence"])?;
-            let (choice, probabilities) = match question {
-                Question::Noul { .. } if answer["type"] == "noul" => {
-                    let value = probability(&answer["noul"])?;
-                    (
-                        DecisionValue::Noul {
-                            answer: value >= 0.5,
-                            p_yes: value,
-                        },
-                        BTreeMap::from([("true".into(), value), ("false".into(), 1.0 - value)]),
-                    )
-                }
-                Question::Choice { options, .. } if answer["type"] == "choice" => {
-                    let expected = options.iter().map(|(key, _)| key.clone()).collect();
-                    let probabilities = distribution(&answer["probabilities"], &expected)?;
-                    let selected = answer["choice"]
-                        .as_str()
-                        .ok_or(NoAnswerReason::InvalidResponse)?;
-                    let selected_probability = probabilities
-                        .get(selected)
-                        .ok_or(NoAnswerReason::InvalidResponse)?;
-                    let maximum = probabilities.values().copied().fold(0.0, f64::max);
-                    if selected_probability + 1e-9 < maximum {
-                        return Err(NoAnswerReason::InvalidResponse);
-                    }
-                    (DecisionValue::Choice(selected.into()), probabilities)
-                }
-                Question::Score { levels, .. } if answer["type"] == "score" => {
-                    let score = answer["score"]
-                        .as_f64()
-                        .ok_or(NoAnswerReason::InvalidResponse)?;
-                    if !score.is_finite() || !(0.0..=(levels.len() - 1) as f64).contains(&score) {
-                        return Err(NoAnswerReason::InvalidResponse);
-                    }
-                    let expected = (0..levels.len()).map(|i| i.to_string()).collect();
-                    (
-                        DecisionValue::Score(score),
-                        distribution(&answer["probabilities"], &expected)?,
-                    )
-                }
-                _ => return Err(NoAnswerReason::InvalidResponse),
-            };
-            Ok(DecisionResult::Answer {
-                choice,
-                confidence,
-                probabilities,
-            })
-        }
-
-        fn probability(value: &Value) -> Result<f64, NoAnswerReason> {
-            value
-                .as_f64()
-                .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-                .ok_or(NoAnswerReason::InvalidResponse)
-        }
-
-        fn distribution(
-            value: &Value,
-            expected: &BTreeSet<String>,
-        ) -> Result<BTreeMap<String, f64>, NoAnswerReason> {
-            let object = value.as_object().ok_or(NoAnswerReason::InvalidResponse)?;
-            if object.keys().cloned().collect::<BTreeSet<_>>() != *expected {
-                return Err(NoAnswerReason::InvalidResponse);
-            }
-            let probabilities: BTreeMap<_, _> = object
-                .iter()
-                .map(|(key, value)| Ok((key.clone(), probability(value)?)))
-                .collect::<Result<_, NoAnswerReason>>()?;
-            if !(0.99..=1.01).contains(&probabilities.values().sum::<f64>()) {
-                return Err(NoAnswerReason::InvalidResponse);
-            }
-            Ok(probabilities)
-        }
-    }
-    mod request {
-        use super::super::types::{DecisionRequest, NoAnswerReason, Question};
-        use serde_json::{Value, json};
-        use std::collections::BTreeSet;
-
-        pub(super) fn body(request: &DecisionRequest) -> Result<Value, NoAnswerReason> {
-            if request.input_text.trim().is_empty() || request.template_version.trim().is_empty() {
-                return Err(NoAnswerReason::InvalidRequest);
-            }
-            let question = match &request.question {
-                Question::Noul {
-                    instructions,
-                    true_description,
-                    false_description,
-                } => {
-                    let mut criteria = serde_json::Map::new();
-                    if let Some(description) = true_description {
-                        criteria.insert("true_description".into(), json!(description));
-                    }
-                    if let Some(description) = false_description {
-                        criteria.insert("false_description".into(), json!(description));
-                    }
-                    let mut question = json!({"type": "noul", "instructions": instructions});
-                    if !criteria.is_empty() {
-                        question["criteria"] = Value::Object(criteria);
-                    }
-                    question
-                }
-                Question::Choice {
-                    instructions,
-                    options,
-                } => {
-                    let unique: BTreeSet<_> = options.iter().map(|(key, _)| key).collect();
-                    if !(2..=255).contains(&options.len())
-                        || unique.len() != options.len()
-                        || options.iter().any(|(key, description)| {
-                            key.trim().is_empty() || description.trim().is_empty()
-                        })
-                    {
-                        return Err(NoAnswerReason::InvalidRequest);
-                    }
-                    let criteria: serde_json::Map<_, _> = options
-                        .iter()
-                        .map(|(key, description)| (key.clone(), json!(description)))
-                        .collect();
-                    json!({"type": "choice", "instructions": instructions, "criteria": criteria})
-                }
-                Question::Score {
-                    instructions,
-                    levels,
-                } => {
-                    if !(2..=255).contains(&levels.len())
-                        || levels.iter().any(|level| level.trim().is_empty())
-                    {
-                        return Err(NoAnswerReason::InvalidRequest);
-                    }
-                    json!({"type": "score", "instructions": instructions, "criteria": levels})
-                }
-            };
-            if question["instructions"]
-                .as_str()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return Err(NoAnswerReason::InvalidRequest);
-            }
-            Ok(
-                json!({"model": "gemini-decision-2", "input": [{"type": "text", "text": request.input_text}], "questions": {"q": question}}),
-            )
-        }
-    }
+    mod parser;
+    mod request;
     pub use key::{KeyLookupOutcome, SecretString};
     pub(super) use parser::parse_response;
 
@@ -496,9 +334,18 @@ mod runtime {
 
         pub async fn decide(&self, request: &DecisionRequest) -> DecisionAttempt {
             let start = Instant::now();
-            let result = self.attempt(request, start).await;
+            let result = self
+                .attempt(request, start)
+                .await
+                .unwrap_or_else(|reason| (DecisionResult::NoAnswer(reason), None));
             DecisionAttempt {
-                result: result.unwrap_or_else(DecisionResult::NoAnswer),
+                result: result.0,
+                #[cfg(test)]
+                observation: DecisionObservation {
+                    template_version: request.template_version.clone(),
+                    elapsed_ms: start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                    input_tokens: result.1,
+                },
             }
         }
 
@@ -506,10 +353,10 @@ mod runtime {
             &self,
             request: &DecisionRequest,
             start: Instant,
-        ) -> Result<DecisionResult, NoAnswerReason> {
+        ) -> Result<(DecisionResult, Option<u64>), NoAnswerReason> {
             let budget = match self.policy_for(&request.scope) {
                 Ok(budget) => budget,
-                Err(reason) => return Ok(DecisionResult::Off(reason)),
+                Err(reason) => return Ok((DecisionResult::Off(reason), None)),
             };
             let body = request::body(request)?;
             let deadline = start + budget;
@@ -520,7 +367,7 @@ mod runtime {
                 return Err(NoAnswerReason::Timeout);
             }
             if let Err(reason) = self.policy_for(&request.scope) {
-                return Ok(DecisionResult::Off(reason));
+                return Ok((DecisionResult::Off(reason), None));
             }
             result
         }
@@ -551,125 +398,7 @@ mod runtime {
     #[cfg(test)]
     mod tests;
 }
-mod types {
-    use std::collections::BTreeMap;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum OffReason {
-        NotInstalled,
-        MissingKey,
-        GlobalDisabled,
-        FeatureDisabled,
-        PolicyUnavailable,
-    }
-
-    impl OffReason {
-        pub fn as_str(self) -> &'static str {
-            match self {
-                Self::NotInstalled => "not_installed",
-                Self::MissingKey => "missing_key",
-                Self::GlobalDisabled => "global_disabled",
-                Self::FeatureDisabled => "feature_disabled",
-                Self::PolicyUnavailable => "policy_unavailable",
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    pub enum DecisionResult {
-        Off(OffReason),
-        NoAnswer(NoAnswerReason),
-        Answer {
-            choice: DecisionValue,
-            confidence: f64,
-            probabilities: BTreeMap<String, f64>,
-        },
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum NoAnswerReason {
-        InvalidRequest,
-        Timeout,
-        Transport,
-        Authentication,
-        Billing,
-        RateLimited,
-        ProviderError,
-        Blocked,
-        MissingAnswer,
-        InvalidResponse,
-        ClientUnavailable,
-    }
-
-    impl NoAnswerReason {
-        pub fn as_str(self) -> &'static str {
-            match self {
-                Self::InvalidRequest => "invalid_request",
-                Self::Timeout => "timeout",
-                Self::Transport => "transport",
-                Self::Authentication => "authentication",
-                Self::Billing => "billing",
-                Self::RateLimited => "rate_limited",
-                Self::ProviderError => "provider_error",
-                Self::Blocked => "blocked",
-                Self::MissingAnswer => "missing_answer",
-                Self::InvalidResponse => "invalid_response",
-                Self::ClientUnavailable => "client_unavailable",
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    pub enum DecisionValue {
-        Noul { answer: bool, p_yes: f64 },
-        Choice(String),
-        Score(f64),
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    pub enum Feature {
-        Api,
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct Scope {
-        pub feature: Feature,
-    }
-
-    #[derive(Debug, Clone, serde::Deserialize)]
-    #[serde(tag = "format", rename_all = "snake_case")]
-    pub enum Question {
-        #[serde(rename = "bool")]
-        Noul {
-            #[serde(rename = "question")]
-            instructions: String,
-            true_description: Option<String>,
-            false_description: Option<String>,
-        },
-        Choice {
-            #[serde(rename = "question")]
-            instructions: String,
-            options: Vec<(String, String)>,
-        },
-        Score {
-            #[serde(rename = "question")]
-            instructions: String,
-            levels: Vec<String>,
-        },
-    }
-
-    pub struct DecisionRequest {
-        pub scope: Scope,
-        pub template_version: String,
-        pub input_text: String,
-        pub question: Question,
-    }
-
-    #[derive(Debug, PartialEq)]
-    pub struct DecisionAttempt {
-        pub result: DecisionResult,
-    }
-}
+mod types;
 
 pub use runtime::key::capture_initial_keys;
 pub use runtime::{DecisionGate, KeyLookupOutcome, SecretString, installed, usage};

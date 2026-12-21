@@ -128,7 +128,6 @@ fn discovery_notifier() -> Arc<Notify> {
 /// Request the next discovery tick to run as soon as possible without waiting
 /// for the polling interval to elapse. Idempotent (extra calls coalesce — at
 /// most one wakeup is queued by `Notify::notify_one`).
-#[cfg(test)]
 pub fn request_discovery_tick() {
     discovery_notifier().notify_one();
 }
@@ -140,7 +139,6 @@ pub fn request_discovery_tick() {
 ///
 /// Logs at WARN if the directory builder rejects a per-binding collision so
 /// operators can fix the config without aborting the whole tick.
-#[cfg(test)]
 pub async fn build_channel_directory_from_pg(
     pool: &PgPool,
 ) -> Result<ChannelDirectory, sqlx::Error> {

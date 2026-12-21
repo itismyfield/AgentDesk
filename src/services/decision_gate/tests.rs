@@ -103,6 +103,7 @@ async fn dormant_and_missing_key_calls_remain_off_without_logs() {
     for _ in 0..10 {
         let attempt = gate.decide(&request()).await;
         assert_eq!(attempt.result, DecisionResult::Off(OffReason::MissingKey));
+        assert_eq!(attempt.observation.input_tokens, None);
     }
 }
 

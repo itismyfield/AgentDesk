@@ -205,8 +205,11 @@ async fn http_answers_and_failure_classes_are_sanitized_without_retries() {
         let attempt = await_within(gate.decide(&request()), WAIT_CAP).await;
         if let Some(reason) = expected {
             assert_eq!(attempt.result, DecisionResult::NoAnswer(reason));
+            assert_eq!(attempt.observation.input_tokens, None);
         } else {
             assert!(matches!(attempt.result, DecisionResult::Answer { .. }));
+            assert_eq!(attempt.observation.input_tokens, Some(209));
+            assert_eq!(attempt.observation.template_version, "fixture-v1");
         }
         assert!(!format!("{attempt:?}").contains("fixture-only-memory-credential"));
         assert!(
