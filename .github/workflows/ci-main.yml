@@ -20,6 +20,7 @@ on:
       - 'prompts/channel-role-binding.md'
       - 'prompts/longterm-memory.md'
       - 'prompts/queued-turn-rules.md'
+      - 'prompts/secretary-delegation.md'
   workflow_dispatch:
     inputs:
       cold_build:

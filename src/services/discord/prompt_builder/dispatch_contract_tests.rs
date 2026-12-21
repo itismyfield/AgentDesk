@@ -147,7 +147,49 @@ fn secretary_channel_replaces_peer_directory() {
             assert!(layer.enabled);
             assert!(prompt.contains(layer.full_content.as_deref().unwrap()));
             assert!(guidance_layers.next().is_none());
+            if is_secretary {
+                use crate::services::agent_identity::{identity_from_parts, identity_label};
+                let provider = crate::services::provider::ProviderKind::Claude;
+                let identity = identity_from_parts(
+                    "build-specialist",
+                    "Build Specialist",
+                    provider,
+                    None,
+                    None,
+                );
+                let before = format!(
+                    "[Secretary Delegation]\n\
+                     Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.\n\
+                     To delegate, call `POST /api/agents/{{id}}/handoff` with the selected agent ID in the path. Send JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task and necessary context>\", \"channel_kind\": \"cc\", \"delegation\": true}}`.\n\
+                     Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.\n\
+                     Use `triage` as `from_agent_id`.\n\
+                     Available peer agents:\n\
+                     - {} (Build Specialist) [id: build-specialist] — best for: build-failures",
+                    identity_label(&identity)
+                );
+                assert_eq!(
+                    layer.full_content.as_deref(),
+                    Some(
+                        format!(
+                            "<adk:secretary-delegation>\n{before}\n</adk:secretary-delegation>"
+                        )
+                        .as_str()
+                    )
+                );
+            }
         }
+        let config = crate::runtime_layout::config_dir(fixture.root());
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("secretary-delegation.md"),
+            "[Secretary Delegation]\nDelegate as {{agent.id}}.",
+        )
+        .unwrap();
+        let prompt =
+            build(secretary, PromptProfiles::foreground(DispatchProfile::Full)).system_prompt;
+        assert!(prompt.contains(
+            "<adk:secretary-delegation>\n[Secretary Delegation]\nDelegate as triage.\n</adk:secretary-delegation>"
+        ));
     });
 }
 
