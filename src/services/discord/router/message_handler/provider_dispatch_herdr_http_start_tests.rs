@@ -281,8 +281,45 @@ fn idle_endpoint(endpoint: &str) {
     let fallback = FallbackCount::new();
     let original = intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
+        if endpoint == "start" {
+            intake.writer_gate.uncertain_for_test();
+            let provider = &ProviderKind::Claude;
+            let channel = ChannelId::new(CHANNEL);
+            let refusal = crate::services::turn_host::intake_refusal_before_turn(
+                Some(&fx.pool),
+                provider,
+                CHANNEL,
+                || {
+                    discord::adk_session::build_adk_session_key(
+                        &intake.shared,
+                        channel,
+                        provider,
+                        None,
+                    )
+                },
+            )
+            .await;
+            assert_eq!(
+                refusal,
+                Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady)
+            );
+        }
         let first = call(&app, endpoint, "external-http-bound-origin").await;
         assert_eq!(first.0, StatusCode::OK, "{endpoint}: {}", first.1);
+        if endpoint == "start" {
+            assert_eq!(first.1["status"], "accepted");
+            let repeated = call(&app, endpoint, "external-http-bound-origin").await;
+            assert_eq!(repeated, first);
+            assert_eq!(fx.rig.sends().len(), before);
+            let receipts = intake
+                .mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            assert_eq!(receipts["admission_receipts"].as_array().unwrap().len(), 1);
+            assert_eq!(receipts["items"].as_array().unwrap().len(), 1);
+            intake.writer_gate.acquired();
+        }
         tokio::time::timeout(LIMIT, async {
             loop {
                 let state = intake
@@ -448,7 +485,12 @@ fn external_herdr_http_refusals_do_not_claim_the_guid_pg() {
                     .await
                     .unwrap();
             }
-            for endpoint in ["start", "deliver"] {
+            let endpoints = if reason == "writer" {
+                &["deliver"][..]
+            } else {
+                &["start", "deliver"]
+            };
+            for &endpoint in endpoints {
                 let response = call(&app, endpoint, &format!("refused-{reason}-{endpoint}")).await;
                 assert_eq!(
                     response.0,

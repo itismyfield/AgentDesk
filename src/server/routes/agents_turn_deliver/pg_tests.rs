@@ -310,7 +310,8 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             host.hold_managed_row(parent);
             HeadlessHost::count_dispatches(parent);
             let input = json!({"prompt":"behind foreign row", "channel_id":parent.to_string(),
-            "origin_id":"managed-collision"})
+            "origin_id":"managed-collision", "source":"wake-watch",
+            "metadata":{"routine_id":"foreign-row-routine"}})
             .to_string();
             let queued = post(&app, &uri, &input).await;
             assert_eq!(queued.0, StatusCode::OK, "{}", queued.1);
@@ -322,6 +323,26 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             );
             host.assert_managed_row_preserved(parent).await;
             assert_eq!(HeadlessHost::dispatches(parent), 0);
+            let captured = host.capture_turn(parent, "foreign-routine");
+            HeadlessHost::count_dispatches(parent);
+            assert!(crate::services::discord::clear_inflight_state(
+                &provider,
+                parent.get()
+            ));
+            let kick = || {
+                crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
+                    &host.shared,
+                    &provider,
+                    parent,
+                    "foreign routine row released",
+                )
+            };
+            let (_, (submitted, _)) = tokio::join!(kick(), captured);
+            assert!(submitted.contains("foreign-row-routine"), "{submitted}");
+            assert!(submitted.contains("behind foreign row"), "{submitted}");
+            kick().await;
+            assert!(queue_texts(&host.shared, parent.get()).await.is_empty());
+            assert_eq!(HeadlessHost::dispatches(parent), 1);
         }
         if index == 0 {
             HeadlessHost::count_dispatches(parent);
