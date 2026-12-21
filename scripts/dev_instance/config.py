@@ -489,7 +489,9 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
         }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
-        **({"runtime": {"herdr_turn_enabled": True}} if herdr_claude or herdr_codex else {}),
+        **({"runtime": {switch: True for switch, enabled in (("herdr_turn_enabled", herdr_claude),
+                                                             ("herdr_codex_turn_enabled", herdr_codex))
+                        if enabled}} if herdr_claude or herdr_codex else {}),
         **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }

@@ -159,7 +159,8 @@ class InstanceDeclarationTests(unittest.TestCase):
                 expected = selected["channels"] if claude else [selected["channels"][1]]
                 self.assertEqual(config["session_hosts"]["herdr"]["channels"],
                                  dict.fromkeys(expected, "test-" + self.instance_id))
-                self.assertIs(config["runtime"]["herdr_turn_enabled"], True)
+                self.assertEqual(config["runtime"], {"herdr_turn_enabled": True, "herdr_codex_turn_enabled": True}
+                                 if claude else {"herdr_codex_turn_enabled": True})
 
     def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
         for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}):
