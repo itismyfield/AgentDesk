@@ -1,6 +1,6 @@
-mod terminal_outcomes;
-mod scheduled_claim;
 mod definition_reads;
+mod scheduled_claim;
+mod terminal_outcomes;
 use anyhow::{Error, Result, anyhow};
 mod automation_inventory;
 

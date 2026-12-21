@@ -210,7 +210,12 @@ impl RoutineDiscordLogger {
             .is_some()
         {
             return self
-                .log_actionable_to_routine_target_with_ttl(store, routine, paused_for_secs, dedupe_ttl_secs)
+                .log_actionable_to_routine_target_with_ttl(
+                    store,
+                    routine,
+                    paused_for_secs,
+                    dedupe_ttl_secs,
+                )
                 .await;
         }
 
@@ -234,16 +239,17 @@ impl RoutineDiscordLogger {
         let message = stale_paused_message(routine, paused_for_secs);
         let session_key = stale_paused_session_key(&routine.id);
         self.log_to_routine_target(
-                    Some(store),
-                    &routine.id,
-                    &routine.name,
-                    routine.agent_id.as_deref(),
-                    routine.discord_thread_id.as_deref(),
-                    STALE_PAUSED_REASON_CODE,
-                    &session_key,
-                    &message,
-                    Some(dedupe_ttl_secs),
-                ).await
+            Some(store),
+            &routine.id,
+            &routine.name,
+            routine.agent_id.as_deref(),
+            routine.discord_thread_id.as_deref(),
+            STALE_PAUSED_REASON_CODE,
+            &session_key,
+            &message,
+            Some(dedupe_ttl_secs),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
