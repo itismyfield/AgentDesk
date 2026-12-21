@@ -649,7 +649,7 @@ pub async fn auto_retry_with_history(
         )
     {
         crate::services::discord::receipt_settle::retry_refused(
-            shared.pg_pool.as_ref(),
+            shared,
             provider,
             channel_id.get(),
             user_message_id.get(),

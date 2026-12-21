@@ -501,6 +501,10 @@ impl P11TerminationRig {
         });
     }
 
+    pub fn pane_gone(&self) -> bool {
+        self.server.gone.load(Ordering::SeqCst)
+    }
+
     pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
         let label = match token {
             Some(_) => logical.to_owned(),

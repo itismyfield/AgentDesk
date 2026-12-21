@@ -8,11 +8,11 @@ use axum::Router;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::services::discord::herdr_terminate::route_tests::{
-    JSON, LOOPBACK, body, capture, post, results_of, switch,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedRecord, bind_pg, retire_pg,
+};
+use crate::services::discord::herdr_terminate::route_tests::{
+    JSON, LOOPBACK, body, capture, post, results_of, switch,
 };
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, load, probe_after_close, probe_after_fence,
@@ -370,7 +370,13 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
                     panic!("missing execution");
                 };
                 if matches!(race, ClearFenceRace::ChangedEvidence) {
-                    execution.expected.as_mut().unwrap().root.start.push_str("-changed");
+                    execution
+                        .expected
+                        .as_mut()
+                        .unwrap()
+                        .root
+                        .start
+                        .push_str("-changed");
                     assert_eq!(
                         sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE id = $2")
                             .bind(serde_json::to_value(execution).unwrap())
@@ -416,7 +422,8 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
             TerminationResult::Retired
         })
         .for_clear();
-        let result = terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await;
+        let result =
+            terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await;
         let (state, close_count, postlude_count) = match race {
             ClearFenceRace::Bind => {
                 assert_eq!(result, TerminationResult::Retired);

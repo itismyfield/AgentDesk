@@ -2,8 +2,8 @@
 //! force cancel, and the close of an execution no row records.
 mod authority;
 mod close_target;
-use close_target::CloseTarget;
 pub(super) use authority::guard_child_close;
+use close_target::CloseTarget;
 pub mod http_force;
 mod idle_cleanup;
 mod never_started;
@@ -718,7 +718,8 @@ async fn terminate_with_scope(
         None
     };
     let closed = async {
-        if (proof != ExplicitProof::Clear && load(pool, &request.session_key).await.as_ref() != Ok(&row))
+        if (proof != ExplicitProof::Clear
+            && load(pool, &request.session_key).await.as_ref() != Ok(&row))
             || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
         {
             if !retired {
@@ -771,7 +772,9 @@ async fn terminate_with_scope(
         return Err(error);
     }
     #[cfg(unix)]
-    let native_result = if provider == ProviderKind::Claude {
+    let native_result = if provider == ProviderKind::Claude
+        || (provider == ProviderKind::Codex && proof == ExplicitProof::Clear)
+    {
         settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
             .await?
     } else {
