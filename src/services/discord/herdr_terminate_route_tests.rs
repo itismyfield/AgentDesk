@@ -11,7 +11,13 @@ use serde_json::{Value, json};
 use crate::services::discord::herdr_terminate::route_tests::{
     JSON, LOOPBACK, body, capture, post, results_of, switch,
 };
-use crate::services::discord::herdr_terminate::{probe_after_close, probe_after_fence, test_queue};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedCasOutcome, HostedRecord, bind_pg, retire_pg,
+};
+use crate::services::discord::herdr_terminate::{
+    OperatorTerminate, TerminationResult, load, probe_after_close, probe_after_fence,
+    terminate_explicit_herdr_for_test, test_queue,
+};
 use crate::services::discord::{ChannelId, SharedData};
 #[path = "herdr_terminate/never_started_tests.rs"]
 mod never_started_tests;
@@ -341,4 +347,128 @@ fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
         let queued = test_queue::queued_texts(&node.shared, channel).await;
         assert_eq!(queued, [test_queue::ORIGINAL]);
     });
+}
+
+#[derive(Clone, Copy)]
+enum ClearFenceRace {
+    Bind,
+    SiblingRetired,
+    ChangedEvidence,
+    ChangedAgain,
+}
+
+fn clear_fence_race(name: &str, race: ClearFenceRace) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    with_node(name, Stored::NeverAttached, async move |rig, node| {
+        let _hidden = matches!(race, ClearFenceRace::SiblingRetired).then(|| rig.hide_panes());
+        let (pool, key) = (node.pool.clone(), node.key.clone());
+        probe_after_fence(Box::new(move || {
+            Box::pin(async move {
+                let row = load(&pool, &key).await.unwrap();
+                let HostedRecord::Known(mut execution) = row.record.clone() else {
+                    panic!("missing execution");
+                };
+                if matches!(race, ClearFenceRace::ChangedEvidence) {
+                    execution.expected.as_mut().unwrap().root.start.push_str("-changed");
+                    assert_eq!(
+                        sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE id = $2")
+                            .bind(serde_json::to_value(execution).unwrap())
+                            .bind(row.session_id())
+                            .execute(&pool)
+                            .await
+                            .unwrap()
+                            .rows_affected(),
+                        1
+                    );
+                    return;
+                }
+                let advanced = if matches!(race, ClearFenceRace::SiblingRetired) {
+                    retire_pg(&pool, &row, &execution.owner, herdr::EXECUTION).await
+                } else {
+                    bind_pg(&pool, &row, &execution.owner, herdr::EXECUTION).await
+                };
+                assert_eq!(advanced.unwrap(), HostedCasOutcome::Written);
+                if matches!(race, ClearFenceRace::ChangedAgain) {
+                    probe_after_fence(Box::new(move || {
+                        Box::pin(async move {
+                            let row = load(&pool, &key).await.unwrap();
+                            assert_eq!(
+                                retire_pg(&pool, &row, &execution.owner, herdr::EXECUTION)
+                                    .await
+                                    .unwrap(),
+                                HostedCasOutcome::Written
+                            );
+                        })
+                    }));
+                }
+            })
+        }));
+
+        let postludes = Arc::new(AtomicUsize::new(0));
+        let observed = postludes.clone();
+        let request = OperatorTerminate {
+            session_key: node.key.clone(),
+            execution_nonce: herdr::EXECUTION.into(),
+        }
+        .after_retire(move |_| async move {
+            observed.fetch_add(1, Ordering::Relaxed);
+            TerminationResult::Retired
+        })
+        .for_clear();
+        let result = terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await;
+        let (state, close_count, postlude_count) = match race {
+            ClearFenceRace::Bind => {
+                assert_eq!(result, TerminationResult::Retired);
+                (herdr::HostedState::Retired, 1, 1)
+            }
+            ClearFenceRace::SiblingRetired => {
+                assert_eq!(result, TerminationResult::Retired);
+                (herdr::HostedState::Retired, 0, 1)
+            }
+            ClearFenceRace::ChangedEvidence | ClearFenceRace::ChangedAgain => {
+                assert_eq!(result.outcome().0, "refused", "{result:?}");
+                let state = match race {
+                    ClearFenceRace::ChangedEvidence => herdr::HostedState::Pending,
+                    _ => herdr::HostedState::Retired,
+                };
+                (state, 0, 0)
+            }
+        };
+        assert_eq!(node.row().await, Some((state, herdr::EXECUTION.into())));
+        assert_eq!(closes(rig), close_count);
+        assert_eq!(postludes.load(Ordering::Relaxed), postlude_count);
+    });
+}
+
+#[test]
+fn clear_rechecks_a_newly_bound_execution_once_pg() {
+    clear_fence_race(
+        "clear_rechecks_a_newly_bound_execution_once_pg",
+        ClearFenceRace::Bind,
+    );
+}
+
+#[test]
+fn clear_does_not_retry_changed_process_evidence_pg() {
+    clear_fence_race(
+        "clear_does_not_retry_changed_process_evidence_pg",
+        ClearFenceRace::ChangedEvidence,
+    );
+}
+
+#[test]
+fn clear_does_not_retry_a_second_fence_change_pg() {
+    clear_fence_race(
+        "clear_does_not_retry_a_second_fence_change_pg",
+        ClearFenceRace::ChangedAgain,
+    );
+}
+
+#[test]
+fn clear_confirms_a_sibling_retirement_without_closing_again_pg() {
+    clear_fence_race(
+        "clear_confirms_a_sibling_retirement_without_closing_again_pg",
+        ClearFenceRace::SiblingRetired,
+    );
 }

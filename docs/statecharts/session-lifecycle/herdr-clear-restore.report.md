@@ -33,6 +33,19 @@ Clear 규칙의 범위는 정확한 기존 종료 권한과 종료 확인이 결
 
 복원 규칙은 결정 A에 따른다. 세 증거로 계속 적격인 경우에만 기존 recovery 재평가와 원자 close에 약한 공정성을 가정한다. legacy의 소급 소유 판정, 장기간 endpoint 장애, 사용·작업 이력을 얻지 못한 창은 정리 보장 범위 밖이다. 같은 복원 계보에서 활동 또는 증거 상실을 재관측이 되돌릴 수 없다. 상태도의 같은 라벨에 남는 전이는 생략한다.
 
+## !clear 종료 fence 안의 재확인
+
+기준 코드 `d660793f03c5531e06017607262573bea2816760`. [종료 fence 상태도](herdr-clear-restore.fence.chart.mmd)는 `CloseExactOrObserveEnded` 아래의 I/O 경계를 정련한다. 기존 clear·restore 설정과 기록·selector·큐 보장은 바뀌지 않는다.
+
+| 모델 | 코드 근거와 판정 |
+| --- | --- |
+| `FenceInit → PrepareFence → CompareFencedRow` | `src/services/discord/herdr_terminate.rs`의 `terminate_with_scope`가 첫 실행 스냅샷을 읽고, `herdr_terminate/close_target.rs`의 `CloseTarget::fenced`로 종료 fence를 잡아 다시 확인한다. Claude native clear는 큐·selector 확정 뒤 고른 호스트만 닫는다(`src/services/discord/commands/control/native/settlement.rs:471–499,525–527`). |
+| 같은 대상의 첫 전진 → 새 fence 아래 재확인 | 동일 DB row·키와 owner·nonce·location·expected·source를 유지하는 advance만 `close_target::same_clear_advance`가 허용한다. 정확한 실행 증거가 있는 Pending→Bound 또는 동일 실행 Pending/Bound→Retired. 두 번째 비교에서 똑같은 실행이 계속 보일 때만 진행한다. |
+| 교체·불명·오류·두 번째 변경 → 거절 | 다른 row/nonce/owner/location/expected/source, 조회 누락·불명·오류, 상태 역행과 두 번째 변경은 종료를 전송하지 않는다. 아직 전송하지 않은 fence와 이미 전송했을 수 있는 종료를 구별한다. |
+| `SendClose → ObserveClose` | Retired 행만으로 성공하지 않는다. `src/services/session_host/herdr_gate/legacy_return.rs:119–131`의 `RetiredEnd::observe_with_os`가 저장된 실행 증거와 종료 확인을 요구한다. 배치 증거만 남았거나 아직 실행 중이거나 읽기가 불명인 Retired는 거절/미확인이고, 종료가 확인된 Retired는 다시 닫지 않는다. 전송 이후 불명은 종료 미확인으로 끝나며, 비교·재시도 경로로 돌아가지 않는다. |
+
+`HerdrClearRestoreFenceBefore`에서 첫 전진을 일반 거절로 보내면 `FirstAdvancementRetried`가 깨진다. `HerdrClearRestoreFenceFixed`에서 `FenceBeforeClose`·`FenceRetiredNeedsProof`·`FenceEffectsBounded`·`FirstAdvancementRetried` 및 `FenceClearResolves`가 성립한다. 두 cfg만 TLC 1.7.4로 실행해 기대 RED 1개·GREEN 1개와 일치했다(`STEP_RC=0`). 재조회와 종료 결과가 반환되고 요청 작업이 계속 실행된다는 가정이며, 실제 Stop 작성자, PG 구동 또는 가짜 Discord 재현의 증거는 아니다.
+
 ## 다시 실행
 
 ```sh
