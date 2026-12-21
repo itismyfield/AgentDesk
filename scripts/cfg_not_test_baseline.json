@@ -1,6 +1,4 @@
 {
-  "src/config/session_hosts/approval_store.rs": 1,
-  "src/config/test_instance.rs": 11,
   "src/domain/file_sync.rs": 1,
   "src/domain/outbound/key.rs": 2,
   "src/domain/outbound/result.rs": 3,

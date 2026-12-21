@@ -1,33 +1,23 @@
-mod local;
 pub mod memento;
 mod memento_throttle;
 pub mod memento_writer_guard;
-mod runtime_state;
 
 use std::future::Future;
 use std::pin::Pin;
 
 use serde_json::Value;
 
-use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::domain::memory::ResolvedMemorySettings;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use local::LocalMemoryBackend;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use memento::load_session_anchor_prompt;
-#[cfg(any(test, feature = "test-support"))]
-pub use memento::load_session_anchor_prompt;
-#[cfg(any(test, feature = "test-support"))]
-pub use memento::with_memento_test_endpoint;
 pub use memento::{
-    MementoBackend, MementoRememberRequest, SessionAnchorRequest, load_session_anchor_snapshot,
+    ExternalMemoryBackendState, MementoBackend, MementoRememberRequest, SessionAnchorRequest,
+    backend_is_active, backend_state, load_session_anchor_snapshot, refresh_backend_health,
     resolve_memento_agent_id, resolve_memento_workspace, sanitize_memento_workspace_segment,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use memento::{load_session_anchor_prompt, with_memento_test_endpoint};
 pub use memento_throttle::{memento_call_metrics_snapshot, note_memento_tool_feedback_trigger};
-pub use runtime_state::{
-    ExternalMemoryBackendState, backend_is_active, backend_state, refresh_backend_health,
-};
 
 pub const UNBOUND_MEMORY_ROLE_ID: &str = "__unbound_role__";
 
@@ -89,25 +79,27 @@ pub struct CaptureResult {
 }
 
 pub trait MemoryBackend: Send + Sync {
-    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult>;
-    fn reflect<'a>(&'a self, request: ReflectRequest) -> MemoryFuture<'a, CaptureResult> {
-        Box::pin(async move {
-            let _ = request;
-            CaptureResult {
-                skipped: true,
-                ..CaptureResult::default()
-            }
-        })
+    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult> {
+        let _ = request;
+        skipped_capture()
     }
+    fn reflect<'a>(&'a self, request: ReflectRequest) -> MemoryFuture<'a, CaptureResult> {
+        let _ = request;
+        skipped_capture()
+    }
+}
+
+fn skipped_capture<'a>() -> MemoryFuture<'a, CaptureResult> {
+    Box::pin(std::future::ready(CaptureResult {
+        skipped: true,
+        ..CaptureResult::default()
+    }))
 }
 
 pub fn build_resolved_memory_backend(
     settings: &ResolvedMemorySettings,
 ) -> Box<dyn MemoryBackend + Send + Sync> {
-    match settings.backend {
-        MemoryBackendKind::File => Box::new(LocalMemoryBackend),
-        MemoryBackendKind::Memento => Box::new(MementoBackend::new(settings.clone())),
-    }
+    Box::new(MementoBackend::new(settings.clone()))
 }
 
 pub fn resolve_memory_role_id(role_id: Option<&str>) -> String {

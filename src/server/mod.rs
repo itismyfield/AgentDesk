@@ -1,11 +1,9 @@
 mod bind_security_diagnostics;
 mod campaign_deploy_checks;
-pub(crate) mod cron_catalog;
 mod dashboard_auth;
 mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
-pub mod dto;
 mod github_sync;
 pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
@@ -16,21 +14,16 @@ mod outbox_delivery_alert;
 mod outbox_retry_policy;
 mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
-mod policy_tick;
 use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
-mod rate_limit_fetch;
-mod rate_limit_headers;
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
 pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
-mod routine_script_audit;
 mod startup_preflight;
 pub(crate) mod test_phase_runs;
-mod validation;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -368,109 +361,6 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 /// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool).await;
-}
-
-#[cfg(test)]
-mod rate_limit_header_tests {
-    use super::rate_limit_headers::{
-        parse_rate_limit_duration_seconds, parse_rate_limit_reset_value,
-    };
-
-    #[test]
-    fn parses_openai_relative_reset_duration() {
-        assert_eq!(parse_rate_limit_duration_seconds("6m0s"), Some(360));
-        assert_eq!(parse_rate_limit_duration_seconds("1s"), Some(1));
-        assert_eq!(parse_rate_limit_reset_value("500ms", 1_000), Some(1_001));
-    }
-
-    #[test]
-    fn parses_rfc3339_reset_timestamp() {
-        assert_eq!(
-            parse_rate_limit_reset_value("2026-06-17T00:00:00Z", 1_000),
-            Some(1_781_654_400)
-        );
-    }
-}
-
-#[cfg(test)]
-mod claude_oauth_usage_tests {
-    use super::rate_limit_fetch::parse_claude_oauth_usage_buckets;
-
-    #[test]
-    fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
-        let data = serde_json::json!({
-            "five_hour": {"utilization": 5.0, "resets_at": "2026-07-24T00:00:00Z"},
-            "seven_day": {"utilization": 58.0, "resets_at": "2026-07-28T00:00:00Z"},
-            "seven_day_sonnet": null,
-            "limits": [{
-                "kind": "weekly_scoped",
-                "percent": 55.0,
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            }]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 3);
-        assert_eq!(buckets[2]["name"], "7d Fable");
-        assert_eq!(buckets[2]["used"], 55);
-        assert_eq!(buckets[2]["limit"], 100);
-        assert_eq!(buckets[2]["remaining"], 45);
-        assert_eq!(buckets[2]["reset"], 1_785_196_800);
-    }
-
-    #[test]
-    fn omits_fable_bucket_when_percent_is_missing_null_or_non_numeric() {
-        for invalid_percent in [
-            serde_json::Value::Null,
-            serde_json::json!("55"),
-            serde_json::json!({"renamed": 55.0}),
-        ] {
-            let mut fable = serde_json::json!({
-                "kind": "weekly_scoped",
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            });
-            if !invalid_percent.is_object() {
-                fable["percent"] = invalid_percent;
-            }
-            let data = serde_json::json!({"limits": [fable]});
-
-            assert!(
-                parse_claude_oauth_usage_buckets(&data).is_empty(),
-                "invalid Fable usage must not synthesize 0%: {data}"
-            );
-        }
-    }
-
-    #[test]
-    fn selects_numeric_fable_from_multiple_scoped_limits() {
-        let data = serde_json::json!({
-            "limits": [
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 73.0,
-                    "scope": {"model": {"display_name": "Sonnet"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": null,
-                    "scope": {"model": {"display_name": "Fable"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 41.5,
-                    "scope": {"model": {"display_name": "Fable"}}
-                }
-            ]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 1);
-        assert_eq!(buckets[0]["name"], "7d Fable");
-        assert_eq!(buckets[0]["utilization"], 41.5);
-        assert_eq!(buckets[0]["used"], 41);
-    }
 }
 
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {

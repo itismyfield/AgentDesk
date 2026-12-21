@@ -7,6 +7,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use super::intake_timing;
 use crate::db::postgres::backpressure::{PressureSnapshot, pressure_snapshot};
 
 use chrono::{DateTime, Utc};
@@ -236,6 +237,7 @@ impl Census {
         self.clone().with_filter(filter_fn(|meta| {
             if meta.is_span() {
                 meta.target() == path_context::PATH_TARGET && meta.name() == "pg_path"
+                    || intake_timing::is_trace_span(meta)
             } else {
                 // SQLx probes its query target with enabled! before emitting the event.
                 matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET)
@@ -332,23 +334,32 @@ impl Visit for PathField {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 
+/// SQLx sends `begin()`'s BEGIN without a query event, so `transaction_keyword` sees COMMIT,
+/// ROLLBACK and explicitly executed transaction statements.
 #[derive(Default)]
-struct SqlxFields {
+pub(super) struct SqlxEventFields {
     statement: Option<u64>,
     summary: Option<u64>,
+    pub(super) transaction_keyword: bool,
     rows_affected: u64,
     rows_returned: u64,
     elapsed_us: u64,
-    acquire_wait_us: u64,
+    pub(super) acquire_wait_us: Option<u64>,
 }
 
-impl Visit for SqlxFields {
+impl Visit for SqlxEventFields {
     fn record_str(&mut self, field: &Field, value: &str) {
         match field.name() {
             "db.statement" if !value.trim().is_empty() => {
                 self.statement = Some(fingerprint(value.trim()));
             }
-            "summary" => self.summary = Some(fingerprint(value)),
+            "summary" => {
+                self.summary = Some(fingerprint(value));
+                let head = value.split_whitespace().next().unwrap_or_default();
+                self.transaction_keyword = ["BEGIN", "COMMIT", "ROLLBACK", "START"]
+                    .iter()
+                    .any(|keyword| head.eq_ignore_ascii_case(keyword));
+            }
             _ => {}
         }
     }
@@ -365,7 +376,7 @@ impl Visit for SqlxFields {
         let us = (value * 1_000_000.0) as u64;
         match field.name() {
             "elapsed_secs" => self.elapsed_us = us,
-            "acquired_after_secs" => self.acquire_wait_us = us,
+            "acquired_after_secs" => self.acquire_wait_us = Some(us),
             _ => {}
         }
     }
@@ -425,18 +436,27 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let path = ctx.event_scope(event).and_then(|mut scope| {
-            scope.find_map(|span| span.extensions().get::<PgPath>().map(|path| path.0.clone()))
-        });
-        let path = path.unwrap_or_else(|| self.inner.unscoped.clone());
-        let mut fields = SqlxFields::default();
+        let mut fields = SqlxEventFields::default();
         event.record(&mut fields);
+        let query = event.metadata().target() == QUERY_TARGET;
+        let (mut path, mut trace) = (None, None);
+        for span in ctx.event_scope(event).into_iter().flatten() {
+            let extensions = span.extensions();
+            path = path.or_else(|| extensions.get::<PgPath>().map(|path| path.0.clone()));
+            trace = trace.or_else(|| extensions.get::<intake_timing::TraceRef>().cloned());
+        }
+        if let Some(trace) = trace {
+            trace.count_sqlx(query, &fields);
+        }
+        let path = path.unwrap_or_else(|| self.inner.unscoped.clone());
         let mut counts = self.counts();
         let path = counts.paths.entry(path).or_default();
 
-        if event.metadata().target() == ACQUIRE_TARGET {
+        if !query {
             path.acquires = path.acquires.saturating_add(1);
-            path.acquire_wait_us = path.acquire_wait_us.saturating_add(fields.acquire_wait_us);
+            path.acquire_wait_us = path
+                .acquire_wait_us
+                .saturating_add(fields.acquire_wait_us.unwrap_or_default());
             return;
         }
 

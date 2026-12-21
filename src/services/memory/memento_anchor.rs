@@ -8,9 +8,22 @@ use crate::domain::memory::{
 };
 use crate::services::provider::ProviderKind;
 
-#[path = "memento_anchor/audit.rs"]
-mod audit;
-use audit::{SessionAnchorPrompt, anchor_record};
+fn anchor_record(value: &Value, content: &str) -> AnchorRecord {
+    let field = |name| value.get(name).and_then(Value::as_str).map(str::to_owned);
+    AnchorRecord {
+        id: field("id"),
+        kind: field("type"),
+        scope: field("workspace").or_else(|| field("scope")),
+        limit: value.get("charLimit").and_then(Value::as_u64),
+        content: content.to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionAnchorPrompt {
+    pub text: String,
+    pub records: Vec<AnchorRecord>,
+}
 
 fn anchor_fetch_timeout(recall_timeout_ms: u64) -> Duration {
     // A fresh MCP session needs initialization as well as its first context request.
@@ -387,7 +400,7 @@ pub async fn load_session_anchor_snapshot(
         return None;
     }
     let backend = MementoBackend::new(settings.clone());
-    let config = match backend.runtime_config() {
+    let config = match MementoRuntimeConfig::load() {
         Ok(config) => config,
         Err(_) => {
             tracing::warn!(

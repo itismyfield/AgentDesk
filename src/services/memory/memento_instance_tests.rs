@@ -74,3 +74,54 @@ fn test_instance_memento_anchor_load_never_connects_after_configuration_drift() 
         },
     );
 }
+
+#[test]
+fn memento_health_probe_keeps_subpath_and_strips_mcp_suffix() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let key = "I8705_SYNTHETIC_MEMENTO_KEY";
+    let _key = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        key,
+        std::ffi::OsStr::new("fixture-only"),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let app = axum::Router::new().route("/base/health", axum::routing::get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mcp = crate::config::McpMemoryConfig {
+            endpoint: format!(" http://{addr}/base/mcp/ "),
+            access_key_env: key.into(),
+        };
+        let config = MementoRuntimeConfig::from_mcp(&mcp).unwrap();
+        assert_eq!(probe_memento(config).await, Ok(()));
+        server.abort();
+    });
+}
+
+#[test]
+fn test_instance_memento_startup_probe_never_connects_after_configuration_drift() {
+    with_configured_memento(
+        concat!(
+            module_path!(),
+            "::test_instance_memento_startup_probe_never_connects_after_configuration_drift"
+        ),
+        |listener, _root| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            assert!(MementoRuntimeConfig::load().is_err());
+            let snapshot = runtime.block_on(refresh_backend_health("synthetic-startup"));
+            assert!(!snapshot.configured);
+            assert!(!snapshot.active);
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        },
+    );
+}

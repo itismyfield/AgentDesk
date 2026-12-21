@@ -23,7 +23,6 @@ use crate::services::imsg_reply;
 
 pub(super) mod agy_input;
 mod audit;
-mod legacy_origin;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -287,10 +286,8 @@ pub async fn deliver_turn_input(
             source: &source,
             text,
         };
-        if !obligations_enabled {
-            return legacy_origin::deliver(&audit, &input, request, notice.as_deref()).await;
-        }
-        let reply = imsg_reply::ReplyObligation::new(pool.clone(), origin_id);
+        let reply =
+            obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
         origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply).await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());

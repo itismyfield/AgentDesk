@@ -12,25 +12,13 @@ pub enum EndpointMode {
     UserDefault,
 }
 
-impl EndpointMode {
-    fn is_legacy(&self) -> bool {
-        *self == Self::LegacyDedicated
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
-    #[serde(default, skip_serializing_if = "HerdrSection::is_empty")]
+    #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub herdr: HerdrSection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmux_channels: Vec<String>,
-}
-
-impl SessionHostsConfig {
-    pub fn is_empty(&self) -> bool {
-        self.herdr.is_empty() && self.tmux_channels.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -46,19 +34,10 @@ pub struct HerdrSection {
     pub idle_workspace_minutes: Option<u64>,
 }
 
-impl HerdrSection {
-    pub fn is_empty(&self) -> bool {
-        self.endpoints.is_empty()
-            && self.default_endpoint.is_none()
-            && self.channels.is_empty()
-            && self.idle_workspace_minutes.is_none()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
-    #[serde(default, skip_serializing_if = "EndpointMode::is_legacy")]
+    #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub mode: EndpointMode,
     pub execution_node: String,
     #[serde(default)]

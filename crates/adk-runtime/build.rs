@@ -8,22 +8,9 @@ fn main() {
         .and_then(Path::parent)
         .expect("crates/adk-runtime sits two levels below the checkout root");
     println!("cargo:rustc-env=ADK_REPO_ROOT={}", repo_root.display());
-    rerun_if_changed_recursively(&repo_root.join("migrations/postgres"));
-}
-
-fn rerun_if_changed_recursively(path: &Path) {
-    println!("cargo:rerun-if-changed={}", path.display());
-
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let child_path = entry.path();
-        if child_path.is_dir() {
-            rerun_if_changed_recursively(&child_path);
-        } else {
-            println!("cargo:rerun-if-changed={}", child_path.display());
-        }
+    let migrations = repo_root.join("migrations/postgres");
+    println!("cargo:rerun-if-changed={}", migrations.display());
+    for entry in fs::read_dir(&migrations).into_iter().flatten().flatten() {
+        println!("cargo:rerun-if-changed={}", entry.path().display());
     }
 }

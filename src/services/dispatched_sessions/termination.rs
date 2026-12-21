@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::cluster::node_registry::force_kill::{LegacyPermit, changed};
 use crate::services::queue::CancelRegistry;
@@ -6,23 +6,42 @@ use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict, force_kill_verdict,
 };
 
-type Reply = (StatusCode, Json<serde_json::Value>);
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct ForceKillResponse {
+    pub(super) ok: bool,
+    pub(super) tmux_killed: bool,
+    pub(super) inflight_cleared: bool,
+    pub(super) lifecycle_path: &'static str,
+    pub(super) queued_remaining: Option<usize>,
+    pub(super) queue_preserved: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub(super) termination: Option<ForceKillTermination>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct ForceKillTermination {
+    pub(super) result: &'static str,
+    pub(super) detail: String,
+}
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
-pub(in super::super) struct Prepared<'a> {
+pub(super) struct Prepared<'a> {
     /// The row's current primary key; the tmux name and every write follow it.
-    pub(in super::super) session_key: String,
+    pub(super) session_key: String,
     /// The key as asked, which may be an alias the row kept from an earlier name.
-    pub(in super::super) requested_key: &'a str,
-    pub(in super::super) tmux_name: String,
-    pub(in super::super) provider: Option<ProviderKind>,
-    pub(in super::super) pool: &'a sqlx::PgPool,
-    pub(in super::super) active_dispatch_id: Option<String>,
-    pub(in super::super) runtime_channel_id: Option<String>,
-    pub(in super::super) session_provider: Option<String>,
+    pub(super) requested_key: &'a str,
+    pub(super) tmux_name: String,
+    pub(super) provider: Option<ProviderKind>,
+    pub(super) pool: &'a sqlx::PgPool,
+    pub(super) active_dispatch_id: Option<String>,
+    pub(super) runtime_channel_id: Option<String>,
+    pub(super) session_provider: Option<String>,
     execution: Option<(termination_db::KillExecution, Option<serde_json::Value>)>,
     #[cfg(unix)]
-    pub(in super::super) hosted: Option<termination_db::ForceKillHosted>,
+    pub(super) hosted: Option<termination_db::ForceKillHosted>,
 }
 
 pub async fn force_kill_cli<R: CancelRegistry + 'static>(
@@ -34,7 +53,7 @@ pub async fn force_kill_cli<R: CancelRegistry + 'static>(
     run(state, headers, key, permit.options(), Some(&permit)).await
 }
 
-pub(in super::super) async fn run<R: CancelRegistry + 'static>(
+pub(super) async fn run<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
@@ -50,8 +69,7 @@ pub(in super::super) async fn run<R: CancelRegistry + 'static>(
         Err(reply) => return reply,
     };
     #[cfg(unix)]
-    if let Some(reply) = super::super::herdr_kill::herdr_force_kill(state, &prepared, reason).await
-    {
+    if let Some(reply) = super::herdr_kill::herdr_force_kill(state, &prepared, reason).await {
         return reply;
     }
     legacy_force_kill(state, prepared, reason).await
@@ -64,80 +82,36 @@ async fn prepare<'a, R>(
     reason: &str,
     permit: Option<&LegacyPermit>,
 ) -> Result<Prepared<'a>, Reply> {
-    let malformed = || {
-        let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
-        (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
-    };
     if tmux_name_from_session_key(session_key).is_none() {
-        return Err(malformed());
+        return Err(malformed_session_key());
     }
     let requested_key = session_key;
 
-    // Query session from the authoritative store.
     let Some(pool) = state.pg_pool_ref() else {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "postgres pool unavailable"})),
-        ));
+        let error = "postgres pool unavailable";
+        return Err(error_reply(StatusCode::INTERNAL_SERVER_ERROR, error));
     };
     let loaded = termination_db::load_force_kill_session_hosted_pg(pool, requested_key).await;
-    let (session, record) = match loaded {
-        Ok(Some(selected)) => selected,
-        Ok(None) => {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": "session not found"})),
-            ));
-        }
-        Err(error) => {
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error})),
-            ));
-        }
-    };
+    let (session, record) = found_session(loaded)?;
     let session_key = record.session_key.clone();
     // An alias names the row; only the row's current primary names the live tmux session.
-    let tmux_name = tmux_name_from_session_key(&session_key).ok_or_else(malformed)?;
+    let tmux_name = tmux_name_from_session_key(&session_key).ok_or_else(malformed_session_key)?;
     let (active_dispatch_id, _, runtime_channel_id, session_provider, owner_instance_id) = session;
 
-    let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(state);
-    if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
-        headers,
-        owner_instance_id.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        return Err(response);
-    }
+    let forward_context = ForwardCallerContext::from(state);
+    let owner = owner_instance_id.as_deref();
     if let Some(permit) = permit {
+        let local = forward_context.cluster_instance_id.as_deref();
+        session_forwarding::enforce_receiver_fence(headers, owner, local)?;
         permit
             .route(&forward_context, &record.execution, pool)
             .await?;
-    } else if !crate::services::session_forwarding::is_forwarded_request(headers) {
-        match crate::services::session_forwarding::resolve_forward_target(
-            &forward_context,
-            owner_instance_id.as_deref(),
-            pool,
-        )
-        .await
-        {
-            crate::services::session_forwarding::ForwardResolution::Local => {}
-            crate::services::session_forwarding::ForwardResolution::Forward(target) => {
-                return Err(crate::services::session_forwarding::forward_force_kill(
-                    &forward_context,
-                    &target,
-                    &session_key,
-                    reason,
-                )
-                .await);
-            }
-            crate::services::session_forwarding::ForwardResolution::Unavailable {
-                status,
-                body,
-            } => {
-                return Err((status, Json(body)));
-            }
-        }
+    } else if let ForwardResolution::Forward(target) =
+        resolve_forwarded_session(&forward_context, headers, owner, pool).await?
+    {
+        let forwarded =
+            session_forwarding::forward_force_kill(&forward_context, &target, &session_key, reason);
+        return Err(forwarded.await);
     }
 
     let provider = crate::services::provider::session_source::session_provider(
@@ -204,7 +178,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
             return changed();
         }
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        super::super::herdr_probe_tests::run_before_selection_probe().await;
+        super::herdr_probe_tests::run_before_selection_probe().await;
         let Some(lock) = execution.lock(pool, hosted.as_ref()).await else {
             return changed();
         };
@@ -237,10 +211,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
             return changed();
         }
     } else if let Err(error) = termination_db::disconnect_session_pg(pool, session_key).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
-        );
+        return error_reply(StatusCode::INTERNAL_SERVER_ERROR, error);
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::warn!(

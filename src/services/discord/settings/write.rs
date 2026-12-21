@@ -668,7 +668,7 @@ mod yaml_write_back_secret_tests {
     /// the dial's own shape rather than inferring it from the top-level case.
     ///
     /// The fixture MUST carry a modelled `runtime` key beside the unknown one.
-    /// `Config::runtime` is `skip_serializing_if = "RuntimeSettingsConfig::is_empty"`,
+    /// `Config::runtime` is `skip_serializing_if = "is_default"`,
     /// so a `runtime` section holding only the unknown key parses to all-defaults,
     /// is omitted from `typed_document`, and reaches the write-back as an UNMATCHED
     /// top-level key — preserved by the same branch as `unmodelled_section` above,

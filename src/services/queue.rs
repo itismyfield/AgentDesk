@@ -18,7 +18,6 @@ use crate::services::turn_lifecycle::{
 use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
-mod herdr_stop;
 #[cfg(unix)]
 mod http_force;
 
@@ -258,7 +257,7 @@ impl QueueService {
                 }
             }
             let herdr =
-                herdr_stop::live_turn(force, health_registry, &target, session_key.as_deref());
+                herdr_live_turn_stop(force, health_registry, &target, session_key.as_deref());
             if let Some(stopped) = herdr.await {
                 return Ok(stopped);
             }
@@ -499,4 +498,45 @@ impl QueueService {
                 .with_context("channel_id", channel_id)
         })
     }
+}
+
+/// The response to a non-forced cancel of a live Herdr turn: the holder's answer, never a
+/// completion; `None` leaves every other turn, and any forced cancel, to the existing cancel.
+async fn herdr_live_turn_stop<R: QueueCancelPort>(
+    force: bool,
+    health_registry: Option<&Arc<R>>,
+    target: &TurnLifecycleTarget,
+    session_key: Option<&str>,
+) -> Option<Value> {
+    if force {
+        return None;
+    }
+    let (registry, provider) = (health_registry?, target.provider.as_ref()?);
+    let channel = target.channel_id?.get();
+    let mut answer = registry.run_herdr_cancel(provider, channel).await?;
+    // Only an admitted intent shows the token still held the mailbox; nothing else was observed.
+    let stopping = matches!(
+        answer["intent"].as_str(),
+        Some("recorded" | "already_recorded")
+    );
+    tracing::info!(
+        channel_id = channel,
+        provider = provider.as_str(),
+        %answer,
+        "[queue-api] cancel took the Herdr holder stop"
+    );
+    let fields = json!({
+        "ok": true,
+        "channel_id": channel.to_string(),
+        "session_key": session_key,
+        "turn_status": if stopping { "stopping" } else { "refused" },
+        "turn_completed_at": null,
+        "inflight_cleared": false,
+        "mailbox_foreground_free": stopping.then_some(false),
+        "queued_remaining": null,
+    });
+    if let (Some(answer), Value::Object(fields)) = (answer.as_object_mut(), fields) {
+        answer.extend(fields);
+    }
+    Some(answer)
 }

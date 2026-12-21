@@ -14,10 +14,6 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
-mod amplification_claim_tests;
-mod amplification_profile_tests;
-mod amplification_records_tests;
-mod amplification_verdict_tests;
 pub(super) mod resource_regression_tests;
 
 const RTT: Duration = Duration::from_millis(300);

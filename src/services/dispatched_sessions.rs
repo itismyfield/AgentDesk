@@ -7,6 +7,7 @@ use crate::db::session_agent_resolution::{
 use crate::db::session_status::normalize_incoming_session_status;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
@@ -25,8 +26,6 @@ pub use idle_candidates::{
     CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates, kill_tmux_session_impl,
 };
 
-#[path = "dispatched_sessions/canonical_identity.rs"]
-mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
 #[cfg(feature = "dashboard-ts")]
@@ -38,11 +37,8 @@ mod output;
 mod resume_fence_api_tests;
 pub use output::tmux_output;
 
-#[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
 use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
-mod current_key;
-pub use current_key::current_session_key_pg;
 
 #[cfg(unix)]
 mod herdr_kill;
@@ -110,38 +106,94 @@ pub struct DeleteSessionQuery {
     pub provider: Option<String>,
 }
 
+type Reply = (StatusCode, Json<serde_json::Value>);
+
+fn database_error(error: impl std::fmt::Display) -> AppError {
+    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
+}
+
+fn pg_pool<R>(state: &AppState<R>) -> AppResult<&sqlx::PgPool> {
+    state
+        .pg_pool_ref()
+        .ok_or_else(|| database_error("postgres pool unavailable"))
+}
+
+fn error_reply(status: StatusCode, error: impl Serialize) -> Reply {
+    (status, Json(json!({"error": error})))
+}
+
+fn malformed_session_key() -> Reply {
+    let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
+    error_reply(StatusCode::BAD_REQUEST, error)
+}
+
+fn found_session<T>(loaded: Result<Option<T>, String>) -> Result<T, Reply> {
+    match loaded {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err(error_reply(StatusCode::NOT_FOUND, "session not found")),
+        Err(error) => Err(error_reply(StatusCode::INTERNAL_SERVER_ERROR, error)),
+    }
+}
+
+async fn resolve_forwarded_session(
+    context: &ForwardCallerContext,
+    headers: &HeaderMap,
+    owner_instance_id: Option<&str>,
+    pool: &sqlx::PgPool,
+) -> Result<ForwardResolution, Reply> {
+    session_forwarding::enforce_receiver_fence(
+        headers,
+        owner_instance_id,
+        context.cluster_instance_id.as_deref(),
+    )?;
+    if session_forwarding::is_forwarded_request(headers) {
+        return Ok(ForwardResolution::Local);
+    }
+    match session_forwarding::resolve_forward_target(context, owner_instance_id, pool).await {
+        ForwardResolution::Unavailable { status, body } => Err((status, Json(body))),
+        resolution => Ok(resolution),
+    }
+}
+
+/// The current primary key of the row an operator-supplied session key names. A key the row
+/// kept as an alias resolves to its primary; a key naming no row is returned as asked.
+pub async fn current_session_key_pg(
+    pool: &sqlx::PgPool,
+    session_key: &str,
+) -> Result<String, String> {
+    crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
+        .await
+        .map(|current| current.unwrap_or_else(|| session_key.to_string()))
+        .map_err(|error| format!("resolve session locator: {error:?}"))
+}
+
 // ── Handlers ──────────────────────────────────────────────────
 
 /// DELETE /api/dispatched-sessions/cleanup — manual: delete disconnected sessions
 pub async fn cleanup_sessions<R>(
     State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return match hosted_cleanup::cleanup_disconnected_sessions_pg(pool).await {
-            Ok(result) => Ok((StatusCode::OK, Json(json!({"ok": true, "deleted": result})))),
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    let pool = pg_pool(&state)?;
+    let deleted = hosted_cleanup::cleanup_disconnected_sessions_pg(pool)
+        .await
+        .map_err(database_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({"ok": true, "deleted": deleted})),
+    ))
 }
 
 /// DELETE /api/dispatched-sessions/gc-threads — periodic: delete stale thread sessions
 pub async fn gc_thread_sessions<R>(
     State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let children = crate::services::tui_o::writer::host::ChildStores;
-        let deleted = hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg(pool, &children).await;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({"ok": true, "gc_threads": deleted.len()})),
-        ));
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    let pool = pg_pool(&state)?;
+    let children = crate::services::tui_o::writer::host::ChildStores;
+    let deleted = hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg(pool, &children).await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({"ok": true, "gc_threads": deleted.len()})),
+    ))
 }
 
 /// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
@@ -149,28 +201,21 @@ pub async fn delete_session<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return match hosted_cleanup::delete_session_by_key_pg(pool, &params.session_key).await {
-            Ok(result) => {
-                if let Some(session_id) = result.session_id {
-                    crate::eventbus::emit_event(
-                        &state.broadcast_tx,
-                        "dispatched_session_disconnect",
-                        json!({"id": session_id.to_string()}),
-                    );
-                }
-                Ok((
-                    StatusCode::OK,
-                    Json(json!({"ok": true, "deleted": result.deleted})),
-                ))
-            }
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
+    let pool = pg_pool(&state)?;
+    let result = hosted_cleanup::delete_session_by_key_pg(pool, &params.session_key)
+        .await
+        .map_err(database_error)?;
+    if let Some(session_id) = result.session_id {
+        crate::eventbus::emit_event(
+            &state.broadcast_tx,
+            "dispatched_session_disconnect",
+            json!({"id": session_id.to_string()}),
+        );
     }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    Ok((
+        StatusCode::OK,
+        Json(json!({"ok": true, "deleted": result.deleted})),
+    ))
 }
 
 /// GET /api/dispatched-sessions/claude-session-id?session_key=...
@@ -179,65 +224,45 @@ pub async fn get_claude_session_id<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let provider = params.provider.as_deref().filter(|s| !s.is_empty());
-        return match dispatched_sessions_db::load_provider_session_ids_pg(
-            pool,
-            &params.session_key,
-            provider,
+    let pool = pg_pool(&state)?;
+    let provider = params.provider.as_deref().filter(|s| !s.is_empty());
+    let no_selector = || {
+        let body =
+            json!({"claude_session_id": null, "session_id": null, "raw_provider_session_id": null});
+        Ok((StatusCode::OK, Json(body)))
+    };
+    let loaded =
+        dispatched_sessions_db::load_provider_session_ids_pg(pool, &params.session_key, provider)
+            .await
+            .map_err(database_error)?;
+    let Some(ids) = loaded else {
+        return no_selector();
+    };
+    let fenced = dispatched_sessions_db::provider_resume_fence::load_by_resolved_key_pg(
+        pool,
+        &ids.resolved_session_key,
+    )
+    .await
+    .map_err(database_error)?;
+    if fenced.is_some()
+        || crate::services::tui_o::cutover::requires_fresh_session(
+            ids.channel_id.as_deref(),
+            ids.instance_id.as_deref(),
         )
-        .await
-        {
-            Ok(Some(ids)) => {
-                let fenced =
-                    dispatched_sessions_db::provider_resume_fence::load_by_resolved_key_pg(
-                        pool,
-                        &ids.resolved_session_key,
-                    )
-                    .await
-                    .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-                if fenced.is_some()
-                    || crate::services::tui_o::cutover::requires_fresh_session(
-                        ids.channel_id.as_deref(),
-                        ids.instance_id.as_deref(),
-                    )
-                {
-                    return Ok((
-                        StatusCode::OK,
-                        Json(json!({
-                            "claude_session_id": null,
-                            "session_id": null,
-                            "raw_provider_session_id": null,
-                        })),
-                    ));
-                }
-                let selected_session_id =
-                    selected_provider_resume_selector_for_provider_recording_observation(
-                        pool, provider, &ids,
-                    )
-                    .await;
-                Ok((
-                    StatusCode::OK,
-                    Json(json!({
-                        "claude_session_id": ids.claude_session_id,
-                        "session_id": selected_session_id,
-                        "raw_provider_session_id": ids.raw_provider_session_id,
-                    })),
-                ))
-            }
-            Ok(None) => Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "claude_session_id": null,
-                    "session_id": null,
-                    "raw_provider_session_id": null,
-                })),
-            )),
-            Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        };
+    {
+        return no_selector();
     }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    let selected_session_id =
+        selected_provider_resume_selector_for_provider_recording_observation(pool, provider, &ids)
+            .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "claude_session_id": ids.claude_session_id,
+            "session_id": selected_session_id,
+            "raw_provider_session_id": ids.raw_provider_session_id,
+        })),
+    ))
 }
 
 /// POST /api/dispatched-sessions/clear-stale-session-id
@@ -253,16 +278,11 @@ pub async fn clear_stale_session_id<R>(
     else {
         return Err(AppError::bad_request("session_id required"));
     };
-    if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_stale_session_id_pg(pool, sid).await {
-            Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    let pool = pg_pool(&state)?;
+    let cleared = dispatched_sessions_db::clear_stale_session_id_pg(pool, sid)
+        .await
+        .map_err(database_error)?;
+    Ok((StatusCode::OK, Json(json!({"cleared": cleared}))))
 }
 
 /// PATCH /api/dispatched-sessions/:id
@@ -271,65 +291,60 @@ pub async fn update_dispatched_session<R>(
     Path(id): Path<i64>,
     Json(body): Json<UpdateDispatchedSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        if body.status.is_none()
-            && body.active_dispatch_id.is_none()
-            && body.model.is_none()
-            && body.tokens.is_none()
-            && body.cwd.is_none()
-            && body.session_info.is_none()
-        {
-            return Err(AppError::bad_request("no fields to update"));
-        }
-
-        let normalized_status = body
-            .status
-            .as_deref()
-            .map(|status| normalize_incoming_session_status(Some(status)));
-
-        return match dispatched_sessions_db::update_session_pg(
-            pool,
-            id,
-            dispatched_sessions_db::UpdateSessionParams {
-                status: normalized_status,
-                active_dispatch_id: body.active_dispatch_id.as_deref(),
-                model: body.model.as_deref(),
-                tokens: body.tokens,
-                cwd: body.cwd.as_deref(),
-                session_info: body.session_info.as_deref(),
-            },
-        )
-        .await
-        {
-            Ok(0) => Err(AppError::not_found("session not found")),
-            Ok(_) => {
-                match dispatched_sessions_db::load_session_update_payload_pg(pool, id).await {
-                    Ok(Some(session)) => {
-                        crate::eventbus::emit_batched_event(
-                            &state.batch_buffer,
-                            "dispatched_session_update",
-                            &id.to_string(),
-                            session,
-                        );
-                    }
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(
-                        "[dispatched-sessions] update_dispatched_session: failed to load postgres session payload {}: {}",
-                        id,
-                        error
-                    ),
-                }
-                Ok((StatusCode::OK, Json(json!({"ok": true}))))
-            }
-            Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        };
+    let pool = pg_pool(&state)?;
+    if body.status.is_none()
+        && body.active_dispatch_id.is_none()
+        && body.model.is_none()
+        && body.tokens.is_none()
+        && body.cwd.is_none()
+        && body.session_info.is_none()
+    {
+        return Err(AppError::bad_request("no fields to update"));
     }
 
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+    let normalized_status = body
+        .status
+        .as_deref()
+        .map(|status| normalize_incoming_session_status(Some(status)));
+
+    let updated = dispatched_sessions_db::update_session_pg(
+        pool,
+        id,
+        dispatched_sessions_db::UpdateSessionParams {
+            status: normalized_status,
+            active_dispatch_id: body.active_dispatch_id.as_deref(),
+            model: body.model.as_deref(),
+            tokens: body.tokens,
+            cwd: body.cwd.as_deref(),
+            session_info: body.session_info.as_deref(),
+        },
+    )
+    .await
+    .map_err(database_error)?;
+    if updated == 0 {
+        return Err(AppError::not_found("session not found"));
+    }
+    match dispatched_sessions_db::load_session_update_payload_pg(pool, id).await {
+        Ok(Some(session)) => {
+            crate::eventbus::emit_batched_event(
+                &state.batch_buffer,
+                "dispatched_session_update",
+                &id.to_string(),
+                session,
+            );
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            "[dispatched-sessions] update_dispatched_session: failed to load postgres session payload {}: {}",
+            id,
+            error
+        ),
+    }
+    Ok((StatusCode::OK, Json(json!({"ok": true}))))
 }
 
 pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
-pub use termination::{ForceKillResponse, session::force_kill_cli};
+pub use termination::{ForceKillResponse, force_kill_cli};
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -375,7 +390,7 @@ pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'sta
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    termination::session::run(&state, &headers, &session_key, &body, None).await
+    termination::run(&state, &headers, &session_key, &body, None).await
 }
 
 #[derive(Deserialize)]

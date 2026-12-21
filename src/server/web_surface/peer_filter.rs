@@ -98,12 +98,11 @@ async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) 
     let peer = socket.ip();
     let class = classify_peer(peer);
     if matches!(class, PeerClass::Loopback | PeerClass::Tailscale) {
-        if super::cluster_setup::matches_path(req.uri().path())
+        if super::is_cluster_setup_path(req.uri().path())
             && filter.mode == PeerFilterMode::TailnetOnly
             && !matches!(socket, SocketAddr::V6(address) if address.scope_id() != 0)
         {
-            req.extensions_mut()
-                .insert(super::cluster_setup::TrustedSetupPeer);
+            req.extensions_mut().insert(super::TrustedSetupPeer);
         }
         return next.run(req).await;
     }

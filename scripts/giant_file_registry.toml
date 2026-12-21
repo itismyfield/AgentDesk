@@ -210,13 +210,6 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/github/sync.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
 file = "src/receipt.rs"
 decision = "shrink"
 owner = "automation-pipeline"

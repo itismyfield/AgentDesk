@@ -44,40 +44,47 @@ const CURL_COOKIE_OPTION_PATTERN: &str =
 // this grammar shared so header and curl-cookie options cannot drift apart.
 const SHELL_WORD_FRAGMENT_PATTERN: &str = r#"(?:\\(?:\r?\n[ \t]*|[^\r\n])|[^ \t\r\n;&|()<>'"$\\]|'[^']*'|"(?:\\(?:\r?\n|[^\r\n])|[^"\\])*"|\$'(?:\\(?:\r?\n|[^\r\n])|[^'\\])*')"#;
 
-static SINGLE_QUOTED_COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)((?:^|[ \t;&|()<>])(?:{})?'(?i:set-cookie|cookie)[ \t]*:[ \t]*)[^']*('?)(?:{})*",
-        HEADER_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static ANSI_C_QUOTED_COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Bash ANSI-C strings use `$'…'` and allow backslash escapes, including an
-    // escaped quote inside the header value. Keep this grammar separate from
-    // ordinary single quotes, where backslashes have no escape semantics.
-    Regex::new(&format!(
-        r"(?m)((?:^|[ \t;&|()<>])(?:{})?\$'(?i:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\(?:\r?\n|[^\r\n])|[^'\\])*('?)(?:{})*",
-        HEADER_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static DOUBLE_QUOTED_COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?m)((?:^|[ \t;&|()<>])(?:{})?"(?i:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\(?:\r?\n|[^\r\n])|[^"\\])*("?)(?:{})*"#,
-        HEADER_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static COMMAND_UNQUOTED_COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // curl accepts attached/clustered -H arguments and curl/wget share the
-    // long --header spelling. Keep this shell-word grammar separate from
-    // COOKIE_HEADER_RE: a real header extends to end-of-line and may obs-fold,
-    // while an unquoted command argument ends at an unescaped shell boundary.
-    Regex::new(&format!(
-        r#"(?m)((?:^|[ \t;&|()<>]){}(?i:set-cookie|cookie)[ \t]*:[ \t]*)(?:{})+"#,
-        HEADER_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
+const COOKIE_NAME_PATTERN: &str = r"(?i:set-cookie|cookie)[ \t]*:[ \t]*";
+// Bash ANSI-C `$'…'` strings allow backslash escapes, including an escaped
+// quote; ordinary single quotes have no escape semantics.
+const QUOTED_SHELL_VALUES: [(&str, &str); 3] = [
+    (r"\$'", r"(?:\\(?:\r?\n|[^\r\n])|[^'\\])*('?)"),
+    ("'", "[^']*('?)"),
+    ("\"", r#"(?:\\(?:\r?\n|[^\r\n])|[^"\\])*("?)"#),
+];
+
+fn shell_argument_rules(
+    quoted_option: &str,
+    option: &str,
+    name: &str,
+    unquoted: &str,
+) -> [Regex; 4] {
+    let rule = |pattern: String| {
+        Regex::new(&format!(r"(?m)((?:^|[ \t;&|()<>]){pattern}")).expect("shell argument rule")
+    };
+    let [ansi_c, single, double] = QUOTED_SHELL_VALUES.map(|(open, value)| {
+        rule(format!(
+            "{quoted_option}{open}{name}){value}(?:{SHELL_WORD_FRAGMENT_PATTERN})*"
+        ))
+    });
+    [
+        ansi_c,
+        single,
+        double,
+        rule(format!("{option}{name}){unquoted}")),
+    ]
+}
+
+// curl accepts attached/clustered -H arguments and curl/wget share the long
+// --header spelling. An unquoted command argument ends at an unescaped shell
+// boundary, unlike COOKIE_HEADER_RE, which extends to end-of-line and may obs-fold.
+static COOKIE_HEADER_ARGUMENT_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+    shell_argument_rules(
+        &format!("(?:{HEADER_OPTION_PATTERN})?"),
+        HEADER_OPTION_PATTERN,
+        COOKIE_NAME_PATTERN,
+        &format!("(?:{SHELL_WORD_FRAGMENT_PATTERN})+"),
+    )
 });
 static SHELL_COOKIE_HEADER_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -96,33 +103,13 @@ static CURL_COOKIE_OPTION_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-static CURL_COOKIE_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?m)((?:^|[ \t;&|()<>]){})(?:\\[^\r\n]|[^ \t\r\n;&|()<>'"$\\])(?:{})*"#,
-        CURL_COOKIE_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static SINGLE_QUOTED_CURL_COOKIE_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)((?:^|[ \t;&|()<>]){}')[^']*('?)(?:{})*",
-        CURL_COOKIE_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static ANSI_C_QUOTED_CURL_COOKIE_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?m)((?:^|[ \t;&|()<>]){}\$')(?:\\(?:\r?\n|[^\r\n])|[^'\\])*('?)(?:{})*",
-        CURL_COOKIE_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
-});
-static DOUBLE_QUOTED_CURL_COOKIE_OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?m)((?:^|[ \t;&|()<>]){}")(?:\\(?:\r?\n|[^\r\n])|[^"\\])*("?)(?:{})*"#,
-        CURL_COOKIE_OPTION_PATTERN, SHELL_WORD_FRAGMENT_PATTERN
-    ))
-    .unwrap()
+static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+    shell_argument_rules(
+        CURL_COOKIE_OPTION_PATTERN,
+        CURL_COOKIE_OPTION_PATTERN,
+        "",
+        &format!(r#"(?:\\[^\r\n]|[^ \t\r\n;&|()<>'"$\\])(?:{SHELL_WORD_FRAGMENT_PATTERN})*"#),
+    )
 });
 static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     // Prefix-only detector for a relay tail that begins mid-line. It never
@@ -242,20 +229,16 @@ pub fn register_common_env_secrets() {
 fn replace_header_value(input: &str, regex: &Regex, marker: &str) -> String {
     regex
         .replace_all(input, |captures: &regex::Captures<'_>| {
-            let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            format!("{prefix}{marker}")
+            let group = |index| captures.get(index).map_or("", |m| m.as_str());
+            format!("{}{marker}{}", group(1), group(2))
         })
         .into_owned()
 }
 
-fn replace_quoted_header_value(input: &str, regex: &Regex, marker: &str) -> String {
-    regex
-        .replace_all(input, |captures: &regex::Captures<'_>| {
-            let prefix = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            let closing_quote = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
-            format!("{prefix}{marker}{closing_quote}")
-        })
-        .into_owned()
+fn replace_each(input: &str, rules: &[Regex], marker: &str) -> String {
+    rules.iter().fold(input.to_owned(), |text, rule| {
+        replace_header_value(&text, rule, marker)
+    })
 }
 
 fn shell_line_continues(line: &str) -> bool {
@@ -270,15 +253,6 @@ fn shell_line_continues(line: &str) -> bool {
         == 1
 }
 
-fn redact_curl_cookie_option_chunk(input: &str, marker: &str) -> String {
-    let redacted = replace_quoted_header_value(input, &ANSI_C_QUOTED_CURL_COOKIE_OPTION_RE, marker);
-    let redacted =
-        replace_quoted_header_value(&redacted, &SINGLE_QUOTED_CURL_COOKIE_OPTION_RE, marker);
-    let redacted =
-        replace_quoted_header_value(&redacted, &DOUBLE_QUOTED_CURL_COOKIE_OPTION_RE, marker);
-    replace_header_value(&redacted, &CURL_COOKIE_OPTION_RE, marker)
-}
-
 fn redact_curl_cookie_options(input: &str, marker: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut logical_command = String::new();
@@ -286,7 +260,7 @@ fn redact_curl_cookie_options(input: &str, marker: &str) -> String {
 
     let flush = |output: &mut String, command: &mut String, contains_curl: bool| {
         if contains_curl {
-            output.push_str(&redact_curl_cookie_option_chunk(command, marker));
+            output.push_str(&replace_each(command, &*CURL_COOKIE_OPTION_RES, marker));
         } else {
             output.push_str(command);
         }
@@ -353,10 +327,7 @@ pub fn redact_sensitive_headers(input: &str, marker: &str) -> String {
 /// Compact command renderers use their own token-aware Authorization display
 /// rules, but still share this stricter whole-cookie contract.
 pub fn redact_cookie_headers(input: &str, marker: &str) -> String {
-    let redacted = replace_quoted_header_value(input, &ANSI_C_QUOTED_COOKIE_HEADER_RE, marker);
-    let redacted = replace_quoted_header_value(&redacted, &SINGLE_QUOTED_COOKIE_HEADER_RE, marker);
-    let redacted = replace_quoted_header_value(&redacted, &DOUBLE_QUOTED_COOKIE_HEADER_RE, marker);
-    let redacted = replace_header_value(&redacted, &COMMAND_UNQUOTED_COOKIE_HEADER_RE, marker);
+    let redacted = replace_each(input, &*COOKIE_HEADER_ARGUMENT_RES, marker);
     let redacted = redact_curl_cookie_options(&redacted, marker);
     replace_generic_cookie_headers(&redacted, marker)
 }

@@ -136,23 +136,6 @@ impl MaintenanceEpoch<'_> {
             work(Work::FiveMinutes(&context, &mut state.idle_cleanup)).await;
             refresh_memory_health_for_five_min_tick().await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
-            if let Some(pool) = self.pool {
-                match crate::db::idempotency::gc_expired(pool).await {
-                    Ok(0) => {}
-                    Ok(deleted) => {
-                        tracing::info!(target: LOG_TARGET,
-                            deleted,
-                            "[policy-tick] idempotency_keys GC swept expired rows"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET,
-                            error = %error,
-                            "[policy-tick] idempotency_keys GC failed"
-                        );
-                    }
-                }
-            }
         }
         if let Some(conn) = advisory_lock {
             release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;

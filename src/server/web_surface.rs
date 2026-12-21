@@ -8,7 +8,6 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
-pub(super) mod cluster_setup;
 pub(super) mod host_allowlist;
 mod peer_filter;
 
@@ -76,3 +75,20 @@ fn redact_hook_path(path: &str) -> &str {
         _ => path,
     }
 }
+
+pub(in crate::server) fn is_cluster_setup_path(path: &str) -> bool {
+    let path = path
+        .strip_prefix("/api")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(path);
+    path == "/cluster/join-instructions"
+        || path
+            .strip_prefix("/cluster/nodes/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(id, action)| !id.is_empty() && action == "probe")
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::server) struct GuardedClusterSetup;
+#[derive(Clone, Copy)]
+struct TrustedSetupPeer;

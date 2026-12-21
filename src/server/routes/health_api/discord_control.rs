@@ -1,14 +1,13 @@
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    http::HeaderMap,
+    response::Response,
 };
 use std::net::SocketAddr;
 
-use super::{AppState, legacy_health_error, legacy_json_response};
+use super::{AppState, legacy_json_response, non_loopback_rejection, standalone_rejection};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::error::{AppError, ErrorCode};
 use crate::services::discord::announce_audit::AnnounceActor;
 
 pub(super) fn discord_control_endpoints_allowed(
@@ -57,21 +56,10 @@ pub async fn send_to_agent_handler(
     let Some(auth_strength) = discord_control_auth_strength(Some(peer_addr), || {
         principal.is_some_and(|p| p.auth_strength == AuthStrength::ServerAdmin)
     }) else {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
+        return non_loopback_rejection();
     };
-
     let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
+        return standalone_rejection();
     };
 
     let body_str = String::from_utf8_lossy(&body);

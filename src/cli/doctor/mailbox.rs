@@ -1,5 +1,5 @@
 mod observation;
-use super::health::measurement::{FieldIssue, Measurement};
+use super::health::{FieldIssue, Measurement};
 pub(crate) use observation::classify_mailbox_findings;
 #[cfg(test)]
 use observation::classify_mailbox_snapshot;

@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Check, CheckGroup, CheckStatus, DoctorCheckReport, DoctorFixReport, DoctorOptions,
-    DoctorProfile, DoctorReport, DoctorSectionReport, DoctorSummary, FixAction, RunContext,
-    repair_response,
+    Check, CheckGroup, CheckStatus, DoctorOptions, DoctorProfile, DoctorReport,
+    DoctorSectionReport, DoctorSummary, FixAction, RunContext, repair_response,
 };
 
 fn summarize_checks(checks: &[Check]) -> DoctorSummary {
@@ -86,43 +85,7 @@ pub(super) fn build_report(
     let checks = [checks, &repair_response::verification_checks(actions)].concat();
     let summary = summarize_checks(&checks);
     let sections = build_doctor_sections(&checks);
-    let checks = checks
-        .iter()
-        .map(|check| DoctorCheckReport {
-            id: check.id,
-            group: check.group.as_str(),
-            name: check.name,
-            status: check.status.as_str(),
-            severity: check.severity.as_str(),
-            subsystem: check.subsystem,
-            ok: matches!(check.status, CheckStatus::Pass),
-            detail: check.detail.clone(),
-            guidance: check.guidance.clone(),
-            path: check.path.clone(),
-            expected: check.expected.clone(),
-            actual: check.actual.clone(),
-            next_steps: check.next_steps.clone(),
-            evidence: check.evidence.clone(),
-            fix_safety: check.fix_safety.as_str(),
-            security_exposure: check.security_exposure.as_str(),
-        })
-        .collect();
-    let fixes = actions
-        .iter()
-        .map(|action| DoctorFixReport {
-            id: action.id,
-            name: action.name,
-            status: action.status,
-            ok: action.ok,
-            detail: action.detail.clone(),
-            skipped: action.skipped,
-            requires_explicit_consent: action.requires_explicit_consent,
-            fix_safety: action.fix_safety.as_str(),
-            safety_gate: action.safety_gate,
-            skipped_reason: action.skipped_reason.clone(),
-            evidence: action.evidence.clone(),
-        })
-        .collect::<Vec<_>>();
+    let fixes = actions.to_vec();
     let fix_applied = fixes.iter().any(|action| !action.skipped && action.ok);
 
     DoctorReport {

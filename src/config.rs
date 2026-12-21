@@ -22,10 +22,10 @@ pub use agent_memory::{
     SharedKnowledgeInjection,
 };
 mod agent_channels;
-use agent_channels::default_true;
 pub use agent_channels::{
     AgentChannel, AgentChannelConfig, AgentChannels, normalize_dispatch_profile,
 };
+use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
@@ -126,29 +126,26 @@ pub struct Config {
     pub data: DataConfig,
     #[serde(default)]
     pub database: DatabaseConfig,
-    #[serde(default, skip_serializing_if = "ClusterConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cluster: ClusterConfig,
-    #[serde(default, skip_serializing_if = "KanbanConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub kanban: KanbanConfig,
-    #[serde(default, skip_serializing_if = "PlaceholderConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub placeholder: PlaceholderConfig,
-    #[serde(default, skip_serializing_if = "RuntimeSettingsConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub runtime: RuntimeSettingsConfig,
-    #[serde(default, skip_serializing_if = "RoutinesConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub routines: RoutinesConfig,
     #[serde(default, skip_serializing_if = "OnboardingConfig::is_empty")]
     pub onboarding: OnboardingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryConfig>,
-    #[serde(
-        default,
-        skip_serializing_if = "PromptManifestRetentionConfig::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
     /// Channels run on a Herdr endpoint; restart-required, empty by default.
-    #[serde(default, skip_serializing_if = "SessionHostsConfig::is_empty")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
     #[serde(
         default,
@@ -174,12 +171,6 @@ pub struct DataConfig {
     pub db_name: String,
 }
 
-impl ClusterIntakeRoutingConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 enum_labels!(
     #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
     #[serde(rename_all = "snake_case")]
@@ -191,12 +182,6 @@ enum_labels!(
     }
     pub fn as_str(self) -> &'static str
 );
-
-impl ClusterIntakeRoutingMode {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
 
 fn default_intake_forward_pre_claim_timeout_secs() -> u64 {
     12
@@ -478,10 +463,7 @@ mod runtime_hook_registry_config_tests {
     }
 
     // #5071 T3-A0: an operator who never writes the key must land on `Legacy`,
-    // which consults no nonce for a deny and records no observation. The serde-deserialization
-    // path is asserted separately from the `Default` impl because the two are
-    // independent, and `is_empty` must account for the new field or a config
-    // that sets ONLY this key loses it on a round-trip.
+    // which consults no nonce for a deny and records no observation.
     #[test]
     fn execution_identity_mode_defaults_legacy_and_round_trips() {
         let default = RuntimeSettingsConfig::default();
@@ -517,7 +499,7 @@ mod runtime_hook_registry_config_tests {
                 && ExecutionIdentityMode::Enforce.consults_spawn_nonce(),
             "a mode that counts or refuses must keep its read"
         );
-        assert!(absent.is_empty());
+        assert!(is_default(&absent));
 
         for mode in [
             ExecutionIdentityMode::Legacy,
@@ -535,7 +517,7 @@ mod runtime_hook_registry_config_tests {
                 serde_yaml::from_str(&yaml).expect("parse execution identity mode");
             assert_eq!(parsed.execution_identity_mode, mode);
             assert_eq!(
-                parsed.is_empty(),
+                is_default(&parsed),
                 mode == ExecutionIdentityMode::Legacy,
                 "a non-Legacy mode must keep the runtime section serialized"
             );
@@ -562,11 +544,8 @@ mod runtime_hook_registry_config_tests {
         }
     }
 
-    // #5071 T4-B6: same shape as the T3-A0 switch test above. An operator who
-    // never writes the key lands on `Structural`, where the composed relay
-    // verdict is published but decides no polarity; and `is_empty` must account
-    // for the new field or a config that sets ONLY this key loses it on a
-    // round-trip.
+    // #5071 T4-B6: an operator who never writes the key lands on `Structural`,
+    // where the composed relay verdict is published but decides no polarity.
     #[test]
     fn relay_verdict_source_defaults_structural_and_round_trips() {
         let default = RuntimeSettingsConfig::default();
@@ -581,7 +560,7 @@ mod runtime_hook_registry_config_tests {
         assert_eq!(absent.relay_verdict_source, RelayVerdictSource::Structural);
         assert!(!absent.relay_verdict_source.governs_health_polarity());
         assert!(RelayVerdictSource::Composite.governs_health_polarity());
-        assert!(absent.is_empty());
+        assert!(is_default(&absent));
 
         for source in [
             RelayVerdictSource::Structural,
@@ -598,7 +577,7 @@ mod runtime_hook_registry_config_tests {
                 serde_yaml::from_str(&yaml).expect("parse relay verdict source");
             assert_eq!(parsed.relay_verdict_source, source);
             assert_eq!(
-                parsed.is_empty(),
+                is_default(&parsed),
                 source == RelayVerdictSource::Structural,
                 "a non-Structural source must keep the runtime section serialized"
             );
@@ -641,7 +620,7 @@ mod runtime_hook_registry_config_tests {
         .unwrap();
         let loaded = load_from_path(&path).expect("retired voice keys must not fail config load");
         assert_eq!(loaded.agents.len(), 1);
-        assert!(loaded.runtime.is_empty());
+        assert!(is_default(&loaded.runtime));
         assert_eq!(loaded.providers["codex"], ProviderConfig::default());
         assert!(
             !render_config_for_path(&path, &loaded)
@@ -687,9 +666,6 @@ mod compiled_defaults {
 
 fn default_provider() -> String {
     "claude".into()
-}
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 fn default_data_dir() -> PathBuf {
     dirs::data_local_dir()
@@ -925,27 +901,8 @@ impl Default for Config {
 }
 
 pub fn load() -> Result<Config> {
-    crate::utils::redact::register_common_env_secrets();
-    let path = resolved_config_path();
-    let path_display = path.display().to_string();
-
-    let contents = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read config: {path_display}"))?;
-
-    let config: Config = serde_yaml::from_str(&contents)
-        .with_context(|| format!("Failed to parse config: {path_display}"))?;
-    let runtime_root = runtime_root_for_config_path(&path);
-    let config = config
-        .with_runtime_source(&path)
-        .apply_runtime_defaults()
-        .resolve_runtime_relative_paths(runtime_root.as_deref());
-    register_config_secrets(&config);
-    audit_config_file_permissions_if_secret_bearing(&path, &config);
-    validate_config(&config).with_context(|| format!("Invalid config: {path_display}"))?;
-
-    // Ensure data dir exists
+    let config = load_from_path(&resolved_config_path())?;
     std::fs::create_dir_all(&config.data.dir)?;
-
     Ok(config)
 }
 

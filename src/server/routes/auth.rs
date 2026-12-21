@@ -245,11 +245,11 @@ pub async fn auth_middleware(
     let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) else {
         return unauthorized_response();
     };
-    if super::super::web_surface::cluster_setup::matches_path(path)
+    if super::super::web_surface::is_cluster_setup_path(path)
         && strength != AuthStrength::ServerAdmin
         && req
             .extensions()
-            .get::<super::super::web_surface::cluster_setup::GuardedClusterSetup>()
+            .get::<super::super::web_surface::GuardedClusterSetup>()
             .is_none()
     {
         return (

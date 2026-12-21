@@ -1,14 +1,12 @@
-use crate::services::process::reaping::CommandReapExt;
+use crate::services::process::wait_with_output_timeout;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const STDERR_PREVIEW_BYTES: usize = 4096;
 
 #[derive(Debug)]
@@ -67,24 +65,12 @@ impl GitCommand {
         self
     }
 
-    #[allow(clippy::result_large_err)]
     pub fn run_text(self) -> Result<String, GitCommandError> {
         let output = self.run_output()?;
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
-    #[allow(clippy::result_large_err)]
     pub fn run_output(self) -> Result<Output, GitCommandError> {
-        self.run_output_inner(None)
-    }
-
-    #[allow(clippy::result_large_err)]
-    pub fn run_output_with_stdin(self, stdin: impl AsRef<[u8]>) -> Result<Output, GitCommandError> {
-        self.run_output_inner(Some(stdin.as_ref().to_vec()))
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn run_output_inner(self, stdin: Option<Vec<u8>>) -> Result<Output, GitCommandError> {
         let context = GitCommandContext::new(&self);
         let args_for_span = context.args.join(" ");
         let repo_for_span = context
@@ -108,65 +94,22 @@ impl GitCommand {
         for (key, value) in &self.envs {
             command.env(key, value);
         }
-        command.stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
+        command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
-        let mut child = command
-            .spawn_reaping()
+        let child = command
+            .spawn()
             .map_err(|source| GitCommandError::spawn(context.clone(), source))?;
-
-        let stdout_handle = child.stdout.take().map(read_pipe);
-        let stderr_handle = child.stderr.take().map(read_pipe);
-
-        if let Some(input) = stdin {
-            if let Some(mut child_stdin) = child.stdin.take() {
-                child_stdin
-                    .write_all(&input)
-                    .map_err(|source| GitCommandError::stdin(context.clone(), source))?;
-            }
-        }
-
         let started_at = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    if started_at.elapsed() >= self.timeout {
-                        let _ = child.kill();
-                        let status = child.wait().ok();
-                        let stdout = join_pipe_after_kill(stdout_handle);
-                        let stderr = join_pipe_after_kill(stderr_handle);
-                        return Err(GitCommandError::timed_out(
-                            context,
-                            self.timeout,
-                            status,
-                            stdout,
-                            stderr,
-                        ));
-                    }
-                    thread::sleep(POLL_INTERVAL);
+        let output =
+            wait_with_output_timeout(child, self.timeout, "git command").map_err(|error| {
+                if started_at.elapsed() >= self.timeout {
+                    GitCommandError::timed_out(context.clone(), self.timeout)
+                } else {
+                    GitCommandError::wait(context.clone(), io::Error::other(error))
                 }
-                Err(source) => {
-                    let _ = child.kill();
-                    let stdout = join_pipe_after_kill(stdout_handle);
-                    let stderr = join_pipe_after_kill(stderr_handle);
-                    return Err(GitCommandError::wait(context, source, stdout, stderr));
-                }
-            }
-        };
-
-        let stdout = join_pipe(stdout_handle);
-        let stderr = join_pipe(stderr_handle);
-        let output = Output {
-            status,
-            stdout,
-            stderr,
-        };
+            })?;
         tracing::debug!(status = %output.status, elapsed_ms = started_at.elapsed().as_millis(), "git command finished");
 
         if !output.status.success() {
@@ -174,34 +117,6 @@ impl GitCommand {
         }
 
         Ok(output)
-    }
-}
-
-fn read_pipe(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        buf
-    })
-}
-
-fn join_pipe(handle: Option<thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default()
-}
-
-/// Helpers spawned by a killed git (ssh, remote-https, upload-pack) can keep its pipes open,
-/// so give the readers a short grace and then stop waiting instead of outliving the timeout.
-fn join_pipe_after_kill(handle: Option<thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    let give_up_at = Instant::now() + POLL_INTERVAL * 10;
-    while handle.as_ref().is_some_and(|handle| !handle.is_finished()) && Instant::now() < give_up_at
-    {
-        thread::sleep(POLL_INTERVAL);
-    }
-    match handle {
-        Some(handle) if handle.is_finished() => join_pipe(Some(handle)),
-        _ => Vec::new(),
     }
 }
 
@@ -238,80 +153,48 @@ pub struct GitCommandError {
     context: GitCommandContext,
     timeout: Option<Duration>,
     status: Option<ExitStatus>,
-    stdout: Vec<u8>,
     stderr: Vec<u8>,
     source: Option<io::Error>,
 }
 
 impl GitCommandError {
+    fn new(kind: GitCommandErrorKind, context: GitCommandContext) -> Self {
+        Self {
+            kind,
+            context,
+            timeout: None,
+            status: None,
+            stderr: Vec::new(),
+            source: None,
+        }
+    }
+
     fn spawn(context: GitCommandContext, source: io::Error) -> Self {
         Self {
-            kind: GitCommandErrorKind::Spawn,
-            context,
-            timeout: None,
-            status: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
             source: Some(source),
+            ..Self::new(GitCommandErrorKind::Spawn, context)
         }
     }
 
-    fn stdin(context: GitCommandContext, source: io::Error) -> Self {
+    fn wait(context: GitCommandContext, source: io::Error) -> Self {
         Self {
-            kind: GitCommandErrorKind::Stdin,
-            context,
-            timeout: None,
-            status: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
             source: Some(source),
+            ..Self::new(GitCommandErrorKind::Wait, context)
         }
     }
 
-    fn wait(
-        context: GitCommandContext,
-        source: io::Error,
-        stdout: Vec<u8>,
-        stderr: Vec<u8>,
-    ) -> Self {
+    fn timed_out(context: GitCommandContext, timeout: Duration) -> Self {
         Self {
-            kind: GitCommandErrorKind::Wait,
-            context,
-            timeout: None,
-            status: None,
-            stdout,
-            stderr,
-            source: Some(source),
-        }
-    }
-
-    fn timed_out(
-        context: GitCommandContext,
-        timeout: Duration,
-        status: Option<ExitStatus>,
-        stdout: Vec<u8>,
-        stderr: Vec<u8>,
-    ) -> Self {
-        Self {
-            kind: GitCommandErrorKind::Timeout,
-            context,
             timeout: Some(timeout),
-            status,
-            stdout,
-            stderr,
-            source: None,
+            ..Self::new(GitCommandErrorKind::Timeout, context)
         }
     }
 
     fn status(context: GitCommandContext, output: Output) -> Self {
         Self {
-            kind: GitCommandErrorKind::Status,
-            context,
-            timeout: None,
             status: Some(output.status),
-            stdout: output.stdout,
             stderr: output.stderr,
-            source: None,
+            ..Self::new(GitCommandErrorKind::Status, context)
         }
     }
 
@@ -323,11 +206,6 @@ impl GitCommandError {
     pub fn stderr(&self) -> &[u8] {
         &self.stderr
     }
-
-    #[allow(dead_code)]
-    pub fn stderr_text(&self) -> String {
-        String::from_utf8_lossy(&self.stderr).trim().to_string()
-    }
 }
 
 impl fmt::Display for GitCommandError {
@@ -338,7 +216,6 @@ impl fmt::Display for GitCommandError {
         }
         match self.kind {
             GitCommandErrorKind::Spawn => write!(f, " failed to start")?,
-            GitCommandErrorKind::Stdin => write!(f, " failed to receive stdin")?,
             GitCommandErrorKind::Wait => write!(f, " failed while waiting")?,
             GitCommandErrorKind::Timeout => {
                 let timeout = self.timeout.unwrap_or(DEFAULT_GIT_TIMEOUT);
@@ -373,7 +250,6 @@ impl std::error::Error for GitCommandError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GitCommandErrorKind {
     Spawn,
-    Stdin,
     Wait,
     Timeout,
     Status,

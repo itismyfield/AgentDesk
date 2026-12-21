@@ -1,23 +1,15 @@
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
+use std::{fmt, sync::Arc};
 
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
 
-mod attachments;
-mod diagnostics;
-mod identity;
-pub mod mentions;
-mod plain;
 pub mod routine_incident;
-use diagnostics::{warn_lifecycle_enqueue_failure, warn_outbox_enqueue_failure};
 mod session_notice;
 pub mod source_registry;
-pub use attachments::{
-    MAX_IMAGE_BYTES, OutboxAttachment, StoredOutboxAttachment, decode_claimed_attachment,
-};
 pub use session_notice::enqueue_session_notice_pg_on_tx;
 
-pub use identity::{
+pub use crate::domain::outbound::outbox::identity::{
     ACTIONABLE_OPS_ALERT_BOT, dedupe_key_for_message, delivery_bot_for_target_session,
     is_actionable_ops_alert, is_non_turn_operational_alert, normalized_reason_code,
     normalized_session_key,
@@ -27,6 +19,105 @@ pub(crate) const LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS: i64 = 5 * 60;
 pub const LIFECYCLE_NOTIFIER_SOURCE: &str = "lifecycle_notifier";
 
 pub use crate::domain::outbound::outbox::OutboxMessage;
+
+pub mod mentions {
+    use poise::serenity_prelude::CreateAllowedMentions;
+
+    /// User pings stay on; `@everyone`, `@here` and role mentions never ping.
+    pub fn relay_allowed_mentions() -> CreateAllowedMentions {
+        CreateAllowedMentions::new()
+            .all_users(true)
+            .everyone(false)
+            .all_roles(false)
+    }
+
+    pub fn relay_message_payload(content: &str) -> serde_json::Value {
+        serde_json::json!({
+            "content": content,
+            "allowed_mentions": relay_allowed_mentions(),
+        })
+    }
+}
+
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub struct OutboxAttachment<'a> {
+    pub filename: &'a str,
+    pub content_type: &'a str,
+    pub data: &'a [u8],
+}
+
+pub struct StoredOutboxAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+impl StoredOutboxAttachment {
+    pub fn borrowed(&self) -> OutboxAttachment<'_> {
+        OutboxAttachment {
+            filename: &self.filename,
+            content_type: &self.content_type,
+            data: &self.data,
+        }
+    }
+}
+
+impl fmt::Debug for StoredOutboxAttachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredOutboxAttachment")
+            .field("filename", &self.filename)
+            .field("content_type", &self.content_type)
+            .field("size_bytes", &self.data.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for OutboxAttachment<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboxAttachment")
+            .field("filename", &self.filename)
+            .field("content_type", &self.content_type)
+            .field("size_bytes", &self.data.len())
+            .finish()
+    }
+}
+
+pub fn decode_claimed_attachment(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<Arc<StoredOutboxAttachment>>, &'static str> {
+    let filename: Option<String> = row
+        .try_get("attachment_filename")
+        .map_err(|_| "invalid attachment filename projection")?;
+    let content_type: Option<String> = row
+        .try_get("attachment_content_type")
+        .map_err(|_| "invalid attachment MIME projection")?;
+    let data: Option<Vec<u8>> = row
+        .try_get("attachment_data")
+        .map_err(|_| "invalid attachment bytes projection")?;
+    match (filename, content_type, data) {
+        (None, None, None) => Ok(None),
+        (Some(filename), Some(content_type), Some(data))
+            if (1..=MAX_IMAGE_BYTES).contains(&data.len()) =>
+        {
+            Ok(Some(Arc::new(StoredOutboxAttachment {
+                filename,
+                content_type,
+                data,
+            })))
+        }
+        _ => Err("message_outbox row contains an incomplete or invalid binary attachment"),
+    }
+}
+
+fn attachment_parts(
+    attachment: Option<OutboxAttachment<'_>>,
+) -> (Option<&str>, Option<&str>, Option<&[u8]>) {
+    attachment
+        .map(|a| (Some(a.filename), Some(a.content_type), Some(a.data)))
+        .unwrap_or((None, None, None))
+}
 
 fn encoded_output_origin(
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -41,6 +132,33 @@ fn encoded_output_origin(
 pub enum OutboxEnqueueError {
     SourceNotAllowed { source: String },
     Database(sqlx::Error),
+}
+
+impl fmt::Display for OutboxEnqueueError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SourceNotAllowed { source } => write!(
+                formatter,
+                "message_outbox source `{source}` is not registered for LoopbackInternal"
+            ),
+            Self::Database(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for OutboxEnqueueError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::SourceNotAllowed { .. } => None,
+            Self::Database(error) => Some(error),
+        }
+    }
+}
+
+impl From<sqlx::Error> for OutboxEnqueueError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +203,11 @@ pub async fn enqueue_lifecycle_notification_before(
     let Some(pool) = pg_pool else {
         return false;
     };
-    let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
+    let enqueue = async {
+        enqueue_lifecycle_notification_pg(pool, target, session_key, reason_code, content)
+            .await
+            .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
+    };
     let result = if let Some(limit) = deadline {
         if std::time::Instant::now() < limit
             && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
@@ -98,7 +220,17 @@ pub async fn enqueue_lifecycle_notification_before(
     } else {
         enqueue.await
     };
-    lifecycle_enqueued(result, target, session_key, reason_code)
+    result.unwrap_or_else(|error| {
+        let session_key = normalized_session_key(target, session_key);
+        tracing::warn!(
+            backend = "postgres",
+            target,
+            reason_code,
+            session_key = session_key.as_deref(),
+            "failed to enqueue lifecycle notification: {error}"
+        );
+        false
+    })
 }
 
 pub fn enqueue_lifecycle_notification_best_effort_async(
@@ -116,30 +248,6 @@ pub fn enqueue_lifecycle_notification_best_effort_async(
         content,
         crate::utils::bridge_deadline::current(),
     )
-}
-
-async fn enqueue_lifecycle_attempt(
-    pool: &PgPool,
-    target: &str,
-    session_key: Option<&str>,
-    reason_code: &str,
-    content: &str,
-) -> Result<bool, String> {
-    enqueue_lifecycle_notification_pg(pool, target, session_key, reason_code, content)
-        .await
-        .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
-}
-
-fn lifecycle_enqueued(
-    result: Result<bool, String>,
-    target: &str,
-    session_key: Option<&str>,
-    reason_code: &str,
-) -> bool {
-    result.unwrap_or_else(|error| {
-        warn_lifecycle_enqueue_failure("postgres", target, session_key, reason_code, error);
-        false
-    })
 }
 
 async fn find_duplicate_outbox_message_pg(
@@ -222,20 +330,6 @@ pub async fn enqueue_outbox_pg_returning_id(
     enqueue_outbox_pg_returning_id_with_ttl(pool, message, LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS).await
 }
 
-pub(crate) async fn enqueue_outbox_pg_returning_id_with_cancel(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    cancel_token: Option<&CancelToken>,
-) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_returning_id_with_ttl_and_cancel(
-        pool,
-        message,
-        LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS,
-        cancel_token,
-    )
-    .await
-}
-
 /// Variant of [`enqueue_outbox_pg_returning_id`] that lets the caller pick the
 /// dedupe TTL (in seconds). Use when the default 5-minute window is too short
 /// for the firing cadence (e.g. periodic GitHub sync alerts that fire every
@@ -245,7 +339,9 @@ pub async fn enqueue_outbox_pg_returning_id_with_ttl(
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_returning_id_with_ttl_and_cancel(pool, message, dedupe_ttl_secs, None).await
+    enqueue_outbox_pg_with_ttl_origin(pool, message, dedupe_ttl_secs, None, None, None)
+        .await
+        .map(fold_outbox_outcome_to_legacy_id)
 }
 
 /// Enqueue an event whose dedupe identity must survive indefinitely.
@@ -269,7 +365,7 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_pg_with_attachment_on_tx(tx, message, None).await
+    enqueue_outbox_with_origin_on_tx(tx, message, None, None).await
 }
 
 pub async fn enqueue_outbox_pg_with_attachment_on_tx(
@@ -287,7 +383,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
 ) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachments::parts(attachment);
+    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = dedupe_key_for_message(
@@ -326,29 +422,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     Ok(id)
 }
 
-/// Exact-identity enqueue for durable handoffs.
-///
-/// `dedupe_key` is supplied by the owning domain rather than derived from
-/// rendered content. The 0096 partial unique index makes every
-/// non-failed/non-cancelled row active; the no-op conflict update returns that
-/// row's id. Terminal rows no longer participate, so a genuine retry inserts a
-/// fresh id.
-pub async fn enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_key: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
-    enqueue_outbox_pg_with_exact_dedupe_and_attachment(
-        pool,
-        message,
-        dedupe_key,
-        cancel_token,
-        None,
-    )
-    .await
-}
-
 pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -368,7 +441,14 @@ pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
     .await
 }
 
-/// The INSERT writes `producer_turn_nonce` once; an exact dedupe hit keeps the first row's value.
+/// Exact-identity enqueue for durable handoffs.
+///
+/// `dedupe_key` is supplied by the owning domain rather than derived from
+/// rendered content. The 0096 partial unique index makes every
+/// non-failed/non-cancelled row active; the no-op conflict update returns that
+/// row's id. Terminal rows no longer participate, so a genuine retry inserts a
+/// fresh id. The INSERT writes `producer_turn_nonce` once; an exact dedupe hit
+/// keeps the first row's value.
 pub async fn enqueue_outbox_pg_with_exact_origin(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -379,7 +459,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     producer_turn_nonce: Option<&str>,
 ) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachments::parts(attachment);
+    let (filename, content_type, data) = attachment_parts(attachment);
     if cancel_requested(cancel_token) {
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
@@ -421,16 +501,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     .await?;
     tx.commit().await?;
     Ok(OutboxEnqueueOutcome::Enqueued { id })
-}
-
-pub(crate) async fn enqueue_outbox_pg_returning_outcome_with_ttl_and_cancel(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    cancel_token: Option<&CancelToken>,
-) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
-    enqueue_outbox_pg_with_ttl_origin(pool, message, dedupe_ttl_secs, cancel_token, None, None)
-        .await
 }
 
 pub async fn enqueue_outbox_pg_with_ttl_origin(
@@ -510,22 +580,6 @@ pub async fn enqueue_outbox_pg_with_ttl_origin(
     }
 }
 
-pub(crate) async fn enqueue_outbox_pg_returning_id_with_ttl_and_cancel(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    cancel_token: Option<&CancelToken>,
-) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_returning_outcome_with_ttl_and_cancel(
-        pool,
-        message,
-        dedupe_ttl_secs,
-        cancel_token,
-    )
-    .await
-    .map(fold_outbox_outcome_to_legacy_id)
-}
-
 /// Validated deduplicating insert for callers that must atomically commit an
 /// outbox obligation with another PostgreSQL state transition.
 pub async fn enqueue_outbox_pg_on_tx_with_ttl(
@@ -533,20 +587,11 @@ pub async fn enqueue_outbox_pg_on_tx_with_ttl(
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_and_attachment(tx, message, dedupe_ttl_secs, None).await
+    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None, None).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub async fn enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_and_attachment(tx, message, dedupe_ttl_secs, attachment).await
-}
-
-pub(crate) async fn enqueue_outbox_pg_on_tx_with_ttl_and_attachment(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
@@ -565,7 +610,7 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     producer_turn_nonce: Option<&str>,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachments::parts(attachment);
+    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = (dedupe_ttl_secs > 0)
@@ -615,19 +660,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     Ok(id)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn monitor_alert_rows_for_test(
-    pool: &PgPool,
-) -> Result<Vec<(String, String, String, String, String, String, bool)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT source, bot, reason_code, session_key, target, content,
-                dedupe_expires_at >= created_at + INTERVAL '30 days'
-           FROM message_outbox",
-    )
-    .fetch_all(pool)
-    .await
-}
-
 /// Variant of [`enqueue_outbox_pg`] that lets the caller pick the dedupe TTL.
 pub async fn enqueue_outbox_pg_with_ttl(
     pool: &PgPool,
@@ -641,145 +673,10 @@ pub async fn enqueue_outbox_pg_with_ttl(
     )
 }
 
-/// Stage a deduplicated row that outbox workers cannot claim. The caller must
-/// explicitly activate it after its external authority check, or cancel it.
-pub async fn stage_outbox_pg_with_ttl(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-) -> Result<i64, OutboxEnqueueError> {
-    stage_outbox_pg_with_ttl_and_attachment(pool, message, dedupe_ttl_secs, None).await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn stage_outbox_pg_with_ttl_and_attachment_for_test(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<i64, OutboxEnqueueError> {
-    stage_outbox_pg_with_ttl_and_attachment(pool, message, dedupe_ttl_secs, attachment).await
-}
-
-pub(crate) async fn stage_outbox_pg_with_ttl_and_attachment(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<i64, OutboxEnqueueError> {
-    validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachments::parts(attachment);
-    let reason_code = normalized_reason_code(message.reason_code);
-    let session_key = normalized_session_key(message.target, message.session_key);
-    let dedupe_key = dedupe_key_for_message(
-        message.target,
-        message.content,
-        reason_code,
-        session_key.as_deref(),
-    )
-    .ok_or_else(|| {
-        OutboxEnqueueError::Database(sqlx::Error::Protocol(
-            "staged outbox message requires a dedupe identity".to_string(),
-        ))
-    })?;
-    let mut tx = pool.begin().await?;
-    release_expired_outbox_dedupe_key_pg(&mut tx, Some(&dedupe_key)).await?;
-    let notice =
-        session_notice::designation(&mut *tx, message, attachment.is_some(), false).await?;
-    let inserted = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, status, reason_code, session_key,
-          dedupe_key, dedupe_expires_at, attachment_filename, attachment_content_type, attachment_data, session_notice)
-         VALUES ($1,$2,$3,$4,'held',$5,$6,$7,
-                 NOW() + ($8::BIGINT * INTERVAL '1 second'), $9, $10, $11, $12)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO NOTHING
-         RETURNING id",
-    )
-    .bind(message.target)
-    .bind(message.content)
-    .bind(message.bot)
-    .bind(message.source)
-    .bind(reason_code)
-    .bind(session_key.as_deref())
-    .bind(&dedupe_key)
-    .bind(dedupe_ttl_secs)
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
-    .bind(notice)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let id = match inserted {
-        Some(id) => id,
-        None => {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM message_outbox
-              WHERE dedupe_key=$1 AND status NOT IN ('failed', 'cancelled')
-              ORDER BY id LIMIT 1",
-            )
-            .bind(&dedupe_key)
-            .fetch_one(&mut *tx)
-            .await?
-        }
-    };
-    tx.commit().await?;
-    Ok(id)
-}
-
-pub async fn activate_staged_outbox_pg(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query(
-        "UPDATE message_outbox SET status='pending'
-              WHERE id=$1 AND status='held' AND circuit_open_generation IS NULL",
-    )
-    .bind(id)
-    .execute(pool)
-    .await?
-    .rows_affected()
-        == 1)
-}
-
-/// Activate a held row, or confirm that a prior activation already made the
-/// same durable id deliverable/terminal before the caller crashed. A missing
-/// id is distinct so the sidecar obligation can be reopened instead of being
-/// falsely marked complete.
-pub async fn activate_or_confirm_staged_outbox_pg(
-    pool: &PgPool,
-    id: i64,
-) -> Result<bool, sqlx::Error> {
-    if activate_staged_outbox_pg(pool, id).await? {
-        return Ok(true);
-    }
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(
-             SELECT 1 FROM message_outbox
-              WHERE id=$1 AND status NOT IN ('held', 'cancelled'))",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
-}
-
-pub async fn cancel_staged_outbox_pg(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("DELETE FROM message_outbox WHERE id=$1 AND status='held'")
-            .bind(id)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            == 1,
-    )
-}
-
 /// Prune terminal outbox history and expired worker-invisible staging rows.
 ///
-/// A process can die after PostgreSQL commits a `held` row but before the
-/// recovery sidecar records its id. Those rows are never deliverable, and once
-/// their dedupe TTL expires no live recovery obligation may still depend on
-/// them: a sidecar that does retain the id treats a missing row as a signal to
-/// reopen and stage a fresh alert. Bounding them here prevents permanent
-/// housekeeping leaks without activating or otherwise exposing stale alerts.
+/// Bounding them here prevents permanent housekeeping leaks without activating
+/// or otherwise exposing stale alerts.
 pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
     let held = sqlx::query(
         "DELETE FROM message_outbox
@@ -826,17 +723,21 @@ pub async fn enqueue_outbox_best_effort(
     message: OutboxMessage<'_>,
 ) -> Result<bool, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    if let Some(pool) = pg_pool {
-        return match enqueue_outbox_pg(pool, message).await {
-            Ok(enqueued) => Ok(enqueued),
-            Err(error) => {
-                warn_outbox_enqueue_failure("postgres", message, &error);
-                Err(error)
-            }
-        };
-    }
-
-    Ok(false)
+    let Some(pool) = pg_pool else {
+        return Ok(false);
+    };
+    enqueue_outbox_pg(pool, message).await.inspect_err(|error| {
+        let session_key = normalized_session_key(message.target, message.session_key);
+        tracing::warn!(
+            backend = "postgres",
+            target = message.target,
+            bot = message.bot,
+            source = message.source,
+            reason_code = normalized_reason_code(message.reason_code),
+            session_key = session_key.as_deref(),
+            "failed to enqueue outbox message: {error}"
+        );
+    })
 }
 
 /// Validated no-dedupe insert for callers already holding a PostgreSQL transaction.
@@ -844,7 +745,7 @@ pub async fn enqueue_outbox_pg_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_attachment(tx, message, None).await
+    enqueue_plain_on_tx(tx, message, None, false).await
 }
 
 pub async fn enqueue_outbox_pg_on_tx_with_attachment(
@@ -869,7 +770,25 @@ async fn enqueue_plain_on_tx(
         explicit_completion,
     )
     .await?;
-    plain::insert_on_tx(tx, message, attachment, notice).await
+    let (filename, content_type, data) = attachment_parts(attachment);
+    let session_key = normalized_session_key(message.target, message.session_key);
+    let id = crate::db::message_outbox::notice::insert_plain(
+        &mut **tx,
+        crate::db::message_outbox::notice::PlainRow {
+            target: message.target,
+            content: message.content,
+            bot: message.bot,
+            source: message.source,
+            reason_code: normalized_reason_code(message.reason_code),
+            session_key: session_key.as_deref(),
+            attachment_filename: filename,
+            attachment_content_type: content_type,
+            attachment_data: data,
+            session_notice: notice,
+        },
+    )
+    .await?;
+    Ok(id)
 }
 
 pub async fn enqueue_lifecycle_notification_pg(
@@ -879,80 +798,25 @@ pub async fn enqueue_lifecycle_notification_pg(
     reason_code: &str,
     content: &str,
 ) -> Result<bool, OutboxEnqueueError> {
-    validate_outbox_source(LIFECYCLE_NOTIFIER_SOURCE)?;
-    let reason_code = normalized_reason_code(Some(reason_code));
     let session_key = normalized_session_key(target, session_key);
-    let dedupe_key = dedupe_key_for_message(target, content, reason_code, session_key.as_deref());
-    let duplicate_id = find_duplicate_outbox_message_pg(
-        pool,
+    let message = OutboxMessage {
         target,
         content,
-        reason_code,
-        session_key.as_deref(),
+        bot: UtilityBotRole::Notify.alias(),
+        source: LIFECYCLE_NOTIFIER_SOURCE,
+        reason_code: normalized_reason_code(Some(reason_code)),
+        session_key: session_key.as_deref(),
+    };
+    let outcome = enqueue_outbox_pg_with_ttl_origin(
+        pool,
+        message,
         LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS,
+        None,
+        None,
+        None,
     )
     .await?;
-    if let Some(existing_id) = duplicate_id {
-        tracing::info!(
-            target,
-            reason_code,
-            session_key = session_key.as_deref(),
-            existing_id,
-            "suppressed duplicate lifecycle notification"
-        );
-        return Ok(false);
-    }
-
-    let mut tx = pool.begin().await?;
-    release_expired_outbox_dedupe_key_pg(&mut tx, dedupe_key.as_deref()).await?;
-    let notice = session_notice::designation(
-        &mut *tx,
-        OutboxMessage {
-            target,
-            content,
-            bot: UtilityBotRole::Notify.alias(),
-            source: LIFECYCLE_NOTIFIER_SOURCE,
-            reason_code,
-            session_key: session_key.as_deref(),
-        },
-        false,
-        false,
-    )
-    .await?;
-    let inserted = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at, session_notice)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 NOW() + ($8::BIGINT * INTERVAL '1 second'), $9)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO NOTHING
-         RETURNING id",
-    )
-    .bind(target)
-    .bind(content)
-    .bind(UtilityBotRole::Notify.alias())
-    .bind(LIFECYCLE_NOTIFIER_SOURCE)
-    .bind(reason_code)
-    .bind(session_key.as_deref())
-    .bind(dedupe_key.as_deref())
-    .bind(LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS)
-    .bind(notice)
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    if inserted.is_none() {
-        tracing::info!(
-            target,
-            reason_code,
-            session_key = session_key.as_deref(),
-            "suppressed duplicate lifecycle notification by database dedupe key"
-        );
-        return Ok(false);
-    }
-
-    Ok(true)
+    Ok(matches!(outcome, OutboxEnqueueOutcome::Enqueued { .. }))
 }
 
 #[cfg(test)]
@@ -994,11 +858,13 @@ mod postgres_source_contract_tests {
         let cancel_token = CancelToken::new();
         cancel_token.publish_cancel("issue-5191-test");
 
-        let outcome = enqueue_outbox_pg_returning_outcome_with_ttl_and_cancel(
+        let outcome = enqueue_outbox_pg_with_ttl_origin(
             &pool,
             headless_message(),
             0,
             Some(&cancel_token),
+            None,
+            None,
         )
         .await
         .expect("a pre-cancelled TTL-zero enqueue must not touch postgres");
@@ -1058,19 +924,7 @@ mod postgres_source_contract_tests {
 
         assert_source_error(enqueue_outbox_pg_returning_id(&pool, forbidden_message()).await);
         assert_source_error(
-            enqueue_outbox_pg_returning_id_with_cancel(&pool, forbidden_message(), None).await,
-        );
-        assert_source_error(
             enqueue_outbox_pg_returning_id_with_ttl(&pool, forbidden_message(), 60).await,
-        );
-        assert_source_error(
-            enqueue_outbox_pg_returning_id_with_ttl_and_cancel(
-                &pool,
-                forbidden_message(),
-                60,
-                None,
-            )
-            .await,
         );
         assert_source_error(
             enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, forbidden_message()).await,
@@ -1169,15 +1023,21 @@ mod postgres_source_contract_tests {
 mod postgres_held_gc_tests {
     use super::*;
 
-    fn staged_message(session_key: &'static str, content: &'static str) -> OutboxMessage<'static> {
-        OutboxMessage {
-            target: "channel:4465",
-            content,
-            bot: "notify",
-            source: "long_turn_watchdog",
-            reason_code: Some("relay_recovery.circuit_open"),
-            session_key: Some(session_key),
-        }
+    async fn held_row(pool: &PgPool, episode: &str, dedupe_ttl_secs: i64) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO message_outbox
+             (target, content, bot, source, status, reason_code, session_key,
+              dedupe_key, dedupe_expires_at)
+             VALUES ('channel:4465', $1, 'notify', 'long_turn_watchdog', 'held',
+                     'relay_recovery.circuit_open', $1, $1,
+                     NOW() + ($2::BIGINT * INTERVAL '1 second'))
+             RETURNING id",
+        )
+        .bind(episode)
+        .bind(dedupe_ttl_secs)
+        .fetch_one(pool)
+        .await
+        .expect("seed held row")
     }
 
     #[tokio::test]
@@ -1191,20 +1051,8 @@ mod postgres_held_gc_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        let expired_id = stage_outbox_pg_with_ttl(
-            &pool,
-            staged_message("episode-expired", "expired held alert"),
-            0,
-        )
-        .await
-        .expect("stage expired held row");
-        let live_id = stage_outbox_pg_with_ttl(
-            &pool,
-            staged_message("episode-live", "live held alert"),
-            3_600,
-        )
-        .await
-        .expect("stage live held row");
+        let expired_id = held_row(&pool, "episode-expired", 0).await;
+        let live_id = held_row(&pool, "episode-live", 3_600).await;
 
         let (held, failed, sent) = gc_stale_outbox_rows(&pool).await.expect("run outbox gc");
         assert_eq!((held, failed, sent), (1, 0, 0));
@@ -1226,14 +1074,6 @@ mod postgres_held_gc_tests {
             .await
             .expect("query live held row")
         );
-        for (id, delivered) in [(live_id, true), (live_id, true), (expired_id, false)] {
-            assert_eq!(
-                activate_or_confirm_staged_outbox_pg(&pool, id)
-                    .await
-                    .expect("activate or confirm staged row"),
-                delivered
-            );
-        }
     }
 
     #[tokio::test]

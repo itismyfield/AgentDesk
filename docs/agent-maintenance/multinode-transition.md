@@ -421,11 +421,9 @@
 
 - feature: `multinode / memory_cache`
 - canonical_modules: backend selection is in `src/services/memory/mod.rs`
-  (`build_resolved_memory_backend`); local memory reads are in
-  `src/services/memory/local.rs` (`LocalMemoryBackend`); Memento dedupe/cache
-  state is a process-wide `OnceLock` in `src/services/memory/memento_throttle.rs`
-  (`throttle_state`); recall cache helpers are `cached_recall_response` and
-  `store_recall_response` in the same file. Other process-local telemetry
+  (`build_resolved_memory_backend`); Memento call telemetry is a process-wide
+  hourly bucket map in `src/services/memory/memento_throttle.rs`
+  (`HOUR_BUCKETS`). Other process-local telemetry
   includes observability globals in `src/services/observability/mod.rs`
   (`OBSERVABILITY_RUNTIME`) and `src/services/observability/metrics.rs`
   (`GLOBAL_COUNTERS`).
@@ -453,7 +451,7 @@
 | Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
 | `dispatch_outbox` local retry loop | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/db/dispatches/outbox/claim.rs` (`select_pending_dispatch_outbox_claim_candidates_pg`), `src/services/dispatches/outbox_queue.rs` (`process_outbox_batch_with_pg`), `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`) | Current PG claim narrows duplicate row processing, but multinode delivery still needs explicit lease/idempotency tests before multiple nodes drain it. |
-| Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
+| Memory/cache local | `src/services/memory/memento_throttle.rs` (`HOUR_BUCKETS`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
 
