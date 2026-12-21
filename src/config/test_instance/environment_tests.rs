@@ -112,6 +112,9 @@ fn instance_reentry_accepts_yaml_org_with_same_scope() {
     let (_temp, root) = tests::fixture();
     let path = root.join("config/org.yaml");
     let org = read_json(&path).unwrap();
+    let config = root.join("config/agentdesk.yaml");
+    let declared = read_json(&config).unwrap();
+    std::fs::write(config, serde_yaml::to_string(&declared).unwrap()).unwrap();
     let mut child = tests::command(&root);
     std::fs::write(&path, serde_yaml::to_string(&org).unwrap()).unwrap();
     let result = child
