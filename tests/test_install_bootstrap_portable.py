@@ -1184,6 +1184,7 @@ else:
             "prompts/channel-role-binding.md",
             "prompts/longterm-memory.md",
             "prompts/queued-turn-rules.md",
+            "prompts/secretary-delegation.md",
         ):
             self.assertEqual((runtime / template).read_bytes(), (fixture / template).read_bytes())
         print("LEGACY_RELEASE", "first=true reinstall=true pinned_support=true flags=2")

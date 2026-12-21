@@ -7,11 +7,10 @@ use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
 
 use super::binding::{self, Bindings};
 use crate::db::prompt_manifests::PromptContentVisibility;
-use crate::services::discord::response_sanitizer::PromptSection;
+use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_HEADER};
 use crate::services::discord::settings::{matching_profile_sections, render_profile_prompt_text};
 
 pub(super) const GUIDE_FILE: &str = "agentdesk-runtime-guide.md";
-pub(super) const GUIDE_HEADER: &str = "[AgentDesk Runtime Guide]\n";
 pub(super) const TOOL_OUTPUT_FILE: &str = "tool-output-efficiency.md";
 
 fn template_path(root: &Path, file: &str) -> PathBuf {
@@ -122,46 +121,47 @@ pub(super) fn profile_template(
         } else {
             PromptContentVisibility::AdkProvided
         };
-    let header = if file == GUIDE_FILE { GUIDE_HEADER } else { "" };
-    let body =
-        render_profile_prompt_text(&raw, &path, profile, 2_000 - header.len(), |sections| {
-            let render = |section: &str| {
-                binding::render(file, section, values, &mut |name| {
-                    if file == TOOL_OUTPUT_FILE || name != TOOL_OUTPUT_FILE {
-                        return None;
-                    }
-                    Some(
-                        profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?.text,
-                    )
-                })
-            };
-            let mut rendered = Vec::new();
-            for section in sections {
-                match render(&section) {
-                    Some(body) if file == GUIDE_FILE => rendered.extend(
-                        markdown_sections(&body)
-                            .into_iter()
-                            .filter(|(_, body)| !body.is_empty())
-                            .map(|(_, body)| body.to_owned()),
-                    ),
-                    Some(body) => rendered.push(body),
-                    None if file == GUIDE_FILE => {
-                        let siblings: Vec<_> = markdown_sections(&section)
-                            .into_iter()
-                            .map(|(_, body)| body)
-                            .filter(|body| !body.trim().is_empty())
-                            .collect();
-                        if siblings.len() > 1
-                            && siblings.iter().all(|body| binding::complete_fragment(body))
-                        {
-                            rendered.extend(siblings.into_iter().filter_map(render));
-                        }
-                    }
-                    None => return None,
+    let header = if file == GUIDE_FILE {
+        RUNTIME_GUIDE_HEADER.len() + 1
+    } else {
+        0
+    };
+    let body = render_profile_prompt_text(&raw, &path, profile, 2_000 - header, |sections| {
+        let render = |section: &str| {
+            binding::render(file, section, values, &mut |name| {
+                if file == TOOL_OUTPUT_FILE || name != TOOL_OUTPUT_FILE {
+                    return None;
                 }
+                Some(profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?.text)
+            })
+        };
+        let mut rendered = Vec::new();
+        for section in sections {
+            match render(&section) {
+                Some(body) if file == GUIDE_FILE => rendered.extend(
+                    markdown_sections(&body)
+                        .into_iter()
+                        .filter(|(_, body)| !body.is_empty())
+                        .map(|(_, body)| body.to_owned()),
+                ),
+                Some(body) => rendered.push(body),
+                None if file == GUIDE_FILE => {
+                    let siblings: Vec<_> = markdown_sections(&section)
+                        .into_iter()
+                        .map(|(_, body)| body)
+                        .filter(|body| !body.trim().is_empty())
+                        .collect();
+                    if siblings.len() > 1
+                        && siblings.iter().all(|body| binding::complete_fragment(body))
+                    {
+                        rendered.extend(siblings.into_iter().filter_map(render));
+                    }
+                }
+                None => return None,
             }
-            Some(rendered)
-        })?;
+        }
+        Some(rendered)
+    })?;
     Some(Rendered {
         text: body.text,
         source: path
@@ -215,6 +215,10 @@ pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<
         PromptSection::QueuedTurnRules => (
             "queued-turn-rules.md",
             Some("prompt_builder.queued_turn_rules"),
+        ),
+        PromptSection::SecretaryDelegation => (
+            "secretary-delegation.md",
+            Some("settings.render_secretary_delegation"),
         ),
     }
 }
