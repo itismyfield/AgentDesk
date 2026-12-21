@@ -1,15 +1,3 @@
-//! Onboarding service.
-//!
-//! Historically a single 5000+ LOC file, this module is in the process of
-//! being split into focused sub-modules. Today the bulk of the logic
-//! (`status`, `draft_*`, `complete`, conflict detection, channel mapping,
-//! persistence, tests) still lives here, with self-contained handlers
-//! extracted to siblings.
-//!
-//! All public exports are preserved at the `crate::services::onboarding`
-//! module path so existing callers (e.g. `src/server/routes/onboarding.rs`)
-//! keep working without import changes.
-
 mod channel;
 mod provider;
 
@@ -328,14 +316,6 @@ pub async fn status<R>(
         .map_err(AppError::internal)
 }
 
-async fn pg_kv_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| format!("load postgres kv_meta {key}: {error}"))
-}
-
 async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
     sqlx::query_scalar::<_, bool>("SELECT COUNT(*) > 0 FROM agents")
         .fetch_one(pool)
@@ -344,41 +324,43 @@ async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
 }
 
 async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, String> {
-    let has_bots = onboarding_has_agents_pg(pool).await?;
-    let guild_id = pg_kv_value(pool, "onboarding_guild_id").await?;
-    let owner_id = sanitize_legacy_owner_id(pg_kv_value(pool, "onboarding_owner_id").await?);
-    let agent_count: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM agents")
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("count postgres onboarding agents: {error}"))?;
-    let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+    let agents: Vec<_> = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
         "SELECT id, name, discord_channel_id FROM agents ORDER BY id",
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("load postgres onboarding agents: {error}"))?;
-    let agents = rows
-        .into_iter()
-        .map(|(agent_id, name, channel_id)| OnboardingAgent {
-            agent_id,
-            name,
-            channel_id,
-        })
-        .collect::<Vec<_>>();
-
-    let primary_provider = pg_kv_value(pool, "onboarding_provider").await?;
-    let secondary_provider = pg_kv_value(pool, "onboarding_provider_provider_2").await?;
-
-    let completed = has_bots && agent_count > 0;
+    .map_err(|error| format!("load postgres onboarding agents: {error}"))?
+    .into_iter()
+    .map(|(agent_id, name, channel_id)| OnboardingAgent {
+        agent_id,
+        name,
+        channel_id,
+    })
+    .collect();
+    let mut saved: std::collections::HashMap<String, String> =
+        sqlx::query_as("SELECT key, value FROM kv_meta WHERE key = ANY($1)")
+            .bind(
+                &[
+                    "onboarding_guild_id",
+                    "onboarding_owner_id",
+                    "onboarding_provider",
+                    "onboarding_provider_provider_2",
+                ][..],
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|error| format!("load postgres onboarding kv_meta: {error}"))?
+            .into_iter()
+            .collect();
     Ok(connection_status(
-        completed,
-        agent_count,
+        !agents.is_empty(),
+        agents.len() as i64,
         agents,
-        guild_id,
-        owner_id,
+        saved.remove("onboarding_guild_id"),
+        sanitize_legacy_owner_id(saved.remove("onboarding_owner_id")),
         BotProviders {
-            provider: primary_provider,
-            provider2: secondary_provider,
+            provider: saved.remove("onboarding_provider"),
+            provider2: saved.remove("onboarding_provider_provider_2"),
         },
         crate::config::runtime_root().as_deref(),
     ))
@@ -626,17 +608,14 @@ impl OnboardingRerunPolicy {
     }
 }
 
-enum_labels!(
-    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum OnboardingCompletionStage {
-        ChannelsResolved => "channels_resolved",
-        ArtifactsPersisted => "artifacts_persisted",
-        Completed => "completed",
-    }
-    fn as_str(self) -> &'static str
-);
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OnboardingCompletionStage {
+    ChannelsResolved,
+    ArtifactsPersisted,
+    Completed,
+}
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,21 +641,6 @@ struct OnboardingCompletionState {
     updated_at_ms: i64,
     last_error: Option<String>,
     channels: Vec<OnboardingCompletionChannelState>,
-}
-
-#[derive(Debug, Clone)]
-struct CompleteExecutionOptions {
-    discord_api_base: String,
-    fail_after_stage: Option<OnboardingCompletionStage>,
-}
-
-impl Default for CompleteExecutionOptions {
-    fn default() -> Self {
-        Self {
-            discord_api_base: DISCORD_API_BASE.to_string(),
-            fail_after_stage: None,
-        }
-    }
 }
 
 fn is_discord_channel_id(value: &str) -> bool {
@@ -1296,49 +1260,28 @@ mod secondary_command_provider_tests {
     }
 }
 
-fn write_agentdesk_discord_config(
-    runtime_root: &Path,
-    guild_id: &str,
-    primary_token: &str,
-    primary_provider: &str,
-    secondary_token: Option<&str>,
-    secondary_provider: Option<&str>,
-    owner_id: Option<&str>,
+fn apply_discord_config(
+    config: &mut crate::config::Config,
+    body: &CompleteBody,
+    provider: &str,
 ) -> Result<(), String> {
-    let config_path = onboarding_config_path(runtime_root);
-    let mut config = if config_path.is_file() {
-        crate::config::load_from_path(&config_path)
-            .map_err(|e| format!("Failed to load config {}: {e}", config_path.display()))?
-    } else {
-        crate::config::Config::default()
-    };
-
-    config.discord.guild_id = Some(guild_id.trim().to_string());
-    config.discord.owner_id = parse_owner_id(owner_id)?;
-
+    config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
+    config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
     config
         .discord
-        .upsert_provider_bot(false, primary_token, primary_provider);
-
-    match secondary_token
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+        .upsert_provider_bot(false, &body.token, provider);
+    match normalized_optional_text(body.provider_token_2.as_deref()) {
         Some(token) => {
-            let provider = secondary_provider
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(default_secondary_provider_bot(primary_provider));
-            config.discord.upsert_provider_bot(true, token, provider);
+            let secondary = normalized_optional_text(body.provider_provider_2.as_deref())
+                .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string());
+            config.discord.upsert_provider_bot(true, &token, &secondary);
         }
         None => {
             config.discord.bots.remove("provider_2");
             config.discord.bots.remove("command_2");
         }
     }
-
-    crate::config::save_to_path(&config_path, &config)
-        .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
+    Ok(())
 }
 
 fn tilde_display_path(path: &Path) -> String {
@@ -1431,28 +1374,36 @@ async fn collect_onboarding_conflicts_pg(
     validate_unique_resolved_channels(resolved_channels)?;
 
     let config = load_onboarding_config(runtime_root)?;
+    let (role_ids, channel_ids): (Vec<_>, Vec<_>) = resolved_channels
+        .iter()
+        .map(|mapping| (mapping.role_id.as_str(), mapping.channel_id.as_str()))
+        .unzip();
+    let db_agents = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
+        "SELECT id, provider, discord_channel_id, description, system_prompt
+         FROM agents WHERE id = ANY($1) OR discord_channel_id = ANY($2) ORDER BY id",
+    )
+    .bind(role_ids)
+    .bind(channel_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("failed to query postgres agents for onboarding: {e}"))?;
 
     let mut conflicts = Vec::new();
 
     for mapping in resolved_channels {
-        let existing_agent = sqlx::query_as::<
-            _,
-            (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        >(
-            "SELECT provider, discord_channel_id, description, system_prompt \
-             FROM agents WHERE id = $1",
-        )
-        .bind(&mapping.role_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to query postgres agent {}: {e}", mapping.role_id))?;
+        let existing_agent = db_agents.iter().find(|agent| agent.0 == mapping.role_id);
 
         if let Some((
+            _,
             existing_provider,
             existing_channel_id,
             existing_description,
@@ -1508,20 +1459,9 @@ async fn collect_onboarding_conflicts_pg(
             }
         }
 
-        let conflicting_db_channel_owner = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM agents WHERE discord_channel_id = $1 AND id != $2 LIMIT 1",
-        )
-        .bind(&mapping.channel_id)
-        .bind(&mapping.role_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| {
-            format!(
-                "failed to check existing postgres DB channel owner {}: {e}",
-                mapping.channel_id
-            )
-        })?;
-        if let Some(other_agent_id) = conflicting_db_channel_owner {
+        if let Some((other_agent_id, ..)) = db_agents.iter().find(|agent| {
+            agent.2.as_deref() == Some(mapping.channel_id.as_str()) && agent.0 != mapping.role_id
+        }) {
             conflicts.push(format!(
                 "Discord channel '{}' is already assigned to agent '{}' in DB",
                 mapping.channel_id, other_agent_id
@@ -1590,11 +1530,19 @@ async fn collect_onboarding_conflicts_pg(
     Ok(conflicts)
 }
 
-fn write_agentdesk_channel_bindings(
+fn write_agentdesk_config(
     runtime_root: &Path,
+    body: &CompleteBody,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
+    if !resolved_channels.is_empty()
+        && crate::services::provider::ProviderKind::from_str(provider).is_none()
+    {
+        return Err(format!(
+            "unsupported provider for onboarding yaml sync: {provider}"
+        ));
+    }
     let config_path = onboarding_config_path(runtime_root);
     let mut config = load_onboarding_config(runtime_root)?;
     for mapping in resolved_channels {
@@ -1626,12 +1574,6 @@ fn write_agentdesk_channel_bindings(
         let agent = &mut config.agents[agent_index];
         agent.provider = provider.to_string();
 
-        if crate::services::provider::ProviderKind::from_str(provider).is_none() {
-            return Err(format!(
-                "unsupported provider for onboarding yaml sync: {provider}"
-            ));
-        }
-
         let mut channel = channel_config_from_existing(agent.channels.get(provider).cloned());
         if let Some(existing_name) = channel
             .name
@@ -1650,186 +1592,9 @@ fn write_agentdesk_channel_bindings(
         );
     }
 
+    apply_discord_config(&mut config, body, provider)?;
     crate::config::save_to_path(&config_path, &config)
         .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn verify_onboarding_settings_artifacts(
-    runtime_root: &Path,
-    primary_token: &str,
-    primary_provider: &str,
-    secondary_token: Option<&str>,
-    secondary_provider: Option<&str>,
-    guild_id: &str,
-    owner_id: Option<&str>,
-    announce_token: Option<&str>,
-    notify_token: Option<&str>,
-    resolved_channels: &[ResolvedChannelMapping],
-) -> Result<serde_json::Value, String> {
-    let config_path = onboarding_config_path(runtime_root);
-    if !config_path.is_file() {
-        return Err(format!(
-            "onboarding config was not written at {}",
-            config_path.display()
-        ));
-    }
-    let config = crate::config::load_from_path(&config_path).map_err(|e| {
-        format!(
-            "failed to reload onboarding config {}: {e}",
-            config_path.display()
-        )
-    })?;
-
-    if config.discord.guild_id.as_deref() != Some(guild_id.trim()) {
-        return Err(format!(
-            "discord guild mismatch after onboarding: expected '{}' got {:?}",
-            guild_id.trim(),
-            config.discord.guild_id
-        ));
-    }
-    let expected_owner_id = parse_owner_id(owner_id)?;
-    if config.discord.owner_id != expected_owner_id {
-        return Err(format!(
-            "discord owner mismatch after onboarding: expected {:?} got {:?}",
-            expected_owner_id, config.discord.owner_id
-        ));
-    }
-
-    let provider_bot = config
-        .discord
-        .bots
-        .get("provider")
-        .ok_or_else(|| "missing provider bot config after onboarding".to_string())?;
-    if provider_bot.token.as_deref() != Some(primary_token.trim()) {
-        return Err("primary provider token was not persisted".to_string());
-    }
-    if provider_bot.provider.as_deref() != Some(primary_provider.trim()) {
-        return Err("primary provider bot provider was not persisted".to_string());
-    }
-
-    match secondary_token
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(expected_token) => {
-            let provider2 = config
-                .discord
-                .bots
-                .get("provider_2")
-                .ok_or_else(|| "missing provider_2 bot config after onboarding".to_string())?;
-            let expected_provider = secondary_provider
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(default_secondary_provider_bot(primary_provider));
-            if provider2.token.as_deref() != Some(expected_token) {
-                return Err("secondary provider token was not persisted".to_string());
-            }
-            if provider2.provider.as_deref() != Some(expected_provider) {
-                return Err("secondary provider bot provider was not persisted".to_string());
-            }
-        }
-        None => {
-            if config.discord.bots.contains_key("provider_2") {
-                return Err(
-                    "unexpected provider_2 bot config remained after onboarding".to_string()
-                );
-            }
-        }
-    }
-
-    for mapping in resolved_channels {
-        let agent = config
-            .agents
-            .iter()
-            .find(|agent| agent.id == mapping.role_id)
-            .ok_or_else(|| format!("agent '{}' missing from onboarding config", mapping.role_id))?;
-        if agent.provider != primary_provider {
-            return Err(format!(
-                "agent '{}' provider mismatch after onboarding: expected '{}' got '{}'",
-                mapping.role_id, primary_provider, agent.provider
-            ));
-        }
-        if crate::services::provider::ProviderKind::from_str(primary_provider).is_none() {
-            return Err(format!(
-                "unsupported provider '{}' in onboarding verification",
-                primary_provider
-            ));
-        }
-        let channel = channel_config_from_existing(agent.channels.get(primary_provider).cloned());
-        if channel.id.as_deref() != Some(mapping.channel_id.as_str()) {
-            return Err(format!(
-                "agent '{}' channel id mismatch after onboarding",
-                mapping.role_id
-            ));
-        }
-        if channel.name.as_deref() != Some(mapping.channel_name.as_str()) {
-            return Err(format!(
-                "agent '{}' channel name mismatch after onboarding",
-                mapping.role_id
-            ));
-        }
-    }
-
-    let workspace_root = runtime_root.join("workspaces");
-    for mapping in resolved_channels {
-        let workspace = workspace_root.join(&mapping.role_id);
-        if !workspace.is_dir() {
-            return Err(format!(
-                "workspace for agent '{}' missing at {}",
-                mapping.role_id,
-                workspace.display()
-            ));
-        }
-    }
-
-    let announce_path = crate::runtime_layout::credential_token_path(runtime_root, "announce");
-    match announce_token
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(_) if !announce_path.is_file() => {
-            return Err(format!(
-                "announce credential missing at {}",
-                announce_path.display()
-            ));
-        }
-        None if announce_path.exists() => {
-            return Err(format!(
-                "announce credential should have been removed at {}",
-                announce_path.display()
-            ));
-        }
-        _ => {}
-    }
-
-    let notify_path = crate::runtime_layout::credential_token_path(runtime_root, "notify");
-    match notify_token
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(_) if !notify_path.is_file() => {
-            return Err(format!(
-                "notify credential missing at {}",
-                notify_path.display()
-            ));
-        }
-        None if notify_path.exists() => {
-            return Err(format!(
-                "notify credential should have been removed at {}",
-                notify_path.display()
-            ));
-        }
-        _ => {}
-    }
-
-    Ok(json!({
-        "config_path": config_path.display().to_string(),
-        "workspace_root": workspace_root.display().to_string(),
-        "workspace_count": resolved_channels.len(),
-        "announce_credential_path": announce_path.display().to_string(),
-        "notify_credential_path": notify_path.display().to_string(),
-    }))
 }
 
 const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 5] = [
@@ -1858,48 +1623,37 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
 
-    for (key, value) in [
+    let settings = [
         ("onboarding_command_provider_2", None),
-        ("onboarding_guild_id", Some(body.guild_id.trim())),
-        ("onboarding_provider", Some(provider)),
+        (
+            "onboarding_guild_id",
+            Some(body.guild_id.trim().to_string()),
+        ),
+        ("onboarding_provider", Some(provider.to_string())),
         (
             "onboarding_owner_id",
-            body.owner_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
+            normalized_optional_text(body.owner_id.as_deref()),
         ),
         (
             "onboarding_provider_provider_2",
-            body.provider_provider_2
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
+            normalized_optional_text(body.provider_provider_2.as_deref()),
         ),
-        ("onboarding_complete", Some("true")),
-    ] {
-        match value {
-            Some(value) => {
-                sqlx::query(
-                    "INSERT INTO kv_meta (key, value)
-                     VALUES ($1, $2)
-                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = NULL",
-                )
-                .bind(key)
-                .bind(value)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| format!("failed to persist postgres kv_meta {key}: {error}"))?;
-            }
-            None => {
-                sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| format!("failed to clear postgres kv_meta {key}: {error}"))?;
-            }
-        }
-    }
+        ("onboarding_complete", Some("true".to_string())),
+    ];
+    let (keys, values): (Vec<_>, Vec<_>) = settings.into_iter().unzip();
+    sqlx::query(
+        "WITH desired AS (SELECT * FROM UNNEST($1::text[], $2::text[]) AS d(key, value)),
+              cleared AS (DELETE FROM kv_meta USING desired
+                          WHERE kv_meta.key = desired.key AND desired.value IS NULL)
+         INSERT INTO kv_meta (key, value)
+         SELECT key, value FROM desired WHERE value IS NOT NULL
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = NULL",
+    )
+    .bind(keys)
+    .bind(values)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     for mapping in resolved_channels {
         sqlx::query(
@@ -1930,14 +1684,11 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to commit postgres onboarding transaction: {error}"))
 }
 
-/// POST /api/onboarding/complete
-/// Saves onboarding configuration and sets up agents.
 pub async fn complete<R>(
     state: &AppState<R>,
     body: CompleteBody,
 ) -> (StatusCode, Json<Box<OnboardingCompleteResponse>>) {
-    let (status, response) =
-        complete_response_with_options(state, &body, &CompleteExecutionOptions::default()).await;
+    let (status, response) = complete_reply(state, &body).await;
     (status, Json(response))
 }
 
@@ -2134,7 +1885,6 @@ fn load_existing_completion_for_request(
 async fn resolve_complete_channels(
     ctx: &CompleteErrorContext<'_>,
     body: &CompleteBody,
-    options: &CompleteExecutionOptions,
     discord_token: &str,
     existing_completion_state: Option<&OnboardingCompletionState>,
     checkpoint_state: Option<&OnboardingCompletionState>,
@@ -2152,7 +1902,7 @@ async fn resolve_complete_channels(
         let resolved = match resolve_channel_mapping(
             &client,
             discord_token,
-            &options.discord_api_base,
+            DISCORD_API_BASE,
             &body.guild_id,
             mapping,
             checkpoint,
@@ -2188,125 +1938,54 @@ async fn resolve_complete_channels(
 }
 
 fn persist_complete_filesystem_artifacts(
-    ctx: &CompleteErrorContext<'_>,
     root: &Path,
     body: &CompleteBody,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
-    completion_state: &mut OnboardingCompletionState,
-) -> Result<serde_json::Value, CompleteReply> {
+) -> Result<serde_json::Value, String> {
     let config_dir = crate::runtime_layout::config_dir(root);
-    if let Err(error) = std::fs::create_dir_all(&config_dir) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!(
-                "failed to create config dir {}: {error}",
-                config_dir.display()
-            ),
-        ));
-    }
-
+    std::fs::create_dir_all(&config_dir).map_err(|error| {
+        format!(
+            "failed to create config dir {}: {error}",
+            config_dir.display()
+        )
+    })?;
     let workspaces_dir = root.join("workspaces");
-    if let Err(error) = std::fs::create_dir_all(&workspaces_dir) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!(
-                "failed to create workspaces dir {}: {error}",
-                workspaces_dir.display()
-            ),
-        ));
-    }
+    std::fs::create_dir_all(&workspaces_dir).map_err(|error| {
+        format!(
+            "failed to create workspaces dir {}: {error}",
+            workspaces_dir.display()
+        )
+    })?;
     for mapping in resolved_channels {
         let ws_dir = workspaces_dir.join(&mapping.role_id);
-        if let Err(error) = std::fs::create_dir_all(&ws_dir) {
-            return Err(fail_and_persist_completion_state(
-                ctx,
-                root,
-                completion_state,
-                format!("failed to create workspace {}: {error}", ws_dir.display()),
-            ));
-        }
+        std::fs::create_dir_all(&ws_dir)
+            .map_err(|error| format!("failed to create workspace {}: {error}", ws_dir.display()))?;
     }
-
-    if let Err(error) = write_agentdesk_channel_bindings(root, provider, resolved_channels) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!("failed to write agentdesk.yaml: {error}"),
-        ));
+    write_agentdesk_config(root, body, provider, resolved_channels)
+        .map_err(|error| format!("failed to write agentdesk.yaml: {error}"))?;
+    for (name, token) in [
+        ("announce", body.announce_token.as_deref()),
+        ("notify", body.notify_token.as_deref()),
+    ] {
+        write_credential_token(root, name, token)
+            .map_err(|error| format!("failed to write {name} credential: {error}"))?;
     }
-
-    if let Err(error) = write_agentdesk_discord_config(
-        root,
-        channel::runtime_guild_id(body),
-        &body.token,
-        provider,
-        body.provider_token_2.as_deref(),
-        body.provider_provider_2.as_deref(),
-        body.owner_id.as_deref(),
-    ) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!("failed to write agentdesk.yaml discord config: {error}"),
-        ));
-    }
-
-    if let Err(error) = write_credential_token(root, "announce", body.announce_token.as_deref()) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!("failed to write announce credential: {error}"),
-        ));
-    }
-
-    if let Err(error) = write_credential_token(root, "notify", body.notify_token.as_deref()) {
-        return Err(fail_and_persist_completion_state(
-            ctx,
-            root,
-            completion_state,
-            format!("failed to write notify credential: {error}"),
-        ));
-    }
-
-    let settings_report = match verify_onboarding_settings_artifacts(
-        root,
-        &body.token,
-        provider,
-        body.provider_token_2.as_deref(),
-        body.provider_provider_2.as_deref(),
-        channel::runtime_guild_id(body),
-        body.owner_id.as_deref(),
-        body.announce_token.as_deref(),
-        body.notify_token.as_deref(),
-        resolved_channels,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            return Err(fail_and_persist_completion_state(
-                ctx,
-                root,
-                completion_state,
-                format!("onboarding settings verification failed: {error}"),
-            ));
-        }
+    let credential_path = |name| {
+        crate::runtime_layout::credential_token_path(root, name)
+            .display()
+            .to_string()
     };
-
-    Ok(settings_report)
+    Ok(json!({
+        "config_path": onboarding_config_path(root).display().to_string(),
+        "workspace_root": workspaces_dir.display().to_string(),
+        "workspace_count": resolved_channels.len(),
+        "announce_credential_path": credential_path("announce"),
+        "notify_credential_path": credential_path("notify"),
+    }))
 }
 
-async fn complete_response_with_options<R>(
-    state: &AppState<R>,
-    body: &CompleteBody,
-    options: &CompleteExecutionOptions,
-) -> CompleteReply {
+async fn complete_reply<R>(state: &AppState<R>, body: &CompleteBody) -> CompleteReply {
     let mut body = channel::apply_runtime_config_defaults(state, body);
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
@@ -2350,7 +2029,6 @@ async fn complete_response_with_options<R>(
     let resolved_channels = match resolve_complete_channels(
         &ctx,
         body,
-        options,
         discord_token,
         existing_completion_state.as_ref(),
         checkpoint_state,
@@ -2374,11 +2052,8 @@ async fn complete_response_with_options<R>(
             .map(|state| state.partial_apply)
             .unwrap_or(false);
 
-    let checkpoint_stage = |stage: OnboardingCompletionStage,
-                            partial_apply: bool,
-                            check_failpoint: bool|
-     -> Result<OnboardingCompletionState, CompleteReply> {
-        let mut state = build_onboarding_completion_state(
+    let checkpoint_stage = |stage: OnboardingCompletionStage, partial_apply: bool| {
+        let state = build_onboarding_completion_state(
             &request_fingerprint,
             &body.guild_id,
             provider,
@@ -2389,42 +2064,20 @@ async fn complete_response_with_options<R>(
             None,
             &resolved_channels,
         );
-        if let Err(error) = save_onboarding_completion_state(&root, &state) {
-            return Err(ctx.error(
+        match save_onboarding_completion_state(&root, &state) {
+            Ok(()) => Ok(state),
+            Err(error) => Err(ctx.error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some(&state),
                 Some(error),
                 Vec::new(),
-            ));
+            )),
         }
-        if check_failpoint && options.fail_after_stage == Some(stage) {
-            let error = format!("test failpoint triggered after stage {}", stage.as_str());
-            state.last_error = Some(error.clone());
-            state.retry_recommended = true;
-            if let Err(save_error) = save_onboarding_completion_state(&root, &state) {
-                return Err(ctx.error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Some(&state),
-                    Some(format!(
-                        "{error}; additionally failed to persist completion state: {save_error}"
-                    )),
-                    Vec::new(),
-                ));
-            }
-            return Err(ctx.error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&state),
-                Some(error),
-                Vec::new(),
-            ));
-        }
-        Ok(state)
     };
 
     let mut completion_state = match checkpoint_stage(
         OnboardingCompletionStage::ChannelsResolved,
         has_partial_apply,
-        true,
     ) {
         Ok(state) => state,
         Err(response) => return response,
@@ -2440,14 +2093,7 @@ async fn complete_response_with_options<R>(
     let conflicts = match conflicts {
         Ok(conflicts) => conflicts,
         Err(error) => {
-            completion_state.last_error = Some(error.clone());
-            let _ = save_onboarding_completion_state(&root, &completion_state);
-            return ctx.error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&completion_state),
-                Some(error),
-                Vec::new(),
-            );
+            return fail_and_persist_completion_state(&ctx, &root, &mut completion_state, error);
         }
     };
     if !conflicts.is_empty() {
@@ -2463,23 +2109,23 @@ async fn complete_response_with_options<R>(
         );
     }
 
-    let settings_report = match persist_complete_filesystem_artifacts(
-        &ctx,
-        &root,
-        body,
-        provider,
-        &resolved_channels,
-        &mut completion_state,
-    ) {
-        Ok(reports) => reports,
+    let settings_report =
+        match persist_complete_filesystem_artifacts(&root, body, provider, &resolved_channels) {
+            Ok(report) => report,
+            Err(error) => {
+                return fail_and_persist_completion_state(
+                    &ctx,
+                    &root,
+                    &mut completion_state,
+                    error,
+                );
+            }
+        };
+
+    completion_state = match checkpoint_stage(OnboardingCompletionStage::ArtifactsPersisted, true) {
+        Ok(state) => state,
         Err(response) => return response,
     };
-
-    completion_state =
-        match checkpoint_stage(OnboardingCompletionStage::ArtifactsPersisted, true, true) {
-            Ok(state) => state,
-            Err(response) => return response,
-        };
 
     if let Some(pool) = state.pg_pool_ref() {
         if let Err(error) = persist_onboarding_pg(pool, body, provider, &resolved_channels).await {
@@ -2494,7 +2140,7 @@ async fn complete_response_with_options<R>(
         );
     }
 
-    completion_state = match checkpoint_stage(OnboardingCompletionStage::Completed, false, false) {
+    completion_state = match checkpoint_stage(OnboardingCompletionStage::Completed, false) {
         Ok(state) => state,
         Err(response) => return response,
     };
@@ -2628,33 +2274,9 @@ mod role_map_retirement_tests {
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
-        let ctx = CompleteErrorContext {
-            provider: "codex",
-            rerun_policy: OnboardingRerunPolicy::ReuseExisting,
-            explicit_rerun_policy: false,
-        };
-        let mut completion = build_onboarding_completion_state(
-            "fixture",
-            &body.guild_id,
-            "codex",
-            OnboardingRerunPolicy::ReuseExisting,
-            OnboardingCompletionStage::ChannelsResolved,
-            false,
-            false,
-            None,
-            &channels,
-        );
         let legacy = root.path().join("config/role_map.json");
-        let report = persist_complete_filesystem_artifacts(
-            &ctx,
-            root.path(),
-            &body,
-            "codex",
-            &channels,
-            &mut completion,
-        )
-        .map_err(|(status, _)| status)
-        .unwrap();
+        let report =
+            persist_complete_filesystem_artifacts(root.path(), &body, "codex", &channels).unwrap();
         assert!(!legacy.exists(), "onboarding recreated the retired file");
         assert!(report.get("role_map_path").is_none());
         assert_eq!(report["workspace_count"], 1);
@@ -2667,16 +2289,8 @@ mod role_map_retirement_tests {
             Some("73490001")
         );
         std::fs::write(&legacy, "invalid JSON must stay untouched").unwrap();
-        let report = persist_complete_filesystem_artifacts(
-            &ctx,
-            root.path(),
-            &body,
-            "codex",
-            &channels,
-            &mut completion,
-        )
-        .map_err(|(status, _)| status)
-        .unwrap();
+        let report =
+            persist_complete_filesystem_artifacts(root.path(), &body, "codex", &channels).unwrap();
         assert!(report.get("role_map_path").is_none());
         assert_eq!(
             std::fs::read_to_string(&legacy).unwrap(),
@@ -2917,52 +2531,5 @@ mod local_helper_tests {
         );
 
         server.abort();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn complete_stage_failpoint_persists_error_and_retry_flag() {
-        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let state = AppState::<()> {
-            pg_pool: None,
-            config: std::sync::Arc::new(crate::config::Config::default()),
-            broadcast_tx: crate::eventbus::new_broadcast(),
-            batch_buffer: Default::default(),
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        let body: CompleteBody = serde_json::from_value(json!({
-            "token": "fixture-token",
-            "guild_id": "73490000",
-            "provider": "claude",
-            "channels": [{
-                "channel_id": "73490001",
-                "channel_name": "ops",
-                "role_id": "ops-agent"
-            }]
-        }))
-        .unwrap();
-        let options = CompleteExecutionOptions {
-            fail_after_stage: Some(OnboardingCompletionStage::ChannelsResolved),
-            ..CompleteExecutionOptions::default()
-        };
-
-        let (status, response) = complete_response_with_options(&state, &body, &options).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(!response.ok);
-        assert!(response.retry_recommended);
-        assert_eq!(
-            response.error.as_deref(),
-            Some("test failpoint triggered after stage channels_resolved")
-        );
-
-        let persisted = load_onboarding_completion_state(root.path())
-            .unwrap()
-            .unwrap();
-        assert_eq!(persisted.stage, OnboardingCompletionStage::ChannelsResolved);
-        assert!(persisted.retry_recommended);
-        assert_eq!(
-            persisted.last_error.as_deref(),
-            Some("test failpoint triggered after stage channels_resolved")
-        );
     }
 }

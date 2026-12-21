@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli::doctor::health::measurement::{boolean, count, read};
+use crate::cli::doctor::health::{boolean, count, read};
 
 pub(super) fn unavailable(snapshot: &Value, issue: FieldIssue) -> MailboxFinding {
     MailboxFinding {

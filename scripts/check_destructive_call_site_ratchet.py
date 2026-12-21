@@ -201,7 +201,6 @@ CATEGORIES = (
 WARNING = "These counts are a growth-blocking baseline, not proof of safety."
 MANAGED_TMUX_KILL_CATEGORY = tmux_boundary.MANAGED_TMUX_KILL_CATEGORY
 MANAGED_TMUX_KILL_ALLOWED = {
-    "src/cli/dcserver.rs": 1,
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
 REGISTRY_REMOVE_COMMENT = (

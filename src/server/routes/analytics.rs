@@ -2,20 +2,20 @@ pub(super) mod ingest;
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration as StdDuration, Instant},
 };
 
 use super::AppState;
-use crate::server::dto::analytics::AnalyticsErrorResponse;
 use crate::services::analytics as analytics_service;
 
 const ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(60);
@@ -23,8 +23,8 @@ const ANALYTICS_CACHE_MAX_ENTRIES: usize = 4096;
 #[derive(Clone)]
 pub(super) struct CachedJson {
     cached_at: Instant,
-    body: Value,
-    etag: String,
+    payload: Bytes,
+    etag: Arc<str>,
 }
 
 fn analytics_response_cache() -> &'static Mutex<HashMap<String, CachedJson>> {
@@ -41,12 +41,11 @@ pub(super) fn read_analytics_cache(key: &str) -> Option<CachedJson> {
     Some(entry)
 }
 
-fn write_analytics_cache(key: String, body: Value) -> CachedJson {
-    let etag = super::etag::json_etag(&body.to_string());
+fn write_analytics_cache(key: String, body: String) -> CachedJson {
     let entry = CachedJson {
         cached_at: Instant::now(),
-        body,
-        etag,
+        etag: super::etag::json_etag(&body).into(),
+        payload: Bytes::from(body),
     };
     if let Ok(mut cache) = analytics_response_cache().lock() {
         prune_expired_analytics_cache_entries(&mut cache);
@@ -75,17 +74,18 @@ fn response_value<T: Serialize>(body: T) -> Value {
     serde_json::to_value(body).expect("analytics response DTO serializes")
 }
 
-fn json_response<T: Serialize>(status: StatusCode, body: T) -> (StatusCode, Json<Value>) {
-    (status, Json(response_value(body)))
-}
-
 pub(super) fn build_analytics_response(
     request: &HeaderMap,
     entry: &CachedJson,
     cache_state: &'static str,
 ) -> Response {
     let mut response = super::etag::revalidate(request, &entry.etag, || {
-        (StatusCode::OK, Json(entry.body.clone())).into_response()
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            entry.payload.clone(),
+        )
+            .into_response()
     });
     let headers = response.headers_mut();
     headers.insert(
@@ -101,24 +101,19 @@ pub(super) fn cache_miss_response<T: Serialize>(
     cache_key: String,
     body: T,
 ) -> Response {
-    let entry = write_analytics_cache(cache_key, response_value(body));
+    let entry = write_analytics_cache(cache_key, response_value(body).to_string());
     build_analytics_response(request, &entry, "miss")
 }
 
 pub(super) fn analytics_error(status: StatusCode, message: String) -> Response {
-    json_response(status, AnalyticsErrorResponse { error: message }).into_response()
+    analytics_json_error(status, message).into_response()
 }
 
 fn analytics_json_error(
     status: StatusCode,
     message: impl Into<String>,
 ) -> (StatusCode, Json<Value>) {
-    json_response(
-        status,
-        AnalyticsErrorResponse {
-            error: message.into(),
-        },
-    )
+    (status, Json(json!({ "error": message.into() })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,7 +165,7 @@ pub async fn audit_logs(
     )
     .await
     {
-        Ok(body) => json_response(StatusCode::OK, body),
+        Ok(body) => (StatusCode::OK, Json(response_value(body))),
         Err(error) => {
             tracing::warn!(%error, "audit log query failed");
             analytics_json_error(StatusCode::INTERNAL_SERVER_ERROR, "audit log query failed")

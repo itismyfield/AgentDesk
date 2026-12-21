@@ -11,7 +11,7 @@ use super::policy::{
     OrgAgentInput, OrgChannelInput, RecoveryConfigWire, build_recovery_catalog,
     load_org_recovery_catalog_from_yaml, validate_distinct_fallback_agent,
 };
-use super::{ObserveInput, RecoveryRuntime};
+use super::{ChannelRecoveryStatus, ObserveInput, RecoveryRuntime};
 
 pub(super) const CHANNEL: &str = "1487743000000000005";
 const SECRET: &str = "live-recovery-secret-token";
@@ -75,7 +75,6 @@ pub(super) fn enabled_runtime() -> RecoveryRuntime {
 #[test]
 fn reloading_the_same_catalog_preserves_active_recovery_state() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-preserve");
     runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -89,7 +88,6 @@ fn reloading_the_same_catalog_preserves_active_recovery_state() {
     runtime.install_catalog(catalog);
     acknowledge(&mut runtime);
 
-    assert_eq!(runtime.spawned().len(), 1);
     assert_eq!(
         runtime.channel_recovery_intake(&ProviderKind::Codex, CHANNEL),
         Some(RecoveryIntake::Allow)
@@ -141,9 +139,28 @@ fn replacing_or_clearing_catalog_preserves_the_active_lease_until_restore_ack() 
     );
 }
 
-fn acknowledge(runtime: &mut RecoveryRuntime) {
-    let lease = super::RecoveryLease::from_state(&runtime.states[CHANNEL]);
-    runtime.acknowledge_start(&lease).unwrap();
+pub(super) fn acknowledge(runtime: &mut RecoveryRuntime) {
+    let pending = &runtime.states[CHANNEL];
+    let writer = pending.active_writer_agent_id.clone();
+    let (launched, kind) = match pending.status {
+        ChannelRecoveryStatus::TakeoverPending => (
+            ChannelRecoveryStatus::FallbackRunning,
+            CheckpointEventKind::Stall,
+        ),
+        ChannelRecoveryStatus::RestorePending => (
+            ChannelRecoveryStatus::Restored,
+            CheckpointEventKind::Restore,
+        ),
+        status => panic!("no pending launch in {status:?}"),
+    };
+    let payload = CheckpointPayload::compact(&writer, "", "launched", "", Vec::new(), "", "");
+    runtime
+        .append_event(CHANNEL, &writer, kind, payload)
+        .unwrap();
+    runtime.states.get_mut(CHANNEL).unwrap().status = launched;
+    if launched == ChannelRecoveryStatus::Restored {
+        runtime.open_keys.clear();
+    }
 }
 
 #[test]
@@ -235,7 +252,6 @@ fn test_001_recovery_off_timeout_writes_zero_wal_and_does_not_spawn_fallback() {
     .expect("unset recovery must load");
     let mut runtime = RecoveryRuntime::new();
     runtime.install_catalog(catalog);
-    runtime.claim_turn(CHANNEL, "turn-1");
     let outcome = runtime.observe(ObserveInput {
         channel_id: CHANNEL.to_string(),
         primary_turn_id: "turn-1".to_string(),
@@ -244,7 +260,6 @@ fn test_001_recovery_off_timeout_writes_zero_wal_and_does_not_spawn_fallback() {
     assert!(outcome.trigger.is_none());
     assert!(outcome.spawn.is_none());
     assert!(runtime.events(CHANNEL).is_empty());
-    assert_eq!(runtime.mailbox_handoff_calls(), 0);
     assert!(
         runtime
             .note_owner_progress(CHANNEL, compact("done"))
@@ -258,7 +273,6 @@ fn test_001_recovery_off_timeout_writes_zero_wal_and_does_not_spawn_fallback() {
 fn test_002_active_foreground_stream_does_not_start_fallback_tmux_alive_relay_dead_after_stall_secs_does()
  {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-2");
     let ignored = runtime.observe(ObserveInput {
         channel_id: CHANNEL.to_string(),
         primary_turn_id: "turn-2".to_string(),
@@ -304,13 +318,11 @@ fn test_002_active_foreground_stream_does_not_start_fallback_tmux_alive_relay_de
         },
     });
     assert!(again.spawn.is_none());
-    assert_eq!(runtime.spawned().len(), 1);
 }
 
 #[test]
 fn recovery_takeover_issues_a_monotonic_generation_fence() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-generation");
     let first = runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -322,7 +334,6 @@ fn recovery_takeover_issues_a_monotonic_generation_fence() {
     assert_eq!(first.generation, 1);
 
     runtime.abort(CHANNEL);
-    runtime.claim_turn(CHANNEL, "turn-generation-2");
     let second = runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -426,7 +437,6 @@ fn test_003_wal_append_last_n_size_cap_and_redact() {
 #[test]
 fn test_004_lock_gives_fallback_allow_owner_skip_fallback_http_no_mailbox_handoff() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-4");
     let spawn = runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -445,14 +455,11 @@ fn test_004_lock_gives_fallback_allow_owner_skip_fallback_http_no_mailbox_handof
         Some(RecoveryIntake::Allow)
     );
     assert_eq!(spawn.watcher_http_bot, "codex");
-    assert!(!spawn.mailbox_handoff_called);
-    assert_eq!(runtime.mailbox_handoff_calls(), 0);
 }
 
 #[test]
 fn test_005_owner_cli_is_not_given_a_new_turn_while_fallback_holds_lock() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-5");
     assert!(runtime.allows_cli_turn(CHANNEL, "claude"));
     runtime
         .observe(ObserveInput {
@@ -470,7 +477,6 @@ fn test_005_owner_cli_is_not_given_a_new_turn_while_fallback_holds_lock() {
 #[test]
 fn test_006_fallback_cwd_is_primary_workspace() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-6");
     let spawn = runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -496,7 +502,6 @@ fn test_007_fallback_prompt_last_n_seq_order_restore_uses_latest_owner_retakes()
     runtime
         .note_owner_progress(CHANNEL, compact("second"))
         .unwrap();
-    runtime.claim_turn(CHANNEL, "turn-7");
     let spawn = runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -607,7 +612,6 @@ channels:
 #[test]
 fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
     let mut runtime = enabled_runtime();
-    runtime.claim_turn(CHANNEL, "turn-10");
     runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -663,7 +667,6 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
     assert!(runtime.allows_cli_turn(CHANNEL, "claude"));
 
     let mut rate_limited = enabled_runtime();
-    rate_limited.claim_turn(CHANNEL, "turn-10b");
     rate_limited
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),
@@ -711,7 +714,6 @@ fn test_009_dual_processing_fails() {
         false,
         runtime.channel_recovery_intake(&fallback, CHANNEL),
     ));
-    runtime.claim_turn(CHANNEL, "turn-9");
     runtime
         .observe(ObserveInput {
             channel_id: CHANNEL.to_string(),

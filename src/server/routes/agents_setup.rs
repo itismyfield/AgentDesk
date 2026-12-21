@@ -688,40 +688,18 @@ async fn insert_db_agent(state: &AppState, ctx: &SetupContext) -> Result<(), Set
     let pool = state
         .pg_pool_ref()
         .ok_or_else(|| setup_error(DB, respond::POOL_UNAVAILABLE, "db"))?;
-    let channel = Some(ctx.channel_id.as_str());
-    let (primary, alt, claude, codex) = match ctx.provider.as_str() {
-        "claude" => (channel, None, channel, None),
-        "codex" => (None, channel, None, channel),
-        _ => (channel, None, None, None),
-    };
-    sqlx::query(
-        "INSERT INTO agents (
-                id, name, provider,
-                discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(&ctx.agent_id)
-    .bind(&ctx.agent_id)
-    .bind(&ctx.provider)
-    .bind(primary)
-    .bind(alt)
-    .bind(claude)
-    .bind(codex)
-    .execute(pool)
-    .await
-    .map_err(|error| setup_error(DB, format!("insert agent: {error}"), "db"))?;
-    Ok(())
+    crate::db::agent_read::seed_agent_row(pool, &ctx.agent_id, &ctx.provider, &ctx.channel_id)
+        .await
+        .map_err(|error| setup_error(DB, error, "db"))
 }
 
 async fn delete_db_agent(state: &AppState, agent_id: &str) -> bool {
     let Some(pool) = state.pg_pool_ref() else {
         return false;
     };
-    sqlx::query("DELETE FROM agents WHERE id = $1")
-        .bind(agent_id)
-        .execute(pool)
+    crate::db::agent_read::delete_agent_row(pool, agent_id)
         .await
-        .is_ok_and(|result| result.rows_affected() > 0)
+        .unwrap_or(false)
 }
 
 fn setup_json_response(

@@ -11,15 +11,9 @@ pub enum RecoveryIntake {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FallbackSpawnPlan {
-    pub channel_id: String,
-    pub owner_agent_id: String,
-    pub fallback_agent_id: String,
-    pub fallback_provider: ProviderKind,
-    pub tmux_name: String,
     pub cwd: String,
     pub watcher_http_bot: String,
     pub prompt: String,
-    pub mailbox_handoff_called: bool,
     pub generation: i64,
 }
 
@@ -30,17 +24,11 @@ impl FallbackSpawnPlan {
         events: &[CheckpointEvent],
         generation: i64,
     ) -> Option<Self> {
-        let policy = binding.policy.as_ref()?;
+        binding.policy.as_ref()?;
         Some(Self {
-            channel_id: binding.channel_id.clone(),
-            owner_agent_id: binding.owner_agent_id.clone(),
-            fallback_agent_id: policy.fallback_agent_id.clone(),
-            fallback_provider: fallback_provider.clone(),
-            tmux_name: fallback_provider.build_tmux_session_name(&binding.channel_id),
             cwd: binding.workspace.clone(),
             watcher_http_bot: fallback_provider.as_str().to_string(),
             prompt: format_fallback_prompt(binding, events),
-            mailbox_handoff_called: false,
             generation,
         })
     }

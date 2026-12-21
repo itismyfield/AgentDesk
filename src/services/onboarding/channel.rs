@@ -7,7 +7,10 @@ use serde_json::json;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
-use super::{ChannelMapping, CompleteBody, load_onboarding_config};
+use super::{
+    ChannelMapping, CompleteBody, DISCORD_API_BASE, discord_list_guild_channels,
+    load_onboarding_config,
+};
 
 pub(super) fn apply_runtime_config_defaults<R>(
     state: &AppState<R>,
@@ -243,7 +246,7 @@ async fn load_channels(
 
     // Fetch guilds
     let guilds: Vec<serde_json::Value> = match client
-        .get("https://discord.com/api/v10/users/@me/guilds")
+        .get(format!("{DISCORD_API_BASE}/users/@me/guilds"))
         .header("Authorization", format!("Bot {}", token))
         .send()
         .await
@@ -265,18 +268,9 @@ async fn load_channels(
         let guild_id = guild.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let guild_name = guild.get("name").and_then(|v| v.as_str()).unwrap_or("");
 
-        // Fetch channels for this guild
-        let channels: Vec<serde_json::Value> = match client
-            .get(format!(
-                "https://discord.com/api/v10/guilds/{guild_id}/channels"
-            ))
-            .header("Authorization", format!("Bot {}", token))
-            .send()
+        let channels = discord_list_guild_channels(&client, &token, DISCORD_API_BASE, guild_id)
             .await
-        {
-            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-            _ => Vec::new(),
-        };
+            .unwrap_or_default();
 
         // Filter text channels (type 0)
         let text_channels: Vec<OnboardingChannel> = channels
@@ -409,35 +403,12 @@ mod tests {
             requested.guild_id = explicit.unwrap_or_default().into();
             let body = apply_config_defaults(&config, &requested);
             assert_eq!(body.guild_id, explicit.unwrap_or("222"));
-            let policy = onboarding::OnboardingRerunPolicy::ReuseExisting;
-            let ctx = onboarding::CompleteErrorContext {
-                provider: "codex",
-                rerun_policy: policy,
-                explicit_rerun_policy: false,
-            };
-            let mut checkpoint = onboarding::build_onboarding_completion_state(
-                "test",
-                &body.guild_id,
-                "codex",
-                policy,
-                onboarding::OnboardingCompletionStage::ChannelsResolved,
-                false,
-                false,
-                None,
-                &[],
-            );
-            let result = onboarding::persist_complete_filesystem_artifacts(
-                &ctx,
-                root,
-                &body,
-                "codex",
-                &[],
-                &mut checkpoint,
-            );
+            let result =
+                onboarding::persist_complete_filesystem_artifacts(root, &body, "codex", &[]);
             let saved = crate::config::load_from_path(&path).unwrap();
             assert_eq!(saved.discord.guild_id.as_deref(), Some(expected));
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
-            result.map_err(|(status, _)| status).unwrap();
+            result.unwrap();
             assert_eq!(
                 saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())

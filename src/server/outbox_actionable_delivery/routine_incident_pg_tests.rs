@@ -159,27 +159,11 @@ async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_p
     assert_eq!(drain(&pool, "200 OK", skip, false).await, posting());
     assert_eq!(state(&pool, skipped).await, held("unknown"));
 
-    // No drain, activation, cancel, GC or failure write reopens or drops the fence.
     sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(drain(&pool, "200 OK", "{}", false).await, []);
-    assert!(
-        !message_outbox::activate_staged_outbox_pg(&pool, row)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !message_outbox::activate_or_confirm_staged_outbox_pg(&pool, row)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !message_outbox::cancel_staged_outbox_pg(&pool, row)
-            .await
-            .unwrap()
-    );
     message_outbox::gc_stale_outbox_rows(&pool).await.unwrap();
     for write in [
         "UPDATE message_outbox SET status = 'failed' WHERE id = $1",

@@ -1,41 +1,23 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
-use sqlx::Row;
 
 use super::AppState;
-use crate::server::cron_catalog::CronJobDescriptor;
 use crate::server::maintenance::MaintenanceJobStatus;
 
-/// Read a kv_meta value as i64.
-async fn read_kv_i64(state: &AppState, key: &str) -> i64 {
-    read_kv_str(state, key).await.parse().ok().unwrap_or(0)
-}
-
-/// Read a kv_meta value as String.
 async fn read_kv_str(state: &AppState, key: &str) -> String {
-    if let Some(pool) = state.pg_pool_ref() {
-        match sqlx::query("SELECT value FROM kv_meta WHERE key = $1")
-            .bind(key)
-            .fetch_optional(pool)
-            .await
-        {
-            Ok(Some(row)) => {
-                if let Ok(value) = row.try_get::<Option<String>, _>("value") {
-                    return value.unwrap_or_else(|| "unknown".to_string());
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(
-                    "[cron_api] read kv_meta {} from postgres failed: {}",
-                    key,
-                    error
-                );
-            }
-        }
-    }
-
-    "unknown".to_string()
+    let Some(pool) = state.pg_pool_ref() else {
+        return "unknown".to_string();
+    };
+    sqlx::query_scalar::<_, Option<String>>("SELECT value FROM kv_meta WHERE key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("[cron_api] read kv_meta {key} from postgres failed: {error}");
+            None
+        })
+        .flatten()
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -76,38 +58,31 @@ struct CronJobState {
     next_run_at_ms: Option<i64>,
 }
 
-fn tick_job(job: CronJobDescriptor, last_ms: i64, status: String) -> CronJob {
-    let at = |ms: i64| (last_ms != 0).then_some(ms);
-    CronJob::Cron {
-        id: job.job_id,
-        name: job.name,
-        enabled: true,
-        schedule: CronSchedule {
-            kind: "every",
-            every_ms: job.every_ms,
-        },
-        state: CronJobState {
-            status: "active",
-            last_status: status,
-            last_run_at_ms: at(last_ms),
-            next_run_at_ms: at(last_ms + job.every_ms),
-        },
-    }
-}
-
 async fn build_cron_jobs(state: &AppState) -> Vec<CronJob> {
-    let mut ticks = Vec::new();
-    if state.pg_pool.is_some() {
-        let minutes = state.config.github.sync_interval_minutes;
-        ticks.extend(crate::server::cron_catalog::github_issue_sync_descriptor(
-            minutes,
-        ));
-    }
     let mut jobs = Vec::new();
-    for d in ticks {
-        let last_ms = read_kv_i64(state, &format!("last_tick_{}_ms", d.kv_label)).await;
-        let status = read_kv_str(state, &format!("last_tick_{}_status", d.kv_label)).await;
-        jobs.push(tick_job(d, last_ms, status));
+    let minutes = state.config.github.sync_interval_minutes;
+    if state.pg_pool.is_some() && minutes > 0 {
+        let every_ms = (minutes as i64) * 60_000;
+        let last_ms: i64 = read_kv_str(state, "last_tick_github_sync_ms")
+            .await
+            .parse()
+            .unwrap_or(0);
+        let at = |ms: i64| (last_ms != 0).then_some(ms);
+        jobs.push(CronJob::Cron {
+            id: "github_issue_card_sync".to_string(),
+            name: "GitHub issue sync".to_string(),
+            enabled: true,
+            schedule: CronSchedule {
+                kind: "every",
+                every_ms,
+            },
+            state: CronJobState {
+                status: "active",
+                last_status: read_kv_str(state, "last_tick_github_sync_status").await,
+                last_run_at_ms: at(last_ms),
+                next_run_at_ms: at(last_ms + every_ms),
+            },
+        });
     }
     let Some(pool) = state.pg_pool_ref() else {
         return jobs;
