@@ -1,24 +1,4 @@
 use super::*;
-pub(in crate::services::discord) fn kick_after_transition(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    reason: &'static str,
-) {
-    if !shared.restart.queue_transition_waiters.insert(channel) {
-        return;
-    }
-    let transition = shared.session_transition_locks.lock(channel);
-    let shared = Arc::clone(shared);
-    let provider = provider.clone();
-    super::task_supervisor::spawn_observed("queue_transition_released", async move {
-        let guard = transition.lock_owned().await;
-        shared.restart.queue_transition_waiters.remove(&channel);
-        drop(guard);
-        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
-    });
-}
-
 pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
@@ -576,6 +556,38 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     });
 }
 
+pub(in crate::services::discord) fn kick_after_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    reason: &'static str,
+) {
+    if !shared.restart.queue_transition_waiters.insert(channel) {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    let provider = provider.clone();
+    super::task_supervisor::spawn_observed("queue_transition_released", async move {
+        let Some(transport) = QueueTransport::from_runtime(&shared) else {
+            shared.restart.queue_transition_waiters.remove(&channel);
+            return;
+        };
+        let transition = shared.session_transition_locks.lock(channel);
+        let guard = transition.lock_owned().await;
+        shared.restart.queue_transition_waiters.remove(&channel);
+        drop(guard);
+        kick_with_transport(
+            &transport,
+            &shared,
+            &provider,
+            channel,
+            reason,
+            KickoffLane::Idle,
+        )
+        .await;
+    });
+}
+
 pub async fn kick_idle_queue_channel_if_context_available(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -627,6 +639,17 @@ async fn kick_queue_channel_if_context_available(
         return IdleQueueKickoffChannelOutcome::default();
     };
 
+    kick_with_transport(&transport, shared, provider, channel_id, reason, lane).await
+}
+
+async fn kick_with_transport(
+    transport: &QueueTransport<'_>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    reason: &'static str,
+    lane: KickoffLane,
+) -> IdleQueueKickoffChannelOutcome {
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] 🚀 Deferred drain: one-shot kick for channel {} ({reason})",
