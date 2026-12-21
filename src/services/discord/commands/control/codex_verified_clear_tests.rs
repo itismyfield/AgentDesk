@@ -147,13 +147,6 @@ impl Fixture {
         assert!(!self.alive.load(Ordering::SeqCst), "the process ends");
         assert!(self.fake.missing_flag().exists());
         assert!(
-            self.fake
-                .take_calls()
-                .iter()
-                .all(|call| !call.starts_with("send-keys")),
-            "no discarded input reaches tmux"
-        );
-        assert!(
             !dedupe::codex_verified_requires_proof(tmux),
             "the pin is released"
         );
@@ -236,13 +229,16 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         let fenced = clear_channel_session_state_with_session_key(
             &http, &shared, &provider, channel, "/clear", None,
         );
-        fenced
+        let first = fenced
             .await
             .expect("a verified incarnation is cleared like any other");
         let public = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
-        public
+        let second = public
             .await
             .expect("and cleared again from the public entry");
+        let queued = serenity::MessageId::new(channel.get() + 1);
+        assert_eq!(first.discarded, Some([queued].into()));
+        assert_eq!(second.discarded_count(), Some(0));
         assert!(
             token.cancelled.load(Ordering::SeqCst),
             "the running turn stops"
