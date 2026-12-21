@@ -188,7 +188,6 @@ impl Owner {
         if self.head_due().is_some_and(|due| now >= due) {
             next.retain_unconfirmed()?;
         }
-        next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
         next.closed.expire(now);
@@ -452,13 +451,8 @@ impl Owner {
             } else {
                 PreparationHold::IDLE_EVIDENCE_PENDING
             };
-            let saved = next.remember_readiness_hold(head.members(), cause, now);
+            let hold = next.remember_readiness_hold(head.members(), cause, now)?;
             if cold_pane {
-                let hold = next
-                    .readiness_holds
-                    .iter_mut()
-                    .find(|hold| **hold == saved)
-                    .ok_or("cold pane readiness hold missing")?;
                 let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
                     attempt: key.attempt.clone(),
                     epoch: None,

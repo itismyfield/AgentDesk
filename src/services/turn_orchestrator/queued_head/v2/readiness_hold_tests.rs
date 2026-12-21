@@ -151,7 +151,13 @@ fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
     owner.attemptless_notice_enqueued(hold.identity).unwrap();
     owner.tick(later).unwrap();
     assert!(!owner.holds(6));
-    assert!(owner.snapshot.readiness_holds.is_empty());
+    assert!(
+        owner
+            .snapshot
+            .items
+            .iter()
+            .all(|item| item.entry.readiness.is_none())
+    );
 }
 
 #[test]

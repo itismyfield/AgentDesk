@@ -235,7 +235,6 @@ impl Owner {
         (context_digest, unconfirmed, rejection): (String, bool, Option<String>),
         revoke: bool,
     ) -> Result<(), String> {
-        next.prune_readiness_holds();
         next.admission_binds.retain(|bind| bind.receipt != receipt);
         next.remember_routine_withdrawal(receipt, (context_digest, unconfirmed, rejection));
         self.commit(next)?;

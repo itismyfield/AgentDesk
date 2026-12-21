@@ -408,7 +408,7 @@ impl Owner {
                 return Err("retry includes members outside its readiness hold".into());
             }
         }
-        self.time_first_attempt(&mut next, &original, &payload.followers);
+        self.time_first_attempt(&mut next, &original, &payload.followers)?;
         let identity = sources::identity(&original);
         let key = AttemptRef {
             identity: identity.clone(),

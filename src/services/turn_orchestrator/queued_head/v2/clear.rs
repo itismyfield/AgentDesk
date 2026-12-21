@@ -251,7 +251,6 @@ impl Owner {
         next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
-        next.prune_readiness_holds();
         next.unfinished_handoff = None;
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
         // A clear starts the next session fresh; an unsubmitted continuation is `close_dropped`'s.
@@ -517,7 +516,6 @@ impl Owner {
             next.handoff_input_left(&sources::identity(&gone));
         }
         next.handoff_fronts_left();
-        next.prune_readiness_holds();
         next.native_clear = Some((request, digest));
         self.commit(next)?;
         self.revoke_front();
