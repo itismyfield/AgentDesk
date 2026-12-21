@@ -366,7 +366,8 @@ grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out"
 quota_note=$(grep -E '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence") \
     || fail_test "quota_exhausted: note $(cat "$root/evidence")"
 grep -Fxq "$quota_note" "$root/out" || fail_test "quota_exhausted: skip reason missing from output"
-grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "quota_exhausted: coverage $(cat "$root/out")"
+grep -Fxq "COVERAGE=E-50=pass E-51=skipped E-51: ${quota_note#relay E-51=skipped: }" "$root/out" \
+    || fail_test "quota_exhausted: coverage $(cat "$root/out")"
 ! grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_exhausted: E-51 driver ran"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "quota_exhausted: FAIL recorded"
 [ ! -f "$root/alert" ] || fail_test "quota_exhausted: false alarm"
