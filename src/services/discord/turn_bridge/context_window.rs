@@ -65,7 +65,7 @@ fn done_result_supersedes_streamed_partial(full_response: &str, result: &str) ->
         && (terminal.ends_with(streamed) || terminal.starts_with(streamed))
 }
 
-pub(super) fn persisted_context_tokens(
+pub(in super::super) fn persisted_context_tokens(
     input_tokens: u64,
     cache_create_tokens: u64,
     cache_read_tokens: u64,
