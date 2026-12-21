@@ -31,7 +31,7 @@ const MarkdownContent = lazy(() => import("../common/MarkdownContent"));
 
 const sectionHeading = "m-0 text-xs font-medium leading-4 text-[var(--fg-muted)]";
 const card = "rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)]";
-const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
+const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {
   const hasError = Boolean(error?.trim());

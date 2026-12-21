@@ -195,7 +195,7 @@ export function RowLink(props: LinkProps & { selected?: boolean }) {
       className={cn(
         "flex min-h-11 w-full min-w-0 items-center gap-3 border-0 bg-transparent px-3 py-3 sm:px-4",
         ROW_HOVER_CLASS,
-        "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]",
+        "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]",
         className,
       )}
       style={selected ? { ...SELECTED_ROW_STYLE, ...style } : style}
@@ -214,7 +214,7 @@ export function RowButton(props: ButtonHTMLAttributes<HTMLButtonElement> & { sel
       className={cn(
         "flex min-h-11 w-full min-w-0 items-center gap-3 border-0 bg-transparent px-3 py-3 text-left sm:px-4",
         ROW_HOVER_CLASS,
-        "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]",
+        "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]",
         className,
       )}
       style={selected ? { ...SELECTED_ROW_STYLE, ...style } : style}
@@ -443,7 +443,7 @@ export function HeaderLink({ to, className, children }: { to: string; className?
     <Link
       to={to}
       className={cn(
-        "-my-3 -mr-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] px-1.5 text-xs leading-4 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]",
+        "-my-3 -mr-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] px-1.5 text-xs leading-4 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]",
         className,
       )}
     >

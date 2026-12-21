@@ -243,7 +243,7 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
             aria-controls={summaryBodyId}
             onClick={() => setSummaryOpen((open) => !open)}
             data-testid="settings-providers-summary-toggle"
-            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
+            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
           >
             <span className="min-w-0">
               <span className="block text-sm leading-5 font-semibold text-[var(--fg)]">
