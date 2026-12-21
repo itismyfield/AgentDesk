@@ -50,9 +50,6 @@ pub(in super::super) async fn route_clear(
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
-    if *provider != shared.provider {
-        return Some(Err("native clear provider mismatch".into()));
-    }
     let hosted = !existing_only
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
@@ -90,6 +87,9 @@ pub(in super::super) async fn route_clear(
     };
     if !relevant {
         return None;
+    }
+    if *provider != shared.provider {
+        return Some(Err("native clear provider mismatch".into()));
     }
     Some(
         settle(
