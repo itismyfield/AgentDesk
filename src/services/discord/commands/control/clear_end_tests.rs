@@ -205,7 +205,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         assert!(start(&shared, channel, token.clone(), UserId::new(1), turn).await);
         crate::services::discord::increment_global_active(&shared, "cleared turn");
         seed_backlog(&shared, &provider, channel).await;
-        managed.fake.take_calls();
+        managed.fake.become_missing_after_kill();
         assert!(
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&managed.tmux)
                 .is_none(),
@@ -265,7 +265,11 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         let (legacy, raw) = stored_selectors(&pool, &managed.key).await;
         assert_eq!(legacy, None, "{provider:?}: legacy selector cleared");
         assert_eq!(raw, None, "{provider:?}: raw selector cleared");
-        assert!(managed.ended(), "{provider:?}: the process and tmux end");
+        assert!(!managed.alive.load(Ordering::SeqCst));
+        assert!(
+            managed.fake.missing_flag().exists(),
+            "{provider:?}: tmux ends"
+        );
         assert_eq!(
             occupancy(&pool, &managed.key, &dispatch).await,
             ("disconnected".into(), None, "dispatched".into())

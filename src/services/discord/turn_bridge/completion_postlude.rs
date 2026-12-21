@@ -818,7 +818,7 @@ pub(super) async fn run_completion_postlude(
         {
             Some(outcome) => {
                 !turn_analytics::record_terminal_receipt(
-                    shared_owned.pg_pool.as_ref(),
+                    &shared_owned,
                     (&provider, channel_id, user_msg_id),
                     role_binding.as_ref(),
                     adk_session_key.as_deref(),
