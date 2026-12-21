@@ -38,6 +38,7 @@ fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> Pie
         piece_index: 0,
         payload: payload.into(),
         posted_payload_nonblank: false,
+        posted_payload_thinking: false,
         anchor_id: 40,
         epoch: 1,
         prepared_at: Utc::now(),
