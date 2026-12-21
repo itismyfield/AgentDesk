@@ -260,7 +260,7 @@ else:
               "steps": {prompt: t14_step(index, answer)
                         for index, (prompt, answer) in enumerate(zip(control["prompts"], control["answers"]))}}
 
-def hook(event, extra):
+def hook(event, extra, receipt_after=None):
     payload = {"hook_event_name": event, "session_id": session, "cwd": os.getcwd(), "transcript_path": str(source)}
     payload.update(extra)
     if scripted:
@@ -269,6 +269,8 @@ def hook(event, extra):
         assert command[1] == PROVIDER + "-hook-relay"
         assert command[command.index("--endpoint") + 1] == script["endpoint"]
         result = subprocess.run(command, input=json.dumps(payload).encode(), capture_output=True, timeout=5)
+        if receipt_after is not None and result.returncode == 0:
+            wait_binding(receipt_after)
         append(CASE / "hook-receipts.jsonl", {"event": event, "at": stamp(), "code": result.returncode,
             "error": result.stderr.decode(errors="replace")})
         result.check_returncode()
@@ -282,13 +284,13 @@ def hook(event, extra):
         response.read()
     append(CASE / "hook-receipts.jsonl", {"event": event, "url": url, "payload": payload, "status": 202})
 
-def detached(name, fields, delay_ms):
+def detached(name, fields, delay_ms, receipt_after):
     failures = []
     def deliver():
         try:
             if delay_ms:
                 time.sleep(delay_ms / 1000)
-            hook(name, fields)
+            hook(name, fields, None if delay_ms else receipt_after)
         except BaseException as error:
             failures.append(error)
     thread = threading.Thread(target=deliver)
@@ -455,9 +457,9 @@ def withhold(answer):
 
 observed = script.get("observed_binding", [])
 binding_index = 0
+detached_hooks = []
 
-def wait_binding():
-    global binding_index
+def wait_binding(binding_index):
     expected = observed[binding_index]
     name = f"{script['binding_channel']}.log"
     paths = [ROOT / folder / name for folder in ("binding_events", "runtime/binding_events")]
@@ -470,15 +472,26 @@ def wait_binding():
             actual = [next(iter(row["new"])), row["cause"], (row.get("evidence") or {}).get("hook_event")]
             if actual[:2] != expected[:2] or (expected[2] is not None and actual[2] != expected[2]):
                 raise RuntimeError(f"binding row {binding_index + 1}: expected {expected}, got {actual}")
-            binding_index += 1
             return
         time.sleep(0.025)
     raise TimeoutError(f"waiting for {name} row {binding_index + 1}: {expected}")
 
+def finish_detached():
+    while detached_hooks:
+        thread, failures = detached_hooks.pop(0)
+        thread.join()
+        if failures:
+            raise failures[0]
+
+def before_binding(index):
+    global binding_index
+    while binding_index < index:
+        wait_binding(binding_index)
+        binding_index += 1
+
 def run(events):
     previous = 0
     started = time.monotonic()
-    detached_hooks = []
     for kind, event in map(parse, events):
         at = event.get("at_ms", previous)
         deadline = started + (at - previous) / 1000
@@ -488,22 +501,27 @@ def run(events):
         started = time.monotonic()
         turn, answer = state["turn"], state["answer"]
         if kind == "create":
+            if binding_index < len(observed) and observed[binding_index][0] == "pending":
+                before_binding(binding_index + 1)
             create()
-            if binding_index < len(observed) and observed[binding_index][0] == "resolved":
-                wait_binding()
-                if binding_index < len(observed) and observed[binding_index][2] == "session_start":
-                    wait_binding()
         elif kind == "hook":
-            fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
+            name = event["hook"]
+            fields = dict(hook_fields(name), **event.get("fields", {}))
+            own = None
+            if not event.get("synthesized"):
+                own = next((i for i in range(binding_index, len(observed))
+                            if (observed[i][2] or "").replace("_", "") == name.lower()), None)
             if event.get("detached"):
-                detached_hooks.append(detached(event["hook"], fields, event.get("delay_ms", 0)))
+                resolved = next((i for i in range(binding_index, own or 0)
+                                 if observed[i][0] == "resolved"), None)
+                detached_hooks.append(detached(name, fields, event.get("delay_ms", 0), resolved))
             else:
-                hook(event["hook"], fields)
-            if binding_index < len(observed) and not event.get("synthesized"):
-                target, _, hook_event = observed[binding_index]
-                if (event["hook"] == "SessionStart" and target == "pending") or (
-                        hook_event and hook_event.replace("_", "") == event["hook"].lower()):
-                    wait_binding()
+                finish_detached()
+                if own is not None:
+                    before_binding(own)
+                hook(name, fields)
+                if own is not None:
+                    before_binding(own + 1)
         elif kind == "user":
             for row in user_rows(state["prompt"], state["turn"]):
                 append(source, stamped(row))
@@ -555,16 +573,14 @@ def run(events):
         else:
             assert kind == "background", kind
             background_turn((event.get("background") or {}).get("modal"))
-    for thread, failures in detached_hooks:
-        thread.join()
-        if failures:
-            raise failures[0]
 
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)
 try:
     steps = script["steps"]
     run(script.get("startup", START))
+    if not observed:
+        finish_detached()
     ready("earlier output")
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
@@ -587,6 +603,7 @@ try:
         if events[:1] != ["absorbed"]:
             state["turn"] = str(uuid.uuid4())
         run(events)
+        finish_detached()
     while True:
         extra = os.read(0, 1)
         if not extra:
