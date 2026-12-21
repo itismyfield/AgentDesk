@@ -32,7 +32,7 @@ interface AppTopBarProps {
   toggleShellTheme: () => void;
 }
 
-const FOCUS_CLASS = "focus-visible:outline-2 focus-visible:outline-[var(--accent)]";
+const FOCUS_CLASS = "focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 const DESKTOP_ICON_BUTTON_STYLE = {
   "--size": "36px",
@@ -46,7 +46,7 @@ const DESKTOP_ICON_BUTTON_STYLE = {
     "inset 0 0 0 1px var(--line), inset 0 0 0 99px color-mix(in oklch, var(--fg) 5%, transparent)",
   "--ui-icbc-line": "var(--line)",
   "--ui-icbc-pressed": "var(--bg-3)",
-  "--ui-icbc-focus": "var(--accent)",
+  "--ui-icbc-focus": "var(--th-focus-ring, var(--accent))",
 } as CSSProperties;
 
 const PHONE_ICON_BUTTON_STYLE = {
@@ -57,7 +57,7 @@ const PHONE_ICON_BUTTON_STYLE = {
   "--ui-icbc-ink": "var(--fg)",
   "--ui-icbc-wash": "color-mix(in oklch, var(--fg) 5%, transparent)",
   "--ui-icbc-pressed": "var(--bg-3)",
-  "--ui-icbc-focus": "var(--accent)",
+  "--ui-icbc-focus": "var(--th-focus-ring, var(--accent))",
 } as CSSProperties;
 
 const SEARCH_KBD_STYLE = {

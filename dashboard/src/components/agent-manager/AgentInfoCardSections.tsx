@@ -28,7 +28,7 @@ export function DiscordSummaryLabel({
   return (
     <a
       href={href}
-      className="block min-w-0 flex-1 truncate rounded-sm text-[13px] leading-11 font-medium text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
+      className="block min-w-0 flex-1 truncate rounded-sm text-[13px] leading-11 font-medium text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
       title={summary.deepLink ?? summary.webUrl ?? label}
     >
       {label}
@@ -47,7 +47,7 @@ export function DiscordDeepLinkChip({
   return (
     <a
       href={deepLink}
-      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-2) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) sm:min-h-7 sm:min-w-0"
+      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-2) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] sm:min-h-7 sm:min-w-0"
       title={deepLink}
     >
       {label}
@@ -89,7 +89,7 @@ export function AgentDetailSection({
             aria-expanded={fold.open}
             aria-controls={fold.open ? bodyId : undefined}
             onClick={fold.onToggle}
-            className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-(--r-sm) text-left text-[13px] font-medium text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
+            className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-(--r-sm) text-left text-[13px] font-medium text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
           >
             <span className="min-w-0 flex-1 truncate">{title}</span>
             {summary != null ? <span className="min-w-0 truncate text-xs font-normal text-(--fg-muted)">{summary}</span> : null}

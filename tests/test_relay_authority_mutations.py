@@ -44,13 +44,10 @@ NIGHTLY_WORKFLOW = Path(".github/workflows/ci-nightly.yml")
 MUTATION_JOB = "relay_authority_mutations"
 NIGHTLY_MUTATION_JOB = "relay_authority_mutations_full"
 MUTATION_STEP = "Require relay-authority mutations to be killed"
-FILTER_ID = "mutation_paths"
-FILTER_NAME = "mutation_sources"
+FILTER_ID = "filter"
+FILTER_NAME = "relay_authority_mutation_sources"
 WIRING_ID = "mutation_wiring"
 WIRING_SCRIPT = "scripts/relay_mutation_wiring_digest.py"
-FILTER_CONDITION = f"steps.{FILTER_ID}.outputs.{FILTER_NAME} != 'false'"
-WIRING_CONDITION = f"steps.{WIRING_ID}.outputs.wiring_changed != 'false'"
-STEP_CONDITION = f"{FILTER_CONDITION} || {WIRING_CONDITION}"
 # The file that DEFINES each row's judging test. Six of the seven rows are
 # judged from a file they do not mutate, so #5997's CI filter has to select
 # these as well: a diff that only weakens a judge must still run the gate.
@@ -116,10 +113,8 @@ def script_mutation_files(script: str) -> tuple[str, ...]:
 
 
 def mutation_filter_patterns() -> tuple[str, ...]:
-    """The `mutation_sources` pattern list from the job's own filter step."""
-    job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-        MUTATION_JOB
-    ]
+    """The `relay_authority_mutation_sources` pattern list from the changes job's filter step."""
+    job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
     step = next(
         candidate
         for candidate in job["steps"]
@@ -971,59 +966,42 @@ class MutationPathFilterContractTests(unittest.TestCase):
         job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
             MUTATION_JOB
         ]
-        # Only a verified docs/comment skip can suppress the mutation runner.
         self.assertEqual(job["needs"], "changes")
-        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}")
-        gated = {
-            step["name"]: step["if"]
-            for step in job["steps"]
-            if "name" in step and FILTER_ID in str(step.get("if", ""))
-        }
-        self.assertEqual(gated, {
-            "Install Rust toolchain": STEP_CONDITION,
-            "Setup sccache": STEP_CONDITION,
-            "Cache Cargo dependencies": STEP_CONDITION,
-            "Ensure swap for the lib test build": STEP_CONDITION,
-            "Fetch Cargo dependencies": STEP_CONDITION,
-            "Begin runner memory step": STEP_CONDITION,
-            MUTATION_STEP: STEP_CONDITION,
-            "sccache stats": f"always() && ({STEP_CONDITION})",
-        })
+        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}")
+        self.assertNotIn("permissions", job)
+        for name in (
+            "Install Rust toolchain",
+            "Setup sccache",
+            "Cache Cargo dependencies",
+            "Ensure swap for the lib test build",
+            "Fetch Cargo dependencies",
+            "Begin runner memory step",
+            MUTATION_STEP,
+        ):
+            step = next(s for s in job["steps"] if s.get("name") == name)
+            self.assertNotIn("if", step, name)
+        stats = next(s for s in job["steps"] if s.get("name") == "sccache stats")
+        self.assertEqual(stats.get("if"), "always()")
 
     def test_the_wiring_digest_runs_unconditionally_before_any_gated_step(self) -> None:
-        """The digest output is only half the condition; a skipped, failure-tolerant
-        or late digest step would leave it absent, which runs the gate every time."""
-        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-            MUTATION_JOB
-        ]
+        """The digest runs unconditionally in changes over a full-history checkout."""
+        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
         steps = job["steps"]
         digests = [index for index, step in enumerate(steps) if step.get("id") == WIRING_ID]
         self.assertEqual(len(digests), 1)
         digest = steps[digests[0]]
-        # Its exit status and output come from the digest; earlier lines only prepare PyYAML.
         self.assertEqual(digest["run"].strip().splitlines()[-1], f"python3 {WIRING_SCRIPT}")
         self.assertNotIn("if", digest)
         self.assertNotIn("continue-on-error", digest)
-        first_gated = min(index for index, step in enumerate(steps) if WIRING_ID in str(step.get("if", "")))
-        self.assertLess(digests[0], first_gated)
-        # HEAD^1 is the base side the digest reads; a depth-1 checkout has no parent.
-        self.assertGreaterEqual(steps[0]["with"]["fetch-depth"], 2)
+        checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
 
     def test_the_condition_runs_the_gate_unless_the_filter_said_unrelated(self) -> None:
-        """The negative form is load-bearing: a missing or empty filter output
-        has to run the mutation gate, not skip it. Read off the workflow rather
-        than off STEP_CONDITION, which this file builds itself: deleting the
-        `if:` line outright has to fail here and not only next door."""
-        job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"][
-            MUTATION_JOB
-        ]
-        step = next(s for s in job["steps"] if s.get("name") == MUTATION_STEP)
+        """Only verified rust_tests_skip or explicit false from both filter and digest may skip."""
+        outputs = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]["outputs"]
         self.assertEqual(
-            str(step["if"]).split(" || "),
-            [
-                "steps.mutation_paths.outputs.mutation_sources != 'false'",
-                "steps.mutation_wiring.outputs.wiring_changed != 'false'",
-            ],
+            outputs["relay_authority_mutations"],
+            "${{ ((steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true' && steps.comment_only.outputs.rust_tests_skip == 'true') || (steps.filter.outputs.relay_authority_mutation_sources == 'false' && steps.mutation_wiring.outputs.wiring_changed == 'false')) && 'false' || 'true' }}",
         )
 
 

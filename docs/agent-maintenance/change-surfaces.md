@@ -1,12 +1,8 @@
 # Change Surfaces
-<!-- doc-path-refs: removed src/services/discord/health/rebind_request.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/recovery/stall_alert.rs -->
-<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
-<!-- doc-path-refs: removed src/services/discord/health/watcher_respawn.rs src/services/discord/inflight/clear_store/abandon.rs src/services/discord/recovery_engine/completion_delivery.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/crash_resume_guard.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/codex_tui_replay.rs src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/test_barriers.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs src/services/discord/recovery_engine/rebind_runtime.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs src/services/discord/inflight/clear_store/abandon.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs src/services/discord/recovery_engine/manual_rebind/codex_tui_replay.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/test_barriers.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs src/services/discord/recovery_engine/rebind_runtime.rs src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation.rs -->
 
 Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
 
@@ -19,7 +15,7 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 > [`docs/generated/README.md`](../generated/README.md)). The rows below project
 > the operational meaning of each entry.
 >
-> Last refreshed: 2026-12-20 (retired modules and provider spawn paths).
+> Last refreshed: 2026-12-21 (against `main` @ `209cb443c3`).
 >
 > 2026-09-02 (#5679 transport extraction and ghost freeze removal)
 >
@@ -199,7 +195,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `fake_e2e` | `changes` | `${{ !github.event.pull_request.draft }}` |
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
+  | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
   | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
@@ -292,26 +288,6 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - do_not_edit_without_migration_plan:
   - `src/services/discord/formatting/delivery.rs::send_long_message_raw`
     (ordered-chunk continuation contract not yet modelled in v3).
-  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +60
-    from #4188 EOF-bound frontier guard — thread `current_transcript_eof` through
-    the single durable-frontier funnel (`current_generation_durable_frontier_at`)
-    + delivered-anchor / effective-committed-offset call-sites so a stale
-    prior-generation frontier whose end exceeds the compacted transcript EOF is
-    distrusted (fixes the delivered_frontier message-loss after `/compact`); +8
-    from #4130 cfg(test) shadow_test_seam — per-thread override so default-OFF
-    tests ignore developer-shell AGENTDESK_DELIVERY_RECORD_SHADOW; production
-    paths untouched; durable delivery lease/frontier/owner-context sidecar, plus
-    the #4081 bounded recent-content fingerprint guard; +133 from #4508 adding the
-    edit-failure stable pre-edit path/generation identity plus locked,
-    double-validated EOF/frontier snapshot seam and fail-open rotate regression
-    coverage; +20 from #5071 T1 S8-2 promoting the read-authority flag to a
-    compiled default ON — `resolve_authority_flag` stops delegating to
-    `resolve_opt_in_flag` and owns its own `match` so absence resolves to
-    `compiled_default(true)` (+6 of body; the balance is the docstrings that
-    described the old default OFF across the resolver, the `OnceLock` resolution,
-    the backward-write guard, and `effective_committed_offset`); no read/write
-    path, guard, or health-field shape changed; bugfix only until split under
-    #3405).
   - `src/services/message_outbox.rs` is the PG-backed message outbox
     enqueue/claim/accounting surface. #4465 adds a deduplicated `held` staging
     state that workers cannot claim; callers activate it to `pending` only
@@ -418,112 +394,10 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     output policy, recovery marker, and test clusters moved verbatim into
     sub-1000-LoC `watchers/lifecycle/*.rs` modules. The root remains the
     canonical facade and preserves all prior call paths through re-exports.
-  - `src/services/discord/tmux.rs` (giant review surface; current generated inventory: 1690 production LoC; #4895 removes untyped auth/overload terminal variants and authority-bearing outcome fields; parser diagnostics now use a fixed redacted category while generic error results remain `HardResult`; test-only #4277 re-exports
-    the watcher delivery-lease key helper so session-sink production-entry tests
-    prove bidirectional contention on the same idle JSONL range; -9 from the #4804
-    Windows-compile hotfix moving `footer_background_marker_session_key` into
-    the cross-platform `task_notification_delivery::terminal_identity` (tmux.rs
-    keeps a `use` of the shared helper; key format unchanged); test-only #4104 pins
-    watcher tool-hold progress persistence before both silent-render suppression
-    and unchanged-render early returns; runtime wiring lives in the non-giant
-    `tmux_watcher/streaming_status_tick.rs`; test-only #4253 wires the
-    deterministic task-notification-kind disk-save/reload/restart roundtrip
-    module, with no production-LoC or runtime behavior change; +11 from #4380 broadening the
-    watcher-yield escape hatch (`watcher_should_yield_to_inflight_state`) to honour
-    the `readopted_from_inflight` crash re-adopt marker via
-    `crash_resume_guard::crash_readopt_live_relay_resume_required`, so a
-    crash-recovered live turn resumes relay instead of yielding to the now-dead
-    bridge (the escape-hatch body + tests; predicate lives in the non-giant
-    `crash_resume_guard.rs`); -17 from #4151 removing
-    `format_monitor_suppressed_body` — its only caller was the unreachable #1009
-    MonitorAutoTurn suppressed-body replacement in tmux_watcher.rs (dead since
-    #1708; #4144 r2 closed the None-kind Edit path); -8 from #4198 routing the restored-watcher release D-section through the shared `turn_finalizer::cleanup` helpers (`snapshot_role_override` / `kick_thread_parents_after_turn_release` / `remove_owned_role_override`); +32 from #4105 adding
-    cross-turn restored-seed identity (`RestoredWatcherTurn.turn_identity` +
-    `restored_seed_reassigned_to_different_turn`) so a long-lived watcher reused
-    for a new turn drops the prior turn's stale `full_response` seed; +101 from #4106 adding
-    `release_restored_watcher_active_turn_before_panel_edit` — hoists the
-    identity-guarded mailbox release + `global_active` decrement + the
-    finalizer's D-side channel cleanup ahead of the awaited status-panel edit so
-    a same-channel follow-up racing the edit can no longer make the late
-    finalizer identity-miss and permanently skip the decrement; #4888 additionally
-    records the matching mailbox release with the actor-owned completion admission
-    ledger before the projection await, so queue eligibility cannot bypass terminal
-    projection/disposition settlement; the D-side
-    role-override drop snapshots the owned value before any await and uses
-    `remove_if` so a fresh counter-model follow-up inserting its own override
-    during the release is not clobbered. The #4106r2 WARN-fix splits
-    `finish_restored_watcher_active_turn` into a thin wrapper (pins
-    `FinalizeContext::watcher()` for all legacy/recovery callers, unchanged
-    signature) + a `_with_ctx` inner that takes an explicit context, so the
-    post-early-release watcher site can route its now-DETERMINISTIC identity-guard
-    miss through `watcher_after_pre_panel_release` and log at debug instead of
-    spamming the wrong-turn WARN on every normal completion; -7 from #4048 S3 removing the
-    restored-watcher direct queue-kickoff path in favor of the finalizer
-    completion-event drain trigger; -12 from #4047 S2-b deleting
-    the GateTimeout submit path and adding the shared bounded
-    background-agent sniff wrapper; -6 from #3874 removing dead
-    permanently-None `Option<&Db>` threading from tmux/outbound call paths,
-    with no relay or delivery semantics change; +22 from #3871 persisting the
-    streamed rollover-prefix ids through the watcher seed/restore + persist path
-    so a terminal full-body fallback in a later iteration / after a restart still
-    deletes them (cross-iteration durability of the dup-relay fix); +8 from #3886 hosting the
-    `status_panel_timedout_reconcile` module decl + re-export so the placeholder
-    sweeper can finalize a panel stuck at "진행 중" after a TimedOut completion
-    gate (reconcile body lives in the new non-hot file); +14 from current inventory
-    refresh after the relay split stack landed; after #2558 dead-code sweep;
-    +0 from #4018 round-2 switching monitor auto-turn mailbox claims to the
-    distinct `ActiveTurnKind::MonitorAutoTurn` marker so stale synthetic reclaim
-    excludes live monitor relays while preserving background queue-yield behavior;
-    +6 from #3818 sanitizing restored/orphan subagent-notification placeholders;
-    +1 from #3384 restored-seed undelivered-body discard guard; +0 from #4455
-    re-exporting the force-replace claim helper while its implementation stays
-    in `watchers/lifecycle.rs`;
-    +38 for suppressed-label noise, user report 2026-06-12: provider-aware
-    status/footer stripping in the placeholder suppression decisions;
-    -15 from #3717 footer-only placeholder target preservation plus status-strip
-    helper extraction to `single_message_panel.rs`;
-    +4 from #3167: the monitor-auto-turn start passes `ActiveTurnKind::Background`
-    so a queued user message can supersede the low-priority monitor/loop turn;
-    failover guard; #3087 `session_panel_instance_key`/`write_spawn_nonce`
-    re-exports; #3107 `RestoredWatcherTurn.injected_prompt_message_id`;
-    #3016 option A `normal_completion` finalize-decouple param;
-    #3017 monitor-auto-turn finalizer routing + ledger-generation +
-    relay-watermark reset re-exports; +10 from #3041 P1-1 making
-    `advance_watcher_confirmed_end` `pub(in crate::services::discord)` +
-    doc-comment — the watcher commits the delivery lease and advances this
-    monotonic-CAS offset INLINE (synchronously) on a `Delivered` outcome; the
-    finalizer actor's `CommitDelivery`/`ReleaseDelivery` handlers are DORMANT
-    (retained for a later phase, not the live watcher path after the R2 revert);
-    -1 from #3038 S4 after routing the placeholder/status-panel cluster
-    through `shared.ui`; +8 from #3533 ActiveBridgeTurnGuard restart-boundary
-    preserve fix (no SUPPRESSED_INTERNAL_LABEL on an already-delivered duplicate);
-    +1 from #3552 codex r2 (2057 -> 2058): the watcher pre-save
-    `response_sent_offset_monotonic` severity emit added by #3552 codex r1 was
-    REMOVED as a TOCTOU-racy duplicate — it judged WARN/ERROR against an unlocked
-    `load_inflight_state` snapshot while the immediately-following
-    `save_inflight_state` re-judges the row under its own lock and emits at the
-    correct severity atomically with the skip/persist decision. The lock-atomic
-    inflight save-path is now the single authoritative emitter of this invariant
-    (`persist_watcher_stream_progress` always reaches that save), removing the
-    `record_watcher_invariant_with_severity` / `persist_watcher_response_sent_offset_severity`
-    helpers and the `persist_watcher_stream_progress_with_authority` test seam;
-    net +1 is the replacement doc-comment. The DEBUG-only
-    `debug_assert!(monotonic_offset)` tripwire stays;
-    -9 from #3558 (2058 -> 2049): `persist_watcher_stream_progress` no longer
-    runs an unlocked `load_inflight_state` -> mutate -> `save_inflight_state`
-    (the offset-monotonic TOCTOU); it now builds a `WatcherStreamProgressPatch`
-    and delegates the read-modify-write to the single-flock
-    `inflight::persist_watcher_stream_progress_locked` (which preserves the
-    non-owned `last_offset` from the in-lock disk reload). The duplicated
-    in-bounds/monotonic local mutation block collapsed into the helper, and the
-    function gained a `require_identity: Option<&InflightTurnIdentity>` param so a
-    late-frame fresh row B is rejected; -576 from #3841 extracting placeholder
-    suppression helpers to `tmux_placeholder_suppression/`;
-    still giant-file territory).
   - `src/services/discord/tmux_watcher.rs` (giant review surface; #4229 W7b S-A moved the terminal token update and disabled auto-compact tail verbatim to the non-giant `tmux_watcher/terminal_token_update.rs` child module, ratcheting the root down after behavior-preserving decompose; #4895 removes the obsolete auth/overload prose-authority fields from the thin collector→exit wiring; untyped prose now remains a bounded diagnostic and cannot reach provider-clear/tmux-kill/retry execution; #4799 adds thin suppressed-terminal wiring only: footer-owned background completions enqueue one semantic-event-keyed lifecycle marker, while card-owned subagents are deliberately excluded to prevent a duplicate card+marker surface; #4229 S4
     moved the turn stream collector (seed restore/first parse-forward/monitor
     auto-turn claim/active read-parse loop) verbatim to
-    `src/services/discord/tmux_watcher/turn_stream_collector.rs` (giant review surface), ratcheting
+    `src/services/discord/tmux_watcher/turn_stream_collector.rs`, ratcheting
     the root down after behavior-preserving decompose; #4229 S3 moved the
     throttled streaming status tick (orphan reclaim, streaming
     suppression, status-panel create/bind, rollover, re-anchor, placeholder
@@ -965,251 +839,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     worker-local relay lifecycle only, no PG lease/schema. The parent
     spawn/provider wiring surface stays preserved. Historical context:
     #3296
-  - `src/services/discord/tui_prompt_relay/synthetic_start.rs` (giant review surface;
-    synthetic TUI-direct claim/adoption and idle-tail cleanup surface. Crossed
-    the giant threshold in #4019 R2 when idle-tail cleanup moved from direct
-    mailbox finish/counter decrement to finalizer authority, gained session-key
-    guarded release, and stopped incrementing `global_active` when merely
-    adopting an already-active mailbox. Bugfix only until split).
-    codex r1+r2: the ABORT cleanup hook pins the foreign prior inflight's
-    identity — the live row at the record instant, or the worker's LAST-VIEW
-    identity when that row just vanished — and persists the marker via
-    `record_for_abort`, whose commit-tombstone 대조 (never bare row-absence:
-    codex r2 removed the unfounded pre-covered promotion) decides whether it
-    starts covered; #3016 phase-5b2
-    removed the dead `publish_tui_direct_watcher_finalize_debt` producer;
-    SSH-direct TUI
-    prompt notification plus Codex rollout response relay surface, bugfix only
-    outside an extraction plan; +4 from #3167: the self-paced TUI loop relay
-    starts its synthetic turn with `ActiveTurnKind::Background` so a queued user
-    message can supersede it; +54 from #3189: the `/loop` control note carries
-    its directive body via `extract_loop_body` (operator wants the recurring loop
-    content visible; only the #3153 double-post is deduped, never the content) —
-    the `<command-args>` block (closing tag REQUIRED via `split_once`, so an
-    unterminated wrapper falls back instead of spilling the appended skill body)
-    or raw-echo args, never the trailing skill markdown;
-    every OTHER machine command (`/compact`, `Compacted …` stdout) stays
-    kind-only; +185 from #3178: the machine slash-command
-    control trigger (`/loop`/`/compact`/`<command-*>`) is a FULL active turn —
-    it claims the mailbox active turn (so a message injected mid-`/loop` queues
-    cleanly via `mailbox_try_start_turn`) and gets an anchor
-    (`format_slash_command_control_note` + `slash_command_control_kind`) + ⏳ +
-    synthetic inflight + ✅. The #3153 near-simultaneous
-    duplicate half (raw echo + expanded wrapper of the same injection) is dropped
-    by the 2s dedupe gate (`slash_command_control_turn_is_first_sighting`) BEFORE
-    any external-input lease is recorded, so it can never overwrite the first
-    turn's lease; the kind is the real command name so distinct commands are not
-    collapsed; +64 from #3176: identity-pinned idle-tail
-    drain-wait (`inflight_is_current_turn_synthetic` + `current_turn_anchor_id`
-    threading) closes a relay self-deadlock; +12 from #3041 P1-4 codex: the lease record
-    helpers now RETURN the recorded lease (with its per-record `generation`
-    nonce) and callers adopt it back so a later exact-match/by-generation clear
-    targets the precise stored identity (no clobber of a newer lease); +4 from
-    #3082 queued-only answer-flush gate
-    (`is_queued_notice = false` for the TUI idle-response placeholder); +139
-    from #3099/#3100 injected-prompt classifier + neutral system-continuation
-    note; +140 from the #3099/#3100 codex re-review: P1 bridge-tail output
-    delivery for system-continuation, anchored continuation classifier, and the
-    P2 pinned injected-message-id cleanup helper + regression tests; +50 from the
-    #3100 codex P2 fix: strip a leading SSH-direct injection wrapper line before
-    the continuation `starts_with` check so a wrapped/round-tripped banner is not
-    mis-classified as a human turn, plus wrapped/quoted-mid-body regression tests;
-    +32 from #3105 self-heal of the authoritative tmux-session→channel registry
-    for live thread-suffixed TUI sessions whose watcher slot was evicted
-    (rehydrate loop re-registers the settings-derived owner channel + a bounded
-    incident, never routes from the dedupe mirror); +84 from #3105 codex-P1
-    sub-case B: rehydrate now tombstone-evicts the stale dedupe mirror for
-    dead/orphaned sessions (pane gone + no live watcher) so the idle relay loop
-    stops re-emitting the per-poll drift/skip WARN; +74 from #3105 codex-P2: the
-    dead/orphaned verdict is now flake-resistant — `has_live_pane` is sampled
-    across multiple probes (any live read aborts eviction) and a session is only
-    evicted once the hard `tmux has-session` check confirms it is truly gone, so a
-    transient pane-probe flake can never tombstone a LIVE session's mirror; +26
-    from #3105 codex-P2 followup: the blocking rehydrate pass (sync `tmux`
-    subprocess probes + the multi-sample `std::thread::sleep`) is now dispatched
-    via `tokio::task::spawn_blocking` so it never stalls a Tokio executor worker);
-    +37 from #3075 codex P1 #2: the `<task-notification>` edit-repeat early-return
-    now clears exactly the external-input turn lease it recorded
-    (`clear_observed_external_turn_lease_if_current`) before returning, so a
-    dangling non-`Unassigned` lease can no longer make session-bound delivery skip
-    a legitimate bridge-tail delivery, plus exact-match preserve-newer regression
-    tests; net -1 from #3075: the `<task-notification>` TaskNotificationEvent class now
-    renders a structured, deduped card (the `terminal injected input` raw block
-    is replaced for that class only) — the card render/parse/dedupe-store logic
-    lives in the new `tui_task_card.rs` module, and the shared
-    `strip_terminal_controls` + ASCII `truncate_chars` helpers were consolidated
-    there too, so this file's surface shrank by one line overall; the new
-    `tui_task_card.rs` module now hosts only card render/parse/sanitizer logic;
-    #4055 moved its process-local delivery/store authority into the durable
-    `task_notification_delivery/` siblings, shrinking it to 818 prod LoC and
-    removing it from the giant-file registry. +48 from #3075 codex P1
-    #1: a `CardSlot::Pending` variant + `TaskCardOutcome` enum so a repeat that
-    races ahead of `record_card_message` drops as a no-op instead of building
-    `MessageId::new(0)` (panic), plus the pre-record-repeat regression test);
-    +21 from #3075 codex P2: the TaskNotificationEvent post-failure path now
-    releases the reserved card placeholder via `forget_reserved_card`
-    (exact-match: only while `message_id == 0`, never evicting a concurrently
-    recorded real id) so a transient Discord post failure no longer leaves a
-    stuck `Pending` slot suppressing that task-id for up to 1h; the next
-    same-task notification reserves fresh and reposts (plus failed-post-reposts /
-    preserve-recorded-id / missing-id regression tests);
-    +96 from #3041 P1-4 codex: a `TuiDirectObservedLeaseEarlyReturnGuard` (arm right
-    after `record_observed_external_turn_lease`, disarm on the success path before
-    the bridge-tail ownership block) closes the early-return leak where a FAILURE
-    abort (health registry None, notify `resolve_bot_http` Err/503, task-card repeat,
-    anchor POST failure) left the recorded (possibly BridgeAdapter-owned) lease set
-    for the full TTL, blocking the legitimate watcher/sink delivery. The guard clears
-    BY the recorded generation (`clear_external_input_relay_lease_if_generation_matches`)
-    so a newer same-key lease recorded during the await is never clobbered; success
-    persistence is preserved by disarming before the bridge legitimately retains the
-    turn (plus failure-clear / disarm-persist / no-clobber regression tests);
-    +90 from #3183: the idle-response-tail start offset is now clamped to
-    `>= shared.committed_relay_offset(channel_id)` (the watcher's confirmed
-    delivery watermark, #3017) at the single `spawn_claude_idle_response_tail_once`
-    choke point, so when the tmux watcher already relayed a turn's terminal
-    response the idle tail starts past it and cannot re-relay the same byte range
-    (the double-relay duplicate). When the watcher stopped / never covered the turn
-    the watermark is 0 (or lags), so the clamp is a no-op and the tail still relays
-    from the prompt-timestamp offset — the #3176 outage fallback is preserved
-    (plus clamp-up / outage-noop unit tests);
-    +104 from #3154 codex P1/P2: the deferred synthetic turn-start path now (P1-3)
-    routes the relay-owner handoff through two shared pure decisions —
-    `observer_should_spawn_bridge_tail` (the observer stands down whenever the
-    start was deferred OR a watcher already owns the lease) and
-    `claim_should_adopt_relay_owner` (a successful claim that flips the owner
-    re-records the lease as the watcher owner) — so the deferred worker is the
-    SINGLE relayer: not zero (no relay GAP) and not two (no duplicate relay). Both
-    the inline and the deferred (`pending_start_claim_fn`) claim paths call the
-    same adoption decision, and the post-anchor bridge-tail block consults
-    `observer_should_spawn_bridge_tail` instead of an inline guard (plus the
-    no-GAP / observer-skip / failed-claim-no-adopt regression tests); +74 from
-    #3154 codex P1 (BridgeAdapter-GAP): the P1-3 fix only closed the TmuxWatcher
-    owner path — a deferred claim that RESOLVED to a BridgeAdapter owner had the
-    observer stand down (deferred) AND no worker bridge tail AND background idle
-    relay suppressed by the inflight, so `relayer_count == 0` (the synthetic
-    turn's output was lost). The observer cannot know the resolved owner pre-claim
-    (the claim runs later in the worker), so the worker (`pending_start_claim_fn`)
-    now mirrors the inline path: after its claim resolves, the new owner-kind-aware
-    `deferred_claim_requires_bridge_tail_relayer` (true iff the resolved owner is
-    the BridgeAdapter) makes the worker spawn EXACTLY ONE bridge tail for the
-    BridgeAdapter case and stand down for the watcher case — `maybe_spawn_claude_idle_response_tail`
-    self-gates on `bridge_adapter_owns_external_turn`, so a watcher/stale lease can
-    never double-relay. New parallel no-GAP tests assert `relayer_count == 1` for
-    BOTH resolved owners (RED before this fix: BridgeAdapter count == 0 == GAP;
-    over-eager spawn would push the watcher path to count == 2 == DUPLICATE);
-    +71 from #3154 codex P1 (timestamp-anchor output loss): the worker-spawned
-    BridgeAdapter tail used to synthesize `observed_at = Utc::now()` AFTER the
-    deferred-claim wait, so `maybe_spawn_claude_idle_response_tail`'s timestamp
-    scan skipped every transcript byte written during the wait window (the bytes
-    of THIS synthetic turn). The claim now carries its post-drain EOF
-    `turn_start_offset` (the `relay_last_offset()` it already seeded into the
-    inflight) on `TuiDirectSyntheticTurnClaim`, and the worker passes it as the
-    new `explicit_start_offset` arg; the shared `resolve_idle_tail_start_offset`
-    choke point anchors DIRECTLY to that offset (bypassing the `Utc::now()` scan)
-    for the deferred path while the inline path keeps the timestamp scan
-    (`None`). The committed-offset clamp still dedupes against watcher delivery,
-    so the relayed window is exactly `[turn_start_offset, EOF)` — no byte skip,
-    no prior-turn re-relay (RED→GREEN test: stale-high fallback skips the turn
-    under the old scan, explicit anchor relays it whole); +294 from #3256: the
-    Claude external-input idle path now STREAMS prose THROUGH a single bridge
-    turn instead of pre-collecting the whole response and posting one batched
-    `[Text{full}, Done]` at turn end. `run_claude_idle_response_tail` spawns the
-    transcript reader on a blocking thread, buffers leading frames until the
-    first content frame (empty-turn → original no-card path preserved), then
-    `stream_tui_idle_response_through_bridge` sends EXACTLY ONE intake
-    placeholder + ONE `spawn_turn_bridge` and `forward_idle_stream_into_bridge`
-    forwards each reader `StreamMessage` (Text/ToolUse/OutputOffset/Done) into
-    the same bridge `tx` LIVE so a LONG continuous turn relays prose
-    progressively within that one card; leading TUI chrome is stripped from the
-    FIRST Text frame and a fallback `Done` is appended only if the reader closed
-    without one (bridge finalizes EXACTLY ONCE, "first wins"). The committed
-    runtime-binding offset still advances on successful delivery and the
-    start-offset clamp to `committed_relay_offset` is untouched (no double-send).
-    The Codex idle path (`relay_tui_idle_response_through_bridge`, since removed
-    unwired by the T6 unrecorded dead-code sweep slice 1) is unchanged;
-    +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
-    (`backstop_abort_foreign_inflight_live`) now runs the injected
-    `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider bot identity that
-    added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
-    `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
-    auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
-    `⏳ → ✅` completion for an ABORTed synthetic start (the `⚠` swap itself is
-    superseded by #3296: the hook now KEEPS the `⏳` and records the durable
-    aborted-anchor marker — see the entry head); -75 from #3282
-    follow-up: verbose multi-line comment blocks compressed (no semantic
-    change) to offset the +54 growth and keep prod LoC under the frozen
-    `giant_file_ratchet` baseline (5438, #3028); #3305: a LOCAL-completing
-    pass-through slash command (`/effort` `/compact` `/cost` `/context`, the
-    `commands::is_local_only_slash_command_kind` allow-list) renders in the TUI
-    but starts NO model turn, so its `<command-*>` transcript echo must NOT mint a
-    synthetic external turn. `relay_observed_prompt` hoists the
-    `slash_command_control_kind`, and when it is local-only posts ONLY the
-    kind-only `format_slash_command_control_note` and RETURNS before `disarm()` —
-    the armed `observed_lease_early_return_guard` clears the recorded lease
-    (generation-exact, no anchor/⏳/synthetic inflight), and the Claude idle
-    transcript loop `continue`s past such a prompt (no external-owner lease / no
-    synthetic-claim wait / no response tail) — so the next injection is not
-    FOREIGN-ABORTed and the #3302 sweeper sees no fake row. `/loop` (a model-turn
-    command) is OFF the allow-list and keeps the full #3178 lifecycle (fail-safe
-    allow-list; an anti-drift test pins the list to the `ClaudeSlashPassthrough`
-    variant set). Comment dedup in the same root offsets the new lines, lowering
-    the frozen baseline 5438 -> 5429 (-9, locks in the win). #3479 rank-5
-    (behavior-preserving extraction): the pure injected-prompt
-    classification/formatting cluster (`InjectedPromptClass` + its 3 predicates,
-    `classify_injected_prompt`, the `is_*_prompt` / `is_start_anchored_*`
-    classifiers, the `strip_leading_*` / `normalize_*` parsers,
-    `slash_command_control_kind`, the `format_ssh_direct_prompt_notification` /
-    `format_slash_command_control_note` / `format_system_continuation_note`
-    formatters + their `extract_loop_body` /
-    `sanitize_inline_code` / `should_suppress_local_only_kind_note_after_continuation`
-    helpers) moved verbatim to the capped `tui_prompt_relay/injected_prompt_policy.rs` (removed)
-    sibling, later moved under session_notice (318 prod LoC, below the giant threshold); names are re-imported via
-    `use self::injected_prompt_policy::{…}` so call sites stay byte-identical and
-    the stateful dedupe/bridge helpers (`slash_command_control_turn_is_first_sighting`,
-    `record_system_continuation_note_rendered`,
-    `local_only_kind_note_suppressed_by_recent_continuation`,
-    `bridge_task_notification_to_live_panel`, `is_local_only_slash_command_prompt`)
-    plus all `#[cfg(test)]` coverage stay in this root. Frozen baseline 5434 -> 5142
-    (-292, locks in the shrink; zero logic change). The T6 unrecorded dead-code
-    sweep slice 1 later removed three unwired members of that moved cluster
-    (`format_count_with_commas`, `slash_command_control_prompt_is_local_command_stdout`,
-    `slash_command_control_prompt_is_caveat_only`). #3479 rank-10 (behavior-preserving
-    extraction): the pure transcript/rollout prompt scanners (the
-    `ClaudeIdleTranscriptScan` / `CodexIdleRolloutScan` enums, the three
-    `scan_*` byte-stream parsers, and the two `*_idle_prompt_observation_should_tail_response`
-    predicates) moved verbatim to `tui_prompt_relay/idle_transcript_scan.rs`, and the
-    Discord-IO/`SharedData`-coupled Claude TUI binding rehydration + dead/orphaned-session
-    eviction pass (`rehydrate_existing_claude_tui_bindings`,
-    `evict_dead_orphaned_claude_tui_mirrors`, `claude_tui_session_is_dead_orphaned`,
-    `pane_is_confirmed_dead_orphaned`, `rehydrated_claude_tui_binding_for_tmux_session`)
-    moved to `tui_prompt_relay/rehydration.rs` (deps reached via `use super::*;`,
-    names re-imported so the call sites + tests stay byte-identical). The sibling
-    helpers shared with non-rehydration code (`claude_tui_runtime_binding_matches_launch`,
-    `resolve_rehydrated_claude_tmux_channel_id`, `claude_tui_rehydrate_start_offset`, the
-    `DEAD_ORPHANED_PANE_PROBE_*` consts) STAY in this root (`parse_claude_tui_launch_script`
-    + the `ClaudeTuiLaunchInfo` struct later moved to `tui_prompt_relay/launch_script.rs`
-    in #3479 launch-script, see below). Frozen baseline 5142 ->
-    4630 (-512, locks in the shrink; zero logic change). #3479 item-2
-    (behavior-preserving extraction): the live-relay TUI-direct prompt anchor
-    COMPLETION lifecycle (`⏳ → ✅`) cluster — `should_complete_tui_direct_anchor_lifecycle`,
-    the `DeferredAnchorCompletionDrain` enum + `decide_deferred_anchor_completion_drain`
-    drain decision, `complete_tui_direct_prompt_anchor_lifecycle_if_present`,
-    `pinned_anchor_cleanup_target`, and `complete_tui_direct_anchor_lifecycle_for_inflight` —
-    moved verbatim to `tui_prompt_relay/anchor_completion.rs` (removed; later moved under turn_view_reconciler).
-    Deps were reached via `use super::*;`, only `super::formatting` became `super::super::formatting`.
-    The three helpers reached from sibling discord modules (`tmux_watcher.rs`,
-    `recovery_engine.rs`) are re-exported at `pub(in crate::services::discord)`;
-    the relay-internal drain decision/enum are re-imported privately, so the call
-    sites + tests stay byte-identical. Frozen baseline 4630 -> 4458 (-172, locks in
-    the shrink; zero logic change). +9 from #3540 root-prevention: the
-    idle-transcript scanner identity-dedup threading — the resolved `entry_id`
-    passed inline across the scan -> observe seam plus the `SuppressedReplayedEntry`
-    handling that stops the scanner re-claiming an already-processed prompt across a
-    watermark reset — is inline integration code on the scan/observe call path (not
-    a self-contained helper) and the sibling `idle_transcript_scan.rs` is itself
-    a giant, so its historical size reference changed 4301 -> 4310; current
-    growth is advisory and does not require an admission.
   - `src/services/discord/tui_direct_abort_marker/{mod,tombstone,drain,sweep}.rs`
     (838 / 70 / 262 / 177 production lines after #4175; formerly
     `tui_direct_abort_marker/mod.rs` at 1304 production lines after #4206).
@@ -1361,15 +990,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     slash-command canonical prompt keys for `<command-*>` XML vs
     `/command args` dedupe, plus focused loop skill-expansion regressions).
   - The relay recovery facade and its decision, idle-tmux and action modules were removed.
-  - `src/services/discord/recovery_engine/restore_inflight.rs` (giant review surface; tracked #3834 follow-up giant after the r2 behavior-preserving split.
-    Owns the restart-path inflight scan: retry-aware tmux liveness probes,
-    `finish_recovered_turn_mailbox`, live output-path detection,
-    `restore_inflight_turns`, watcher reattach, and the session-died generic
-    retry handoff. #4111's codex rollout fallback output-path persist site moved
-    here verbatim; the #4117 session-retry signal path moved here while the
-    recovery-context take helper remains in `turn_bridge/recovery_text.rs`.
-    Further work should split internal scan/session-retry helpers out of this
-    child before adding behavior.)
   - `src/services/discord/recovery_engine.rs` (sub-1000 production module after #3834 r2;
     no longer a prod giant. The facade keeps module declarations, re-imports, and
     the shared `RecoveryPhase` / `RebindOutcome` / `RebindError` types.
@@ -1415,63 +1035,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     children (`send_target`, `send_gate`, `send_api`, `manual_delivery`) to
     `outbound/` while preserving the `health::` re-export API; #1879
     snapshot/mailbox extraction, and #3082 answer-flush-barrier field).
-  - `src/services/discord/health/recovery.rs` (giant review surface; +4 from #5396 item 5 splitting the relay-dead reattach lane's tick verdict in `run_stall_watchdog_pass` into `handled_tick` (skip the remaining branches) and `counts_as_cleaned` (add to the logged `cleaned` total), so a `reuse_existing_live_watcher` no-op keeps the short-circuit without inflating the counter; the verdict type lived in `health/relay_dead_reattach.rs` (removed); +4 from #4615 S1 routing the stall-watchdog capture-liveness decision through the process-local `ProducerLivenessVerdict` authority (`liveness_authority::observe_and_publish_from_tick` / `observe_capture_coordinate`) in place of the removed `stall_liveness::stall_watchdog_capture_offset_advancing` wrapper; +37 from #4535 restricting the provider-known hard-stop finish — both the primary path and the global-handle fallback — to only the mailbox-owning sibling runtime (with a WARN when an observed-but-unresolved actor is declined) (ownership resolved via `local_mailbox_ownership`) so a non-owning/unresolved-ownership hard-stop no longer finishes another runtime's mailbox; +1 from #4465 mapping an exact-episode rebind CAS miss to HTTP 409; #4460 follow-up extracted non-destructive branch-4 paging into `health/recovery/stall_alert.rs` (174 prod lines): alerts use canonical `channel:<id>` plus the real provider session identity so Claude/Codex DMs select their provider bot while public channels keep `notify`, owner 0 and the TUI synthetic owner 1 never render mentions, and the production liveness decision suppresses pre-backstop producer-live pages while genuine stalls still page; the parent branch never cleans/cancels/deletes turn authority. The original #4460 change removed the branch-4 "desynced force-clean" execution and dropped `preserve_resume_selector_on_force_clean` plus the test-only force-clean hook seam; #4423 moved the rebind request parser into `health/rebind_request.rs`; +26 from #4198 snapshotting the owned role override before the yielding D-section cleanup and replacing the unconditional `role_overrides.remove` with the shared `remove_owned_role_override` guarded remove at both recovery bundles; +7 from #4178 computing `capture_advancing` via `stall_liveness::stall_watchdog_capture_offset_advancing` in `run_stall_watchdog_pass` and threading it into `stall_watchdog_should_force_clean` so a live-but-relay-stalled turn is not force-cleaned; +28 from #4111 r9 capturing the force-clean repair boundary before the watcher snapshot and threading it into the start-bounded stale-mailbox release, plus the test-only force-clean post-cleanup hook seam; +7 from #4111 r7 capturing repair_started_at and passing it to the start-bounded guarded finish so a same-message-id fresh mailbox claim in the clear->finish gap is never finished; +38 from #4111 r6 guarding the post-clear mailbox finish with `mailbox_finish_turn_if_matches` pinned to the cleared turn's user_msg_id (a fresh turn claiming the freed mailbox between clear and finish keeps its token; runtime/session cleanup now runs only when the guarded finish removed the cleared turn's token); +60 from #4111 r4 reworking `clear_idle_tmux_stale_turn` to clear-before-teardown — load ONE candidate row, capture the pin from it, re-check `idle_tmux_repair_has_unrelayed_tail_answer` on that same row (closes the manual stale-mailbox route's TOCTOU), run the generation-pinned guarded clear FIRST, and only on Cleared proceed to mailbox/runtime teardown; non-Cleared outcomes return None with WARNs, preserving mailbox/session/inflight; +4 from #4111 routing the leak-recover offset re-save through the identity-guarded locked field-patch helper (no unlocked whole-row save); +23 from #4048
-    round 4 requiring strict provider-less stale-mailbox repair to verify a
-    peeked local mailbox has an active token or queue before treating it as
-    ownership evidence; +45 from #4048 round 3 scoping provider-less
-    stale-mailbox repair to strict per-runtime ownership evidence before raw
-    global hard-stop fallback; +8 from #4048
-    warning when a raw global-mailbox hard-stop fallback preserves pending
-    backlog without a resolvable runtime completion event; +73 from #4035
-    guarding stale-mailbox idle-tmux inflight clear with the readiness-time
-    finalizer/user-message identity plus `updated_at` and `save_generation` pin;
-    +13 from #4024 F1 pairing health hard-stop finalize-path `thread_parents`
-    cleanup with parent queue kickoffs; +75 from #4019 R2
-    round 2 moving explicit-background hard-stop cleanup before finalizer mailbox
-    release and making watcher stop tmux-session-conditional; +115 from #4019 R2
-    watchdog identity revalidation — explicit-background destructive cleanup now
-    carries full inflight identity from the snapshot, revalidates under the
-    inflight flock immediately before deletion, routes mailbox release through
-    the turn finalizer, and keeps runtime cleanup separate from token/counter
-    authority; +13 from #4019 R1 resolving stale-hourglass cleanup and completed-leak recovery through the
-    channel-owning runtime's Discord HTTP handle instead of the provider's first
-    registered runtime; +89 from #3925
-    finalizing the inflight turn-state after the out-of-band deadlock-manager leak
-    recovery (`maybe_recover_completed_stale_leak`) delivers a completed answer —
-    routing the recovered terminal through `finish_recovered_turn_mailbox` (mailbox
-    token release + gated `global_active` decrement + idle-queue kickoff) and an
-    identity-guarded inflight clear (`clear_recovered_leak_inflight`), so a
-    relay-broken turn no longer pins the session to a phantom in-progress turn that
-    queues new messages forever; #3872 removes
-    visible continuation markers from long-message split paths and adds legacy-prefix
-    recovery compatibility (+3 after review fix); -598 from #3839 moving
-    pure stall-watchdog decisions to `health/recovery/watchdog_decisions.rs`
-    and completed-stale leak range/render/ledger helpers to
-    `health/recovery/leak_recovery_ledger.rs`; +2 from #3807 applying
-    compact continuation context to stale-leak recovery split delivery; -3 from #3795
-    routing session-key tail fallback through `SessionIdentity`; +2 from #3711/#3712 mapping direct TUI runtime-binding-unavailable rebind failures to 409 Conflict; #3676 moved
-    `tmux_alive_relay_dead` watchdog reattach logic into sibling
-    `health/relay_dead_reattach.rs` (removed), leaving recovery.rs with only the
-    pre-cleanup hook so final transcript output can be delivered without
-    cancelling a healthy mid-first-output watcher; +3 from #3671 passing the turn's RAW restart-invariant age (`judgment_basis.turn_age_secs`, not the boot-floored anchor age) into `evaluate_stall_watchdog_liveness` so the stall-watchdog force-clean defers indefinitely under positive liveness up to an age-based absolute backstop (4h, aligned to the Codex per-turn hard ceiling) that repeated restarts cannot reset, instead of a brittle 20-tick count — fixes the ~40-minute restart-survived deploy turn that was force-killed while demonstrably live; +11 from #3668 F2 watchdog loop-top tail-answer guard — one early-`continue` that skips BOTH destructive branches (idle-clear + desynced force-clean) for the channel this tick when JSONL still holds an unrelayed final answer after last_offset; #3656 stall-watchdog force-clean ages from current turn `started_at` not `updated_at` (turn-scoped, net 0 after comment condense); +85 from #3629 NO_REPLY/empty orphan inflight identity-guarded cleanup in the completed-stale leak detection path; +3 from #3479 item-3 `shared.dispatch.<field>` nesting; health recovery
-    extraction surface, split further before adding non-bugfix behavior; +70
-    from #3126 stall-watchdog completed-idle false-positive guard tests; +88
-    from #3169 stall-watchdog jsonl-mtime liveness guard + tests, closing the
-    Death #1 force-clean false-positive on loop mid-write sessions; -4 from
-    #3293 routing the mailbox probe through the non-creating
-    `health/mailbox.rs::peeked_provider_mailbox_state` so repair probes stop
-    minting permanent registry entries for non-existent channels; -4 from
-    #3360 moving orphan pending-token auto-heal out to
-    `health/relay_auto_heal.rs`; #3361 moved positive stall-watchdog liveness
-    guard state/logging to `health/stall_liveness.rs`; #3410 wired the
-    force-clean watcher-respawn follow-through + always-run cross-tick
-    retry/dead-man (P1-a: no early return on zero candidates), delegating the
-    new behaviour to `health/watcher_respawn.rs`; +12 from #5957 calling
-    `watcher_respawn::observe_watcher_absence_for_unwatched_work` before the
-    cross-tick retry, because the candidate loop is derived from
-    `tmux_watchers` and therefore cannot see a channel whose watcher was
-    cancelled — since #4460 retired the destructive branch 4, nothing else
-    reached the absence tracker and the retry queue was permanently empty).
   - `src/services/discord/router/message_handler/intake_turn.rs` (giant review surface; -84 from #4743 behavior-preserving decomposition moving the worker-facing `IntakeRequest` and `execute_intake_turn_core` into `intake_turn/worker_entry.rs`, with source-assertion seams redirected to their already-extracted owners; +6 from #4196 folding the turn-end WIP (uncommitted-changes) warning into the next turn's context — intake takes the warning stashed at the previous turn's end (provider-scoped kv key) via the sibling `take_and_merge_wip_warning` (turn_start.rs, non-baselined) and folds it into `reply_context` right after the #4307 feedback reminder, and the TUI-busy refusal branch forwards the owned warning to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`) for a KV-only put-back under the same provider key; the stash lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +2 from #4658 threading the `scheduled_snapshot=false` argument into the intake `load_channel_recent_context` call (live user turns are never scheduled-snapshot turns); -39 from #4552 moving won-claim request-anchor recording to `intake_turn/claim_bootstrap.rs`; the stale-dispatch guard → bootstrap → placeholder-handoff order, queued-turn no-op gating, and synthetic-id `None` anchor are preserved; -110 from #4248/#4329 removing the now-dead busy pre-submit queued-card controller branch after reaction-only policy became unconditional; O1 Pending→Queued reaction promotion is deferred to #4598 because the reconciler intentionally rejects started→queued reversals; +0 net from #4329 gating the residual busy pre-submit queued-card render behind the reaction-only queue-status policy (guard lands fmt-stable net-zero); +3 from #4247 fail-safe queue-preservation P0 (reviewable admission, decompose tracked by #4552; net-zero proven impossible) — the turn-start DISPATCH-GUARD gains an fmt-unfoldable `&& !preserve_on_cancel` condition in its if-let chain, `set_followup_requeue_context` gains one `preserve_on_cancel` argument (one-arg-per-line under rustfmt), and the merged mutation-provable guard/wiring test mod adds one `#[cfg(test)] mod` framing line; +1 from #4309 threading the provider-known Claude-harness flag into worker-local per-turn prompt assembly; -10 net from #4485 extracting stale-busy intake recovery and channel/tmux name resolution into cohesive `tmux_reaper.rs` (removed) helpers; +9 from #4307 PR-B routing the voluntary tool_feedback reminder through the same take/inject/put-back path as the session-retry recovery context — intake folds the reminder stashed at the previous turn's end (provider-scoped kv key, codex dual-review r1) into `reply_context` via the sibling `take_and_merge_feedback_reminder` (turn_start.rs, non-baselined; take+merge logic lives there) so it reaches the prompt via `context_chunks` AND is carried forward inside `reply_context.clone()` on a TUI-busy requeue, and the refusal branch forwards `&provider` + the owned reminder to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined) for a KV-only put-back under the same provider key; the stash itself lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +1 net from #4139 — the TUI-busy enqueue-refusal branch now calls `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined), which puts the taken session-retry recovery context back via a KV-only restore (no new audit row) before rewriting the refusal notice, so refusal branches no longer drop context the successful-requeue branch preserves; +2 from #4117 delaying the session-retry recovery-context take past the stale-dispatch abort and race-loss returns so unused context is never consumed/audit-stamped; +2 from #4107 moving hosted-TUI busy pre-submit mailbox release ahead of retry enqueue so the active-message retry passes the actor guard; -5 from #4049 S4-b routing queue-exit feedback through the reconciler; +5 from #4049 S4-a2 round-7 threading the reconciler's per-start-attempt token from the optimistic Pending record into the race-loss rollback path so stale delayed rollback cannot clobber a same-generation re-dispatch; +13 from #4049 S4-a2 routing queue-marker add/remove through `queue_marker.rs` so standalone 📬 notifications use `turn_view_reconciler` while ➕/🔄 stay auxiliary; -11 from #4019 R1 routing dequeue queue-marker cleanup through the shared 📬/➕/🔄 marker list and shortening the local contract note; +18 from #3813 Phase 1a intake latency spans — six thin observation-only mark/emit call-sites (turn-claimed anchor + placeholder/prep/input marks + `submitted`/`deferred_busy` emit); all monotonic-`Instant` measurement + formatting lives in sibling `latency_spans.rs`, no control-flow change; -856 from #3837 behavior-preserving decomposition lifting three cohesive `handle_text_message` clusters verbatim into sibling `intake_turn/` submodules — `voice_intake::resolve_intake_voice_announcement` (voice-announcement resolution), `race_loss::handle_race_loss_enqueue` (the `if !started` mailbox enqueue + queued-placeholder render + queue-pending reaction lifecycle), and `turn_watchdog::spawn_text_turn_watchdog` (the per-turn watchdog spawn); pure code movement + path/visibility plumbing, no logic change; +21 from #3905 threading the intake gate's already-authorized, non-consuming voice-announcement resolution into direct dispatch (new `handle_text_message` `gate_resolved_voice_announcement` param + the trust-the-carry-forward resolution branch) so a sibling-gateway durable-consume race no longer WARN-drops an announce the gate authorized; #3464 single-dispatch dedup preserved via the unchanged per-message `route_voice_transcript_announcement_once` claim; +16 from #3811 recording the original-request turn anchor (`set_turn_request_anchor`) gated on the won mailbox claim (`started == true`) so a queued message never bleeds the active turn's deeplink; +1 from #3751 routing paused-watcher attach through owner-channel persistence helper; -65 from #3653 removing the separate session-restore notify bot send path so restore is absorbed by the session/status panel; -40 from #3591 100턴 세션 리셋(AssistantTurnCap) 제거: reset 판정/clear/DB clear/display 블록 삭제; -2 from #3588 idle 세션 리셋 제거(IdleExpired display arm + `now` 인자 정리); +23 from #3557 Codex review: cap the INITIAL watchdog deadline at the provider hard ceiling (+one-shot ceiling warn); +27 from #3557 (A) per-turn hard-ceiling clamp wired into the watchdog auto-extend block; +1 from #3479 item-3 `shared.dispatch.<field>` nesting; +9 from #4305 wiring `record_fresh_session_context_boundary` (durable /goal-fresh clear boundary) into the fresh-provider-session path; +10 from #4607 wiring the hosted-TUI busy pre-submit enqueue branch through the shared `note_queue_pending` pending-reaction helper via a thin `note_busy_tui_pre_submit_queue_pending` adapter (sibling `race_loss/mailbox_reaction.rs`, non-baselined) so pre-submit queue diverts surface the 📬/➕ pending reaction like every other queue path; +6 from #4571 wiring the native Discord typing indicator spawn (`super::typing_indicator::spawn_native_typing_indicator`) + per-turn identity threading into the intake dispatch path (typing module in sibling `typing_indicator.rs`, non-baselined; discord/mod.rs untouched net-zero);
     Discord message intake turn orchestration split from the router message
     handler. The voice announcement scope and routing modules were removed.
@@ -1851,7 +1414,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
   - `src/cli/doctor/orchestrator.rs` (giant review surface).
   - `src/cli/{init.rs (1448), client.rs (2955), direct.rs (1781),
     dcserver.rs (1560)}`.
-  - `src/cli/provider_cli/mod.rs` (giant review surface).
 - active_callsite_coverage: n/a.
 - invariants: LaunchAgent plist and runtime layout are generated only — see
   the matrix in `docs/source-of-truth.md`.
@@ -1876,10 +1438,7 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
   `src/server/worker_recovery.rs` (worker-local restart budget/backoff execution).
 - legacy_modules: none — these are shared runtime coordination surfaces.
 - do_not_edit_without_migration_plan (giant-file):
-  - `src/config.rs` (giant review surface; +25 net from #4553 global Claude gateway-proxy fields, defaults, resolver, parse coverage, and corrected retained cache-TTL docs; +51 from #4130 shared TestEnvVarGuard + shared_test_env_lock — centralized env-pin guard for #3293-class test races; +11 from #3573 failure_pause_auto_resume_secs config field; +16 from #3655 DB pool default 12→18 + 2-node-boot sizing-rationale comment; +47 from #3651 DatabaseConfig.foreground_reserve field (best-effort advisory docs) + manual Default impl + default-consistency tests; +8 from #3690 AgentDef.preferred_intake_node_labels field + doc; #3683 config hot-reload restart-fingerprint config surface; #3736 documents the disabled remote-profile compatibility shim; #3749 adds the `cluster.intake_routing` config authority and parse coverage; +13 from #3870 ServerConfig.allow_insecure_nonloopback_bind escape-hatch field + Debug/Default wiring + doc; +10 from #3805 P2 PR-A two_message_panel_enabled PlaceholderConfig field (two-message model scaffolding, default OFF, restart-required; +18 from #4351 ClusterConfig.gateway_preferred_instance_id + gateway_yield_grace_secs fields, Default wiring, and the yield-grace default fn — the yield protocol lives in discord::runtime_bootstrap::gateway_lease; +7 from #4305 channel recent-context injection config (limit + enable, live-reload); +114 from #5394 (#5071 T3-A0) `ExecutionIdentityMode` enum + `RuntimeSettingsConfig.execution_identity_mode` field, the two mode predicates, and their parse/round-trip coverage — measured on the landed commit `3df6de3ed`; a further +28 net from #5398 (T3-A1) re-documenting those variants for the converted CAS sites, measured at `5b7eb3524`; #5399 items 5/7 add the `consults_spawn_nonce` predicate that lets `Legacy` skip the marker read it used to discard, correct the `Legacy` variant docs to match, and fix two `services::discord::tmux_watcher` prose paths that drop the `#[path]` parent segment — the same defect class #5396 item 6 fixed for `execution_identity`; +85 from #5464 (#5071 T5 S1) the `RelayAuthorityMode` enum and its three mode predicates (`records_authority_observations` / `governs_destructive_authority` / `consults_cohort`), the `RuntimeSettingsConfig.relay_authority_mode` and `relay_authority_cohort_percent` dial fields with the `is_legacy_relay_authority_mode` skip guard that keeps the dormant default out of the serialized config, and their dormant-default round-trip coverage — measured on the pre-squash branch commit `667dec6a3`; the landed squash is `af89885c8b`, where this same +85 holds (the slice's overall prod delta differs between the two: +238 vs +261). The dial has no admission consumer in S1; its only readers are the detail-gated health rollout block built by `services::discord::relay_recovery::cohort::rollout_report`. #5464 §6.3 books this delta into the S9 pin-recovery plan, inventoried in `docs/agent-maintenance/t5-t6-removal-inventory.md`).
-  - `src/server/mod.rs` (giant review surface; +42 from #4615 S3b worker delivery fence — the lease-guarded `fence_claimed_delivery` call site in `drain_message_outbox_batch_once` (re-validates circuit authority between claim and the Discord send; fence logic lives in `services::message_outbox_circuit_authority`); -22 from #4449 extracting actionable-alert announce→notify delivery into `src/server/outbox_actionable_delivery.rs`; -21 from #4465 moving stale outbox/expired-held GC ownership into `services::message_outbox`; #1122 extends that shared GC owner to preserve scheduled-message permanent dedupe sentinels; +140 from #4089 claude-accounts cswap surface — leader/forced rate-limit refresh serialization (shared async Mutex critical section), fire-and-forget switch refresh with 8s bound, and the sync_claude_rate_limit_cache_once extraction; follow-up decomposition candidate: move the claude rate-limit sync block into a sibling module; +42 from #3573 auto-resume tick + backoff-race fix; #3628 wires failure→pause producer behind the same knob, net -1 line from comment condensation; #3651 net ~0 — the message_outbox_loop is the foreground headless-delivery drain and must NOT be backpressured, so its earlier backpressure gate was removed during codex review; #3740 adds the boot hook for token-analytics cache prewarm; #3722 removes duplicate startup reseed when callers already completed guarded startup initialization; +20 from #3870 fail-closed bind-security guard at the listener bind site — force-loopback when non-loopback host + no auth_token; +15 from #4260 the terminal outbox-failure alert call site in the message-outbox Fail arm (silent-loss vector 3) — the helper bodies (`note_terminal_outbox_delivery_failure` + snippet/target resolvers) live in the new sibling `src/server/outbox_delivery_alert.rs`, only the Fail-arm call + module wiring remain in root).
   - `src/receipt.rs` (giant review surface).
-  - `src/github/sync.rs` (giant review surface).
   - `src/server/maintenance.rs` (removed) decomposed in #4710 into
     `src/server/maintenance/mod.rs` (registry + scheduler loop, now below the
     1000-line giant threshold) and `src/server/maintenance/storage_jobs.rs`
@@ -1901,25 +1460,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
   `known-legacy.md`).
 - do_not_edit_without_migration_plan (giant-file):
   - `src/db/postgres.rs` (giant review surface; #4800 raises the runtime pool acquire timeout from 3s to 10s as burst-absorption margin after moving long-lived singleton advisory locks onto dedicated connections; #4249 adds typed connect-failure classification plus an eager 10s startup/migration pool followed by eager activation of the separate runtime pool inside one retry/alert envelope; #3651: the `FOREGROUND_RESERVE` process-global, the `background_should_yield` backpressure predicate + pure `should_yield_for_counters` helper, the `clamp_foreground_reserve` helper that keeps the background budget >= 1 for small `pool_max` configs, reserve install+clamp in `connect`, and the predicate + clamp unit tests; #3690: preferred_intake_node_labels upsert/sync + COALESCE preserve; #3692: `agent_roster_sync_enabled` leader-ownership gate on the roster sync; #3722 adds the bounded startup advisory lock wrapper plus concurrency coverage for migration/config-audit/reseed startup sections).
-  - `src/db/dispatched_sessions.rs` (giant review surface; dispatched session
-    persistence helpers. #4091 r4: +63 keying the watermark to its raw session id
-    with mismatch reset, the sticky raw_provider_transcript_growth_proven flag
-    (non-destructive growth evidence), compare/flag-only observation for the kill
-    path, and watermark+flag clears in the session-id clear APIs (migration 0078);
-    #4091 r3: +38 for claude_session_id_recorded_at (upsert
-    bumps it only when the cached id value changes, so heartbeats stop extending
-    the flip-back window) and the monotonic raw_provider_transcript_len_watermark
-    accessors backing restart-surviving growth evidence (migration 0077);
-    #4091 r2: +6 exposing cache-entry age on provider-session
-    rows so the selector flip-back window can prefer a recently written cached id;
-    #3306: +48 for the narrow `load_session_channel_id_pg`
-    durable-truth accessor the idle-relay drift self-heal reads; #3693: +2 to
-    include `cwd` in provider resume selector lookup; #3718 makes runtime
-    activity heartbeat refresh monotonic via `GREATEST`; -1 from #3795 using
-    the central `SessionIdentity` tmux-tail helper). #4913 GO-A1 keeps canonical
-    Discord identity transaction logic and PostgreSQL tests in
-    `src/db/dispatched_sessions/canonical_identity{,_pg_tests}.rs`; the giant root
-    receives only the existing parameter type and narrow alias-aware read seam.
   - `src/db/session_transcripts.rs` is a retained PG-cleanup surface (now below
     the giant-file threshold; bugfix only).
   - `src/db/prompt_manifests/` (directory, refactored).
@@ -1954,20 +1494,11 @@ Line counts are *production* LoC snapshots (the `Prod` column in
 integrity checks warn about retired or missing giant paths; contextual numbers
 need not match ordinary LoC churn.
 
-- `src/services/onboarding/mod.rs` (giant review surface),
-  `src/services/dispatched_sessions.rs` (giant review surface; #4091 r2 adds the two-sample
-  growth-evidence selector cross-check wiring, claude_tui transcript-mtime
-  runtime-activity anchors, and the flip-back window guard; #4913 GO-A1 keeps
-  hook identity validation in `src/services/dispatched_sessions/canonical_identity.rs`
-  and limits the giant root to optional wire fields plus thin typed routing; the
-  follow-up adds only conflict-category observation and resolved-primary selector
-  propagation, while PostgreSQL identity authority stays under `src/db/`), and
-  `src/services/settings.rs` (giant review surface) — service-layer route support surfaces
+- `src/services/onboarding/mod.rs` (giant review surface) — service-layer route support surface
   split out of the large dashboard route modules. (`src/services/onboarding.rs` (removed)
   and `src/services/api_friction.rs` (removed) have been removed/decomposed.)
 - `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction),
-  `src/services/codex.rs` (giant review surface),
-  `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
+  `src/services/codex.rs` (giant review surface) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
   twins from the claude/codex/gemini adapters and a superseded
   `select_counterpart_from` from provider. #3263 added the Codex max-of-cache
@@ -1995,42 +1526,12 @@ need not match ordinary LoC churn.
   cannot obtain a pane-scrape readiness value. #4411 adds the kill-switched
   Codex TUI warm-followup gate and per-pane turn serialization; detailed reuse
   policy remains isolated in `codex_tui/warm_followup.rs`.)
-- `src/services/codex_tui/rollout_tail.rs` (giant review surface) — Codex TUI rollout tail
-  parsing and resume identity surface; split before adding non-bugfix behavior
-  beyond the #2169 session identity fix and the #3343 message-boundary
-  separator unified across the streamed `StreamMessage::Text` surface and the
-  `final_text` assembly (one shared `push_message_text` boundary writer; the
-  newline witness is the single source of truth so the two surfaces mirror);
-  +4 from #3676 threading Codex rollout user-message entry ids into TUI prompt
-  dedupe so restart/offset rewind cannot mint duplicate direct-input anchors;
-  #3843 moved rollout parser state and JSON event mapping into
-  `src/services/codex_tui/rollout_tail/parser.rs` without changing public
-  tail/replay entry points or completion heuristics;
-  +59 from #3711 persisting rollout markers as soon as the live rollout is
-  discovered and adding claimed-rollout candidate selection for restart
-  rehydrate; #4411 adds a pinned-path warm tail entry point that carries the
-  Discord-origin prompt through turn-local dedupe.
 - `src/services/codex_tui/input.rs` (giant review surface) — Codex TUI input readiness
   detector and prompt delivery surface (#2399 hardened the post-turn
   handoff deadline). Treat as giant-file territory; split before adding
   non-bugfix behavior beyond the readiness/cancel contract. #4411 promotes the
   existing action planner to production, consumes composer-ready signals once,
   and requires two live draft snapshots before a warm submit may be replayed.
-- `src/services/claude_tui/input.rs` (giant review surface) — Claude TUI input readiness
-  detector, prompt delivery, and cancellation/offset handoff surface. Treat as
-  giant-file territory; split before adding non-bugfix behavior beyond the
-  readiness/cancel contract. (+191 from the #685/#720 reliability fixes:
-  startup-dialog auto-dismiss and keeping the follow-up readiness wait alive
-  while the prior turn streams; +20 from #3637 centralizing post-paste error
-  cleanup and making draft clearing cancel-agnostic. # #3889 +165: detect the
-  MCP-authentication-required cold-boot welcome screen during readiness and fail
-  fast with an actionable, non-timeout reason instead of false-submitting then
-  blind-waiting/retrying the full timeout; gate every ready-return path —
-  including the recorded-turn idle-transcript fallbacks — on the MCP-auth check;
-  #4785 keeps the giant root wiring thin by extracting transcript-aware foreground
-  busy/timeout policy to `claude_tui/prompt_readiness.rs`; authoritative Idle may
-  exclude background-agent-only chrome while Streaming/UserSubmitted keeps the
-  conservative pane veto.)
 - `src/services/tmux_common.rs` (giant review surface) — Claude/Codex TUI pane-capture
   heuristics: ready-for-input, prompt-draft vs idle-suggestion-ghost, active-work
   streaming, MCP-auth banner, and `/effort` selector detection, plus session
@@ -2047,21 +1548,6 @@ need not match ordinary LoC churn.
   such a shape is genuinely stranded vs a live just-submitted turn is decided by
   the AUTHORITATIVE transcript turn-state in `claude_tui_followup_stranded_prompt_
   draft_state`, not by the pane.)
-- `src/services/memory/memento.rs` (giant review surface).
-- `src/services/dispatched_sessions.rs` (giant review surface; +87 from #4091 server-selected session id — freshness cross-check picks the growing raw transcript over a stale cached claude_session_id) — dispatched session domain
-  service. This is the post-#1515 SRP extraction target for route/database
-  callsites, but the module itself is now giant-file territory; split focused
-  helpers before adding non-bugfix behavior. (+5 from #3169 exposing the idle-
-  kill `latest_runtime_activity_unix_nanos` jsonl-mtime probe to the stall-
-  watchdog liveness guard; +47 from #3693 making kill-tmux's `resumable` claim
-  match Claude TUI transcript-backed resume semantics; +105 from #3718 making
-  idle-kill skip active-dispatch sessions, use runtime output age as the
-  live-activity guard anchor, and log kill/skip timing decisions; +4 from #3795
-  replacing inline session-key split errors with central `SessionIdentity`
-  helper calls and explicit legacy/namespaced error messages.)
-- `src/services/settings.rs` (giant review surface) — settings domain service extracted from
-  the route layer in #1519. Keep follow-up changes bugfix-only unless the file
-  is split further.
 - `src/services/routines/{store.rs (1377),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
   Discord notification plumbing, and agent
@@ -2080,40 +1566,7 @@ need not match ordinary LoC churn.
   back into a raw path), and the sole sanctioned raw-path seam
   `resolve_claude_binary_sealed` takes a `ClaudeSeal` that only
   `claude_command.rs` can build, so `ClaudeBinary::resolve` is its only caller.
-- `src/services/discord/mod.rs` (giant review surface; formerly 4152 prod LoC after #4049 S4-a2 moved
-  queue-marker routing into `queue_marker.rs` and retired direct reaction
-  mutation call sites; 4157 prod LoC after #4048 S3 extracted
-  the mailbox-release completion publish helper to `turn_completion_events.rs`
-  and the post-enqueue idle-drain scheduler to `queue_io.rs` (-46 from 4204,
-  +12 from 4146); 4056 prod LoC after #3479 item-3 extracted
-  the dispatch intake/routing cluster (`intake_dedup` + `dispatch_thread_parents`
-  + `dispatch_role_overrides`) verbatim to `discord/shared_state.rs` as
-  `DispatchRoutingState` (-18; call sites use `shared.dispatch.<field>`); 4074
-  after #3479 item-2 extracted the dispatch policy (since removed)
-  following the earlier catch-up extraction to `discord/catch_up.rs`;
-  4965; +34 from #3019 added the
-  single-authority `increment_global_active` helper + doc mirroring the
-  existing decrement helper — offset by removing 6 inline raw `fetch_add`
-  blocks across the relay turn-start sites that now route through it; +12 from
-  #3082 answer-flush-barrier field/init/doc; +81 from #3105 the authoritative
-  `TmuxWatcherRegistry` gained a `restored_owner_by_tmux_session` map plus
-  `restore_owner_channel_for_tmux_session`/`clear_restored_owner_for_tmux_session`
-  so a live thread-suffixed TUI session with no live watcher slot can be
-  re-registered authoritatively instead of dropped forever; -201 from #3038 S1
-  lifting cluster C — the three queued-placeholder fields + their nine inherent
-  methods — into `shared_state::QueuedPlaceholderState`, leaving a single
-  `queued: QueuedPlaceholderState` group field on `SharedData` and re-exporting
-  the type for surface freeze; ±0 from #3293 — the +13 closed-retry rewires
-  (`mailbox_peek` + `*_with_closed_retry` routing for recovery kickoff and
-  intervention enqueue) are offset by queue-exit comment dedup in the same
-  root, no baseline raise; -7 from #3038 S2 lifting cluster D — the eight
-  session-override fields — into `shared_state::SessionOverrideState`, leaving
-  a single `overrides: SessionOverrideState` group field on `SharedData` with
-  the type re-exported for surface freeze; -15 from #3038 S3 lifting cluster E
-  — the thirteen restart-lifecycle fields — into
-  `shared_state::RestartLifecycle`, leaving a single `restart: RestartLifecycle`
-  group field on `SharedData` with the type re-exported for surface freeze),
-  `src/services/discord_config_audit.rs` (below the giant threshold after its
+- `src/services/discord_config_audit.rs` (below the giant threshold after its
   responsibility-based decomposition; config-audit agent sync retains leader ownership).
 - `src/services/discord/inflight/save_store.rs` (below the giant threshold; crossed the 1000
   threshold in #4185 — added the restart-only locked `full_response` patch
@@ -2125,13 +1578,6 @@ need not match ordinary LoC churn.
   restart-preserved rows that the broad guarded save intentionally refuses) —
   guarded inflight save/patch authority. Preserve identity guards when
   extending its existing responsibility; size alone does not require decomposition.
-- `src/services/discord/catch_up.rs` (giant review surface; +70 from #4118 bugfix — retry-mode
-  REST fetch failure re-arms `catch_up_retry_pending` with a bounded attempt
-  cap (4) instead of one-shot consumption, so a transient fetch error no longer
-  permanently drops the over-cap backlog into next-restart TooOld loss; state
-  widened to `{checkpoint, fetch_failures}`) — catch-up phase 1/2 scan and
-  checkpoint orchestration. Keep growth bugfix-only and prefer `catch_up/*`
-  helpers for new classification or commit policy.
 - `src/services/turn_orchestrator.rs` (giant review surface; +3 from #3293 declaring the
   `registry_purge` child module — the non-creating `peek` lookup and the
   operator-gated `remove_idle_entry` purge live in
@@ -2154,57 +1600,6 @@ need not match ordinary LoC churn.
   `identity_fence_bind`/`delivery_fence_bind` pairing pass unchanged with no baseline
   repin. Moving the fenced view too would require teaching that script the owner is now
   a module, not a file. The registry `[[entry]]` was removed as a ghost registration).
-- `src/services/discord/session_relay_sink.rs` (giant review surface; #5071 T0-S4
-  moves the 100-physical-line sink-local terminal outcome fold and `RelaySink::deliver`
-  implementation to `session_relay_sink/terminal_handoff.rs` with `continue 0`, one
-  sequential `deliver_response` await, two early returns (`TerminalUnknown`, `Err`),
-  and the four local fold values
-  (`fenced_terminal_without_delivery`, `terminal_delivered`,
-  `terminal_fresh_delivered`, `terminal_not_delivered`) crossing the handoff; the
-  transport/commit authority remains in root `deliver_response`; #4623
-  replaces the #4046 provisional fresh-send rejection with typed confirmed-fresh
-  provenance carried through the exact-sequence watcher ACK; -59 from #3998 S1-f2
-  retiring the A2b rollout getter/cache
-  and flag-OFF pin tests; +7 from #3610 PR-1 passing the terminal anchor into the
-  delivered-frontier shadow mirror; -1 prod from #4055 thin
-  card-before-answer/context wiring, with task policy extracted to
-  `session_relay_sink/task_notification_context.rs`; -135 prod from #4365 moving
-  the turn parser into `session_relay_sink/turn_parser.rs`, where terminal parse
-  atomically hands off completed response/context and clears turn-local state
-  before asynchronous Discord delivery; #4536 keeps idle grace ranges pending
-  until a generation-scoped confirmed delivery commits the durable frontier).
-
-Decomposed below the giant-file threshold (retired giant entry; bugfix-scoped but
-normal test growth is allowed): `src/services/cluster/stream_relay.rs` (#4623:
-typed terminal resolutions moved to `stream_relay/terminal_resolution.rs`),
-`src/services/analytics.rs`,
-`src/services/provider_hosting.rs`, `src/services/claude_tui/hook_bundle.rs`,
-`src/services/observability/mod.rs`,
-`src/services/routines/loader.rs`, `src/services/platform/shell.rs`,
-`src/services/platform/tmux.rs`, `src/services/mcp_config.rs`,
-`src/services/process.rs`,
-`src/services/discord/session_runtime.rs`,
-`src/services/tui_turn_state.rs`,
-`src/services/discord/commands/config.rs`,
-`src/services/discord/tui_task_card.rs` (#4055: 1167 -> 818 after durable
-delivery/store authority moved to `task_notification_delivery/`).
-(#3038 S2: 1054 -> 954 after the session-override bookkeeping helpers
-moved verbatim to `discord/shared_state.rs` next to
-`SessionOverrideState`; historical size reference 954, with no current giant growth cap).
-`src/services/session_backend.rs` left this list in #3344 (997 -> 1023 prod
-LoC after the shared terminal-usage provenance helper) but #3405 brought it
-back under the threshold (1023 -> 393 prod LoC) by splitting two verbatim
-clusters into child modules: the stream-line state machine
-(`StreamLineState`/`TaskStartInfo`, `process_stream_line`, and the synchronous
-envelope parsers) into `src/services/session_backend/stream_line.rs` (568 prod
-LoC), and the #3344 terminal-usage adoption gate plus the analytics re-parser
-(`adopt_terminal_result_usage`, `extract_turn_analytics_from_output*`) into
-`src/services/session_backend/terminal_usage.rs` (106 prod LoC). It is no
-longer registry-tracked (the giant_file_registry.toml entry was removed).
-`src/services/discord/session_runtime.rs` joined this list in #3842 (1657 ->
-500 production lines) after the worktree, restore-cwd, and channel-routing
-clusters moved into child modules. It is no longer registry-tracked.
-
 - `src/services/discord/standby_relay.rs` (removed) was the gateway-less worker
   standby relay and reached 1012 production LoC. #4765 crossed
   the threshold while fixing the mac-mini dash channel relay miss: durable
@@ -2260,7 +1655,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/dcserver.rs`
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
-- `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
 - `src/db/dispatched_sessions/hosted_execution.rs`
@@ -2268,7 +1662,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
-- `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`

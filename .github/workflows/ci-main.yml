@@ -20,6 +20,12 @@ on:
       - 'prompts/channel-role-binding.md'
       - 'prompts/longterm-memory.md'
       - 'prompts/queued-turn-rules.md'
+      - 'docs/generated/**'
+      - 'docs/design/**'
+      - 'docs/agent-maintenance/**'
+      - 'ARCHITECTURE.md'
+      - 'TEST_PLAN.md'
+      - 'docs/config-domains.md'
   workflow_dispatch:
     inputs:
       cold_build:

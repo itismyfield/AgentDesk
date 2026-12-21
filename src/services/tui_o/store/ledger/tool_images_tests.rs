@@ -94,6 +94,7 @@ fn prepare(state: &mut LedgerState, unit_key: &UnitKey) -> u64 {
         payload: format!("payload {serial}"),
         anchor_id: state.anchor(),
         epoch: 1,
+        nonce: None,
         local_retry: None,
         notice_origin: None,
     };

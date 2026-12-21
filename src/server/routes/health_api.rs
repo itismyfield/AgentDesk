@@ -240,6 +240,64 @@ fn delivery_record_rollout_health_json() -> serde_json::Value {
     outbound::delivery_record_rollout_health_json()
 }
 
+fn skipped_mailbox_repair_response(
+    status: StatusCode,
+    safety_gate: &'static str,
+    skipped_reason: &'static str,
+    provider: Option<&str>,
+    post_repair_mailbox: Option<&health::ProviderMailboxState>,
+) -> Response {
+    let mut body = serde_json::json!({
+        "ok": false,
+        "applied": false,
+        "skipped": true,
+        "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
+        "safety_gate": safety_gate,
+        "skipped_reason": skipped_reason,
+        "post_repair_mailbox": post_repair_mailbox,
+        "post_repair_watcher_inflight": null
+    });
+    if let Some(provider) = provider {
+        body["provider"] = serde_json::Value::String(provider.to_owned());
+    }
+    (status, Json(body)).into_response()
+}
+
+fn discord_control_registry<'a>(
+    state: &'a AppState,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<&'a health::HealthRegistry, Box<Response>> {
+    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), headers) {
+        return Err(Box::new(
+            legacy_health_error(AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Policy,
+                "auth_token required for non-loopback host",
+            ))
+            .into_response(),
+        ));
+    }
+
+    state.health_registry.as_deref().ok_or_else(|| {
+        Box::new(
+            legacy_health_error(AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Config,
+                "Discord not available (standalone mode)",
+            ))
+            .into_response(),
+        )
+    })
+}
+
+fn legacy_json_response(status_str: &str, response_body: &str) -> Response {
+    let status = parse_status_code(status_str);
+    let json: serde_json::Value =
+        serde_json::from_str(response_body).unwrap_or(serde_json::json!({"error": "internal"}));
+    (status, Json(json)).into_response()
+}
+
 fn stale_mailbox_repair_applied(removed_token: bool, session_disconnected_count: usize) -> bool {
     removed_token || session_disconnected_count > 0
 }
@@ -363,108 +421,67 @@ pub async fn stale_mailbox_repair_handler(
     };
     let before = if let Some(provider) = provider_filter.as_ref() {
         let Some(registry) = state.health_registry.as_ref() else {
-            return (
+            return skipped_mailbox_repair_response(
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "applied": false,
-                    "skipped": true,
-                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                    "safety_gate": "mailbox_not_found",
-                    "skipped_reason": "provider-scoped mailbox registry unavailable",
-                    "post_repair_mailbox": null,
-                    "post_repair_watcher_inflight": null
-                })),
-            )
-                .into_response();
+                "mailbox_not_found",
+                "provider-scoped mailbox registry unavailable",
+                None,
+                None,
+            );
         };
         let Some(state) =
             health::provider_channel_mailbox_state(registry, provider.as_str(), request.channel_id)
                 .await
         else {
-            return (
+            return skipped_mailbox_repair_response(
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "applied": false,
-                    "skipped": true,
-                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                    "safety_gate": "mailbox_not_found",
-                    "skipped_reason": "no provider-scoped mailbox exists for channel",
-                    "provider": provider.as_str(),
-                    "post_repair_mailbox": null,
-                    "post_repair_watcher_inflight": null
-                })),
-            )
-                .into_response();
+                "mailbox_not_found",
+                "no provider-scoped mailbox exists for channel",
+                Some(provider.as_str()),
+                None,
+            );
         };
         state
     } else {
         let Some(handle) = global_handle.as_ref() else {
-            return (
+            return skipped_mailbox_repair_response(
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "applied": false,
-                    "skipped": true,
-                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                    "safety_gate": "mailbox_not_found",
-                    "skipped_reason": "no mailbox handle exists for channel",
-                    "post_repair_mailbox": null,
-                    "post_repair_watcher_inflight": null
-                })),
-            )
-                .into_response();
+                "mailbox_not_found",
+                "no mailbox handle exists for channel",
+                None,
+                None,
+            );
         };
         health::ProviderMailboxState::from_snapshot(request.channel_id, &handle.snapshot().await)
     };
     if request.expected_has_cancel_token.is_some()
         && request.expected_has_cancel_token != Some(before.has_cancel_token)
     {
-        return (
+        return skipped_mailbox_repair_response(
             StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "ok": false,
-                "applied": false,
-                "skipped": true,
-                "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                "safety_gate": "expected_evidence_mismatch",
-                "skipped_reason": "mailbox evidence changed before repair",
-                "post_repair_mailbox": before,
-                "post_repair_watcher_inflight": null
-            })),
-        )
-            .into_response();
+            "expected_evidence_mismatch",
+            "mailbox evidence changed before repair",
+            None,
+            Some(&before),
+        );
     }
     if before.holds_input {
-        return (
+        return skipped_mailbox_repair_response(
             StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "ok": false,
-                "applied": false,
-                "skipped": true,
-                "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                "safety_gate": "queue_not_empty",
-                "skipped_reason": "live queue evidence exists",
-                "post_repair_mailbox": before,
-                "post_repair_watcher_inflight": null
-            })),
-        )
-            .into_response();
+            "queue_not_empty",
+            "live queue evidence exists",
+            None,
+            Some(&before),
+        );
     }
 
-    let before_watcher_inflight = if let Some(registry) = state.health_registry.as_ref() {
-        if let Some(provider) = provider_filter.as_ref() {
-            registry
-                .snapshot_watcher_state_for_provider(provider, request.channel_id)
-                .await
-        } else {
-            registry.snapshot_watcher_state(request.channel_id).await
-        }
-    } else {
-        None
-    };
     let registry = state.health_registry.as_deref();
+    let before_watcher_inflight = session_repair::snapshot_watcher_inflight(
+        registry,
+        provider_filter.as_ref(),
+        request.channel_id,
+    )
+    .await;
     if let Some(refusal) = session_repair::host_refusal(
         registry,
         request.channel_id,
@@ -526,18 +543,12 @@ pub async fn stale_mailbox_repair_handler(
                         Ok(count) => (count, None),
                         Err(error) => (0, Some(error)),
                     };
-                let after_watcher_inflight = if let Some(registry) = state.health_registry.as_ref()
-                {
-                    if let Some(provider) = provider_filter.as_ref() {
-                        registry
-                            .snapshot_watcher_state_for_provider(provider, request.channel_id)
-                            .await
-                    } else {
-                        registry.snapshot_watcher_state(request.channel_id).await
-                    }
-                } else {
-                    None
-                };
+                let after_watcher_inflight = session_repair::snapshot_watcher_inflight(
+                    state.health_registry.as_deref(),
+                    provider_filter.as_ref(),
+                    request.channel_id,
+                )
+                .await;
                 let after = if let Some(provider) = provider_filter.as_ref() {
                     match state.health_registry.as_ref() {
                         Some(registry) => health::provider_channel_mailbox_state(
@@ -637,22 +648,9 @@ pub async fn send_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
+    let registry = match discord_control_registry(&state, peer_addr, &headers) {
+        Ok(registry) => registry,
+        Err(response) => return *response,
     };
 
     let body_str = String::from_utf8_lossy(&body);
@@ -668,10 +666,7 @@ pub async fn send_handler(
         )
         .await
     };
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
+    legacy_json_response(status_str, &response_body)
 }
 
 /// POST /api/discord/bot-tokens/reload — reload announce/notify REST clients.
@@ -684,22 +679,9 @@ pub async fn reload_discord_bot_tokens_handler(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(ref registry) = state.health_registry else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
+    let registry = match discord_control_registry(&state, peer_addr, &headers) {
+        Ok(registry) => registry,
+        Err(response) => return *response,
     };
 
     let report = registry.reload_bot_tokens().await;

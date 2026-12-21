@@ -18,8 +18,8 @@ use super::pieces::{Derived, ImageAttachment, PieceWork};
 use super::{AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::admission::OriginalGate;
-use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
-use crate::services::tui_o::repost::identity::PieceKey;
+use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter, ids_for_key};
+use crate::services::tui_o::repost::o_piece_delivery::PieceKey;
 use crate::services::tui_o::repost::projection::ReceiptOverlay;
 use crate::services::tui_o::repost::runner::{RepostHook, TurnWriter};
 use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
@@ -140,6 +140,22 @@ type Request = Pin<Box<dyn Future<Output = PostOutcome> + Send>>;
 enum Started {
     Done(PostOutcome),
     Running(Request),
+}
+
+impl Started {
+    fn poll(post: Request, running: Option<Running>, cx: &mut std::task::Context<'_>) -> Self {
+        let mut request: Request = match running {
+            Some(running) => Box::pin(post.map(move |outcome| {
+                drop(running);
+                outcome
+            })),
+            None => post,
+        };
+        match request.as_mut().poll(cx) {
+            Poll::Ready(outcome) => Self::Done(outcome),
+            Poll::Pending => Self::Running(request),
+        }
+    }
 }
 
 enum Refusal {
@@ -583,6 +599,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
+        let nonce = if attachment.is_none() && port.enforces_nonce() {
+            PieceKey::new(piece.unit_key.clone(), piece.index)
+                .and_then(|key| ids_for_key(&key))
+                .map(|ids| ids.nonce().to_owned())
+        } else {
+            None
+        };
         let mut posts = self.posts.clone();
         let stops = self.repost_stops.clone();
         let boot = self.boot.clone();
@@ -611,6 +634,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             payload: piece.payload.clone(),
                             anchor_id,
                             epoch,
+                            nonce: nonce.clone(),
                             local_retry: local_retry.clone(),
                             reply_to: Some(reply_to),
                         };
@@ -645,22 +669,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             )),
                             None => Box::pin(port.post_origin_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to,
+                                reply_to, nonce.clone(),
                             )),
                         };
-                        // `map` forwards each poll to the request; the count ends when it is ready or dropped.
-                        let mut request: Request = match running {
-                            Some(running) => Box::pin(post.map(move |outcome| {
-                                drop(running);
-                                outcome
-                            })),
-                            None => post,
-                        };
                         boot.first_post(serial, epoch);
-                        Ok(match request.as_mut().poll(cx) {
-                            Poll::Ready(outcome) => Started::Done(outcome),
-                            Poll::Pending => Started::Running(request),
-                        })
+                        Ok(Started::poll(post, running, cx))
                     };
                     match admission {
                         None => start(),
@@ -722,7 +735,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if std::mem::take(&mut self.paused) {
             crate::services::tui_o::alarm::gateway_resumed(channel);
         }
-        let (outcome, held) = match started {
+        let (outcome, held) = Self::finish_post(started, held, POST_TIMEOUT).await;
+        let step = if attachment.is_some() {
+            self.record_image_outcome(serial, outcome, settled_coord)
+        } else {
+            self.record_outcome(serial, &piece.payload, outcome, settled_coord)
+                .await
+        };
+        drop(held);
+        step
+    }
+
+    async fn finish_post(
+        started: Started,
+        held: L::Held,
+        timeout: Duration,
+    ) -> (PostOutcome, Option<L::Held>) {
+        match started {
             Started::Done(outcome) => (outcome, Some(held)),
             Started::Running(request) => {
                 let (back, returned) = oneshot::channel();
@@ -732,7 +761,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let _guard = guard;
                     request.await
                 });
-                let outcome = match tokio::time::timeout(POST_TIMEOUT, &mut task).await {
+                let outcome = match tokio::time::timeout(timeout, &mut task).await {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(join)) => PostOutcome::Uncertain(format!("post task ended: {join}")),
                     Err(_) => {
@@ -744,23 +773,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 };
                 (outcome, returned.await.ok())
             }
-        };
-        let step = if attachment.is_some() {
-            self.record_image_outcome(serial, outcome, settled_coord)
-        } else {
-            self.record_outcome(serial, &piece.payload, outcome, settled_coord)
-                .await
-        };
-        drop(held);
-        step
+        }
     }
 
     /// Settles the one `Prepared` without a result, if any, before anything else is posted.
     pub(super) async fn settle_open(&mut self) -> Result<(), Step> {
-        self.settle_open_at(None).await
+        self.settle_open_at(None, true).await
     }
 
-    async fn settle_open_at(&mut self, current: Option<(u64, SettledCoord)>) -> Result<(), Step> {
+    async fn settle_open_at(
+        &mut self,
+        current: Option<(u64, SettledCoord)>,
+        recovered: bool,
+    ) -> Result<(), Step> {
         let ledger = self.store.ledger();
         let Some((serial, open)) = ledger.unresolved() else {
             return Ok(());
@@ -786,8 +811,76 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             _ => None,
         });
         let proof_ids: Vec<u64> = posted.take(confirm::PROOF_IDS).collect();
-        let verdict = if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice
-        {
+        let managed = self.repost.is_some()
+            && open.local_retry.is_none()
+            && PieceKey::new(open.unit_key.clone(), open.piece_index).is_some();
+        let verdict = if recovered && managed {
+            if let Some(verdict) = confirm::scan_once(
+                &*self.port,
+                self.channel,
+                anchor,
+                &payload,
+                earlier_same_payload,
+            )
+            .await
+            {
+                verdict
+            } else if let Some(nonce) = open.nonce.clone()
+                && self.port.enforces_nonce()
+                && !earlier_same_payload
+                && ledger.excluded(&open.unit_key).is_none()
+                && (chrono::Duration::zero()..chrono::Duration::seconds(120))
+                    .contains(&(chrono::Utc::now() - open.prepared_at))
+            {
+                let held = self
+                    .lease
+                    .try_acquire(self.channel, serial)
+                    .ok_or(Step::LeaseBusy)?;
+                let origin = ledger.output_origin(serial).cloned();
+                let reply = ledger.reply_to(serial);
+                let port = &self.port;
+                let channel = self.channel;
+                let gate = &self.gate;
+                let stops = &self.repost_stops;
+                let posts = &self.posts;
+                let started = poll_fn(|cx| {
+                    Poll::Ready(gate.admit(|_| {
+                        if stops.iter().any(|stop| *stop.borrow()) {
+                            return Err(Step::Withheld);
+                        }
+                        let request = port.post_origin_reply(
+                            channel,
+                            payload.clone(),
+                            origin.clone(),
+                            reply,
+                            Some(nonce.clone()),
+                        );
+                        Ok(Started::poll(
+                            Box::pin(request),
+                            posts.clone().map(Running::start),
+                            cx,
+                        ))
+                    }))
+                })
+                .await
+                .ok_or(Step::NoGateway)??;
+                let (outcome, _held) =
+                    Self::finish_post(started, held, Duration::from_secs(4)).await;
+                if matches!(&outcome, PostOutcome::Created(msg) if msg.author_id == self.port.bot_id())
+                    || matches!(outcome, PostOutcome::Refused(_))
+                {
+                    return match Box::pin(self.record_outcome(serial, &payload, outcome, None))
+                        .await
+                    {
+                        Step::Done => Ok(()),
+                        step => Err(step),
+                    };
+                }
+                Verdict::Unresolved("recovered POST unconfirmed".into())
+            } else {
+                Verdict::Unresolved("recovered POST requires repost evidence".into())
+            }
+        } else if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice {
             confirm::settle_notice(
                 &*self.port,
                 self.channel,
@@ -930,6 +1023,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             payload: permit.payload().to_owned(),
             anchor_id,
             epoch,
+            nonce: None,
             local_retry: None,
             reply_to: Some(reply),
         };

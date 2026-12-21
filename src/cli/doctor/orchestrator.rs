@@ -95,29 +95,45 @@ struct Check {
 }
 
 impl Check {
+    fn new(
+        id: &'static str,
+        group: CheckGroup,
+        name: &'static str,
+        status: CheckStatus,
+        detail: impl Into<String>,
+        guidance: Option<String>,
+    ) -> Self {
+        let (severity, fix_safety) = match status {
+            CheckStatus::Pass => (Severity::Info, FixSafety::ReadOnly),
+            CheckStatus::Warn => (Severity::Warning, FixSafety::ReadOnly),
+            CheckStatus::Fail => (Severity::Error, FixSafety::NotFixable),
+        };
+        Self {
+            id,
+            group,
+            name,
+            status,
+            severity,
+            subsystem: group.default_subsystem(),
+            detail: detail.into(),
+            guidance,
+            path: None,
+            expected: None,
+            actual: None,
+            next_steps: Vec::new(),
+            evidence: None,
+            fix_safety,
+            security_exposure: SecurityExposure::None,
+        }
+    }
+
     fn ok(
         id: &'static str,
         group: CheckGroup,
         name: &'static str,
         detail: impl Into<String>,
     ) -> Self {
-        Self {
-            id,
-            group,
-            name,
-            status: CheckStatus::Pass,
-            severity: Severity::Info,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: None,
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::None,
-        }
+        Self::new(id, group, name, CheckStatus::Pass, detail, None)
     }
 
     fn warn(
@@ -127,23 +143,14 @@ impl Check {
         detail: impl Into<String>,
         guidance: impl Into<String>,
     ) -> Self {
-        Self {
+        Self::new(
             id,
             group,
             name,
-            status: CheckStatus::Warn,
-            severity: Severity::Warning,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: Some(guidance.into()),
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::None,
-        }
+            CheckStatus::Warn,
+            detail,
+            Some(guidance.into()),
+        )
     }
 
     fn fail(
@@ -153,23 +160,14 @@ impl Check {
         detail: impl Into<String>,
         guidance: impl Into<String>,
     ) -> Self {
-        Self {
+        Self::new(
             id,
             group,
             name,
-            status: CheckStatus::Fail,
-            severity: Severity::Error,
-            subsystem: group.default_subsystem(),
-            detail: detail.into(),
-            guidance: Some(guidance.into()),
-            path: None,
-            expected: None,
-            actual: None,
-            next_steps: Vec::new(),
-            evidence: None,
-            fix_safety: FixSafety::NotFixable,
-            security_exposure: SecurityExposure::None,
-        }
+            CheckStatus::Fail,
+            detail,
+            Some(guidance.into()),
+        )
     }
 
     fn icon(&self) -> &'static str {
@@ -249,36 +247,52 @@ struct FixAction {
 }
 
 impl FixAction {
-    fn ok(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+    fn new(
+        id: &'static str,
+        name: &'static str,
+        status: &'static str,
+        ok: bool,
+        detail: impl Into<String>,
+        fix_safety: FixSafety,
+        safety_gate: &'static str,
+    ) -> Self {
         Self {
             id,
             name,
-            status: "applied",
-            ok: true,
+            status,
+            ok,
             detail: detail.into(),
             skipped: false,
             requires_explicit_consent: false,
-            fix_safety: FixSafety::SafeLocalRepair,
-            safety_gate: "safe_local_repair",
+            fix_safety,
+            safety_gate,
             skipped_reason: None,
             evidence: None,
         }
     }
 
-    fn fail(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
+    fn ok(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(
             id,
             name,
-            status: "failed",
-            ok: false,
-            detail: detail.into(),
-            skipped: false,
-            requires_explicit_consent: false,
-            fix_safety: FixSafety::NotFixable,
-            safety_gate: "repair_failed",
-            skipped_reason: None,
-            evidence: None,
-        }
+            "applied",
+            true,
+            detail,
+            FixSafety::SafeLocalRepair,
+            "safe_local_repair",
+        )
+    }
+
+    fn fail(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
+        Self::new(
+            id,
+            name,
+            "failed",
+            false,
+            detail,
+            FixSafety::NotFixable,
+            "repair_failed",
+        )
     }
 
     fn skipped(
@@ -288,35 +302,33 @@ impl FixAction {
         fix_safety: FixSafety,
         reason: impl Into<String>,
     ) -> Self {
-        Self {
+        let mut action = Self::new(
             id,
             name,
-            status: "skipped",
-            ok: true,
-            detail: detail.into(),
-            skipped: true,
-            requires_explicit_consent: !matches!(fix_safety, FixSafety::ReadOnly),
+            "skipped",
+            true,
+            detail,
             fix_safety,
-            safety_gate: "explicit_consent_required",
-            skipped_reason: Some(reason.into()),
-            evidence: None,
-        }
+            "explicit_consent_required",
+        );
+        action.skipped = true;
+        action.requires_explicit_consent = !matches!(fix_safety, FixSafety::ReadOnly);
+        action.skipped_reason = Some(reason.into());
+        action
     }
 
     fn partial(id: &'static str, name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
+        let mut action = Self::new(
             id,
             name,
-            status: "partial_repair",
-            ok: false,
-            detail: detail.into(),
-            skipped: false,
-            requires_explicit_consent: true,
-            fix_safety: FixSafety::ExplicitRestartRequired,
-            safety_gate: "partial_repair_requires_operator",
-            skipped_reason: None,
-            evidence: None,
-        }
+            "partial_repair",
+            false,
+            detail,
+            FixSafety::ExplicitRestartRequired,
+            "partial_repair_requires_operator",
+        );
+        action.requires_explicit_consent = true;
+        action
     }
 
     fn with_safety_gate(mut self, safety_gate: &'static str) -> Self {

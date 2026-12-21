@@ -108,23 +108,25 @@ impl RowSource for Rows {
     }
 }
 
-struct Holds<const INTRODUCED: bool> {
+struct Holds {
     calls: Cell<usize>,
     result: Result<Vec<u64>, String>,
 }
 
-impl<const INTRODUCED: bool> Holds<INTRODUCED> {
+impl Holds {
     fn new(result: Result<Vec<u64>, String>) -> Self {
         Self {
             calls: Cell::new(0),
             result,
         }
     }
+
+    fn empty() -> Self {
+        Self::new(Ok(Vec::new()))
+    }
 }
 
-impl<const INTRODUCED: bool> HoldSource for Holds<INTRODUCED> {
-    const INTRODUCED: bool = INTRODUCED;
-
+impl HoldSource for Holds {
     async fn unresolved(&self, _: &BTreeSet<u64>) -> Result<Vec<u64>, String> {
         self.calls.set(self.calls.get() + 1);
         self.result.clone()
@@ -224,7 +226,7 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
         let candidate = remap(old.clone(), "/fixture/new.sock");
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(value)]);
-        let selected = select(candidate.clone(), &store, &rows, &NoHoldStore, false)
+        let selected = select(candidate.clone(), &store, &rows, &Holds::empty(), false)
             .await
             .into_hosts();
         let expected = if refuses { &old } else { &candidate };
@@ -305,7 +307,7 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
         edit(&mut candidate);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(located(HostedState::Bound))]);
-        let selected = select(candidate, &store, &rows, &NoHoldStore, false)
+        let selected = select(candidate, &store, &rows, &Holds::empty(), false)
             .await
             .into_hosts();
         assert_eq!(Projection::of(&selected), Projection::of(&old), "{name}");
@@ -398,7 +400,7 @@ async fn migration_approves_matching_remote_mirror_mapping() {
         unmapped(&mut old);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(record)]);
-        let holds = Holds::<true>::new(Ok(if held { vec![CHANNEL] } else { vec![] }));
+        let holds = Holds::new(Ok(if held { vec![CHANNEL] } else { vec![] }));
 
         let selected = select(candidate.clone(), &store, &rows, &holds, false)
             .await
@@ -458,7 +460,7 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
     unmapped(&mut candidate);
     let store = Store::new(Some(old.clone()));
     let rows = Rows::new(vec![row(located(HostedState::Bound))]);
-    let selected = select(candidate.clone(), &store, &rows, &NoHoldStore, false)
+    let selected = select(candidate.clone(), &store, &rows, &Holds::empty(), false)
         .await
         .into_hosts();
     assert_eq!(Projection::of(&selected), Projection::of(&candidate));
@@ -539,7 +541,7 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
         edit(&mut candidate);
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(record)]);
-        let selected = select(candidate, &store, &rows, &NoHoldStore, false)
+        let selected = select(candidate, &store, &rows, &Holds::empty(), false)
             .await
             .into_hosts();
         assert_eq!(Projection::of(&selected), Projection::of(&old), "{name}");
@@ -565,7 +567,7 @@ async fn migration_hold_blocks_even_without_rows_and_hold_failure_is_unverified(
         old.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(Vec::new());
-        let holds = Holds::<true>::new(held);
+        let holds = Holds::new(held);
         let selected = select(
             remap(old.clone(), "/fixture/new.sock"),
             &store,
@@ -584,7 +586,7 @@ async fn migration_hold_blocks_even_without_rows_and_hold_failure_is_unverified(
     old.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::UserDefault;
     let candidate = remap(old.clone(), "/fixture/new.sock");
     let store = Store::new(Some(old));
-    let holds = Holds::<true>::new(Ok(Vec::new()));
+    let holds = Holds::new(Ok(Vec::new()));
     let selected = select(
         candidate.clone(),
         &store,
@@ -605,7 +607,7 @@ async fn migration_read_only_cli_uses_approved_hosts_and_never_seeds_or_saves() 
     let old = fixture();
     let candidate = remap(old.clone(), "/fixture/new.sock");
     let rows = Rows::new(Vec::new());
-    let holds = Holds::<true>::new(Err("CLI does not approve migrations".into()));
+    let holds = Holds::new(Err("CLI does not approve migrations".into()));
     let store = Store::new(Some(old.clone()));
     let selected = select(candidate.clone(), &store, &rows, &holds, true)
         .await
@@ -775,7 +777,7 @@ async fn migration_refuses_retired_candidate_and_legacy_snapshot_installation() 
         } else {
             vec![]
         });
-        let holds = Holds::<true>::new(pending);
+        let holds = Holds::new(pending);
         let selected = select(candidate, &store, &rows, &holds, read_only).await;
         assert_eq!(selected.check_installable().is_ok(), installable, "{why:?}");
         assert_eq!(store.saved.borrow().len(), writes);
@@ -819,7 +821,7 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
             candidate.clone(),
             &store,
             &Rows::new(vec![]),
-            &NoHoldStore,
+            &Holds::empty(),
             false,
         )
         .await
@@ -839,9 +841,15 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
             inner: &store,
             writes: Cell::new(0),
         };
-        let cli = select(candidate, &counted, &Rows::new(vec![]), &NoHoldStore, true)
-            .await
-            .into_hosts();
+        let cli = select(
+            candidate,
+            &counted,
+            &Rows::new(vec![]),
+            &Holds::empty(),
+            true,
+        )
+        .await
+        .into_hosts();
         assert_eq!(Projection::of(&cli), Projection::of(&old));
         assert_eq!(
             counted.writes.get(),
@@ -880,7 +888,7 @@ async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
             inner: &store,
             writes: Cell::new(0),
         };
-        let selected = select(retry.clone(), &counted, &rows, &NoHoldStore, false)
+        let selected = select(retry.clone(), &counted, &rows, &Holds::empty(), false)
             .await
             .into_hosts();
         assert_eq!(
@@ -928,7 +936,7 @@ async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repai
         writes: Cell::new(0),
     };
     let rows = Rows::new(Vec::new());
-    let selected = select(candidate, &counted, &rows, &NoHoldStore, false)
+    let selected = select(candidate, &counted, &rows, &Holds::empty(), false)
         .await
         .into_hosts();
     assert!(selected.admission_stopped());

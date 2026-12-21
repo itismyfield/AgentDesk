@@ -1,6 +1,4 @@
-use crate::services::codex_tui::input::{
-    composer_content, composer_status, strip_ansi_escape_sequences,
-};
+use crate::services::codex_tui::input::{composer_content::Composer, strip_ansi_escape_sequences};
 
 /// Headers Codex puts over inputs it holds until the running turn ends.
 const QUEUE_HEADERS: &[&str] = &[
@@ -16,23 +14,28 @@ pub struct Screen {
     pub queued: bool,
 }
 
-pub fn read(capture: &str) -> Screen {
-    let raw: Vec<&str> = capture.lines().collect();
-    let plain: Vec<String> = raw
+fn queue_row(line: &str) -> bool {
+    QUEUE_HEADERS
         .iter()
-        .map(|line| strip_ansi_escape_sequences(line))
-        .collect();
-    let modal = composer_status::overlay_or_interactive(&plain);
-    let queued = plain.iter().any(|line| {
-        QUEUE_HEADERS
-            .iter()
-            .any(|header| line.trim().starts_with(header))
-    });
-    Screen { modal, queued }
+        .any(|header| line.trim().starts_with(header))
 }
 
-/// Owned delivery ignores editor contents, but Enter must still mean prompt submission.
+pub(in crate::services::codex_tui) fn queued(capture: &str) -> bool {
+    capture
+        .lines()
+        .any(|row| queue_row(&strip_ansi_escape_sequences(row)))
+}
+
+pub fn read(capture: &str) -> Screen {
+    let plain: Vec<_> = capture.lines().map(strip_ansi_escape_sequences).collect();
+    Screen {
+        modal: Composer::from_rows(plain.iter().map(String::as_str).collect()).display(),
+        queued: plain.iter().any(|row| queue_row(row)),
+    }
+}
+
 pub fn delivery_veto(capture: &str) -> Option<super::Veto> {
-    let plain = strip_ansi_escape_sequences(capture);
-    composer_content::owned_modal(&plain).then_some(super::Veto::Modal)
+    Composer::parse(&strip_ansi_escape_sequences(capture))
+        .owned_modal()
+        .then_some(super::Veto::Modal)
 }

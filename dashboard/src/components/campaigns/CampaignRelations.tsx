@@ -418,7 +418,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
   }), [tr]);
 
   const stepperBtnClass =
-    "!m-0 inline-flex min-h-7 max-[899px]:!min-h-11 [@media(pointer:coarse)]:!min-h-11 max-[899px]:min-w-11 [@media(pointer:coarse)]:min-w-11 cursor-pointer items-center justify-center !rounded-md !border-0 !bg-transparent px-2 text-xs font-medium text-[var(--fg)] tabular-nums transition-colors hover:!bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-40";
+    "!m-0 inline-flex min-h-7 max-[899px]:!min-h-11 [@media(pointer:coarse)]:!min-h-11 max-[899px]:min-w-11 [@media(pointer:coarse)]:min-w-11 cursor-pointer items-center justify-center !rounded-md !border-0 !bg-transparent px-2 text-xs font-medium text-[var(--fg)] tabular-nums transition-colors hover:!bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] disabled:cursor-default disabled:opacity-40";
 
   return <div ref={root} className="campaign-relations grid min-w-0 gap-3">
     <div className="min-w-0 overflow-hidden rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-1)]">

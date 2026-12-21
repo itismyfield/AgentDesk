@@ -429,7 +429,7 @@ export function HomeUsageCard({
       {ruleText ? <span>{ruleText} ·</span> : null}
       <Link
         to={AUTO_PAUSE_SETTINGS}
-        className="-my-3.5 -mx-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] px-1.5 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
+        className="-my-3.5 -mx-1.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] px-1.5 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
       >
         {tr("설정", "Settings")}
       </Link>

@@ -10,11 +10,11 @@ use crate::services::provider_cli::io::{
     load_migration_state, load_registry, load_smoke_result, save_migration_state,
 };
 use crate::services::provider_cli::orchestration::{
-    canary_promotion_evidence, clear_provider_channel_overrides, evaluate_provider_session_guard,
-    promote_registry_candidate, rollback_registry_previous, session_guard_evidence,
+    PromoteMigrationError, PromotePolicy, clear_provider_channel_overrides,
+    promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::MigrationState;
-use crate::services::provider_cli::upgrade::{advance_to, transition};
+use crate::services::provider_cli::upgrade::transition;
 use crate::services::provider_cli::{
     MigrationDiagnostics, ProviderCliActionRequest, ProviderCliStatusResponse, ProviderDiagnostics,
     migration_state_wire_value,
@@ -119,173 +119,18 @@ pub async fn patch_provider_cli(
             AppError::not_found(format!("no migration state for provider: {provider}"))
         })?;
 
-    if matches!(action, ProviderCliApiAction::ConfirmPromote)
-        && migration.state == MigrationState::ProviderAgentsMigrated
-    {
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "provider": provider,
-                "action": body.action,
-                "state": migration_state_wire_value(&migration.state),
-                "updated_at": migration.updated_at,
-            })),
-        ));
-    }
-
-    let transition_result = if matches!(action, ProviderCliApiAction::ConfirmPromote) {
-        let canary_ready_result = if migration.state == MigrationState::CanaryActive {
-            canary_promotion_evidence(&root, &migration, body.evidence.as_deref())
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))
-                .and_then(|canary_evidence| {
-                    advance_to(
-                        &mut migration,
-                        MigrationState::CanaryPassed,
-                        Some(canary_evidence),
-                    )
-                    .map_err(|e| {
-                        (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            format!("invalid transition: {e}"),
-                        )
-                    })
-                })
-                .and_then(|_| {
-                    advance_to(
-                        &mut migration,
-                        MigrationState::AwaitingOperatorPromote,
-                        body.evidence.clone(),
-                    )
-                    .map_err(|e| {
-                        (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            format!("invalid transition: {e}"),
-                        )
-                    })
-                })
-                .and_then(|_| {
-                    save_migration_state(&root, &migration).map_err(|e| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("save migration state: {e}"),
-                        )
-                    })
-                })
-        } else if migration.state == MigrationState::CanaryPassed {
-            advance_to(
-                &mut migration,
-                MigrationState::AwaitingOperatorPromote,
-                body.evidence.clone(),
-            )
-            .map_err(|e| {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("invalid transition: {e}"),
-                )
-            })
-            .and_then(|_| {
-                save_migration_state(&root, &migration).map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("save migration state: {e}"),
-                    )
-                })
-            })
-        } else if migration.state == MigrationState::AwaitingOperatorPromote {
-            Ok(())
-        } else {
-            Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "promotion requires canary_active, canary_passed, or awaiting_operator_promote state; current state is {:?}",
-                    migration.state
-                ),
-            ))
-        };
-
-        let guard = evaluate_provider_session_guard(
+    if matches!(action, ProviderCliApiAction::ConfirmPromote) {
+        promote_provider_migration(
             &root,
             &provider,
-            migration.selected_agent_id.as_deref(),
-            "candidate",
-        );
-
-        if let Err(error) = canary_ready_result {
-            Err(error)
-        } else if guard.is_clear() {
-            advance_to(
-                &mut migration,
-                MigrationState::ProviderSessionsSafeEnding,
-                Some(session_guard_evidence(body.evidence.as_deref(), &guard)),
-            )
-            .map_err(|e| {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("invalid transition: {e}"),
-                )
-            })
-            .and_then(|_| {
-                advance_to(
-                    &mut migration,
-                    MigrationState::ProviderSessionsRecreated,
-                    Some(guard.evidence_json()),
-                )
-                .map_err(|e| {
-                    (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        format!("invalid transition: {e}"),
-                    )
-                })
-            })
-            .and_then(|_| {
-                promote_registry_candidate(&root, &provider).map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("update provider registry: {e}"),
-                    )
-                })
-            })
-            .and_then(|_| {
-                advance_to(&mut migration, MigrationState::ProviderAgentsMigrated, None).map_err(
-                    |e| {
-                        (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            format!("invalid transition: {e}"),
-                        )
-                    },
-                )
-            })
-            .and_then(|_| {
-                save_migration_state(&root, &migration).map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("save migration state: {e}"),
-                    )
-                })
-            })
-        } else {
-            let _ = transition(
-                &mut migration,
-                MigrationState::Failed,
-                Some(guard.evidence_json()),
-            );
-            let clear_result = clear_provider_channel_overrides(&root, &provider);
-            let _ = save_migration_state(&root, &migration);
-            if let Err(error) = clear_result {
-                Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("update provider registry: {error}"),
-                ))
-            } else {
-                Err((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    format!(
-                        "safe session guard blocked promotion: {}",
-                        guard.blockers.join("; ")
-                    ),
-                ))
-            }
-        }
+            &mut migration,
+            body.evidence.as_deref(),
+            PromotePolicy {
+                clear_all_overrides: true,
+                propagate_guard_errors: false,
+            },
+        )
+        .map_err(map_promote_error)?;
     } else {
         transition(
             &mut migration,
@@ -293,40 +138,21 @@ pub async fn patch_provider_cli(
             body.evidence.clone(),
         )
         .map_err(|e| {
-            (
+            AppError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Validation,
                 format!("invalid transition: {e}"),
             )
-        })
-        .and_then(|_| {
-            if matches!(action, ProviderCliApiAction::RollbackToPrevious) {
-                rollback_registry_previous(&root, &provider)
-            } else {
-                clear_provider_channel_overrides(&root, &provider)
-            }
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("update provider registry: {e}"),
-                )
-            })
-        })
-    };
-
-    transition_result.map_err(|(status, message)| {
-        AppError::new(
-            status,
-            if status == StatusCode::UNPROCESSABLE_ENTITY {
-                ErrorCode::Validation
-            } else {
-                ErrorCode::Internal
-            },
-            message,
-        )
-    })?;
-
-    save_migration_state(&root, &migration)
-        .map_err(|e| AppError::internal(format!("save migration state: {e}")))?;
+        })?;
+        if matches!(action, ProviderCliApiAction::RollbackToPrevious) {
+            rollback_registry_previous(&root, &provider)
+        } else {
+            clear_provider_channel_overrides(&root, &provider)
+        }
+        .map_err(|e| AppError::internal(format!("update provider registry: {e}")))?;
+        save_migration_state(&root, &migration)
+            .map_err(|e| AppError::internal(format!("save migration state: {e}")))?;
+    }
 
     Ok((
         StatusCode::OK,
@@ -337,6 +163,28 @@ pub async fn patch_provider_cli(
             "updated_at": migration.updated_at,
         })),
     ))
+}
+
+fn map_promote_error(error: PromoteMigrationError) -> AppError {
+    use PromoteMigrationError as E;
+    let validation =
+        |msg| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::Validation, msg);
+    match error {
+        E::Validation(msg) => validation(msg),
+        E::AdvanceTransition(e) | E::Transition(e) => {
+            validation(format!("invalid transition: {e}"))
+        }
+        E::SaveState(e) => AppError::internal(format!("save migration state: {e}")),
+        E::UpdateRegistry(e)
+        | E::GuardBlocked {
+            override_clear_error: Some(e),
+            ..
+        } => AppError::internal(format!("update provider registry: {e}")),
+        E::GuardBlocked {
+            blockers,
+            override_clear_error: None,
+        } => validation(format!("safe session guard blocked promotion: {blockers}")),
+    }
 }
 
 fn is_supported_provider(provider: &str) -> bool {
