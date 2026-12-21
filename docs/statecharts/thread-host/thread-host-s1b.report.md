@@ -36,7 +36,7 @@ Placement, launch, the first input and Herdr fresh threads are S2 and are not mo
 | Transition | Code |
 |---|---|
 | `CmdRestart` | `discord/commands/restart.rs` `restart_channel` (A1, matches all three decisions) |
-| `CmdTmuxOp` (key holders) | `S1bFirst`: `auto_queue/runtime.rs:552` gave `token_hash_of(None)`, then `host_decision.rs:119` `ProviderUnknown` (SlotGc); a legacy key gave no token, then `host_decision.rs:152` "no database or token" (LegacyKey). After: `host_decision.rs:105-117` reads every row of the thread, and none at all means `:203` Nothing, so Tmux; `:86` uses the key in hand, `:250` finds the row by key, and the tmux probe gives Tmux. The slot binding is released at `auto_queue/runtime.rs:380` |
+| `CmdTmuxOp` (key holders) | `host_decision.rs:91` reads the thread rows. A missing row follows parent policy. `host_decision.rs:225` reads a known key. Neither grants thread tmux creation. |
 | `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 `tmux_watcher/host_gate.rs`, A9 `auto_queue/runtime.rs`: `HostDecision::tmux_refusal` |
 | `CmdRelaunch` | `commands/config/provider_settings.rs` `claude_local_tui_relaunch_applies` via R1-R4 |
 | `Input` | `router/herdr_consent/admission.rs` `check` (W2) |
@@ -180,7 +180,7 @@ The configs of §7.1 keep their results; the new entries and rules live in new c
 
 | Refinement | Model | Code |
 |---|---|---|
-| Execution facts | Entries `LiveTmuxNoSel` (legacy row, tmux Present, no selector), `SelUnknown` (row read fails), `RetiredNative` (own Retired Herdr row); states `Unread`, `Placed` | `host_decision.rs:283-289` presence; `turn_host.rs:233-238` row read refusal; `turn_host.rs:94-104` a Retired trace is no Herdr trace, so main answers Tmux at `:242` |
+| Execution facts | `LiveTmuxNoSel`, `Unread`, `RetiredNative` | `thread_launch.rs:92` holds unreadable observations and selects ChildFresh for a legacy or verified retired child of a Herdr parent. |
 | turn_host has no tmux probe | `LiveTmuxSeenDead`: activation alone treats a live tmux without a selector as dead | `turn_host.rs:200-252` (only `return_plan`'s marker at `:133`) |
 | Fresh intent vs permit | `late`: an ordinary fresh adoption waits in the owner's WRITER_HELD hold and goes on at `OrdinaryReady`; a late child needs the permit | `channel_policy/children.rs:205-212`; `tui_o/cutover/claude_thread.rs:14-22`; `provider_dispatch/owner_input.rs:192-224`; `tui_o/writer/host/first_init.rs:282` |
 | Unsent successor | `unsent`: an unplaced run retired before its create lets the next nonce take a permit | `herdr_launch.rs:684-715` (design Q3) |

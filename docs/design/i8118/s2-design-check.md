@@ -29,8 +29,8 @@
 | F6 | `HostedObservation` 조회에 selector가 없다. 같은 snapshot에 넣을 수 있다(Q2) | `src/db/dispatched_sessions/hosted_execution.rs:204-209`(구조체), `:248-312`(`load_hosted_execution_pg`: id 해석 뒤 `:278-281` 단일 SELECT) | 확인 | `claude_session_id`를 `:279` SELECT에 더하면 hosted 상태와 같은 행 snapshot이 된다. 구조체를 만드는 곳은 prod `:308,:379`과 시험 helper 4곳이다 |
 | F7 | 기존 selector 삭제는 `hosted_execution IS NULL` 행만 대상이다(Q2) | `src/db/dispatched_sessions.rs,2112-2124` | 확인 | — |
 | F8 | FreshSubstitution 위치(Q2·C2) | `claude/tui_session_launch/prepared.rs:119-151` | 확인 | — |
-| F9 | `input_runs_herdr`가 tmux probe를 생략해 Legacy를 관측 없이 Nothing으로 만든다(Q7) | `session_host/host_decision.rs:151-160`(`probe_tmux=false`), `:280-282`(`return Observed::Nothing`) | 확인·주의 | S2a에서는 Nothing이 여전히 Tmux(`:203`)라서 probe를 되살려도 동의 결과가 같다. 바뀌는 것은 Herdr 부모 아래 user_default 스레드 입력마다 tmux probe 1회(3초 상한)가 늘어나는 비용뿐이다(S1b 설계 이탈 6이 줄인 것). 넣는 시점은 계획 Q-P2 |
-| F10 | `host_decision`에 Present/Missing/ProbeFailed 관측이 이미 있다(Q1) | `host_decision.rs:283-289` | 확인 | — |
+| F9 | 스레드 입력 판정 | `session_host/host_decision.rs:136` | 변경 | 입력도 ThreadLaunch 판정을 사용한다. |
+| F10 | 스레드의 tmux 관측 | `session_host/thread_launch.rs:92` | 삭제 | 기존 selector와 tmux 생존 여부는 기동 권한을 주지 않는다. |
 | F11 | `turn_host`는 행만 읽고 tmux 생존을 보지 않는다(Q1 상태표의 전제) | `turn_host.rs:200-252`(tmux 관련은 `return_plan`의 marker `:133`뿐) | 확인 | 활성화만 하면 살아 있는 tmux에서 selector가 없는 스레드도 Herdr로 간다. 모델 `S2ExecNaive` `LiveTmuxStaysTmux` RED. S2a "관측 공통화"가 이 공백을 메운다 |
 | F12 | `record_judged`는 확인된 Child만 기록한다(Q10) | `session_host/thread_host.rs:90-97` | 확인 | — |
 | F13 | `next_host`/`next_is_herdr`가 provider 없이 판정한다(E37·E83) | `thread_host.rs:137,153,158`; 소비자 `discord/router/intake_gate/busy_inject.rs:103-109`, `discord/turn_presence/activity/unbound/completed_scheduled.rs:162` | 확인 | — |
