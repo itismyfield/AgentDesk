@@ -1,13 +1,13 @@
 //! Which execution consumed an accepted input and how it ended, read only from owner records: its
 //! queue file, its inflight row, then its `turns` receipt. A delivery response is never evidence.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 
 use super::delegation::DelegationOrigin;
 pub use super::origin_metadata::{MAX_ORIGIN_ID_LEN, metadata_origin_id, metadata_receipt_origins};
 use super::origin_metadata::{ORIGIN_PREFIX, REFERENCE_FIELD, raw_metadata_origin};
-use crate::db::turns::{OriginReceipt, TerminalOutcome, find_origin_receipt};
+use crate::db::turns::{OriginReceipt, find_agent_input_receipt};
 
 /// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
@@ -112,7 +112,7 @@ pub async fn lookup(
         .collect();
     let marked = matches!(running, Some(InputResult::Terminal(_)));
     let owed = matches!(waiting, Ok(Some(InputResult::Terminal(_))));
-    match find_origin_receipt(pool, origin_id, agent_id, &channel_ids).await {
+    match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
         Ok(Some(receipt)) => Ok(Some(InputResult::Terminal(receipt))),
         // A terminal not yet in the database: a marked row's, then a removal still owed.
         _ if marked => Ok(running),
@@ -134,6 +134,7 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
                 let at = chrono::DateTime::from_timestamp_millis(owed.at_ms as i64)
                     .ok_or("owed receipt instant out of range")?;
                 return Ok(Some(InputResult::Terminal(OriginReceipt {
+                    provider: Some(channel.provider.clone()),
                     turn_id: format!("discord:{id}:{}", owed.message_id),
                     channel_id: id.to_string(),
                     terminal_outcome: owed.outcome.as_str().to_string(),
@@ -179,6 +180,7 @@ fn running_execution(
     });
     Ok(Some(match marked {
         Some((terminal_outcome, terminal_confirmed_at)) => InputResult::Terminal(OriginReceipt {
+            provider: Some(channel.provider.clone()),
             turn_id: execution_id,
             channel_id: channel.channel_id.to_string(),
             terminal_outcome,
@@ -191,83 +193,8 @@ fn running_execution(
     }))
 }
 
-/// Providers whose single transcript `result` event is their terminal `Done` body; Claude and
-/// Codex join once their result is a verified final record rather than a commentary mix.
-const FINAL_ANSWER_SOURCES: &[(&str, &str)] = &[("antigravity", "agy_terminal_result")];
-
-/// The final answer of one completed execution and the record it came from.
-#[derive(Debug, PartialEq, Eq)]
-pub struct FinalAnswer {
-    pub text: String,
-    pub boundary: Value,
-    pub source: &'static str,
-}
-
-/// Read from the ended execution's own transcript, live or archived; None unless it completed and
-/// that record holds exactly one non-blank result from a listed provider.
-pub async fn final_answer(
-    pool: &PgPool,
-    receipt: &OriginReceipt,
-) -> Result<Option<FinalAnswer>, String> {
-    if receipt.terminal_outcome != TerminalOutcome::Completed.as_str() {
-        return Ok(None);
-    }
-    // Live first, so the unindexed archive is read only once retention moved the record; the
-    // events of an unlisted provider are never loaded.
-    let providers: Vec<&str> = FINAL_ANSWER_SOURCES.iter().map(|(name, _)| *name).collect();
-    let read_failed = |error: sqlx::Error| format!("read final answer record failed: {error}");
-    let live: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
-        "SELECT provider, CASE WHEN provider = ANY($2) THEN events_json END
-           FROM session_transcripts WHERE turn_id = $1",
-    )
-    .bind(&receipt.turn_id)
-    .bind(&providers)
-    .fetch_optional(pool)
-    .await
-    .map_err(read_failed)?;
-    let record = match live {
-        Some((provider, events)) => Some((provider, events.unwrap_or(Value::Null))),
-        None => sqlx::query_as(
-            "SELECT provider, events_json FROM session_transcripts_archive
-              WHERE turn_id = $1 AND provider = ANY($2) ORDER BY id DESC LIMIT 1",
-        )
-        .bind(&receipt.turn_id)
-        .bind(&providers)
-        .fetch_optional(pool)
-        .await
-        .map_err(read_failed)?,
-    };
-    let Some((provider, events)) = record else {
-        return Ok(None);
-    };
-    Ok(final_answer_in(
-        &receipt.turn_id,
-        provider.as_deref(),
-        &events,
-    ))
-}
-
-fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Option<FinalAnswer> {
-    let source = FINAL_ANSWER_SOURCES
-        .iter()
-        .find(|(name, _)| Some(*name) == provider)?
-        .1;
-    let mut results = events
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| event.get("kind").and_then(Value::as_str) == Some("result"));
-    let (index, event) = results.next()?;
-    if results.next().is_some() || event.get("is_error").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
-    let text = event.get("content").and_then(Value::as_str)?;
-    (!text.trim().is_empty()).then(|| FinalAnswer {
-        text: text.to_string(),
-        boundary: json!({"turn_id": turn_id, "result_event_index": index}),
-        source,
-    })
-}
+mod terminal;
+pub use terminal::{TerminalDetails, terminal_details};
 
 #[cfg(test)]
 #[path = "input_result_tests.rs"]
