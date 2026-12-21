@@ -181,6 +181,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn non_jsonl_runtime_never_borrows_a_terminal_from_a_readable_jsonl_file() {
+        let transcript = write_transcript(&[
+            r#"{"type":"user","message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"result","result":"done","session_id":"s"}"#,
+            "",
+        ]);
+        assert_eq!(
+            completion_signal_from_transcript(
+                &ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui), transcript.path(),
+            ),
+            CompletionSignal::Done
+        );
+        for (provider, runtime) in [
+            (ProviderKind::Claude, Some(RuntimeHandoffKind::ProcessBackend)),
+            (ProviderKind::Antigravity, None),
+        ] {
+            assert_eq!(
+                completion_signal_from_transcript(&provider, runtime, transcript.path()),
+                CompletionSignal::Unknown
+            );
+        }
+    }
 
     fn write_transcript(lines: &[&str]) -> tempfile::NamedTempFile {
         let file = tempfile::NamedTempFile::new().unwrap();

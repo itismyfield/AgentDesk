@@ -1,11 +1,11 @@
 -------------------- MODULE ThreadIngressMachineWait --------------------
 EXTENDS Naturals
-CONSTANTS Host, InitialRead, Mutation
+CONSTANTS InitialRead, Mutation
 VARIABLES phase, source, ended, started, native, reply, queued, personJoins
 vars == <<phase, source, ended, started, native, reply, queued, personJoins>>
 Init == /\ phase = "read" /\ source = InitialRead /\ ended = FALSE /\ started = FALSE
         /\ native = 0 /\ reply = 0 /\ queued = TRUE /\ personJoins = 0
-Reading == IF Host = "herdr" /\ Mutation = "tmuxOnHerdr" THEN "unknown"
+Reading == IF Mutation = "wrongSource" THEN "unknown"
            ELSE IF source = "unknown" /\ Mutation = "unknownIdle" THEN "idle"
            ELSE source
 Read == /\ phase = "read"

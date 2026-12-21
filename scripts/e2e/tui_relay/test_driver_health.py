@@ -3135,7 +3135,7 @@ class Issue3797E16QuiescenceRelease(unittest.TestCase):
         self.scenarios_dir = ROOT / "tests" / "e2e" / "tui_relay" / "scenarios"
         self.e16 = next(
             scenario
-            for scenario in driver.load_scenarios(self.scenarios_dir, cell="claude-tui")
+            for scenario in driver.load_scenarios(self.scenarios_dir / "retired", cell="claude-tui")
             if scenario.get("id") == "E-16"
         )
 

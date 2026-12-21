@@ -447,3 +447,38 @@ fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_
     r.terminal();
     assert!(r.ready());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.assistant("old answer");
+    r.terminal();
+    daemon_restart(&r.session);
+
+    let mut expired = watched(&r.session, None);
+    for _ in 0..3 {
+        r.append(json!({"type":"ai-title"}));
+        assert_eq!(expired.expired(), Expiry::Requiet);
+    }
+    r.append(json!({"type":"ai-title"}));
+    assert_eq!(expired.expired(), Expiry::Unproven(Unproven::Refused));
+
+    let mut running = watched(&r.session, None);
+    r.append(json!({"type":"ai-title"}));
+    assert_eq!(running.expired(), Expiry::Requiet);
+    r.assistant("still Running");
+    assert_eq!(running.expired(), Expiry::Waits(WaitCause::Running));
+
+    r.terminal();
+    let mut relaunch = r.ctx.clone();
+    relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+    fs::write(
+        session_host::session_temp_path(&r.session, "spawn_nonce"),
+        &relaunch.execution_nonce,
+    )
+    .unwrap();
+    tui_prompt_dedupe::binding_context::PreparedIncarnation::create(relaunch).unwrap();
+    assert_eq!(running.expired(), Expiry::Waits(WaitCause::SourceMoved));
+}

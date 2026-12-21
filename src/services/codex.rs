@@ -1250,3 +1250,6 @@ mod relay_separator_tests {
         assert_eq!(final_text, "first\n\nsecond");
     }
 }
+
+#[cfg(all(test, unix))]
+mod verified_admission_tests;

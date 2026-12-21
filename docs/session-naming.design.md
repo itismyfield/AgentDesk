@@ -113,7 +113,7 @@ name의 NFC/NFD를 hash 단계에서 합치지 않는다. `session_temp_path`, `
 
 manifest는 **새 할당 예약만** 담당한다. artifact 준비 전에 create-new로 runtime/host/name/owner를 예약하고 read-back한다. 정상 다른 owner면 CandidateOccupied→다음 후보, 손상/미지원/읽기 실패면 allocation만 보류한다. formatter/read/restore/cleanup은 manifest를 보지 않는다. 기존 live에는 enrollment나 layout manifest를 새로 요구하지 않는다. 동명 다른 채널의 선점 경합·manifest만 남은 foreign 예약은 overwrite 없이 다음 후보로 간다. scope/owner가 같은 재시도는 기존 admission/nonce를 재검증한다.
 
-P2-6의 `codex_tui/execution_end/capture.rs:40`, `confirm.rs:102`, `discord/health/o_transition/codex_context.rs:236`은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
+P2-6의 [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40), `confirm.rs:102`, `discord/health/o_transition/codex_context.rs:236`은 기존 tmux_owner_path가 이 total formatter를 사용하므로 새 layout-Unknown 적응 대상에서 제외한다. 기존 marker의 NotFound/auth/owner 의미는 변경하지 않는다. d1의 G32/R19 개별 layout gateway와 S7a~d의 4조각은 폐기한다. source authority·fence가 서로 다른 prefix를 만들지 않는 시험은 유지한다. 부록 E에 정확한 수정 표면과 삭제 사유를 적는다.
 
 ## 전환 순서와 rollback
 
@@ -139,7 +139,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 
 ## 상태 모델
 
-기존 `TmuxSession.tla`·`HerdrSession.tla`의 NamingInit/NamingNext와 SessionNaming projection은 설계 ref에서 작성했고 S2에서 저장소에 이식했다. 기존 Init/Next·cfg는 그대로 유지한다. 새 fixed cfg는 기존 lifecycle 변수를 고정한 **등록 transaction의 bounded projection**이며 기존 세션/턴/입력 전이를 전부 함께 검증한 것은 아니다. tmux는 primary 꼬리=현재 physical name, Herdr는 primary=current logical name + host target=pane ID 불변식을 구별한다. 결과·mutant 반례·명령·한계는 부록 G 및 `logs/r2-statechart/`에 있다. PG/Rust/실제 재시작 결합 검증은 S2 수용 시험으로 남는다.
+기존 기준 커밋의 두 호스트 NamingInit/NamingNext와 SessionNaming projection은 설계 ref에서 작성했고 S2에서 저장소에 이식했다. 기존 Init/Next·cfg는 그대로 유지한다. 새 fixed cfg는 기존 lifecycle 변수를 고정한 **등록 transaction의 bounded projection**이며 기존 세션/턴/입력 전이를 전부 함께 검증한 것은 아니다. tmux는 primary 꼬리=현재 physical name, Herdr는 primary=current logical name + host target=pane ID 불변식을 구별한다. 결과·mutant 반례·명령·한계는 부록 G 및 `logs/r2-statechart/`에 있다. PG/Rust/실제 재시작 결합 검증은 S2 수용 시험으로 남는다.
 
 ## 구현 조각과 크기
 
@@ -254,16 +254,16 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 |---|---|---|
 | `src/db/session_agent_resolution.rs:19` | key의 tmux 꼬리→채널 이름→agent/thread 추정 | S/T |
 | `src/services/auto_queue/runtime.rs:125` | 저장 provider가 없을 때 key 이름에서 provider 보충 | S/I |
-| `src/services/claude_tui/tui_relay.rs:619` | 다른 provider pane 여부를 판정하여 Claude composer 읽기 방지 | B/M |
-| `src/services/cluster/session_discovery.rs:391` | 세션 key의 이름에서 provider·채널 segment를 복원하여 directory 구성 | S/B/M |
+| [pre-T3 tui relay L619](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/tui_relay.rs#L619) | 다른 provider pane 여부를 판정하여 Claude composer 읽기 방지 | B/M |
+| [pre-T3 session discovery L391](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/cluster/session_discovery.rs#L391) | 세션 key의 이름에서 provider·채널 segment를 복원하여 directory 구성 | S/B/M |
 | `src/services/cluster/session_matcher.rs:231` | 이름→provider·binding 채널 매칭; 관리 이름/unknown provider 거절 분기 | D/M |
 | `src/services/cluster/session_matcher.rs:327` | 이름→provider·binding 채널 매칭; 관리 이름/unknown provider 거절 분기 | D/M |
 | `src/services/cluster/session_matcher.rs:363` | 이름→provider·binding 채널 매칭; 관리 이름/unknown provider 거절 분기 | D/M |
 | `src/services/discord/health/recovery/stall_alert.rs:26` | provider가 일치하는 tmux key만 stall 복구 후보로 선택 | S/I/M |
 | `src/services/discord/health/recovery/stall_alert.rs:36` | provider가 일치하는 tmux key만 stall 복구 후보로 선택 | S/I/M |
 | `src/services/discord/health/watcher_respawn/idle_relay_absence.rs:84` | provider별 watchdog이 자기 provider 세션만 관측 | I/B/M |
-| `src/services/discord/host_defer_gate.rs:256` | idle mirror eviction에서 이름으로 provider row 선택 | S/B/M |
-| `src/services/discord/host_teardown_gate.rs:190` | row provider 없을 때 teardown gate provider 보충 | S/M |
+| [pre-T3 host defer gate L256](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_defer_gate.rs#L256) | idle mirror eviction에서 이름으로 provider row 선택 | S/B/M |
+| [pre-T3 host teardown gate L190](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_teardown_gate.rs#L190) | row provider 없을 때 teardown gate provider 보충 | S/M |
 | `src/services/discord/inflight_heartbeat_sweeper.rs:97` | provider별 sweeper가 다른 bot watcher를 건드리지 않도록 제한 | I/B/M |
 | `src/services/discord/org_schema.rs:447` | binding context channel 누락 시 숫자 채널명에서 channel ID 보충; auth overlay 라우팅 | B/S/M |
 | `src/services/discord/org_schema.rs:467` | binding context channel 누락 시 숫자 채널명에서 channel ID 보충; auth overlay 라우팅 | B/S/M |
@@ -274,26 +274,26 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/recovery_engine/restore_inflight.rs:942` | channel_name 누락 시 이름에서 보충하여 restart/복구 라우팅 및 watcher 복원 | I/S/M |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1826` | channel_name 누락 시 이름에서 보충하여 restart/복구 라우팅 및 watcher 복원 | I/S/M |
 | `src/services/discord/relay_recovery.rs:372` | key의 provider/channel이 watcher snapshot과 일치하는지 destructive warrant 판정 | S/I/B/M |
-| `src/services/discord/tmux/monitor_auto_turn_inflight.rs:26` | monitor synthetic inflight의 channel_name 생성 | I/B/M |
-| `src/services/discord/tmux_kill_policy.rs:132` | stop tombstone에 Codex native 출력 offset을 넣을지 결정 | I/B/M |
+| [pre-T3 monitor auto turn inflight L26](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux/monitor_auto_turn_inflight.rs#L26) | monitor synthetic inflight의 channel_name 생성 | I/B/M |
+| [pre-T3 tmux kill policy L132](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_kill_policy.rs#L132) | stop tombstone에 Codex native 출력 offset을 넣을지 결정 | I/B/M |
 | `src/services/discord/tmux_lifecycle.rs:72` | provider 및 thread ID를 복원하여 dispatch teardown 보호 대조 | T/S/I/M |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 210) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 232) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 395) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 159) | unified thread kill 신호의 정확한 thread·provider 세션 선택 | T/S/M |
-| `src/services/discord/tmux_restart_handoff.rs:497` | watcher 사망 시 provider별 restart recovery 실행 | I/B/M |
-| `src/services/discord/tmux_watcher.rs:234` | watcher provider/channel 초기화; 실패하면 현재 Claude/빈 채널 기본값 | I/B/M |
-| `src/services/discord/tmux_watcher/discrete_trigger_marker.rs:33` | suppressed monitor 알림의 표시 라벨 복원 | I/B/M |
-| `src/services/discord/tmux_watcher/entry.rs:69` | provider/channel로 inflight 복원하여 watcher nonce/offset 기준 선택 | I/B/M |
-| `src/services/discord/tmux_watcher/host_gate.rs:126` | watcher host guard provider 결정; 현재 실패 시 Claude 기본값 | I/B/M |
-| `src/services/discord/tmux_watcher/provider_session_persistence.rs:91` | provider selector 저장 후 heartbeat 대상 thread ID 생성 | T/I/S/M |
+| [pre-T3 tmux restart handoff L497](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_restart_handoff.rs#L497) | watcher 사망 시 provider별 restart recovery 실행 | I/B/M |
+| [pre-T3 tmux watcher L234](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs#L234) | watcher provider/channel 초기화; 실패하면 현재 Claude/빈 채널 기본값 | I/B/M |
+| [pre-T3 discrete trigger marker L33](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/discrete_trigger_marker.rs#L33) | suppressed monitor 알림의 표시 라벨 복원 | I/B/M |
+| [pre-T3 entry L69](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/entry.rs#L69) | provider/channel로 inflight 복원하여 watcher nonce/offset 기준 선택 | I/B/M |
+| [pre-T3 host gate L126](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs#L126) | watcher host guard provider 결정; 현재 실패 시 Claude 기본값 | I/B/M |
+| [pre-T3 provider session persistence L91](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/provider_session_persistence.rs#L91) | provider selector 저장 후 heartbeat 대상 thread ID 생성 | T/I/S/M |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `resolve_known_tmux_channel_id` | durable·watcher 조회가 빗나가면 legacy decoder 또는 현재 runtime scope 관리 표식에서 provider를 확인 | I/B/T/M |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `rehydrated_channel_id_for_segment` | provider를 포함한 legacy 세션 이름이 정확히 일치하거나 그 뒤에 `-t<id>`가 붙은 경우만 인정 | I/B/T/M |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:113` | scheduled-smsg 세션만 완료된 routine 소유 증거 후보로 수집 | S/R/M |
 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` | 이름의 provider로 routine owner receipt 대조 대상 선택 | S/R/M |
-| `src/services/discord/watchers/lifecycle/restore.rs:45` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
-| `src/services/discord/watchers/lifecycle/restore.rs:79` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
-| `src/services/discord/watchers/lifecycle/restore.rs:128` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
+| [pre-T3 restore L45](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L45) | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
+| [pre-T3 restore L79](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L79) | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
+| [pre-T3 restore L128](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L128) | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/dispatched_sessions.rs:568` | provider별 native 출력 근거 경로 선택 | S/B/M |
 | 현재 `src/services/dispatched_sessions/termination/session.rs:76` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
 | `src/services/dispatched_sessions/idle_candidates.rs`의 `cleanup_with_context` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
@@ -304,9 +304,9 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/provider/cancel_token_cleanup/executor.rs:327` | channel을 추출하여 unified-thread cleanup 억제 여부 조회 | T/S/M |
 | `src/services/session_activity.rs:69` | provider/runtime_kind로 input-ready 판정기 선택 | B/I/S/M |
 | `src/services/session_resume.rs:236` | resume의 canonical row/provider 및 owner host 조회 | S/M |
-| `src/services/stale_turn_reconciler.rs:328` | DB provider와 이름 provider 일치 여부로 independent liveness/inflight 조회 허용 | S/I/B/M |
-| `src/services/stale_turn_reconciler.rs:744` | DB provider와 이름 provider 일치 여부로 independent liveness/inflight 조회 허용 | S/I/B/M |
-| `src/services/tmux_turn_liveness.rs:64` | idle cleanup 전에 provider별 native rollout 근거 검사 | S/B/I/M |
+| [pre-T3 stale turn reconciler L328](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/stale_turn_reconciler.rs#L328) | DB provider와 이름 provider 일치 여부로 independent liveness/inflight 조회 허용 | S/I/B/M |
+| [pre-T3 stale turn reconciler L744](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/stale_turn_reconciler.rs#L744) | DB provider와 이름 provider 일치 여부로 independent liveness/inflight 조회 허용 | S/I/B/M |
+| [pre-T3 tmux turn liveness L64](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L64) | idle cleanup 전에 provider별 native rollout 근거 검사 | S/B/I/M |
 
 ## 3. -t<숫자> decoder와 전체 helper 소비자
 
@@ -319,7 +319,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 504) | thread면 row 삭제, 일반 채널이면 idle update 분기 | T/S; **수명 전이 영향** |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 153) | 정확한 -t<id><env> suffix로 kill 대상 찾음 | T/S/M |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `rehydrated_channel_id_for_segment` | `-t<id>`를 뺀 전체 이름이 provider를 포함한 legacy 기준 이름과 일치할 때만 thread ID 반환 | T/I/B/M |
-| `src/services/discord/watchers/lifecycle/restore.rs:129` | binding 없는 생존 세션 -t ID를 watcher channel로 사용 | T/S/B/M |
+| [pre-T3 restore L129](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L129) | binding 없는 생존 세션 -t ID를 watcher channel로 사용 | T/S/B/M |
 | `src/services/routines/session_control.rs:564` | SQL session_key ~ '-t<id>(-dev)?$' fallback 조회 | sessions.thread_channel_id 우선 유지; legacy row fallback만 존치 |
 | `src/db/dispatched_sessions/thread_gc.rs:28` | thread_channel_id NULL인 옛 row backfill | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/db/session_agent_resolution.rs:25` | key→채널 decoder 결과에서 thread ID 반환 | T/S/I/B, 옛 이름만 legacy fallback |
@@ -331,16 +331,16 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/tmux_lifecycle.rs:77` | dispatch 보호용 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_lifecycle.rs:81` | dispatch 보호용 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 532) | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/tmux_watcher.rs:254` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/tmux_watcher/provider_session_persistence.rs:90` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/tmux_watcher/terminal_token_update.rs:43` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
+| [pre-T3 tmux watcher L254](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs#L254) | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
+| [pre-T3 provider session persistence L90](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/provider_session_persistence.rs#L90) | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
+| [pre-T3 terminal token update L43](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/terminal_token_update.rs#L43) | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/activity_heartbeat.rs:10` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/activity_heartbeat.rs:15` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/completion_postlude.rs:237` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/post_loop_finalize.rs:468` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/stream_tick.rs:676` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/turn_bridge/turn_analytics.rs:374` | heartbeat/status/analytics에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/watchers/lifecycle/restore.rs:787` | 복구 watcher의 dispatch channel에서 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
+| [pre-T3 restore L787](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L787) | 복구 watcher의 dispatch channel에서 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/dispatched_sessions/hook.rs:13` | hook 명시 thread 누락 시 session_info 이름/key에서 thread 보충 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/dispatched_sessions/hook.rs:16` | hook 명시 thread 누락 시 session_info 이름/key에서 thread 보충 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/dispatched_sessions/listing.rs:95` | dashboard/API listing의 thread ID fallback 표시 | T/S/I/B, 옛 이름만 legacy fallback |
@@ -378,7 +378,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ## 6. 상태차트 판정
 
-0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: `tmux_reaper.rs` (removed; former lines 504)의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 watchers/lifecycle/restore.rs:45/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. `docs/statecharts/session-lifecycle/` 기존 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
+0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: `tmux_reaper.rs` (removed; former lines 504)의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 [pre-T3 restore L45](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L45)/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. `docs/statecharts/session-lifecycle/` 기존 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
 
 ### r2 추가 외부 소비자와 마지막 관문
 
@@ -401,11 +401,11 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | `src/services/discord/host_key_derivation.rs`, `:117`, `:141` | canonical row의 실제 session_key→name; 다중 행/실패 Conflict/Unknown | 생성한 이름으로 덮으면 host·live locator 상실 | 이미 존재하는 canonical row resolver를 재사용. live old는 그대로, 자연 재생성 후 A로 갱신된 primary key/name을 이후 launch/reattach/stop까지 보존 |
 | `src/db/dispatched_sessions/canonical_identity.rs:33`, `:265`, `:287`, `:297`, `:320`, `:396`, `:469`, `:492`, `:825` | canonical identity `(kind, provider, discord_token_hash, channel_id)`, exact primary·alias 및 ID pin | exact direct SQL만 쓰는 소비자는 alias를 못 봄; name collision을 동일 채널로 잘못 합칠 위험 | main에 identity/alias 해법 이미 있음. exact→alias→canonical 증거가 **한 sessions.id**로 수렴할 때만 사용. divergence/foreign owner는 fail closed. 기존 live 행 primary key/name 변경·무조건 alias 새 생성 금지. 자연 재생성 등록 때 S2에서 primary=new / old alias=same row / outcome=new를 같은 transaction으로 승격 |
 | `src/db/dispatched_sessions/canonical_identity.rs:549` | 서로 다른 host:tmux는 서로 다른 terminal로 분류 | 이름만 rename해도 다른 terminal 승격으로 읽을 수 있음 | old/new 이름을 canonical identity만 같다고 살아 있는 한 terminal로 합치지 않는다. 신규 실행은 새 nonce로 새 lifetime, 옛 실행은 기존 lifetime 유지 |
-| `src/services/discord/idle_relay_drift.rs:601`; `recovery_engine/manual_rebind_output_path.rs:289`; `recovery_engine/manual_rebind_override.rs:222`; `session_runtime/restore_cwd.rs:163`, `:200`, `:261`; `tmux_lifecycle.rs:88`; `watchers/lifecycle/activity.rs:61`, `:142`; `watchers/lifecycle/restore.rs:299`; `watchers/lifecycle/restore_core.rs:27`; `watchers/lifecycle/restore_support.rs:58` (모두 `src/services/discord/` 기준) | build_session_key_candidates 소비자 전수(비시험 호출 12곳) | 생성한 새 이름으로 candidate를 만들면 old row/CWD/override/protection 미조회 | shared resolver로 찾은 실제 name/key를 전달. 각 seam에 old live + new preferred가 다른 fixture. 배열 후보만 4개로 늘리는 방식은 다른 terminal을 alias로 오인하므로 피함 |
+| [pre-T3 idle relay drift L601](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/idle_relay_drift.rs#L601); `recovery_engine/manual_rebind_output_path.rs:289`; `recovery_engine/manual_rebind_override.rs:222`; `session_runtime/restore_cwd.rs:163`, `:200`, `:261`; `tmux_lifecycle.rs:88`; [pre-T3 activity L61](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/activity.rs#L61), `:142`; [pre-T3 restore L299](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L299); [pre-T3 restore core L27](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore_core.rs#L27); [pre-T3 restore support L58](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore_support.rs#L58) (모두 `src/services/discord/` 기준) | build_session_key_candidates 소비자 전수(비시험 호출 12곳) | 생성한 새 이름으로 candidate를 만들면 old row/CWD/override/protection 미조회 | shared resolver로 찾은 실제 name/key를 전달. 각 seam에 old live + new preferred가 다른 fixture. 배열 후보만 4개로 늘리는 방식은 다른 terminal을 alias로 오인하므로 피함 |
 | `src/services/discord/tmux_lifecycle.rs:65`, `:72`, `:76`, `:101`, `:147` | active dispatch 보호: 실제 key 2개 및 legacy `-tID` 파싱, sessions.thread_channel_id와 namespace LIKE | 새 `<agent>-ID`를 옛 parse로 보면 dispatch 보호 누락; suffix를 넓히면 일반 채널 오인 | thread_id는 sessions.thread_channel_id/inflight.thread_id/명시 descriptor에서 받음. key는 resolved actual; legacy 이름 파서는 legacy prefix에만 적용. 보호 범위·status·기존 SQL 권한 확대 금지 |
 | `src/services/discord/inflight/store.rs:90`, `:117`; `model.rs:122`, `:133`, `:135`, `:137`, `:203`, `:204`, `:205`, `:206`, `:225`, `:233` | 파일은 `<root>/<provider>/<channel_id>.json`, lock은 `.json.lock` — **이름 불포함**. 내용에 actual name/key/output/FIFO/host_locator/session-record-id/nonce | 이름을 바꿔 payload만 고치면 파일명은 같아도 active execution의 경로·authority 다름 | 파일 레이아웃 변경 불필요. old JSON은 그대로 역직렬화, old actual name과 pinned output/FIFO를 계속 사용. 신규 lifetime만 새 name 기록. 저장경로/lock migration 추가 금지 |
 | `src/services/discord/inflight/model/identity.rs:36`, `:57`; `model.rs:70`, `:89`; `model/presence_identity.rs:110` | identity tuple에 name equality, synthetic finalizer ID hash에 name, presence CAS snapshot에도 name/key/path | 실행 중 rename은 same turn을 successor/authority mismatch로 오인·hash 변경 | equality/hash 완화하지 않는다. 살아 있는 이름을 보존해서 기존 fence 그대로 유지. new name은 new incarnation에서만 사용. RED: old-name inflight 저장→preferred new name 적용 후 old turn clear/heartbeat 완료 |
-| `src/services/discord/inflight/store.rs:576`; `native_stop_pin.rs:49`, `:102`, `:125`; `managed_submission.rs:287`; `managed_submission/evidence.rs:40`; `status_panel_orphan_store.rs:120` | turn re-save / stop pin / admitted input / orphan panel의 actual name 동일성 | name alias를 무조건 허용하면 다른 pane/후속 turn stop·삭제 | 실제 name 유지, 기존 nonce/offset/name conjunction 유지. 신규 descriptor alias를 이 비교 함수로 주입하지 않음 |
+| `src/services/discord/inflight/store.rs:576`; `native_stop_pin.rs:49`, `:102`, `:125`; [pre-T3 managed submission L287](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/managed_submission.rs#L287); [pre-T3 evidence L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/managed_submission/evidence.rs#L40); `status_panel_orphan_store.rs:120` | turn re-save / stop pin / admitted input / orphan panel의 actual name 동일성 | name alias를 무조건 허용하면 다른 pane/후속 turn stop·삭제 | 실제 name 유지, 기존 nonce/offset/name conjunction 유지. 신규 descriptor alias를 이 비교 함수로 주입하지 않음 |
 | `src/services/discord/inflight/host_locator.rs:19`, `:32`, `:72` | explicit host kind/session ID/pane/execution_node. unknown JSON은 원문 보존 | unknown/present-null을 absent로 해석하면 tmux fallback 확대 | 이미 존재하는 Known/Unknown/Absent 의미 보존. #8119에서 hosted locator schema나 downgrade 정책 수정 불필요 |
 | `src/services/tmux_common.rs:1113`, `:1134`, `:1153`, `:1167`, `:1233`, `:1278`, `:1283` | canonical persistent/legacy tmp 경로 prefix가 `<runtime hash>-<host>-<actual name>`; 확장자 jsonl/input/prompt/owner/sh/generation/auth_profile/auth_session/spawn_nonce/exit_reason/runtime_kind/channel/dead/hook settings/launch script/rollout/codex home | rename하면 open FD와 새 path가 갈라져 output·FIFO·auth·nonce 분실; cleanup도 옛 파일 누락 | 살아 있는 모든 path는 기존 actual name으로 계속 읽고 쓰기. 이미 canonical persistent + legacy tmp dual-location reader 있음; **이름의 migration과 위치 migration을 혼동하지 않음**. 새 이름은 신규 wrapper만. NFC normalize는 신규 name 생성에만, 과거 path/key는 byte 그대로 유지 |
 | `src/services/tmux_common/session_markers.rs:9`, `:21`, `:31`, `:52`, `:80`, `:144`; `session_host/pane_state.rs:15` | auth/profile/native session/runtime/host sidecar가 이름으로 조회 | rename 또는 name-based 추정만으로 auth evidence 약화 | old actual name으로 읽고 새 spawn에서만 새 marker. missing/unreadable/foreign를 success로 바꾸지 않음; existing marker는 ownership 판정의 legacy 증거로 사용 가능 |
@@ -413,14 +413,14 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | `src/services/tui_prompt_dedupe.rs:233`~`:291`, `:328`; `runtime_binding/binding_access.rs:71`, `:97`, `:150`; `state.rs:89` | name keyed pending/observation/channel/runtime/anchor/native-turn/relay lease/steer/handoff/restore maps; provider-session→name reverse map | rename은 pending·relay lease·binding·dedup를 분리, hook context mismatch | 모든 map은 actual name을 유지. new preferred→actual resolver는 map 진입 **앞**에서만; map 자체에 두 키로 복제 금지. 중복 전달·stale capability 방지 |
 | `src/services/tui_prompt_dedupe/binding_context.rs:21`, `:68`, `:98`; `runtime_binding/binding_access.rs:71` | immutable context JSON path는 `<provider>/<nonce>.json` (name 불포함), 내용 tmux_session/owner root/channel/provider/host/expected native ID | live rename은 immutable context.tmux_session과 authority.session 불일치 | context 불변 유지. 새 name은 새 nonce context로만. provider/channel/ownership metadata의 좋은 대체 근거이나 context를 mutable alias registry로 변형하지 않음 |
 | `src/services/tui_prompt_dedupe/binding_events.rs:72`, `:240`, `:480`, `:685`, `:956`; `src/services/tui_o/writer/binding.rs:71` | durable binding log filename channel_id (이름 불포함), record.tmux_session 및 fold panes의 key 이름 | old/new 이름을 같은 pane으로 fold하면 incarnation/seq 오염 | old logs 원문·old pane key 유지. 신규 lifetime 새 record. #8119에서 log rewrite 필요 없음; historical reads는 record 실제 name으로 조회 |
-| `src/services/discord/tmux_watcher_registry.rs`의 wrapper·목적별 연산; `src/services/discord/health/relay_state.rs`의 `RegistryState`·`authoritative_session_bindings`·`owner_channel_for_tmux_session` | by_name watcher handles·channel reverse map·owner/restored-owner·reservation; live owner 우선 | generator 이름으로 restore하면 old watcher 두 개 생성/owner loss | registry 반환 actual name 우선, live claim > restored 유지. preferred name이 달라도 old watcher 살아 있으면 재사용. metadata mismatch는 소유 이전 허용 아님 |
-| `src/services/cluster/session_registry.rs:103`, `:149`, `:191`; `session_discovery.rs:174`, `:280`, `:387` | per-node matched registry 이름 key; expected_session_name과 saved session_key→live name 교집합 | expected name 새 생성만 하면 old live inventory 안 맞아 Removed/Added 이벤트 | discovery 후보를 explicit descriptors + durable actual locators + legacy parse로 확장하고 동일 canonical owner에 old live 우선. 이름 parse 기반 `tmux_name_and_segment_from_session_key`는 row.provider/channel_id로 대체 |
-| `src/services/tmux_common/spawn_markers.rs:18`, `:224`; `src/services/discord/tmux_session_files.rs:83`; `src/services/discord/tmux/turn_lifecycle.rs`의 `restored_watcher_turn_from_inflight` | generation mtime path·panel instance `<name>#<spawn_nonce>`·offset resume에서 name equality | rename하면 panel reset, generation 0, offset 재송신 | old markers/name/nonce/offset 그대로. 새 이름으로 generation/nonce 복사하지 않음; 신규 lifetime만 새 marker |
+| [pre-T3 tmux watcher registry](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher_registry.rs)의 wrapper·목적별 연산; `src/services/discord/health/relay_state.rs`의 `RegistryState`·`authoritative_session_bindings`·`owner_channel_for_tmux_session` | by_name watcher handles·channel reverse map·owner/restored-owner·reservation; live owner 우선 | generator 이름으로 restore하면 old watcher 두 개 생성/owner loss | registry 반환 actual name 우선, live claim > restored 유지. preferred name이 달라도 old watcher 살아 있으면 재사용. metadata mismatch는 소유 이전 허용 아님 |
+| `src/services/cluster/session_registry.rs:103`, `:149`, `:191`; [pre-T3 session discovery L174](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/cluster/session_discovery.rs#L174-L387) | per-node matched registry 이름 key; expected_session_name과 saved session_key→live name 교집합 | expected name 새 생성만 하면 old live inventory 안 맞아 Removed/Added 이벤트 | discovery 후보를 explicit descriptors + durable actual locators + legacy parse로 확장하고 동일 canonical owner에 old live 우선. 이름 parse 기반 `tmux_name_and_segment_from_session_key`는 row.provider/channel_id로 대체 |
+| `src/services/tmux_common/spawn_markers.rs:18`, `:224`; [pre-T3 tmux session files L83](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_session_files.rs#L83); [pre-T3 turn lifecycle](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux/turn_lifecycle.rs)의 `restored_watcher_turn_from_inflight` | generation mtime path·panel instance `<name>#<spawn_nonce>`·offset resume에서 name equality | rename하면 panel reset, generation 0, offset 재송신 | old markers/name/nonce/offset 그대로. 새 이름으로 generation/nonce 복사하지 않음; 신규 lifetime만 새 marker |
 | `src/services/session_backend.rs:109`, `:344`, `:368`, `:383`, `:507` | process fallback registry handle·stop marker·active-turn guard도 name key | tmux만 바꾸면 process mode에도 old follow-up miss | host 종류와 관계없이 actual name 불투명. process mode 별도 smoke 계약 포함. host 추상화 확대는 #7583으로 남김 |
 | `src/services/provider_cli/paths.rs:23`, `:71`, `:76` | launch artifact filename = sanitized session_key + SHA digest | 표시명만 바꿔 새 key 만들면 old launch artifact 미조회 | artifact는 resolved actual key로 조회. 새 artifact만 새 key. 현재 digest가 raw Unicode 바이트에 민감하므로 old keys NFC 재작성 금지 |
 | `src/db/session_agent_resolution.rs:7`, `:17`, `:23`, `:192`; `src/db/dispatched_sessions/thread_gc.rs:8`, `:28`, `:65`, `:95` | thread/agent 복원은 canonical fields 우선 + 이름 legacy fallback; GC backfill 옛 suffix 파싱 | 새 `<agent>-ID`를 일반 parser로 확대하면 채널명을 thread로 오인해 GC 대상 확대 | 신규 thread write는 thread_channel_id를 반드시 직접 저장. old `-tID` fallback만 보존. 새 이름의 마지막 숫자만 보고 thread 판정 금지. GC 범위/status·deletable·child guard는 그대로 |
 | `src/db/dispatched_sessions/hosted_execution.rs:36`, `:47`, `:77`; `src/services/session_host/resolve.rs:70`, `:118`, `:156` | Herdr owner.logical_key·source_ref.logical_key는 name 포함 full key; location은 socket/named-session/pane ID; resolver row/host/inflight 증거 투표 | logical name rename만으로 owner/source_ref·host marker divergence | Herdr pane ID/host locator를 target 권위로 유지, logical_key old value 보존. 새 pane label은 display만. #8119에서 hosted execution schema·consent·termination authority는 건드리지 않음 |
-| `src/services/termination_audit.rs:179` | audit legacy key = host:name | 새 이름 세션 audit는 새 key, historical joins 혼동 가능 | audit event가 가진 actual key/name을 그대로 기록. canonical session ID가 있으면 별도 추적, 과거 audit rewrite 불필요 |
+| [pre-T3 termination audit L179](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/termination_audit.rs#L179) | audit legacy key = host:name | 새 이름 세션 audit는 새 key, historical joins 혼동 가능 | audit event가 가진 actual key/name을 그대로 기록. canonical session ID가 있으면 별도 추적, 과거 audit rewrite 불필요 |
 
 ### main에 이미 충족된 것 / 재구현하지 않을 것
 
@@ -468,15 +468,15 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | ID | file:line | 현재 무엇을 읽고 무엇을 결정하는가 | r2 처분 |
 |---|---|---|---|
 | K01 | `domain/session_identity.rs:88` | legacy/namespaced key의 마지막 `:` 꼬리를 tmux name으로 추출 | **자동(A)**. 문법 parser는 유지. 새 primary tail이 현재 물리 이름이므로 opaque tail로 해석해도 맞음. |
-| K02 | `services/stale_turn_reconciler/host_repair.rs:71` | 정책이 받은 key의 tmux name으로 host target/evidence를 만듦 | 일반 policy SELECT primary는 **자동(A)**. explicit alias 입력 경계는 **S3**에서 기존 locator resolver 결과 primary로 정규화한 뒤 probe/kill. |
+| K02 | [pre-T3 host repair L71](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/stale_turn_reconciler/host_repair.rs#L71) | 정책이 받은 key의 tmux name으로 host target/evidence를 만듦 | 일반 policy SELECT primary는 **자동(A)**. explicit alias 입력 경계는 **S3**에서 기존 locator resolver 결과 primary로 정규화한 뒤 probe/kill. |
 | K03 | `server/routes/agents_crud.rs:1032` | dashboard listing의 row/session key→name→restart gate local tmux 판정 | **자동(A)**. S9에서 출력 primary가 신형이고 실제 중지로 신형 세션이 사라지는 회귀를 추가. |
 | K04 | `server/routes/dispatched_sessions.rs:195` | stale-turn reconcile 후 요청 key 꼬리로 mailbox foreground release | 현재 listing primary 요청은 **자동(A)**. **S3**에서 old-alias 요청을 reconcile이 선택한 current primary로 변환한 뒤 release, 이름을 raw 요청에서 다시 만들지 않음. |
 | K05 | `services/agents/turn.rs:414` | `extract_tmux_name` facade: turn/event 표시·조회에 key tail 제공 | **자동(A)**. 신규 current primary는 새 이름. 역사 event key는 원문 보존, current로 일괄 rewrite하지 않음. |
 | K06 | `services/auto_queue/runtime.rs:124,565` | provider fallback과 thread row의 name을 얻어 slot reset host guard 검사 | current row name은 **자동(A)**. provider 역파싱 제거는 기존 **S3**, structured provider 우선. |
-| K07 | `services/cluster/session_discovery.rs:390` | 저장 key의 tmux name→provider/channel segment directory 구성 | 이름 위치는 **자동(A)**. 의미 역파싱은 기존 **S2** metadata directory 전환으로 수정. |
+| K07 | [pre-T3 session discovery L390](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/cluster/session_discovery.rs#L390) | 저장 key의 tmux name→provider/channel segment directory 구성 | 이름 위치는 **자동(A)**. 의미 역파싱은 기존 **S2** metadata directory 전환으로 수정. |
 | K08 | `services/discord/admin_host_guard.rs:112,183` | explicit key→approved name, managed reset에서 channel 이름 재생성 우선 후 key fallback | **S2/S8b1**: 저장 current row/actual locator 우선으로 lookup 순서 수정. explicit old alias는 current primary를 resolve. pure tail parser 자체는 유지. |
 | K09 | `services/discord/health/recovery.rs:265` | health recovery에서 생성한 이름 없을 때 저장 key의 name 사용 | stored primary 부분은 **자동(A)**. 생성명 우선 문제는 기존 **S8b1**에서 row 우선 전환. |
-| K10 | `services/discord/host_defer_gate.rs:107,132` | canonical row에서 derive한 key/name으로 hold/defer/recovery 판단 | **자동(A)**. query가 반환하는 primary가 신형이며 row ambiguity/Unknown 정책은 그대로. |
+| K10 | `[pre-T3 host defer gate L107](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_defer_gate.rs#L107),132` | canonical row에서 derive한 key/name으로 hold/defer/recovery 판단 | **자동(A)**. query가 반환하는 primary가 신형이며 row ambiguity/Unknown 정책은 그대로. |
 | K11 | `services/discord/host_key_derivation.rs,111,117,164` | canonical row resolver가 돌려준 primary를 그대로 반환하고 name 추출 | **자동(A)**. r1 effective descriptor 대체기계를 삭제해도 `primary tail=current physical name` 불변식으로 정합. |
 | K12 | `services/discord/session_identity.rs:3` | central `SessionIdentity`/tail helper의 re-export | **자동(A)**. re-export 유지, 실행 효과/별도 parse 없음. |
 | K13 | `services/discord/tmux_reaper/host_guard.rs` (removed; former lines 89) | owned key가 구조적으로 parse되는지 확인한 뒤 keyed teardown guard | current stored primary는 **자동(A)**. old execution pin은 current 이름으로 느슨하게 alias 합치지 않고 기존 nonce/host guard 유지(S5 계약). |
@@ -485,13 +485,13 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K16 | `services/dispatched_sessions/hosted_cleanup/thread_gc.rs:15` | GC row.session_key의 name 하나에 owner marker와 session_presence 보호 probe | **자동(A)**. 새 primary→새 실제 name probe. old 이름 부재가 새 live session 부재로 오인되지 않는 회귀 시험. |
 | K17 | `services/dispatched_sessions/listing.rs:236` | API listing의 key→tmux_session_name 표시 helper | **자동(A)**. primary가 새 name을 표시. S9는 단순 “동일 key 전달” 대신 실제 stop 효과 단언. |
 | K18 | `services/dispatched_sessions/output.rs:163` | row id로 읽은 primary→capture/output name 및 host guard | **자동(A)**. row primary에서 새 name을 얻음. 과거 explicit transcript pin은 별도 원문 보존. |
-| K19 | `services/dispatched_sessions/tmux_cleanup.rs:27` | raw 요청 key→name을 먼저 만들고 DB row/provider/host를 읽어 kill-tmux | 새 primary 요청은 **자동(A)**. old-alias HTTP 입력은 **S3**에서 current primary resolve 후 name/marker/probe/kill. |
+| K19 | [pre-T3 tmux cleanup L27](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/dispatched_sessions/tmux_cleanup.rs#L27) | raw 요청 key→name을 먼저 만들고 DB row/provider/host를 읽어 kill-tmux | 새 primary 요청은 **자동(A)**. old-alias HTTP 입력은 **S3**에서 current primary resolve 후 name/marker/probe/kill. |
 | K20 | `services/queue.rs:137,453,735` | active dispatch/channel cancel이 `SELECT s.session_key`(primary)→tmux name→lifecycle stop | **자동(A)**. queue cancel 대상이 새 name. PG+host fake 또는 격리 tmux 회귀에서 새 세션 중지·queue 보존 효과를 확인. |
 | K21 | `services/queue/http_force.rs:148` | selected row의 primary에서 응답 `tmux_session` 표시(Herdr termination 응답 포함) | **자동(A)**. 표시/현재 row key 일치. Herdr pane 제어는 원래 pane ID여서 key tail로 바꾸지 않음. |
 | K22 | `services/routines/session_control.rs:251,431,476,853` | local helper가 ownership token 또는 latest thread row key의 tail을 추출 | latest current primary는 **자동(A)**. persisted fresh-run ownership token은 **실행 pin**이므로 그대로 유지, alias로 successor 물리 이름을 강제로 선택하지 않음. synthetic routine row를 canonical channel 승격에 섞지 않는 S6 계약과 함께 검증. |
 | K23 | `services/session_host/resolve.rs:162` | supplied matched key 꼬리의 host_kind marker로 host evidence 구성 | current primary는 **자동(A)**. **S2**에서 임의 HTTP alias가 SessionKey 증거로 들어오는 경계는 current primary로 정규화. pinned inflight host locator/nonce는 유지. |
 | K24 | `services/session_resume.rs:226` | raw resume key의 name으로 provider/owner load와 local rebind 대상 결정 | 새 primary는 **자동(A)**. **S3**에서 old alias→current primary를 먼저 resolve; old name으로 rebind하지 않음. |
-| K25 | `services/tmux_turn_liveness/cleanup_host.rs` (기준 line 22; 현재 `services/session_host/idle_cleanup.rs`의 `first_non_tmux_marker`) | cleanup row locator key마다 host marker가 absent/tmux인지 확인 | current primary는 **자동(A)**. `locator_keys()`가 갖는 historical/source locator를 무조건 current로 치환하면 host proof를 지우므로 기존 all-locators 검사는 유지. alias 증거가 충돌하면 기존 보존. |
+| K25 | [pre-T3 cleanup host](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness/cleanup_host.rs) (기준 line 22; 현재 `services/session_host/idle_cleanup.rs`의 `first_non_tmux_marker`) | cleanup row locator key마다 host marker가 absent/tmux인지 확인 | current primary는 **자동(A)**. `locator_keys()`가 갖는 historical/source locator를 무조건 current로 치환하면 host proof를 지우므로 기존 all-locators 검사는 유지. alias 증거가 충돌하면 기존 보존. |
 | K26 | 현재 `db/dispatched_sessions/termination.rs:80,88` | `resolve_session_locator_pg`가 돌려준 current key로 `WHERE session_key=$1` exact-primary SELECT | **자동(A)**. DB loader는 이미 alias→primary resolve. **S3**의 service층 K15/K19/K24는 이 load 결과 current key를 실제 name 결정에도 사용하도록 전달 적응만 필요. |
 
 S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리해 Refused/Held로 반환한다. 미등록 fresh 슬롯은 다음 정리까지 남을 수 있으며, incarnation 기반 정리는 S3 계약이다. marker-publication 실패의 기존 cleanup 조건은 유지한다.
@@ -546,7 +546,7 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 | `docs/relay-state-contract.md` | 1295 | grace의 managed-session 예시를 표식 기준 설명으로 갱신. |
 | `docs/session-binding.md` | 15, 22, 23, 24, 25, 26, 33, 37, 41, 103, 141, 178 | 공개 계약 재작성. 44byte 충돌 불가 주장(68-70)이 실제 동작과 모순; canonical/alias 절은 재사용. |
 | `docs/source-of-truth.md` | 91 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
-| `docs/statecharts/session-lifecycle/TmuxSession.tla` | 4 | 현재 모델의 이름 하나=채널 세션 하나 전제. ownership/dual-read가 수명 판정을 바꾸면 기존 모델 갱신. |
+| [당시 TmuxSession 모델](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/statecharts/session-lifecycle/TmuxSession.tla) | 4 | 이름 하나=채널 세션 하나 전제를 검증했던 퇴역 모델. 현역 이름 계약은 [SessionNaming](statecharts/session-lifecycle/SessionNaming.tla). |
 | `scripts/deploy-release.sh` | 396, 1277 | dcserver 수동 fallback 세션. worker 이름과 별도라 기본값 유지; 기존 kill 권한 확대 금지. |
 | `scripts/e2e/post_deploy_relay_continuity.py` | 80, 86 | 문서형 before/after fixture. 옛/새 공존 예제로 교체. |
 | `scripts/e2e/run_tui_relay.py` | 467 | 중앙 E2E 이름 writer. 신형 기본 이름 + 실제 바인딩이 선택한 옛 locator 허용. |
@@ -585,7 +585,7 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 - `src/services/herdr_launch.rs:347-350`: workspace label은 `logical_key#nonce`. `prepared.rs:37,58`이 create 요청에 전달. `src/services/herdr_launch/unplaced.rs:101-113`는 정확한 logical_key 또는 `logical_key#32hex`만 자기 후보로 읽는다. **표시용 label을 단순 에이전트명으로 바꾸면 orphan/adopt 판정이 깨진다.** 새 display label을 identity marker와 분리하거나 이 naming 이슈에서는 workspace ownership label을 보존해야 한다.
 - `src/services/session_host/herdr/model.rs:238-243,268-293`: label/cwd는 JSON String, pane 제어는 별도 `pane_id`/`workspace_id` 기반. 이 프로토콜에는 pane name이나 rename 요청이 없다. 한글 label 실물 생성은 부모의 격리 herdr에서 검증하며 사용자 herdr는 조작하지 않는다.
 - `src/services/herdr_launch.rs:355-363`: launch command는 절대 cwd/한 줄 non-control 조건. shell line의 Unicode 자체를 거부하지 않음.
-- `src/services/process.rs:596-600`: POSIX `shell_escape`는 단따옴표로 감싸고 내부 `'`를 `'\''`로 치환, Unicode 바이트 보존. `src/services/claude/tui_session_launch/prepared.rs:82`가 script 경로에 적용. 외부 명령은 argv 사용, session-target과 pane-target 문법을 구분하며 pane-target에는 `=name:`를 사용. r2 정확 target 실측은 부록 D.
+- `src/services/process.rs:596-600`: POSIX `shell_escape`는 단따옴표로 감싸고 내부 `'`를 `'\''`로 치환, Unicode 바이트 보존. [pre-T3 prepared L82](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/prepared.rs#L82)가 script 경로에 적용. 외부 명령은 argv 사용, session-target과 pane-target 문법을 구분하며 pane-target에는 `=name:`를 사용. r2 정확 target 실측은 부록 D.
 - `dashboard/src/components/settings/SettingsProvidersModel.ts:57-58`의 attach 문자열은 quoting이 없지만 **provider login 전용 `adk-login-*` 이름**이다. worker naming 변경에 확대하지 않으며 일반 사용자 이름 shell 문자열에 재사용하지 않는다.
 
 ## 외부 스킬 이름만 검색한 목록
@@ -991,8 +991,8 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 
 | P2-6 파일:줄 | 현 판정 | 새 방향의 대체/시험 |
 |---|---|---|
-| `src/services/codex_tui/execution_end/capture.rs:40` | `tmux_owner_path` 읽은 owner와 execution context owner 일치 | `tmux_owner_path→session_temp_path→class formatter` 경유이므로 자동 올바른 v1/v2 위치. 새 v2 owner+nonce/context fixture에서 capture 성공, raw legacy 경로만 둔 fixture는 불일치로 거절 |
-| `src/services/codex_tui/execution_end/confirm.rs:102` | vacancy/nonce 확인 후 owner NotFound는 현 정책상 허용 | formatter가 total이므로 manifest unknown을 NotFound로 압축하는 새 실패가 사라짐. 현 NotFound 의미를 넓히지 않고 v2 correct owner/changed owner fixture로 기존 조건 유지 확인 |
+| [pre-T3 capture L40](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L40) | `tmux_owner_path` 읽은 owner와 execution context owner 일치 | `tmux_owner_path→session_temp_path→class formatter` 경유이므로 자동 올바른 v1/v2 위치. 새 v2 owner+nonce/context fixture에서 capture 성공, raw legacy 경로만 둔 fixture는 불일치로 거절 |
+| [pre-T3 confirm L102](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L102) | vacancy/nonce 확인 후 owner NotFound는 현 정책상 허용 | formatter가 total이므로 manifest unknown을 NotFound로 압축하는 새 실패가 사라짐. 현 NotFound 의미를 넓히지 않고 v2 correct owner/changed owner fixture로 기존 조건 유지 확인 |
 | `src/services/discord/health/o_transition/codex_context.rs:236` | context/nonce/owner/watcher binding 일치 | 같은 중앙 formatter로 자동 해결. v2 owner marker fixture와 원인 제거 hash formatter mutant RED |
 
 세 reader가 source authority를 잃는 문제가 해결됐다는 것이 아니다. **manifest layout Unknown 때문에 독립 적응해야 한다는 요구가 사라진 것**이며 기존 owner/nonce/vacancy guard는 그대로다. P2-6의 별도 prod 수정 항목은 이 사유로 삭제하고 위 contract fixture에 포함한다.
@@ -1073,13 +1073,13 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/cluster/session_matcher.rs:426` | C: public expected_session_name helper: 이름/숫자 raw basis | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/adk_session.rs:84` | C/R/S: override가 있으면 synthetic basis, 없으면 channel basis로 sessions key 생성 | 명시 kind/ID를 producer부터 전달; raw hint 분류 금지 |
 | `src/services/discord/admin_host_guard.rs:145` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/admin_host_guard.rs:185` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/admin_host_guard.rs:300` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 admin host guard L185](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L185) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 admin host guard L300](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L300) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/control.rs:205` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/control.rs:537` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/control/managed_reset.rs:27` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/control/provider_reset.rs:34` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/commands/control/relaunch.rs:71` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 relaunch L71](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/relaunch.rs#L71) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/diagnostics/reports.rs:209` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/diagnostics/reports.rs:314` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/commands/tui_passthrough.rs:225` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
@@ -1088,9 +1088,9 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/health/recovery/channel_runtime.rs` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/health/recovery/runtime_lookup.rs:130` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/health/turn_deliver/inject.rs:283` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/host_defer_gate.rs:72` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/host_teardown_gate.rs:96` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/host_teardown_gate.rs:293` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 host defer gate L72](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_defer_gate.rs#L72) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 host teardown gate L96](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_teardown_gate.rs#L96) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 host teardown gate L293](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/host_teardown_gate.rs#L293) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/recovery_engine/manual_rebind/mod.rs:265` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs:74` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/recovery_engine/restore_inflight.rs:307` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
@@ -1100,7 +1100,7 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/router/message_handler/headless_turn.rs:571` | C/DM: late owner read에 channel pane와 synthetic pane가 같은지 판정 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/router/message_handler/headless_turn/entrypoints.rs:124` | C/DM: 생성된 pane가 channel canonical pane와 같은지 own 판정 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/router/message_handler/headless_turn/routine_metadata.rs:83` | C/DM/R/S: label 우선, 없으면 channel_name으로 headless physical locator 생성 | 명시 kind/ID를 producer부터 전달; raw hint 분류 금지 |
-| `src/services/discord/router/message_handler/tui_followup/nameless_gate.rs:93` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 nameless gate L93](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/tui_followup/nameless_gate.rs#L93) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/session_idle_cleanup.rs:88` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/session_runtime.rs:279` | C: DB cwd와 live tmux pane cwd 재조정 대상 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/session_runtime/restore_cwd.rs:162` | C: DB cwd/JSONL selector의 channel-scoped key 또는 correction target 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
@@ -1109,25 +1109,25 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 227) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 420) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 493) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/tmux_restart_handoff.rs:206` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 tmux restart handoff L206](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_restart_handoff.rs#L206) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs` (`resolve_rehydrated_tmux_channel_id` / `rehydrated_channel_id_for_segment`) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/turn_stop/owned_input_stop.rs:88` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 owned input stop L88](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_stop/owned_input_stop.rs#L88) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/turn_presence/activity/unbound.rs:91` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/turn_presence/activity/unbound.rs:104` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:163` | S: scheduled:<definitionID>와 receipt.name 일치 검사 | scheduled definition ID/provider 경로, receipt key 우선 |
 | `src/services/discord/turn_presence/supervisor.rs:916` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore.rs:64` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore.rs:111` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore.rs:818` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore_core.rs:26` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore_mapping.rs:36` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore_support.rs:58` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore L64](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L64) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore L111](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L111) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore L818](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore.rs#L818) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore core L26](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore_core.rs#L26) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore mapping L36](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore_mapping.rs#L36) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| [pre-T3 restore support L58](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/restore_support.rs#L58) | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/routines/agent_executor/reliability.rs:245` | R: routine_name/agentID로 fresh provider liveness probe 대상 재구성 | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 | `src/services/routines/fresh_session_reaper.rs:69` | R: routine_name/agentID로 fresh routine 정리 대상 후보 재구성 | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 | `src/services/routines/session_control.rs:433` | C: 저장 session_key 없을 때 primary-name 또는 parent-tID fallback | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/routines/session_control.rs:686` | R: fresh teardown의 routine_name/agentID fallback locator | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 
-중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `cluster/session_matcher.rs`의 `insert`는 `expected_session_name_for`를 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), `watchers/lifecycle/watcher_install_fixture_tests.rs:55`는 prod 호출 수에서 뺐다.
+중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `cluster/session_matcher.rs`의 `insert`는 `expected_session_name_for`를 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), [pre-T3 watcher install fixture tests L55](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs#L55)는 prod 호출 수에서 뺐다.
 
 ## 5. RED 계약·뮤턴트 보강
 
@@ -1193,6 +1193,8 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 나머지 모델 반례는 raw `*-withoutabsenceguard.out`의 LiveOldNotPromoted, `*-withoutnoncecas.out`의 primary 동등성, `*-withoutpromotionnonceguard.out`의 PromotionNonceWasCurrent, `*-duplicatekill.out`의 NoDuplicateKill을 확인한다. 이들은 **제안 계약을 바꾼 모델 반례**이며 현 Rust 버그 재현이 아니다. 사용자 cargo 금지에 따라 실제 PG/Rust 재생은 미실시이며 S2의 PG 승격/늦은 nonce CAS/queue 취소·중지·thread GC 회귀와 restart E2E 수용 시험으로 넘긴다. 여러 채널의 동시 할당·host witness 교체·동시 stop·inflight 복구/alias resolver의 SQL interleaving은 여기서 제외했다.
 
 ## 재현
+
+아래는 T3 전 기준 커밋의 역사적 재현이다. 현재 체크아웃의 현역 모델은 [SessionNaming](statecharts/session-lifecycle/SessionNaming.tla)·[SessionNameDualRead](statecharts/session-lifecycle/SessionNameDualRead.tla)·[HerdrSession](statecharts/session-lifecycle/HerdrSession.tla)이고, 퇴역한 세션 호스트 모델·cfg는 원래 기준 커밋에서 확인한다.
 
 S2에서 이식한 저장소 모델·관련 cfg·SessionNaming 모듈·view를 새 scratch로 복사한 뒤 직접 TLC를 실행한다. 전체 cfg 실행 명령은 외부 로그의 `run_all.py`에 있고 cfg마다 stdout에 명령 원문이 남아 있다. 차트는 다음과 같이 같은 skill worker로 새 stage에 만든다(stage는 먼저 빈 디렉터리로 생성):
 

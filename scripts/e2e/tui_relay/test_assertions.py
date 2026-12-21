@@ -474,7 +474,7 @@ class E4ProviderBodyWait(unittest.TestCase):
 
     def run_e4(self, cell, bodies, *, delete_bodies_after_first_fetch=False):
         scenario = driver.yaml.safe_load(
-            (ROOT / "tests/e2e/tui_relay/scenarios/E-4-direct-input-relay.yaml").read_text())
+            (ROOT / "tests/e2e/tui_relay/scenarios/retired/E-4-direct-input-relay.yaml").read_text())
         driver.validate_scenario_schema(scenario)
         bot = assertions.provider_bot_id(driver.cell_provider(cell))
         warmup = [{"id": "11", "content": "[E2E:E4:WARMUP]", "author": {"id": bot, "bot": True}, "type": 0}]
@@ -555,11 +555,11 @@ class E4ProviderBodyWait(unittest.TestCase):
 
 
 class ProviderAuthorScenarios(unittest.TestCase):
-    """E-1/E-2/E-36/E-50/E-51/E-63/E-64 accept a turn body only from the cell's provider bot."""
+    """E-1/E-2/E-36/E-50/E-51/E-63 accept a turn body only from the cell's provider bot."""
 
     NOTIFY_BOT = E4ProviderBodyWait.NOTICE_BOT
     SCENARIOS = {"E-1": "claude", "E-2": "claude", "E-36": "claude", "E-50": "claude", "E-51": "codex",
-                 "E-63": "claude", "E-64": "claude"}
+                 "E-63": "claude"}
 
     @staticmethod
     def load(scenario_id):

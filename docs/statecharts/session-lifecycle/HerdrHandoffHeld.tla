@@ -46,8 +46,9 @@ Rejudge == /\ Front <= N /\ ~journal /\ Mapped /\ ~ended
            /\ UNCHANGED <<ended, up, failures, spender, wait, q, holds, looks, delivered, retained, told, wrong, early, booted, armed, lookErr, streak, capped>>
 \* Without a journal the ordinary path owns the front: one reserve on its own target.
 Ordinary == /\ Front <= N /\ ~journal /\ ~(Mapped /\ ~ended)
-            /\ q' = [q EXCEPT ![Front] = "delivered"]
-            /\ delivered' = [delivered EXCEPT ![Front] = @ + 1] /\ holds' = 0
+            /\ q' = [q EXCEPT ![Front] = IF Mapped THEN "delivered" ELSE "refused"]
+            /\ delivered' = IF Mapped THEN [delivered EXCEPT ![Front] = @ + 1] ELSE delivered
+            /\ holds' = 0
             /\ UNCHANGED <<journal, orig, ended, up, failures, spender, wait, looks, retained, told, wrong, early, booted, armed, lookErr, streak, capped>>
 \* An ended journal is dropped once its channel left Herdr.
 CanRelease == /\ Front <= N /\ journal /\ Policy # "before" /\ Left /\ Mutant # "NoRelease"
@@ -187,18 +188,18 @@ TypeOK == /\ journal \in BOOLEAN /\ ended \in BOOLEAN /\ up \in BOOLEAN /\ wrong
           /\ failures \in 0..Cap /\ wait \in 0..(2^Cap) /\ holds \in 0..(Cap + 1)
           /\ looks \in [Ids -> 0..(Cap + 1)] /\ armed \in {"off", "deadline", "asleep"}
           /\ lookErr \in 0..(LookupCap + 1) /\ streak \in 0..(LookupCap + 1) /\ capped \in BOOLEAN
-          /\ q \in [Ids -> {"incoming", "queued", "delivered", "retained", "cancelled"}]
+          /\ q \in [Ids -> {"incoming", "queued", "delivered", "retained", "refused", "cancelled"}]
 InputOnce == \A i \in Ids: delivered[i] + retained[i] <= 1
 \* No silent loss: an input that left the queue was delivered, retained or cancelled by its person.
-NoLoss == \A i \in Ids: q[i] \in {"incoming", "queued", "cancelled"} \/ delivered[i] + retained[i] = 1
+NoLoss == \A i \in Ids: q[i] \in {"incoming", "queued", "cancelled", "refused"} \/ delivered[i] + retained[i] = 1
 \* Safety: the timer never re-holds one front more often than the budget.
 BoundedHolds == holds <= Cap
 \* An input is retained only after its own looks spent the budget, never on another's count.
 OwnBudget == \A i \in Ids: retained[i] = 1 => looks[i] >= Cap
 \* Only an ended journal of a channel that left Herdr is dropped with its input still queued.
 OnlyEndedLeftReleased == ~wrong
-\* An ended journal on a channel that left Herdr never costs its input.
-EndedLeftDelivers == (~Mapped /\ Ended) => \A i \in Ids: retained[i] = 0
+\* An unmapped channel cannot deliver through an interactive host.
+EndedLeftFailsClosed == (~Mapped /\ Ended) => \A i \in Ids: delivered[i] = 0 /\ retained[i] = 0
 \* A real handoff on a mapped channel is never cut short into a retained input.
 InProgressDelivers == (Mapped /\ Host = "herdr" /\ ~CloseFails) => \A i \in Ids: retained[i] = 0
 \* No input reaches a host before the old pane's end is confirmed.
@@ -216,6 +217,6 @@ StopsOnStreak == capped => streak >= LookupCap
 \* LookupKeepsInput on HerdrHandoffHeldLookupCap.cfg).
 LookupKeepsInput == [][(DeadlineLook \/ WakeFail) => UNCHANGED <<journal, orig, ended, up, failures, spender, wait, q, holds, looks, delivered, retained, told>>]_vars
 \* Liveness: every input is delivered, or retained and told, or cancelled by its person.
-FrontProgress == <> (\A i \in Ids: q[i] \in {"delivered", "retained", "cancelled"}
+FrontProgress == <> (\A i \in Ids: q[i] \in {"delivered", "retained", "refused", "cancelled"}
                                    /\ (retained[i] = 1 => told[i] = 1))
 ====

@@ -271,7 +271,7 @@ HObserve ==
        ELSE [handoff EXCEPT !.step = "literal", !.attempt = "literal_intent"]
 
 \* Proposed compare-and-write port: check and physical write are one abstract step.
-\* Implementation must prove that fence; LegacyTmuxGate supplies no such authority.
+\* Implementation must prove that fence; A missing host observation supplies no such authority.
 HLiteral ==
     /\ srv = "up" /\ handoff.step = "literal"
     /\ HandoffPolicy = "r1" \/ HLiteralReady

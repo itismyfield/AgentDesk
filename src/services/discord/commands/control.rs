@@ -21,6 +21,8 @@ pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
 mod herdr_recovery;
 pub(in crate::services::discord) use clear_report::ClearReport;
+#[cfg(all(test, unix))]
+mod model_catalog_observation_tests;
 mod managed_reset;
 #[cfg(all(test, unix))]
 use managed_reset::VERIFIED_CODEX_RESET_REFUSAL;

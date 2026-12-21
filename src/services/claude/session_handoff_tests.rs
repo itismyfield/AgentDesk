@@ -68,3 +68,33 @@ fn o_reads_only_a_cursor_its_own_bind_would_continue() {
         "two stored variants of one file"
     );
 }
+
+
+#[test]
+fn resumed_start_matches_only_the_successor_native_id_and_context() {
+    use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
+    use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+    let session = "00000000-0000-4000-8000-000000000053";
+    let old = "00000000000000000000000000000001";
+    let next = "00000000000000000000000000000002";
+    let context: BindingContext = serde_json::from_value(serde_json::json!({
+        "schema": 1, "provider": "claude", "created_at": chrono::Utc::now(),
+        "execution_nonce": old, "tmux_session": "AgentDesk-claude-resume-start",
+        "channel_id": 7503, "owner_runtime_root": "/fixture", "host": "test-node",
+        "expected_native_session_id": session, "launch_mode": "resume"
+    })).unwrap();
+    let mut event = HookEvent {
+        provider: "claude".into(),
+        session_id: session.into(),
+        kind: HookEventKind::SessionStart,
+        payload: serde_json::json!({"source":"resume"}),
+        original_context: Some(context),
+        ..Default::default()
+    };
+    assert!(!resumed_start(&event, session, next));
+    event.original_context.as_mut().unwrap().execution_nonce = next.into();
+    event.payload["source"] = "startup".into();
+    assert!(!resumed_start(&event, session, next));
+    event.payload["source"] = "resume".into();
+    assert!(resumed_start(&event, session, next));
+}

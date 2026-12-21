@@ -136,9 +136,9 @@ def validate_workflow_contract(
         return
     mutation_job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
     strategy = mutation_job.get("strategy")
-    if strategy != {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}}:
+    if strategy != {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3]}}:
         raise ManifestError(
-            f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must execute all seven mutation shards"
+            f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must execute all four mutation shards"
         )
     steps = mutation_job.get("steps")
     if not isinstance(steps, list):
@@ -160,7 +160,7 @@ def validate_workflow_contract(
     if (
         not isinstance(env, dict)
         or env.get("RELAY_AUTHORITY_MUTATION_SHARD_INDEX") != "${{ matrix.shard }}"
-        or str(env.get("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL")) != "7"
+        or str(env.get("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL")) != "4"
     ):
         raise ManifestError("workflow mutation job must pass its shard index and total")
 

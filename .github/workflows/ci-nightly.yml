@@ -824,14 +824,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RELAY_AUTHORITY_MUTATION_SHARD_INDEX: ${{ matrix.shard }}
-      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "7"
+      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "4"
       # A lost runner skips the always() upload, so the sampler uploads copies at these build-step minutes.
       RUNNER_MEMORY_EXPORT_MINUTES: "15 30 45 50 55 58 60"
       RUNNER_MEMORY_EXPORT_NAME: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

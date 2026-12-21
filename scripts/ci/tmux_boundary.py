@@ -40,7 +40,7 @@ TMUX_SHELL_COMMAND_PATTERN = re.compile(
 
 
 def is_adapter(rel: str) -> bool:
-    roots = ("src/services/session_host/tmux_host", "src/services/platform/tmux")
+    roots = ("src/services/platform/tmux",)
     return any(rel == root + ".rs" or rel.startswith(root + "/") for root in roots)
 
 

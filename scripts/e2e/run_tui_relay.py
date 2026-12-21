@@ -187,6 +187,7 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "durable_record_probe",
     "dirty_active_residue",
     "restart_incarnations",
+    "herdr_restart_continuity",
     "prompt_sends",
     "midturn_kill",
     "interrupted_tool_result",
@@ -5037,7 +5038,7 @@ def main() -> int:
 
     previous_alarm = _arm_phase_deadline(args.phase_deadline_s, phase_scenario_id) if args.phase_deadline_s else None
     try:
-        with lease.acquire(lease_token, cell=cell.replace("-herdr", "-tui")) if not args.dry_run else _null_lease(run_id):
+        with lease.acquire(lease_token, cell=cell) if not args.dry_run else _null_lease(run_id):
             for scenario in scenarios:
                 active_scenario, partial_result_sink = scenario, {}
                 print(f"[e2e] running {scenario.get('id')} cell={cell}")

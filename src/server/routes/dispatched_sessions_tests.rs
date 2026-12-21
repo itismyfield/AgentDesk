@@ -1018,3 +1018,18 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[test]
+fn unrecognized_session_labels_do_not_override_recorded_provider() {
+    use crate::services::provider::{ProviderKind, session_source::session_provider};
+    let unknown = "s3-unregistered-codex-123";
+    assert_eq!(session_provider(None, None, unknown), None);
+    assert_eq!(
+        session_provider(None, Some("codex/hash/host:s3-unregistered-codex-123"), unknown),
+        Some(ProviderKind::Codex),
+    );
+    assert_eq!(
+        session_provider(Some("claude"), Some("codex/hash/host:s3-unregistered-codex-123"), unknown),
+        Some(ProviderKind::Claude),
+    );
+}

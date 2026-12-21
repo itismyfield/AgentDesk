@@ -180,3 +180,170 @@ fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
         assert_eq!(ledger.withdrawn.get(), 1);
     }
 }
+
+#[test]
+fn native_busy_modal_and_full_ledger_refuse_without_sending() {
+    use crate::services::codex_tui::busy_inject::Ledger;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Full(Cell<usize>);
+    impl Ledger for Full {
+        fn register(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            false
+        }
+        fn withdraw(&self) {
+            panic!("a refused reservation must not be withdrawn");
+        }
+    }
+
+    for (index, (screen, veto, reservations)) in [
+        ("overlay.ansi", Veto::Modal, 0),
+        ("review_picker.ansi", Veto::Modal, 0),
+        ("busy_empty.ansi", Veto::LedgerFull, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rig = rig();
+        rig.rig.answer("pane.read", read(&fixture(screen), false));
+        let full = Full::default();
+        let (outcome, readies) = attempt(&rig, 240 + index, &full);
+        assert_eq!(outcome, Outcome::NotSent(veto), "{screen}");
+        assert_eq!(readies, 0);
+        assert_eq!(full.0.get(), reservations);
+        assert!(rig.rig.sends().is_empty(), "{screen}");
+    }
+
+    let update = "Update available · 0.160.0 → 9.9.9\n› 1. Update now (runs npm install)\n  2. Skip\n  3. Skip until next version\nenter continue · esc skip";
+    for (index, shown) in [update.to_string(), format!("{update}\n›\ngpt-5.4 xhigh · /tmp")].into_iter().enumerate() {
+        let rig = rig();
+        rig.rig.answer("pane.read", read(&shown, false));
+        let full = Full::default();
+        let (outcome, readies) = attempt(&rig, 244 + index, &full);
+        assert_eq!(outcome, Outcome::NotSent(Veto::Modal));
+        assert_eq!(readies, 0);
+        assert_eq!(full.0.get(), 0);
+        assert!(rig.rig.sends().is_empty());
+    }
+
+}
+
+#[test]
+fn native_busy_missing_receipt_and_unacknowledged_writes_never_repeat_enter() {
+    use crate::services::codex_tui::busy_inject::{Ledger, Unconfirmed};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct ReceiptPending {
+        registered: Cell<usize>,
+        admitted: Cell<usize>,
+        withdrawn: Cell<usize>,
+    }
+    impl Ledger for ReceiptPending {
+        fn register(&self) -> bool {
+            self.registered.set(self.registered.get() + 1);
+            true
+        }
+        fn withdraw(&self) {
+            self.withdrawn.set(self.withdrawn.get() + 1);
+        }
+        fn admitted(&self) {
+            self.admitted.set(self.admitted.get() + 1);
+        }
+    }
+
+    for (index, (answered, expected, admits, writes, enters)) in [
+        (2, Outcome::Injected, 1, 2, 1),
+        (0, Outcome::Unconfirmed(Unconfirmed::PasteFailed), 0, 1, 0),
+        (1, Outcome::Unconfirmed(Unconfirmed::EnterFailed), 0, 2, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rig = rig();
+        let before = std::fs::read(&rig.rollout).unwrap();
+        rig.rig
+            .answer("pane.read", read(&fixture("busy_empty.ansi"), false));
+        rig.rig.answer_sends_then_leave_unanswered(answered);
+        let ledger = ReceiptPending::default();
+        let (outcome, _) = attempt(&rig, 250 + index, &ledger);
+        assert_eq!(outcome, expected);
+        assert_eq!(ledger.registered.get(), 1);
+        assert_eq!(ledger.admitted.get(), admits);
+        assert_eq!(ledger.withdrawn.get(), 0);
+        let sends = rig.rig.sends();
+        assert_eq!(sends.len(), writes);
+        assert_eq!(
+            sends
+                .iter()
+                .filter(|send| send["keys"] == json!(["enter"]))
+                .count(),
+            enters
+        );
+        assert_eq!(std::fs::read(&rig.rollout).unwrap(), before);
+    }
+}
+
+#[test]
+fn native_busy_model_turn_during_compaction_sends_one_prompt() {
+    use std::io::Write;
+
+    let rig = rig();
+    let mut file = std::fs::OpenOptions::new().append(true).open(&rig.rollout).unwrap();
+    writeln!(file, "{}", json!({"type":"event_msg", "payload":{
+        "type":"item_started", "turn_id":T, "item":{"type":"ContextCompaction","id":"compacting"}
+    }})).unwrap();
+    drop(file);
+    assert_eq!(
+        crate::services::codex_tui::busy_inject::read_turn(&rig.rollout),
+        Some(crate::services::codex_tui::busy_inject::TurnVerdict::KnownModelTurn(T.into())),
+    );
+    let capture = format!("• Compacting context\n{}", fixture("busy_empty.ansi"));
+    rig.rig.answer("pane.read", read(&capture, false));
+    let (outcome, readies) = attempt(&rig, 260, &Typing(None));
+    assert_eq!(outcome, Outcome::Injected);
+    assert!(readies > 0);
+    let sends = rig.rig.sends();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[1]["keys"], json!(["enter"]));
+}
+
+#[test]
+fn native_busy_unowned_reader_refuses_non_model_and_changed_turns_before_reservation() {
+    use crate::services::codex_tui::busy_inject::Ledger;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Count(Cell<usize>);
+    impl Ledger for Count {
+        fn register(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            true
+        }
+        fn withdraw(&self) {}
+    }
+
+    for (veto, records) in [
+        (Veto::NotBusy, fixture("model_turn.jsonl").lines().take(20).collect::<Vec<_>>().join("\n")),
+        (Veto::NotSteerable, fixture("shell_turn.jsonl").lines().take(2).collect::<Vec<_>>().join("\n")),
+        (Veto::TurnChanged, fixture("model_turn.jsonl").lines().take(11).collect::<Vec<_>>().join("\n").replace(T, "another-turn")),
+        (Veto::TurnUnknown, fixture("model_turn.jsonl").lines().take(3).collect::<Vec<_>>().join("\n")),
+    ] {
+        let rig = rig();
+        let _registry = rig.rig.registry_on_this_thread();
+        rig.rig.answer("pane.read", read(&fixture("busy_empty.ansi"), false));
+        std::fs::write(&rig.rollout, format!("{records}\n")).unwrap();
+        let request = Request {
+            session: &rig.idle.row.owner.logical_key, rollout: &rig.rollout, source: "discord",
+            author: "7", name: "tester", nonce: "2233445566778899", text: "busy herdr question",
+            target_turn: T,
+        };
+        let ledger = Count::default();
+        let result = inject(&rig.target, &request, &ledger);
+        assert_eq!(result, Outcome::NotSent(veto));
+        assert_eq!(ledger.0.get(), 0);
+        assert!(rig.rig.sends().is_empty());
+    }
+}

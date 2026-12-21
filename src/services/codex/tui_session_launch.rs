@@ -218,6 +218,116 @@ fn add_codex_tui_hooks(
 mod tests {
     use super::*;
 
+    #[test]
+    fn herdr_launch_requires_cli_bypass_and_daemon_isolation_and_exports_selected_home() {
+        use crate::config::TestEnvVarGuard as Guard;
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
+        let dir = root.path();
+        let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+            "http://127.0.0.1:9".into(),
+        );
+        let _hooks = Guard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+            std::ffi::OsStr::new("1"),
+        );
+        let _mode = Guard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
+            std::ffi::OsStr::new("legacy"),
+        );
+        let server_home = dir.join("server");
+        let profile_home = dir.join("profile");
+        std::fs::create_dir_all(&server_home).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+        let _home = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &server_home);
+        let cli = dir.join("codex");
+        let _cli = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &cli);
+        let logical = "test-native-launch";
+        let path = crate::services::session_host::session_temp_path(logical, "sh");
+        let publish_cli = |help: &str| {
+            std::fs::write(&cli, format!(
+                "#!/bin/sh\ncase \"$*\" in\n--version) echo 'codex-cli 0.157.1';;\n'resume --help') echo '{help}';;\n*) exit 77;;\nesac\n"
+            )).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        for (help, refusal) in [
+            ("--no-daemon", CodexHerdrLaunchRefused::HooksUnavailable),
+            (
+                "--dangerously-bypass-hook-trust",
+                CodexHerdrLaunchRefused::DaemonIsolationUnavailable,
+            ),
+        ] {
+            publish_cli(help);
+            assert!(matches!(codex_herdr_launch_admissible(), Err(actual) if actual == refusal));
+            assert!(!std::path::Path::new(&path).exists());
+        }
+        publish_cli("--dangerously-bypass-hook-trust --no-daemon");
+        {
+            let _hooks_disabled = Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS", std::ffi::OsStr::new("0"),
+            );
+            assert!(matches!(
+                codex_herdr_launch_admissible(),
+                Err(CodexHerdrLaunchRefused::HooksUnavailable)
+            ));
+            assert!(!std::path::Path::new(&path).exists());
+        }
+        let launchable = codex_herdr_launch_admissible().unwrap();
+        let options = CodexLaunchOptions {
+            cwd: Some(dir.display().to_string()),
+            ..CodexLaunchOptions::new("prompt must not enter launch argv")
+        };
+        for selected in [&server_home, &profile_home] {
+            let mut overlay =
+                crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+                    ProviderKind::Codex,
+                );
+            if selected == &profile_home {
+                overlay
+                    .env
+                    .insert("CODEX_HOME".into(), profile_home.display().to_string());
+            }
+            let home = codex_herdr_home(&overlay).unwrap();
+            assert_eq!(&home, selected);
+            let prepared = PreparedIncarnation::prepare_at(
+                "codex",
+                logical,
+                Some(1),
+                None,
+                false,
+                Some(home.join("sessions")),
+            )
+            .unwrap();
+            let context_before = std::fs::read(&prepared.path).unwrap();
+            let command =
+                prepare_codex_herdr_launch(&prepared, &launchable, &options, &overlay, &home)
+                    .unwrap();
+            assert_eq!(command.cwd, dir);
+            let script = std::fs::read_to_string(&path).unwrap();
+            let exec = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            assert!(exec.contains("--dangerously-bypass-hook-trust"));
+            assert!(exec.contains("--no-daemon"));
+            assert!(exec.contains("hooks"));
+            assert!(!exec.contains("prompt must not enter launch argv"));
+            assert!(
+                script
+                    .lines()
+                    .filter(|line| line.starts_with("export CODEX_HOME="))
+                    .next_back()
+                    .unwrap()
+                    .contains(home.to_str().unwrap())
+            );
+            assert_eq!(std::fs::read(&prepared.path).unwrap(), context_before);
+        }
+    }
 
     #[test]
     fn source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing() {
@@ -260,6 +370,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn verified_launch_archives_the_exact_context_without_prompt_or_binding_authority() {
+        use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
+        use std::os::unix::fs::MetadataExt;
+
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
+        let prepared = PreparedIncarnation::prepare_pinned(
+            "codex", "test-archived-launch", Some(1), None, false,
+            Some(root.path().join("sessions")), (None, Some("verified".into())),
+        ).unwrap();
+        let archive = root.path().join("runtime/binding_evidence/codex")
+            .join(format!("{}.json", prepared.context.execution_nonce));
+        let canonical_meta = std::fs::metadata(&prepared.path).unwrap();
+        let archive_meta = std::fs::metadata(&archive).unwrap();
+        assert_eq!((canonical_meta.dev(), canonical_meta.ino()), (archive_meta.dev(), archive_meta.ino()));
+        let bytes = std::fs::read(&archive).unwrap();
+        assert_eq!(serde_json::from_slice::<BindingContext>(&bytes).unwrap(), prepared.context);
+        assert!(prepared.context.first_prompt_digest.is_none());
+        std::fs::remove_file(&prepared.path).unwrap();
+        assert_eq!(std::fs::read(archive).unwrap(), bytes);
+        let nonce = &prepared.context.execution_nonce;
+        assert!(binding_context::execution_context("codex", nonce).is_err());
+        assert!(binding_context::input_context("codex", nonce).is_none());
+    }
 
     #[test]
     fn test_instance_codex_herdr_refuses_unpinned_and_foreign_home() {

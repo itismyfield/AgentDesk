@@ -26,8 +26,8 @@ Needs the `statechart` skill (`~/.claude/skills/statechart`, from cursor/plugins
 ```sh
 export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar   # sha256 936a2620…050e88
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
-cd docs/statecharts/session-lifecycle
-~/.claude/skills/statechart/scripts/statechart TmuxSession.tla --config TmuxSession.cfg --view tmux.view.mjs --out /tmp/sc-tmux
+cd docs/statecharts/thread-host
+~/.claude/skills/statechart/scripts/statechart ThreadHostS1b.tla --config ThreadHostS1bS2W2All.cfg --view thread-host-s2.view.mjs --out /tmp/sc-thread
 ```
 
 The command exits 1 when any rule breaks, which is the expected result for a model that documents a known gap.
@@ -55,6 +55,16 @@ The per-config budget includes the fairness precheck, every safety rerun and eve
 The precheck uses a Java 11+ source-file launcher and adds one JVM per config that declares PROPERTY.
 Measure the full checker and its per-config times before and after adding liveness.
 If a config still exceeds the default 300-second budget after bounding its constants, declare an explicit per-config override in `CONFIG_TIMEOUTS` in `scripts/ci/statecharts_tlc.py` (for example, the 600-second override applied by `config_timeout`) with justification; do not omit a config from `expected/` to hide a timeout.
+
+### T3: interactive session host retirement
+
+T3 retires the old managed tmux session and cross-host migration models. Current guarantees live in
+[Herdr session lifecycle](session-lifecycle/HerdrSession.tla),
+[session host selection and remote mirror approval](session-lifecycle/SessionHostSelection.tla),
+[exact Herdr effort resume](session-lifecycle/EffortHerdrResume.tla), and
+[Herdr thread placement](thread-host/ThreadHostS1b.tla).
+The service socket, isolation and naming probes in `TmuxSocketBoot`, `SessionNameDualRead` and
+`SessionNaming` remain in scope; their appearances of tmux do not authorize a managed TUI session.
 
 ### SerialGC load at eight jobs (#8701)
 

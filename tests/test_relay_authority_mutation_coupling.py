@@ -110,7 +110,7 @@ class RelayAuthorityMutationCouplingTests(unittest.TestCase):
 
         result = self.fixture.run_script(root, runner, {
             "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": "2",
-            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "7",
+            "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(fixtures.MUTATION_COUNT),
         })
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

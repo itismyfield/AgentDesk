@@ -525,6 +525,34 @@ mod tests {
 
 
 
+    #[test]
+    fn preserve_does_not_clear_or_consume_cleanup_targets() {
+        with_seam(|| {
+            let process = CancelToken::new();
+            process.store_child_pid(std::process::id());
+            let preserve = process.request_cleanup(request(TmuxCleanupIntent::PreserveSession));
+            assert!(!preserve.pid_killed && !preserve.tmux_killed);
+            assert_eq!(process.pid_kill_claim.load(Ordering::Acquire), 0);
+            assert!(process.child_pid.lock().unwrap().is_some());
+            let end = process.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
+            assert!(end.pid_killed);
+            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
+
+            let named = CancelToken::new();
+            bind(&named, "AgentDesk-claude-executor-preserve");
+            named.store_child_pid(std::process::id());
+            let preserve = named.request_cleanup(request(TmuxCleanupIntent::PreserveSession));
+            assert!(!preserve.pid_killed && !preserve.tmux_killed);
+            assert!(named.tmux_binding.lock().unwrap().is_some());
+            let refusal = named.request_cleanup(request(TmuxCleanupIntent::CleanupSession));
+            assert!(refusal.host_refused);
+            assert_eq!(named.pid_kill_claim.load(Ordering::Acquire), 0);
+            assert!(named.child_pid.lock().unwrap().is_some());
+            assert!(named.tmux_binding.lock().unwrap().is_some());
+            assert_eq!(tmux_kill_dispatches_for_test(), 0);
+            assert_eq!(PID_KILL_DISPATCHES.load(Ordering::Relaxed), 1);
+        });
+    }
 
     #[test]
     fn stale_binding_is_retained_and_dispatches_no_primitive() {

@@ -458,6 +458,38 @@ mod tests {
         assert_eq!(persisted.status_message_id, Some(41_100_092));
     }
 
+    #[test]
+    fn terminal_error_reset_refuses_a_committed_bridge_row() {
+        let _env_lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = tempfile::TempDir::new().expect("temp root");
+        let _root = set_runtime_root(temp.path());
+        let channel = ChannelId::new(41_100_004);
+        let body = "already committed body";
+        let mut committed = inflight(body, body.len());
+        committed.channel_id = channel.get();
+        committed.terminal_delivery_committed = true;
+        super::super::super::inflight::save_inflight_state(&committed).unwrap();
+
+        let mut stale = committed.clone();
+        stale.terminal_delivery_committed = false;
+        let mut offset = body.len();
+        sync_terminal_error_delivery_state("Error: a late failure", &mut offset, &mut stale);
+        let authority = super::super::inflight::StreamRelayAuthority::from_state(&committed);
+        assert_eq!(
+            persist_terminal_error_delivery_rewind(&mut stale, authority, channel),
+            DeliveryRewindPersistOutcome::Rejected
+        );
+        let durable = super::super::super::inflight::load_inflight_state(
+            &ProviderKind::Claude,
+            channel.get(),
+        )
+        .unwrap();
+        assert!(durable.terminal_delivery_committed);
+        assert_eq!(durable.full_response, body);
+        assert_eq!(durable.response_sent_offset, body.len());
+    }
 
     #[test]
     fn retry_state_rmw_error_preserves_local_terminal_error_offset() {

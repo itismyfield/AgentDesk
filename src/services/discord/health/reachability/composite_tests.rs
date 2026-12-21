@@ -830,3 +830,28 @@ fn the_reachability_report_wire_bytes_are_pinned_per_verdict_shape() {
         assert_eq!(wire, expected, "{verdict:?}");
     }
 }
+
+#[test]
+fn covered_relay_output_cannot_abstain_for_missing_or_rotated_transcript() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("covered.jsonl");
+    let bytes = b"{\"type\":\"user\",\"uuid\":\"prompt\",\"message\":{\"content\":\"go\"}}\n{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
+    let write = |path: &Path| {
+        std::fs::write(path, bytes).unwrap();
+        std::fs::File::open(path).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    };
+    write(&path);
+    let meta = std::fs::metadata(&path).unwrap();
+    let state = || CoveredIdleSource::Watched(TranscriptStat {
+        file_id: TranscriptFileId { dev: meta.dev(), ino: meta.ino() },
+        len: meta.len(),
+    });
+    assert!(state().confirms_inactive(&provider(), path.to_str()));
+    assert!(!state().confirms_inactive(&provider(), None));
+    let rotated = dir.path().join("rotated.jsonl");
+    write(&rotated);
+    std::fs::rename(rotated, &path).unwrap();
+    assert!(!state().confirms_inactive(&provider(), path.to_str()));
+}

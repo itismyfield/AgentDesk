@@ -165,3 +165,29 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
         assert_eq!(tombstone(channel), None);
     });
 }
+
+#[path = "native_stop_contract_tests.rs"]
+mod native_contract;
+
+#[test]
+fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    run(async {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(6_325_443);
+        let provider = ProviderKind::Claude;
+        let _confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
+        let _ = shared.mailbox(channel);
+        assert!(matches!(
+            begin_user_stop(&shared, &provider, channel, true, "!stop").await,
+            CommandStop::NoActiveTurn
+        ));
+        shared.mailboxes.remove_fixture_for_test(channel);
+        shared.mailboxes.insert_unreachable_for_test(channel);
+        assert!(matches!(
+            begin_user_stop(&shared, &provider, channel, true, "!stop").await,
+            CommandStop::HostRefused
+        ));
+        assert_eq!(tombstone(channel), None);
+    });
+}

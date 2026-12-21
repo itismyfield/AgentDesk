@@ -1209,3 +1209,42 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
         assert_eq!(observed, expected);
     });
 }
+
+#[test]
+fn failed_herdr_stop_keeps_current_reader_and_never_sends_an_unwitnessed_key_pg() {
+    with_pool(|pool, root, runtime| {
+        let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, 7_193_200));
+        case.rig.answer("pane.read", json!({"type":"wrong_reply"}));
+        let events = case.shared.turn_completion_events.subscribe();
+        let first = user_stop(&case, runtime, "!stop");
+        let next = user_stop(&case, runtime, "!stop");
+        assert_ne!(first.observation().delivery, "sent");
+        assert_ne!(next.observation().delivery, "sent");
+        assert_eq!(case.escapes(), 0);
+        assert!(!case.token.cancelled.load(Ordering::Acquire));
+        let mut events = events;
+        assert!(events.try_recv().is_err());
+        let holder = runtime.block_on(crate::services::discord::mailbox_snapshot(&case.shared, case.channel));
+        assert!(holder.cancel_token.is_some_and(|token| Arc::ptr_eq(&token, &case.token)));
+        case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
+            "message":{"content":[{"type":"text","text":"NATIVE_READER_CONTINUES"}]}}));
+        case.append_claude_row(json!({"type":"system","subtype":"turn_duration","sessionId":"parent"}));
+        assert!(crate::services::tui_turn_state::jsonl_completion_scan_idle(&case.provider, &case.path));
+    });
+}
+
+#[test]
+fn n2a_foreign_provider_binding_cannot_send_a_herdr_stop_key_pg() {
+    with_pool(|pool, root, runtime| {
+        let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, 7_193_201));
+        let _registry = case.rig.registry_on_this_thread();
+        let stop = runtime.block_on(crate::services::discord::turn_stop::begin_user_stop(
+            &case.shared, &ProviderKind::Codex, case.channel, true, "!stop",
+        ));
+        assert!(!matches!(stop, crate::services::discord::turn_stop::CommandStop::Stop(_)));
+        assert_eq!(case.escapes(), 0);
+        assert!(!case.token.cancelled.load(Ordering::Acquire));
+        let holder = runtime.block_on(crate::services::discord::mailbox_snapshot(&case.shared, case.channel));
+        assert!(holder.cancel_token.is_some_and(|token| Arc::ptr_eq(&token, &case.token)));
+    });
+}

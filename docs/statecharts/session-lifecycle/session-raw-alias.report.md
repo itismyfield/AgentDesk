@@ -49,7 +49,7 @@ mutant 행의 수치는 깨진 규칙을 모두 지운 마지막 실행의 것�
 
 ### 기존 cfg 수정 전/후
 
-`SessionNaming.tla`·`TmuxSession.tla`·`HerdrSession.tla`를 바꿨으므로 기존 naming cfg 12개를 `origin/main` 모델과 수정 뒤 모델로 각각 돌렸다. exit·generated·distinct·depth·첫 위반 규칙이 모두 같다.
+당시 세션 이름 모델과 두 호스트 모델을 바꿨으므로 기존 naming cfg 12개를 `origin/main` 모델과 수정 뒤 모델로 각각 돌렸다. exit·generated·distinct·depth·첫 위반 규칙이 모두 같다.
 
 | cfg | 수정 전 | 수정 후 |
 |---|---|---|

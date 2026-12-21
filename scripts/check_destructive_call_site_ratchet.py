@@ -70,18 +70,15 @@ must be equal in every file that has either.  This is deliberately two-sided and
 NOT a no-growth check: dropping ``.with_terminal_delivery_fence(..)`` from a
 site that keeps ``under_identity_fence(..)`` is a DECREASE, which the growth
 ratchet permits by design, and it is exactly the silent unfencing this guards.
-The compiler is the other half — ``TmuxWatcherRegistry::under_identity_fence``
-returns a view with no destructive method, so at this SHA that same deletion
-also fails to typecheck.  This check exists because that is a property of one
-type's shape, which a refactor can relax without anyone noticing, while a
-pairing diff is visible in review.
+T3 has no managed watcher registry or watcher demotion. Keep the lexical
+ratchet and two-sided pairing check so a recreated registry or an unmatched
+binder fails closed.
 
 ``inflight_row_clear_call`` (#5462 S5) pins, per file, the calls to an inflight
 ROW-DESTRUCTION helper made from OUTSIDE the owner module
 ``src/services/discord/inflight/clear_store/``.  The owner exclusion is the same
-idiom ``registry_remove`` uses for ``REGISTRY_OWNER``: definitions and
-helper-to-helper composition live there, and pinning them would count the
-implementation instead of its consumers.  The callee's NAME carries the
+boundary for clear-store definitions and helper-to-helper composition; the
+map counts consumers outside it.  The callee's NAME carries the
 destructive meaning here, which is why it sees helper-mediated destruction that a
 counter keyed on path-resolution symbols cannot: in this repository the callee,
 not the caller, resolves the inflight path.  Its limits:
@@ -205,11 +202,7 @@ MANAGED_TMUX_KILL_ALLOWED = {
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 1/3/0/2 (total 6). "
-    "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
-    "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
-    "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
-    "Channel remove_locked counts as direct removal. remove_tmux_session_locked is a separate helper."
+    "T3 removed managed watcher registry storage and demotion; pin production registry removal at zero."
 )
 HOST_TERMINATE_COMMENT = (
     "Herdr close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
@@ -246,12 +239,6 @@ REGISTRY_PATTERNS = {
     ),
     "remove_locked_helper": re.compile(r"\bremove_tmux_session_locked\s*\("),
 }
-REGISTRY_OWNER = "src/services/discord/tmux_watcher_registry.rs"
-REGISTRY_STORAGE_OWNER = "src/services/discord/health/relay_state.rs"
-REGISTRY_OWNERS = frozenset((REGISTRY_OWNER, REGISTRY_STORAGE_OWNER))
-# #5071 relay-tail S4: the binder for `WatcherIdentityFence`, and (r2) the
-# chained binder for `TerminalDeliveryFence`.  Counted with the registry
-# categories, so the owner file's own definitions are excluded the same way.
 IDENTITY_FENCE_PATTERN = re.compile(r"\bunder_identity_fence\s*\(")
 DELIVERY_FENCE_PATTERN = re.compile(r"\bwith_terminal_delivery_fence\s*\(")
 FENCE_PAIR = ("identity_fence_bind", "delivery_fence_bind")
@@ -288,10 +275,10 @@ CONTROLLER_PATH = "src/services/discord/placeholder_controller.rs"
 CONTROLLER_DETACH_PATTERN = re.compile(r"\.\s*detach_by_message\s*\(")
 # Both terminal paths settle an already-committed placeholder through the one shared helper.
 COMMITTED_CLEANUP_CALLERS = (
-    "src/services/discord/tmux_watcher/terminal_send.rs",
-    "src/services/discord/tmux_watcher/terminal_direct_fallback.rs",
+    "src/services/discord/placeholder_cleanup.rs",
+    "src/services/discord/turn_bridge/watcher_orphan_cleanup.rs",
 )
-COMMITTED_CLEANUP_HELPER = "reconcile_already_committed_after_edit_failure"
+COMMITTED_CLEANUP_HELPER = "committed_terminal_anchor_protects_delete"
 COMMITTED_CLEANUP_PATTERN = re.compile(rf"(?<!fn )\b{COMMITTED_CLEANUP_HELPER}\s*\(")
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
 # Fixed model, judged leaf and test spellings need no baseline growth;
@@ -726,10 +713,6 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
             process_found = len(PROCESS_PATTERN.findall(production))
             if process_found:
                 counts["process_kill"][rel] = process_found
-        # Registry APIs are services-visible. Count all consumers, excluding
-        # only the exact wrapper and storage owners' internal composition.
-        if rel in REGISTRY_OWNERS:
-            continue
         registry_found = 0
         for name, pattern in REGISTRY_PATTERNS.items():
             found = len(pattern.findall(production))
@@ -878,7 +861,7 @@ def controller_detach_errors(repo_root: Path) -> list[str]:
 
 
 def committed_cleanup_parity_errors(repo_root: Path) -> list[str]:
-    """Each terminal path calls the committed-placeholder helper outside tests; no baseline relaxes it."""
+    """Each retained cleanup path checks the committed anchor outside tests."""
     errors: list[str] = []
     for rel in COMMITTED_CLEANUP_CALLERS:
         path = Path(repo_root) / rel
@@ -890,7 +873,7 @@ def committed_cleanup_parity_errors(repo_root: Path) -> list[str]:
         elif not COMMITTED_CLEANUP_PATTERN.search(RUST_LEXER._production_text(path)):
             errors.append(
                 f"discord_message_ops: {rel} no longer calls {COMMITTED_CLEANUP_HELPER}( "
-                "outside tests; both terminal paths settle a committed placeholder through it"
+                "outside tests; both cleanup paths must preserve committed terminal anchors"
             )
     return errors
 

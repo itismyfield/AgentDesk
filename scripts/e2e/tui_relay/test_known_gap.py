@@ -673,7 +673,7 @@ class HerdrStopCases(unittest.TestCase):
 
 
 class ScenarioKnownFailingContract(unittest.TestCase):
-    YAML = YAML.parent / "E-68-claude-tui-discord-during-terminal-turn.yaml"
+    YAML = YAML.parent / "retired" / "E-68-claude-tui-discord-during-terminal-turn.yaml"
 
     def run_e68(self, needle):
         scenario, record = yaml.safe_load(self.YAML.read_text()), {"agent_mode_actual": "real_live",

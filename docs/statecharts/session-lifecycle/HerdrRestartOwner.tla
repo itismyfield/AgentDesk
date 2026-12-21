@@ -55,7 +55,7 @@ Init == \E endedBeforeRequest \in {FALSE, TRUE} : s = [cmd |-> "idle", seed |-> 
 SeedPending == s.seed \in {"queued", "claimed"}
 \* An input whose delivery to the old execution began before the restart was accepted.
 UnitPending == \E i \in Ids : s.q[i] \in {"claimed", "inflight"}
-\* B2b: the tmux order (greeting behind waiting input) and its two join variants share one order.
+\* B2b: the previous order (greeting behind waiting input) and its two join variants share one order.
 Behind == Mutant \in {"SeedBehind", "JoinForeign", "JoinHeld"}
 FrontInput(i) == /\ (~SeedPending \/ Behind) /\ s.launcher = 0
                  /\ s.q[i] = "queued"

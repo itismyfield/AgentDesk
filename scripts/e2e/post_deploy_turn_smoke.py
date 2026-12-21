@@ -38,8 +38,6 @@ from post_deploy_relay_continuity import (  # noqa: E402
 from tui_relay import mailbox_evidence, preflight_evidence  # noqa: E402
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
-# platform/tmux.rs log_kill_request; the session token ends at the first space.
-KILL_REQUEST = re.compile(r"tmux kill requested: session=(\S+) reason=(.*)$")
 # codex_tui/input.rs readiness timeout detail, carried by the fallback WARN.
 COMPOSER_NOT_DETECTED = "reason=composer_not_detected"
 # codex_tui/warm_followup.rs log_fallback message.
@@ -47,11 +45,8 @@ COLD_RESUME_FALLBACK = "warm follow-up falling back to one cold resume launch"
 # The same WARN names a launch-options mismatch kind and, when known, the changed fields.
 LAUNCH_OPTIONS_MISMATCH = re.compile(r'launch_options_mismatch="(\w+)"')
 CHANGED_FIELDS = re.compile(r'changed_fields="([^"]*)"')
-# Warm follow-up kill reasons: codex CodexWarmFallbackReason::reason_text and
-# claude host retire "claude tui follow-up failed, recreating".
-FOLLOWUP_KILL_REASON = "follow-up"
 AFTER_CLEAR_LABEL = "AFTER_CLEAR"
-LOG_COUNTERS = ("composer_not_detected", "warm_followup_kill", "cold_resume")
+LOG_COUNTERS = ("composer_not_detected", "cold_resume")
 
 
 def scan_log(
@@ -73,11 +68,6 @@ def scan_log(
     counts["cell_lines"] = 0
     for raw in lines:
         line = ANSI_ESCAPE.sub("", raw).rstrip("\n")
-        kill = KILL_REQUEST.search(line)
-        if kill:
-            if own_session.fullmatch(kill.group(1)) and FOLLOWUP_KILL_REASON in kill.group(2).lower():
-                counts["warm_followup_kill"] += 1
-            continue
         if not own_session.search(line) and not own_channel.search(line):
             continue
         counts["cell_lines"] += 1
@@ -188,8 +178,10 @@ def _judge(
                         or evidence["current_input_holds"] != 0):
                     raise ValueError("detail/CLI evidence incomplete")
                 cell_driver.herdr.clean_turn(evidence.get("herdr", {}))
-            cell_driver.herdr.current_row({"executions": [observations[-1].get("row")], "other_input_holds": []},
-                                         channel=expected_channel, provider=cell_driver.cell_provider(observed_cell))
+            provider = cell_driver.cell_provider(observed_cell)
+            cell_driver.herdr.execution_identity(observations[-1], channel=expected_channel, provider=provider)
+            cell_driver.herdr.validate_warm_turn_lineage((result or {}).get("herdr_turn_lineage"),
+                                                          channel=expected_channel, provider=provider)
         except (ValueError, TypeError, AttributeError, cell_driver.assertions.AssertionError) as error:
             findings.append(f"Herdr observation unavailable: {error}")
     elif log_counts is None:
@@ -201,7 +193,7 @@ def _judge(
         if launch_option_parts:
             log_part += " launch_options=" + ";".join(launch_option_parts)
         if any(log_counts.get(key, 0) for key in LOG_COUNTERS):
-            findings.append("warm follow-up readiness timeout/kill/cold resume in dcserver log")
+            findings.append("warm follow-up readiness timeout/cold resume in dcserver log")
         # Every turn logs its channel; none means the excerpt is not this server's run.
         if not log_counts.get("cell_lines", 0):
             findings.append("dcserver log excerpt has no line for this cell")
@@ -272,7 +264,11 @@ def classify(
 
 def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
     """The session host the configured cell channel runs on: ``herdr`` when Herdr owns it."""
-    return "herdr" if channel_is_herdr(config_path, cell, channel_id) else cell_driver.cell_runtime(cell)
+    if channel_is_herdr(config_path, cell, channel_id):
+        return "herdr"
+    if cell_driver.cell_runtime(cell) == "herdr":
+        raise SmokeConfigError("Herdr cell has no configured local endpoint binding")
+    return cell_driver.cell_runtime(cell)
 
 
 def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
@@ -410,9 +406,9 @@ def preflight_busy_reasons(
                                   herdr_endpoint=herdr_endpoint, herdr_status_bin=herdr_status_bin,
                                   herdr_allowed_degraded_reason=herdr_allowed_degraded_reason,
                                   herdr_foreign_degraded_only=herdr_foreign_degraded_only,
-                                  capture_preflight_failure=capture_failure)
-        cell_driver.herdr.observe(cell_driver, args, cold=True)
-        return []
+                                  capture_preflight_failure=capture_failure, measure_target_mailbox=True)
+        observed = cell_driver.herdr.observe(cell_driver, args, cold=True)
+        return observed["target_mailbox_busy_reasons"]
     if runtime_root is None:
         raise ValueError("legacy preflight requires --queue-runtime-root")
     provider = cell_driver.cell_provider(cell)
@@ -469,8 +465,8 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
     def log(action: str) -> None:
         print(f"cell-reset {target} {action}", flush=True)
 
-    if cell not in {"claude-tui", "codex-tui"}:
-        log("skipped: reset only supports legacy TUI smoke cells")
+    if cell not in {"claude-herdr", "codex-herdr"}:
+        log("skipped: reset only supports dedicated Herdr smoke cells")
         return
     # The smoke resolver binds these fixed E2E agent IDs, never a caller-selected agent.
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -484,8 +480,9 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
     channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
     if not isinstance(channels, dict):
         raise ValueError("Herdr channels mapping unreadable")
-    cell_driver.channel_reset.preserve_herdr_session(
-        channel_id=channel_id, configured_channels=[str(key) for key in channels], log=lambda _action: None)
+    if not cell_driver.channel_reset.preserve_herdr_session(
+            channel_id=channel_id, configured_channels=[str(key) for key in channels], log=lambda _action: None):
+        raise ValueError("dedicated cell has no Herdr channel binding")
     with ExitStack() as held:
         try:
             held.enter_context(cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell))
@@ -512,10 +509,12 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
             targets[0].get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
             or targets[0].get("queue_depth") != 0 or type(targets[0].get("queue_holds_input")) is not bool):
         raise ValueError("active or unobserved mailbox; !clear refused")
+    reasons = cell_driver._mailbox_busy_reasons(targets[0])
     if runtime_root is not None:
-        reasons = preflight_busy_reasons(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
-    else:
-        reasons = cell_driver._mailbox_busy_reasons(targets[0])
+        reasons.extend(cell_driver._runtime_queue_violations(
+            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
+            persisted_queues=detail.get("persisted_queues"),
+        ))
     clearable = {"inflight_state_present=true", "queue_holds_input=true"}
     if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
@@ -547,8 +546,8 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
     for cell in dict.fromkeys(args.cell):
         channel = None
         try:
-            if cell not in {"claude-tui", "codex-tui"}:
-                print(f"cell-reset cell={cell} skipped: not a legacy TUI cell", flush=True)
+            if cell not in {"claude-herdr", "codex-herdr"}:
+                print(f"cell-reset cell={cell} skipped: not a Herdr cell", flush=True)
             else:
                 channel = load_channel_id_from_config(Path(args.config), cell)
                 cell_reset(base_url=args.base_url, cell=cell, channel_id=channel, config_path=Path(args.config),
@@ -637,8 +636,8 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     pre.add_argument("--channel-id", required=True)
     pre.add_argument("--queue-runtime-root")
-    pre.add_argument("--herdr-endpoint")
-    pre.add_argument("--herdr-status-bin", default="agentdesk")
+    pre.add_argument("--herdr-endpoint", default=os.environ.get("AGENTDESK_E2E_HERDR_ENDPOINT"))
+    pre.add_argument("--herdr-status-bin", default=os.environ.get("AGENTDESK_E2E_HERDR_STATUS_BIN", "agentdesk"))
     pre.add_argument("--reset-state")
     pre.add_argument("--require-writer-ready", action="store_true",
                      help="require exactly one accepting writer for the target channel")
@@ -715,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
                     herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
                     herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
                 )
-                if cell_driver.cell_runtime(args.cell) != "herdr" and not busy:
+                if not busy:
                     busy.extend(cell_session_busy_reasons(
                         cell=args.cell, channel_id=args.channel_id,
                         sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],

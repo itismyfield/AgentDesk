@@ -2,7 +2,7 @@
 <!-- doc-path-refs: removed src/server/routes/dispatches/thread_reuse.rs src/services/discord/commands/voice.rs src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
 <!-- doc-path-refs: removed src/services/discord/voice_barge_in/progress_playback.rs src/services/dispatches/discord_delivery/thread_reuse.rs src/voice/tts/edge.rs -->
 
-> Last refreshed: 2026-12-21 (against `main` @ `209cb443c3`).
+> Last refreshed: 2026-12-22 (against #8705 T3 managed session host retirement).
 
 ### Audited touches
 - 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
@@ -310,47 +310,14 @@
   regression, and two-node duplicate-merge prevention.
 - related_issues: #877, #881, #882, #883, #884.
 
-### `multinode / tmux_provider_sessions`
+### Multinode provider sessions
 
-- feature: `multinode / tmux_provider_sessions`
-- canonical_modules: `src/services/discord/tmux_watcher_registry.rs`
-  (`TmuxWatcherRegistry`) owns the in-process tmux watcher registry,
-  `src/services/discord/adk_session.rs` (`build_adk_session_key`) builds the
-  ADK session key, and
-  `src/services/discord/router/message_handler/intake_turn.rs`
-  (`handle_text_message`) posts working status, stores the session key in
-  inflight state, and passes `ProviderExecutionContext` into provider CLI
-  execution. Claude local tmux execution, including new local tmux session
-  creation, is in `src/services/claude.rs` (`execute_streaming_local_tmux`,
-  `execute_streaming_local_tui_tmux`).
-- legacy_modules: none. Provider execution is local to the node that owns the
-  tmux session.
-- do_not_edit_without_migration_plan: watcher ownership and relay coordination in
-  `src/services/discord/mod.rs`, Discord turn dispatch in
-  `src/services/discord/router/message_handler.rs`, and provider TUI launch code.
-- active_callsite_coverage: node-local. Session rows and inflight files help
-  recovery, but the live tmux pane, FIFO, output JSONL, watcher handle, and relay
-  slot are process/node-local.
-- 2026-05-18 refresh: SSH-direct TUI prompt relay is still node-local. Codex
-  wrapper JSONL and rollout JSONL carry separate output paths/offsets, and
-  watcher ownership must be claimed by both tmux session and output path before
-  any future multinode routing can move this surface.
-- 2026-05-30 audit note (#2896): stale thread-session GC in
-  `runtime_bootstrap` may reap only session keys whose tmux name parses as a
-  thread channel, belongs to the current runtime owner marker, and exists in the
-  local tmux server. Fixed/main-channel sessions are not reap candidates for
-  this path.
-- 2026-07-15 audited touch (#4553): config-gated Claude gateway-proxy env is
-  injected only when launching the provider process on its owning node. This is
-  **worker-local** per-session launch state; it adds no leader, lease, durable
-  routing, or cross-node ownership authority.
-- invariants: `heartbeat_capability_registry_routing`,
-  `resource_locks_before_exclusive_editor_test`.
-- allowed_changes: `bugfix`, or `new_feature` only when routed through the
-  capability registry planned by #879.
-- tests: node-local routing, worker heartbeat expiry, and provider-session
-  failover/recovery assertions.
-- related_issues: #876, #879, #880, #884.
+A managed interactive session belongs to its recorded Herdr execution node.
+Match provider, endpoint, pane and nonce before reattachment or destructive
+operations. The effective node and context are resolved in
+src/services/discord/router/message_handler/intake_turn.rs; exact reattachment
+is owned by src/services/discord/recovery_engine/herdr_reader.rs.
+A nonterminal provider runs as a process rather than starting a terminal session.
 
 ### `multinode / mcp_routing`
 
@@ -408,7 +375,7 @@
 | Supervised workers singleton | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/server/mod.rs` (`run`) | Cluster-enabled worker nodes skip `leader_only` supervised workers unless they hold the startup leader lease; lease-loss self-fencing for already-running loops remains follow-up work. |
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
-| Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
+| Provider executions are node-owned | Herdr reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
 | Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
 
@@ -499,9 +466,7 @@
   `src/services/cluster/node_registry.rs`; provider execution context carries node-local details in
   `src/services/discord/router/message_handler/intake_turn.rs`
   (`handle_text_message`); MCP capability checks are local in
-  `src/services/mcp_config.rs` (`provider_has_mcp_server`); tmux watcher state
-  is in-process in `src/services/discord/tmux_watcher_registry.rs`
-  (`TmuxWatcherRegistry`).
+  `src/services/mcp_config.rs` (`provider_has_mcp_server`); Herdr reattachment checks the recorded execution on its owning node.
 - `intake_worker.features` advertises versioned request protocols. A preserving
   request (`preserve_on_cancel=true`) requires `preserve_on_cancel_v1`; a
   non-preserving request may still use a legacy provider-capable worker. The same
@@ -893,7 +858,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   heartbeat, panel, cancel, and transcript helpers. It adds no state field,
   database/schema write, PG lease, leader-only effect, cross-node read, or
   singleton assumption; call sites and side-effect ordering are unchanged.
-- #4275 watcher/jsonl segment-boundary separator: `tmux_output_stream.rs`
+- #4275 watcher/jsonl segment-boundary separator: [pre-T3 tmux output stream](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_output_stream.rs)
   (WATCHER) `process_watcher_lines_for_turn` now guards the bare
   `full_response.push_str(text)` for `assistant` text blocks — when the running
   response is non-empty and `semantic_boundaries::semantic_chunk_separator_needed`
@@ -912,7 +877,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   field, delivery record, PG lease, leader gate, or cross-node routing state, and
   no DB/schema change.
 - #3805 P2 PR-D two-message rollover re-anchor: `turn_bridge/mod.rs` (SINK) and
-  `tmux_watcher.rs` (WATCHER) each re-anchor the separate two-message status panel
+  [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) (WATCHER) each re-anchor the separate two-message status panel
   BELOW the new tail answer after a mid-turn answer rollover, gated on the
   default-OFF `two_message_panel_enabled` flag. All logic lives in the non-giant
   siblings `{turn_bridge,tmux_watcher}/two_message_panel.rs` (send the new panel,
@@ -948,7 +913,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   #2293/#2780 early TUI quiescence gate (the eligibility filter + bounded
   `run_tui_completion_gate` probe + timed-out warning that compute
   `bridge_tui_gate_outcome_early` + `bridge_early_gate_timed_out`) verbatim into
-  the new `early_tui_completion.rs` sibling; context is threaded in by shared
+  the new [pre-T3 early tui completion](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_bridge/early_tui_completion.rs) sibling; context is threaded in by shared
   reference (`inflight_state`, `provider`) and `Copy` value, and the two outputs
   are returned. Classification: worker-local — a pure behavior-preserving
   decompose: control flow, conditions, order, and side effects are byte-identical
@@ -972,7 +937,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   The spans are pure `Instant` deltas emitted once at loop exit — no new
   inflight-row field, delivery record, PG lease, leader gate, or cross-node
   routing state, and no new await/lock on the hot path; watcher-owned relay
-  latency is out of scope (`tmux_watcher.rs`). No DB/schema change.
+  latency is out of scope ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)). No DB/schema change.
 - #3813 Phase 1b first-output fast-lane status-edit gate: `turn_bridge/mod.rs`
   streaming loop gained a single-shot fast lane so the FIRST non-empty assistant
   text is relayed immediately instead of waiting up to `status_interval`
@@ -1015,10 +980,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   Independent of `AGENTDESK_DELIVERY_RECORD_AUTHORITY` / `_SHADOW` (it touches no
   delivery records) and of #3933.
 
-- #3871 rollover duplicate-relay fix: `tmux_watcher.rs` records the streamed
+- #3871 rollover duplicate-relay fix: [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) records the streamed
   rollover-prefix message ids it FROZE during streaming and, on the terminal
   full-body fallback, deletes them (via `delete_watcher_rollover_frozen_prefixes`
-  in `tmux_placeholder_suppression/ops.rs`) so the full-body re-post does not
+  in [pre-T3 ops](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_placeholder_suppression/ops.rs)) so the full-body re-post does not
   duplicate the frozen prose — watcher parity with the sink's existing
   `terminal_full_replay_cleanup_msg_ids`. For durability across `'watcher_loop`
   iterations and watcher restarts the id set is PERSISTED on the inflight row
@@ -1150,7 +1115,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   No leader election, gateway lease, PG ownership, startup order, worker ownership, or
   singleton assumption is touched; the recovery-fallback re-post criterion remains
   deferred to a later #3610 PR.
-- #3593 synthetic-resume relay-duplicate guard: `tmux_watcher.rs` extends the
+- #3593 synthetic-resume relay-duplicate guard: [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) extends the
   resend-dedup decision so a non-reconciled, already-committed JSONL range (the
   background-agent-completion synthetic resume that restores the placeholder and
   rewinds `response_sent_offset`) routes to the EXISTING non-destructive
@@ -1339,7 +1304,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   `health::send_message_with_backends`. Call sites (`route_request_generate.rs` (removed),
   `health_api.rs`) were re-pointed to the new path with identical arguments. No
   new multinode ownership, singleton, or lease assumption is introduced.
-- #3142 (committed-output turn-aliasing safety): `tmux_watcher.rs` changed by
+- #3142 (committed-output turn-aliasing safety): [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) changed by
   adding one **pure** decision helper
   (`committed_anchor_cleanup_is_stale_for_newer_turn`, the id==0-inclusive sibling
   of #3141's `committed_completion_is_stale_for_newer_turn`) and gating four
@@ -1376,7 +1341,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   cross-node reference.)
 - #3016 phase-5b1 (make `mailbox_finalize_owed` write-only by replacing its
   CONSUMERS, not removing it): two consumer rewrites, both behaviour-equivalent
-  to today. (1) `tmux_watcher.rs` — the fresh-idle `Unknown` (non-JSONL runtime)
+  to today. (1) [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) — the fresh-idle `Unknown` (non-JSONL runtime)
   arm no longer reads the flag to gate finalize; it routes to the SAME pane-idle
   `Finalize` path as `Done` (`watcher_session_ready_for_input` — the SAME
   `pane_ready_fallback_allowed && tmux_session_ready_for_input` predicate the 5a
@@ -1406,7 +1371,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   all revoke sites (`tmux.rs` watcher-finalize `store(false)`, the
   `turn_bridge/mod.rs` non-delegation CAS plus its `bridge_published_finalize_owed_for_this_turn`
   tracking var, and the `turn_finalizer.rs` backstop `store(false)`); the residual
-  `swap(false)` observability reads in `tmux_watcher.rs` (the `owed_finalize`
+  `swap(false)` observability reads in [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) (the `owed_finalize`
   event field is dropped); the now-unreachable `LegacyFlagGated`
   `FreshIdleFinalizeDecision` variant; and the `delegated_finalize_owed` parameter
   of `finish_restored_watcher_active_turn` (redundant under `normal_completion =
@@ -1457,7 +1422,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   sweeps its OWN worktree root" wording described the dynamic (non-leader)
   scheduler, which had zero registered jobs and zero callers, so per-node
   coverage never actually ran.
-- #3037 (backflow hotfile re-point): `tmux_watcher.rs` changed by a **pure import
+- #3037 (backflow hotfile re-point): [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) changed by a **pure import
   path correction** — the single `global_monitoring_store()` call in the
   suppressed-placeholder monitor-entry-key snapshot now resolves the function via
   its canonical service home (`crate::services::monitoring_store::*`) instead of
@@ -1527,7 +1492,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   (`tui_prompt_relay.rs` / `tui_direct_pending_start.rs`) now records a durable
   `AbortedAnchorMarker` under the new node-local
   `runtime/discord_tui_direct_abort_marker/` root instead of swapping `⏳ → ⚠`;
-  the watcher terminal-commit chokepoint (`tmux_watcher.rs`) drains it `⏳ → ✅`
+  the watcher terminal-commit chokepoint ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)) drains it `⏳ → ✅`
   on a covering commit and the placeholder sweeper applies the TTL'd `⏳ → ⚠`
   fallback (`tui_direct_abort_marker/sweep.rs`). Codex r2 adds a sibling node-local
   `runtime/discord_tui_direct_commit_tombstone/` root (`CommitTombstone`):
@@ -1614,7 +1579,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   None-ledger vs Watcher-finalize ambiguity is PG-resolvable, and adds three
   terminal lifecycle events (`terminal_body_commit` / `terminal_ui_transition` /
   `inflight_clear` + a NON-FATAL invariant signal). The watcher side
-  (`tmux_watcher.rs`) emits `inflight_relay_owner` from the node-local pre-relay
+  ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)) emits `inflight_relay_owner` from the node-local pre-relay
   inflight snapshot; the finalizer side (`turn_finalizer.rs`) emits
   `finalizer_ledger_owner` reading the **worker-local** `turn_finalizer` actor
   ledger entry's `relay_owner` — the same per-process in-memory map already
@@ -1658,7 +1623,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   per the round-2 fix below, no completion lifecycle either) so the post-block
   bridge-tail gate honours cross-relayer single-ownership. Round-2 (dual-review P2):
   that passive inflight kept `user_msg_id = note.id` (≠ 0) and `rebind_origin =
-  false`, so the watcher completion **Path B** (`tmux_watcher.rs` `⏳→✅` reaction +
+  false`, so the watcher completion **Path B** ([pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) `⏳→✅` reaction +
   `session_transcripts` / `turn_analytics` persistence) would have branded the
   neutral compact-resume note with a `✅` and written a phantom user-turn
   analytics/transcript row (`turn_id=discord:<channel>:note.id`). The fix adds an
@@ -1679,10 +1644,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   adoption / bridge-tail stand-down / response finalize are all unaffected).
 - #4018 compact-resume stale mailbox follow-up - **Worker-local relay lifecycle,
   no PG lease/schema**: the passive synthetic completion guard is confined to
-  `tmux_watcher/completion_gate.rs` and `turn_bridge/early_tui_completion.rs`,
+  [pre-T3 completion gate](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/completion_gate.rs) and [pre-T3 early tui completion](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_bridge/early_tui_completion.rs),
   finalizer identity-release diagnostics stay in `turn_finalizer/finalize.rs`,
   stale-owner reclaim stays in `tui_prompt_relay/synthetic_start.rs` plus
-  `synthetic_start/stale_reclaim.rs`, and frame-decision logging stays in
+  [pre-T3 stale reclaim](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs), and frame-decision logging stays in
   `tui_prompt_relay/claude_idle_bridge.rs` (removed). All touched state is the existing
   per-node mailbox/inflight/relay-owner surface; no leader election, PG lease,
   PG schema, cross-node read, or singleton assumption is introduced. The
@@ -1708,7 +1673,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   process re-derives the mailbox from disk, so its lifetime is exactly one process.
   A stale entry is inert — a live successor turn owns a different
   `active_user_message_id` and can never match — reinforced by the `age >= 120s`
-  gate on the resulting `OwnerInflightAbsent` reason. (c) `synthetic_start/stale_reclaim.rs`
+  gate on the resulting `OwnerInflightAbsent` reason. (c) [pre-T3 stale reclaim](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/stale_reclaim.rs)
   eligibility is widened to a re-adopted-from-inflight real-user owner reusing the
   EXISTING absent/`terminal_delivery_committed` predicate and the age gate. All
   touched state is the same per-node mailbox / inflight / relay-owner surface #4018
@@ -1716,7 +1681,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   `relay_ownership_only` so the re-adopted turn's own `✅`/footer + analytics/transcript
   still fire. No leader election, PG lease, PG schema, cross-node read, or singleton
   assumption is introduced. The core-4 serial hotfiles (`turn_bridge/mod.rs`,
-  `tmux_watcher.rs`, `session_relay_sink.rs`, `turn_finalizer.rs`) are untouched, as
+  [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs), `session_relay_sink.rs`, `turn_finalizer.rs`) are untouched, as
   in #4018.
 - #4055 task-notification card authority — **PG-shared card and per-turn response
   authority plus node-local response frontier**: `task_notification_card_state` uniquely keys
@@ -1779,7 +1744,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   claim (`session_banner_emitted_key`) is untouched. Gated on the default-OFF
   flag so the OFF path is byte-identical; introduces no new PG lease, cross-node
   read, leader-only side effect, singleton assumption, or PG schema change. The
-  watcher-path parity for this ordering is a later PR (PR-C, `tmux_watcher.rs`).
+  watcher-path parity for this ordering is a later PR (PR-C, [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs)).
 - #3805 P2 PR-C (two-message WATCHER creation-order parity — worker-local): mirrors
   PR-B on the fully-independent tmux WATCHER relay path. When
   `two_message_panel_enabled` is ON the watcher defers its `status_panel_v2` panel
@@ -1791,9 +1756,9 @@ new binary runs there. The canonical redeploy regenerates the plist from
   completion edit superseded by a newer epoch for the SAME owned panel — reusing
   the SAME generation-staleness predicate as the sink (re-exported from
   `turn_bridge/two_message_panel.rs`, parity). All P2 logic lives in the new
-  node-local sibling `tmux_watcher/two_message_panel.rs` (pure predicates + the
+  node-local sibling [pre-T3 two message panel](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/two_message_panel.rs) (pure predicates + the
   panel-completion tail moved verbatim out of the 700-capped
-  `single_message_footer.rs`); `tmux_watcher.rs` carries only thin call-site wiring
+  `single_message_footer.rs`); [pre-T3 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher.rs) carries only thin call-site wiring
   plus a per-turn epoch local seeded from the node-local inflight snapshot.
   **Worker-local**: this is per-node msg-id / HTTP bookkeeping on the
   watcher-owned inflight sidecar row (the `status_message_id` panel handle and the

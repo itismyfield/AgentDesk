@@ -1163,6 +1163,24 @@ mod tests {
         drop(root_guard);
     }
     #[test]
+    fn selecting_a_fresh_routine_does_not_adopt_the_canonical_dm_binding() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let mut log = Log::new(8_077_019);
+        let owner = owner();
+        let mut prior = PriorExecution { owner: &owner, row: None };
+        let native = uuid::Uuid::new_v4().to_string();
+        let source = log.source(&native);
+        log.push(events::BindingTarget::Source(source));
+        let before = std::fs::read(log.path()).unwrap();
+        let routine = "AgentDesk-claude-routine-family-probe";
+        let selected = select_session(log.channel, routine, None, &mut prior).unwrap();
+        assert!(selected.session.is_none());
+        assert!(selected.binding.is_none());
+        let canonical = select_session(log.channel, log.logical, None, &mut prior).unwrap();
+        assert_eq!(canonical.session.as_deref(), Some(native.as_str()));
+        assert_eq!(std::fs::read(log.path()).unwrap(), before);
+    }
+    #[test]
     fn tmux_stat_registration_resumes_without_a_verified_hook_pin() {
         let _root_guard = crate::config::TestRuntimeRootGuard::new();
         for nonce in [None, Some("a".repeat(32))] {

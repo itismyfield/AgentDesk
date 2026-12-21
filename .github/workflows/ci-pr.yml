@@ -233,12 +233,10 @@ jobs:
               - 'tests/test_contract_symbol_refs.py'
               - 'src/services/discord/inflight/store.rs'
               - 'src/services/discord/turn_bridge/terminal_delivery.rs'
-              - 'src/services/discord/tmux_watcher/liveness.rs'
-              - 'src/services/discord/router/message_handler/watchdog.rs'
               - 'src/services/discord/mailbox_finish.rs'
               - 'src/services/discord/session_relay_sink.rs'
               - 'src/services/discord/formatting.rs'
-              - 'src/services/discord/outbound/delivery_record.rs'
+              - 'src/services/discord/outbound/delivery_record/confirmed_end.rs'
             # rust_compile is a narrower subset of rust_or_policy: only paths
             # whose change can plausibly alter Rust binary output (and therefore
             # require cross-OS verification on macOS/Windows). Pure JS policy,
@@ -505,13 +503,6 @@ jobs:
               - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
               - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
               - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/discord/health/relay_state.rs'
-              - 'src/services/discord/tmux_watcher_registry.rs'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
-              - 'src/services/discord/destructive_cancel_gate.rs'
-              - 'src/services/discord/tui_direct_pending_start.rs'
-              - 'src/services/discord/tui_direct_pending_start/foreign_recovery.rs'
-              - 'src/services/discord/tui_direct_pending_start/tests.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'
       - name: Comment-only gate
@@ -2115,7 +2106,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RELAY_AUTHORITY_MUTATION_SHARD_INDEX: ${{ matrix.shard }}
-      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "7"
+      RELAY_AUTHORITY_MUTATION_SHARD_TOTAL: "4"
       # A lost runner skips the always() upload, so the sampler uploads copies at these build-step minutes.
       RUNNER_MEMORY_EXPORT_MINUTES: "15 30 45 50 55 58 60"
       RUNNER_MEMORY_EXPORT_NAME: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
@@ -2123,7 +2114,7 @@ jobs:
       fail-fast: false
       matrix:
         # #8162: one mutant per shard, so no runner rebuilds incrementally under swap pressure.
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

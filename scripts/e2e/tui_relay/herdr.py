@@ -243,6 +243,60 @@ def current_row(status, *, channel, provider, cold=False):
     return row
 
 
+def execution_identity(observation, *, channel, provider):
+    if not isinstance(observation, dict) or observation.get("validated") is not True:
+        raise assertions.AssertionError("Herdr execution observation missing or invalid")
+    row = current_row({"executions": [observation.get("row")], "other_input_holds": []},
+                      channel=channel, provider=provider)
+    pane = row.get("pane_id")
+    if not isinstance(pane, str) or not pane.strip():
+        raise assertions.AssertionError("Herdr pane ID missing")
+    if not row["nonce"].strip():
+        raise assertions.AssertionError("Herdr execution nonce missing")
+    return pane, row["nonce"]
+
+
+def validate_warm_turn_lineage(evidence, *, channel, provider):
+    if not isinstance(evidence, dict) or set(evidence) != {"T1", "T2", "AFTER_CLEAR"}:
+        raise assertions.AssertionError("Herdr execution witnesses missing for T1/T2/AFTER_CLEAR")
+    for observation in evidence.values():
+        if (not isinstance(observation, dict) or observation.get("surface") != "GET /api/health/detail"
+                or observation.get("status_surface") != "agentdesk herdr status"
+                or type(observation.get("current_input_holds")) is not int or observation["current_input_holds"] != 0):
+            raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
+        clean_turn(observation.get("herdr", {}))
+    first, followup, fresh = (execution_identity(evidence[label], channel=channel, provider=provider)
+                              for label in ("T1", "T2", "AFTER_CLEAR"))
+    if first != followup:
+        raise assertions.AssertionError("warm follow-up replaced the Herdr pane or execution nonce")
+    if first[1] == fresh[1]:
+        raise assertions.AssertionError("post-clear turn reused the pre-clear execution nonce")
+
+
+def validate_restart_continuity(before, after, *, channel, provider):
+    if not all(isinstance(observation, dict) and observation.get("validated") is True
+               for observation in (before, after)):
+        raise assertions.AssertionError("Herdr before/after observations missing or invalid")
+    identities = []
+    boots = []
+    for observation in (before, after):
+        identities.append(execution_identity(observation, channel=channel, provider=provider))
+        boot = observation.get("server_values", {}).get("boot_incarnation")
+        if not isinstance(boot, str) or not boot.strip():
+            raise assertions.AssertionError("dcserver boot incarnation missing")
+        boots.append(boot)
+    if identities[0] != identities[1]:
+        raise assertions.AssertionError("Herdr pane or execution nonce changed")
+    if boots[0] == boots[1]:
+        raise assertions.AssertionError("dcserver boot incarnation unchanged")
+    block = after.get("herdr")
+    if not isinstance(block, dict):
+        raise assertions.AssertionError("Herdr reconnect evidence missing")
+    clean_turn(block)
+    published_row(block, {"executions": [after["row"]], "other_input_holds": []},
+                  channel=channel, provider=provider)
+
+
 def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
     # Scenario-declared health steps keep their strict meaning; the waiver is withheld there.
     operator = list(getattr(args, "herdr_allowed_degraded_reason", None) or [])
@@ -286,6 +340,23 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
                     raise assertions.AssertionError("Herdr mailbox channel unavailable")
                 if channel == target and driver._mailbox_busy_reasons(box):
                     raise assertions.AssertionError("Herdr target mailbox is busy")
+        if getattr(args, "measure_target_mailbox", False):
+            mailboxes = restart_guard.observed_mailboxes(payload)
+            target = health_readiness.channel_id(args.channel_id)
+            provider = driver.cell_provider(args.cell)
+            boxes = [box for box in mailboxes if isinstance(box, dict)
+                     and health_readiness.channel_id(box.get("channel_id")) == target
+                     and driver._mailbox_provider(box) == provider]
+            malformed = target is None or any(
+                not isinstance(box, dict) or health_readiness.channel_id(box.get("channel_id")) is None
+                for box in mailboxes
+            )
+            if malformed or len(boxes) != 1:
+                raise assertions.AssertionError("target mailbox missing, incomplete, or ambiguous")
+            box = boxes[0]
+            if type(box.get("queue_holds_input")) is not bool:
+                raise assertions.AssertionError("target mailbox queue_holds_input unavailable")
+            evidence["target_mailbox_busy_reasons"] = driver._mailbox_busy_reasons(box)
         stage = "herdr_readiness"
         block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
         evidence["herdr"] = {k: block[k] for k in
@@ -368,7 +439,7 @@ def omissions(scenario):
                       "reason": "Claude JSONL, intake log and tmux watcher join is not a Herdr observation"})
         items.append({"check": "queued_followup_commit_order", "status": "not_applicable",
                       "reason": "Discord publication cannot prove queued intake commit/native execution order"})
-    if any("assert_health" in s for s in scenario.get("steps", [])):
+    if scenario["id"] not in {"E-8", "E-9", "E-19", "E-20"} and any("assert_health" in s for s in scenario.get("steps", [])):
         items.append({"check": "legacy_global_mailbox_idle", "status": "not_applicable",
                       "reason": "legacy global/detail mailbox counters are not Herdr row health"})
     return items
@@ -469,6 +540,10 @@ def _run_checked(driver, scenario, args, client, run_id, result):
         if gate:
             result.update(status="fail", reason=gate)
             return result
+    if scenario.get("skip_reason"):
+        result.update(status="skipped", reason=str(scenario["skip_reason"]),
+                      acceptance_criteria=scenario.get("acceptance_criteria"))
+        return result
     try:
         validate_restart_binding(scenario, args)
     except ValueError as error:
@@ -603,6 +678,28 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 result["real_provider_contacted"] = True
                 prompt_count += 1
                 driver.post_send_sleep(step)
+            elif "send_prompts_concurrent" in step:
+                if not (client.handoff_from_agent and client.handoff_to_agent):
+                    raise assertions.AssertionError("concurrent turn/start requires configured handoff identity")
+                params = step["send_prompts_concurrent"]
+                spec = driver._normalize_concurrent_prompt_specs(params, channel_id=args.channel_id, cell=args.cell)
+                channel_kind = driver.cell_channel_kind(args.cell)
+                if len(spec) < 2 or any(row["channel_id"] != args.channel_id or row["channel_kind"] != channel_kind
+                                       for row in spec):
+                    raise assertions.AssertionError("concurrent turn/start must target the same Herdr channel/provider")
+                try:
+                    batch = driver.send_prompts_concurrent(client=client, channel_id=args.channel_id,
+                                                           cell=args.cell, params=params)
+                except driver.ConcurrentPromptSendError as error:
+                    result.setdefault("concurrent_prompt_batches", []).append(error.partial_results)
+                    result["real_provider_contacted"] = bool(error.partial_results)
+                    raise
+                result.setdefault("concurrent_prompt_batches", []).append(batch)
+                for _ in batch:
+                    window.mark_prompt_sent()
+                prompt_count += len(batch)
+                result["real_provider_contacted"] = True
+                result["agent_mode_actual"] = "real_live"
             elif "send_prompt" in step or "send_discord_prompt" in step or "send_provider_hold_prompt" in step:
                 if scenario["id"] == "E-12":
                     prompt = driver.build_provider_hold_prompt({"ok_marker": "[E2E:E12:OK]", "late_marker": "[E2E:E12:LATE]", "hold_seconds": 60}, scenario_id="E-12")
@@ -655,9 +752,13 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 clear_fresh_session.run_step(driver, step, base_url=client.base_url,
                                              channel_id=args.channel_id, cell=args.cell, record=result)
             elif "wait_for_discord_text" in step:
-                wait(str(step["wait_for_discord_text"]).replace("{run_id}", run_id), float(step.get("timeout_s", 240)),
-                     raw=scenario["id"] == "E-12" and step["wait_for_discord_text"] == "session ended",
+                marker = str(step["wait_for_discord_text"]).replace("{run_id}", run_id)
+                wait(marker, float(step.get("timeout_s", 240)),
+                     raw=scenario["id"] == "E-12" and marker == "session ended",
                      author=provider_author(step))
+                if scenario["id"] in {"E-50", "E-51"} and marker in result.get("marker_counts", {}):
+                    label = marker.rstrip("]").rsplit(":", 1)[-1]
+                    result.setdefault("herdr_turn_lineage", {})[label] = observe(driver, args)
             elif "wait_for_raw_discord_text" in step:
                 marker = step["wait_for_raw_discord_text"]
                 deadline = time.monotonic() + float(step.get("timeout_s", 30))
@@ -728,39 +829,25 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             elif "restart_dcserver" in step:
                 if not getattr(args, "herdr_isolated_server", False):
                     raise ValueError("Herdr restart requires --herdr-isolated-server; never use a shared production server")
-                if args.restart_script:
-                    raise ValueError("Herdr restart forbids custom scripts that may touch tmux")
-                _, health = driver._read_api_json(args.base_url, "/api/health", timeout=5)
-                if health.get("status") != "healthy":
-                    raise assertions.AssertionError("Herdr restart requires healthy server")
+                before = observe(driver, args, waivable=False)
                 proc = subprocess.run([getattr(args, "herdr_status_bin", "agentdesk"), "herdr", "status"],
                                       capture_output=True, text=True, check=True, timeout=30)
-                executions = json.loads(proc.stdout).get("executions")
-                if not isinstance(executions, list) or not executions or any(not isinstance(r, dict) or str(r.get("channel")) != str(args.channel_id) for r in executions):
+                rows = json.loads(proc.stdout).get("executions")
+                if not isinstance(rows, list) or not rows or any(
+                        not isinstance(row, dict) or str(row.get("channel")) != str(args.channel_id)
+                        for row in rows):
                     raise assertions.AssertionError("Herdr restart requires an isolated test server with only the target row")
-                before = [r for r in executions if r.get("provider") == driver.cell_provider(args.cell) and r.get("state") == "bound"]
-                if len(before) != 1 or not before[0].get("nonce") or before[0].get("pane") != "provider_running":
-                    raise assertions.AssertionError("restart requires one running target row")
                 target = restart_guard.target(step["restart_dcserver"], args)
-                incarnation = driver._boot_incarnation(args.base_url)
-                subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.agentdesk.{target}"], check=True, timeout=90)
-                deadline = time.monotonic() + 90
-                while True:
-                    try:
-                        evidence = observe(driver, args, reconnected=True, waivable=False)
-                        if evidence["row"]["nonce"] != before[0]["nonce"]:
-                            raise assertions.AssertionError("Herdr restart replaced execution nonce")
-                        after = evidence["server_values"].get("boot_incarnation")
-                        if not isinstance(after, str) or not after or after == incarnation:
-                            raise assertions.AssertionError("dcserver boot_incarnation unchanged; restart not observed")
-                        result.setdefault("restart_incarnations", []).append(
-                            {"target": target, "before": incarnation, "after": after})
-                        break
-                    except (assertions.AssertionError, OSError, ValueError, subprocess.SubprocessError):
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(2)
-                result["herdr_observations"].append(evidence)
+                running_restart = driver.restart_dcserver_for_e2e(target=target, args=args, cell=args.cell,
+                                               base_url=args.base_url, channel_id=args.channel_id)
+                after = observe(driver, args, reconnected=True, waivable=False)
+                validate_restart_continuity(before, after, channel=args.channel_id,
+                                            provider=driver.cell_provider(args.cell))
+                if running_restart["before"] != before["server_values"]["boot_incarnation"]                         or running_restart["after"] != after["server_values"]["boot_incarnation"]:
+                    raise assertions.AssertionError("restart observations did not bracket one boot change")
+                result.setdefault("restart_incarnations", []).append(running_restart)
+                result["herdr_restart_continuity"] = {"before": before, "after": after}
+                result["herdr_observations"].extend((before, after))
             elif "assert_health" in step:
                 result["herdr_observations"].append(observe(driver, args, waivable=False))
             else:
@@ -800,6 +887,25 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             result["e36_acceptance"] = {"discord_markers": "pass", "native_intake_queue_join": "not_applicable"}
         phase = "clean_turn"
         result["herdr_observations"].append(observe(driver, args))
+        if scenario["id"] in {"E-50", "E-51"}:
+            validate_warm_turn_lineage(result.get("herdr_turn_lineage"), channel=args.channel_id,
+                                       provider=driver.cell_provider(args.cell))
+        if scenario["id"] in {"E-8", "E-9", "E-19"}:
+            provider = driver.cell_provider(args.cell)
+            idle = driver._target_mailbox_idle_snapshot(base_url=args.base_url,
+                                                        channel_id=args.channel_id, provider=provider)
+            if not idle:
+                raise assertions.AssertionError("Herdr target mailbox isn't idle after restart")
+            continuity = result.get("herdr_restart_continuity", {})
+            validate_restart_continuity(continuity.get("before"), result["herdr_observations"][-1],
+                                        channel=args.channel_id, provider=provider)
+            result["post_scenario_idle"] = idle
+        if scenario["id"] == "E-20":
+            idle = driver._target_mailbox_idle_snapshot(base_url=args.base_url, channel_id=args.channel_id,
+                                                        provider=driver.cell_provider(args.cell))
+            if not idle:
+                raise assertions.AssertionError("Herdr target mailbox did not drain after concurrent requests")
+            result["post_scenario_idle"] = idle
         result.update(status="not_applicable" if result["not_applicable"] else "pass",
                       reason="partial coverage: see not_applicable checks" if result["not_applicable"] else None)
         if profile and gap_trials:

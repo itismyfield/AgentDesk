@@ -823,6 +823,49 @@ mod tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
     use std::sync::{Arc, Mutex};
 
+    #[cfg(unix)]
+    #[test]
+    fn stopped_turn_terminal_replace_raw_fingerprint_refuses_phantom_rerelay_4081() {
+        use crate::services::discord::outbound::delivery_record;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = make_shared_data_for_tests();
+        let provider = ProviderKind::Codex;
+        let session = "AgentDesk-codex-native-stop-raw-4081";
+        let channel = ChannelId::new(74_084);
+        let raw = "# stopped heading\nraw extractor body";
+        let displayed = format!(
+            "{}\n\n[Stopped]",
+            formatting::format_for_discord_with_provider(raw, &provider)
+        );
+
+        let generation = std::path::PathBuf::from(
+            crate::services::session_host::session_temp_path(session, "generation"),
+        );
+        std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+        std::fs::write(generation, b"1").unwrap();
+        delivery_record::advance_watcher_confirmed_end(
+            &shared, &provider, channel, session, raw.len() as u64, "stopped_raw_test",
+        );
+        record_stopped_turn_terminal_replace_delivery(
+            &shared,
+            &provider,
+            channel,
+            Some(session),
+            (0, raw.len() as u64),
+            MessageId::new(94_084),
+            channel,
+            raw,
+            74_085,
+        );
+
+        assert!(delivery_record::recent_delivered_content_matches(
+            &provider, channel, session, raw,
+        ));
+        assert!(!delivery_record::recent_delivered_content_matches(
+            &provider, channel, session, &displayed,
+        ));
+    }
 
     #[derive(Default)]
     struct FakeOrderedChunkGateway {

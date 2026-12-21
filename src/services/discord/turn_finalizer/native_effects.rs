@@ -1172,4 +1172,36 @@ fn completion_context(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_held_abort_advances_only_its_own_ledger_turn() {
+        let mut expected = InflightTurnState::new(
+            ProviderKind::Codex,
+            20,
+            None,
+            7,
+            21,
+            22,
+            "prompt".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        expected.turn_nonce = Some("own-turn".into());
+        expected.hosted_execution_nonce = Some("own-execution".into());
+        expected.born_generation = 4;
+        assert_eq!(expected.native_execution(), Some(Execution::Herdr("own-execution")));
+        assert!(same_projection(&expected, &expected));
+
+        let mut candidates = std::array::from_fn::<_, 5, _>(|_| expected.clone());
+        candidates[0].turn_nonce = Some("other-turn".into());
+        candidates[1].user_msg_id += 1;
+        candidates[2].turn_nonce = None;
+        candidates[3].born_generation += 1;
+        candidates[4].hosted_execution_nonce = Some("other-execution".into());
+        for candidate in candidates {
+            assert!(!same_projection(&expected, &candidate));
+        }
+    }
 }
