@@ -821,13 +821,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.summaries() == 1 && !t.inflight_path().exists()
             })
             .await;
+            t.expect_idle_queue_hold(false).await;
             t.restart_with(executable()).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
             let (id, cwd, session): (i64, String, String) = sqlx::query_as(
                 "SELECT id, cwd, claude_session_id FROM sessions
                  WHERE identity_kind = 'discord_channel' AND provider = 'claude' AND channel_id = $1
-                 AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
+                 AND status = 'idle' AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
             )
             .bind(t.channel.to_string())
             .fetch_one(&pool)

@@ -1233,6 +1233,23 @@ exit "$rc"
                                str(self.server.server_port), "all" if run_all else "e1", str(smoke)],
                               capture_output=True, text=True, timeout=120)
 
+    def test_quota_skips_report_the_limit_without_changing_the_idle_streak(self):
+        self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
+        self.assertIn("consecutive=1", self.deploy_round_trip(run_all=True).stdout)
+        held = self.writers.pop()
+        self.codex_exhausted = True
+        rounds = [self.deploy_round_trip(run_all=True) for _ in range(3)]
+        self.assertEqual([r.returncode for r in rounds], [0, 0, 0], rounds[-1].stdout)
+        for result in rounds:
+            self.assertIn("relay E-51=skipped: provider quota exhausted (codex 7d reset=", result.stdout)
+            self.assertIn("COVERAGE=E-50=pass E-51=skipped E-51: provider quota exhausted", result.stdout)
+        self.assertNotIn("E-51", (self.root / "injected").read_text())
+        self.codex_exhausted = False
+        self.writers.append(held)
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("consecutive=2", result.stdout)
+
     def test_closed_turn_with_active_session_fails_before_clear_or_injection(self):
         self.codex_exhausted = True
         self.sessions = [{"agent_id": driver.cell_default_agent(cell), "provider": driver.cell_provider(cell),
