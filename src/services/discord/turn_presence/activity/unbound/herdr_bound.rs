@@ -15,9 +15,8 @@ pub async fn admitted(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    let endpoint =
-        crate::services::session_host::thread_host::execution_for(channel.get(), provider)
-            .endpoint()?;
+    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
+    let route = reattach_route(channel.get())?;
     let token_hash = &shared.token_hash;
     let channel_text = channel.to_string();
     let identity = CanonicalSessionIdentity {
@@ -33,7 +32,8 @@ pub async fn admitted(
     else {
         return None;
     };
-    admitted_at(shared, provider, channel, &found, &endpoint)
+    reattach_route_is_current(channel.get(), provider, &route).then_some(())?;
+    admitted_at(shared, provider, channel, &found, &route.endpoint)
 }
 
 pub(super) fn admitted_at(
