@@ -2,9 +2,8 @@
 //! so one paste and one Enter reach the open model turn, or no key is sent.
 use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
 use crate::services::claude_tui::owner_input::{self, ReadyRefusal};
-use crate::services::codex_tui::busy_inject::screen;
 use crate::services::codex_tui::busy_inject::{
-    Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, turn,
+    Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, admit, turn,
 };
 use crate::services::codex_tui::host_input::InputRun;
 use crate::services::codex_tui::input::{TuiInputAction, try_with_composer_mutation_lock};
@@ -45,20 +44,7 @@ pub fn inject(target: &HerdrTarget, request: &Request<'_>, ledger: &dyn Ledger) 
 /// Both hosts share the owned screen policy; legacy steering still needs an empty editor.
 fn composer(target: &HerdrTarget) -> Result<(), Veto> {
     let capture = target.capture_ansi(-80).ok_or(Veto::PaneUnavailable)?;
-    if owner_input::active() {
-        if capture.trim().is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        if let Some(veto) = screen::delivery_veto(&capture) {
-            return Err(veto);
-        }
-        return Ok(());
-    }
-    let shown = screen::read(&capture);
-    if shown.modal {
-        return Err(Veto::Modal);
-    }
-    Ok(())
+    admit(&capture, owner_input::active())
 }
 
 fn locked(target: &HerdrTarget, request: &Request<'_>, text: &str, ledger: &dyn Ledger) -> Outcome {

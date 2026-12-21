@@ -1,5 +1,5 @@
 //! Startup-only menu detection; pane text is diagnostic evidence, never source authority.
-use super::input::composer_status::startup_modal;
+use super::input::modal::startup_modal;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
