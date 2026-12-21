@@ -144,7 +144,7 @@ class ManifestContract(unittest.TestCase):
             (contract.JUDGE_JOB, "strategy", {"fail-fast": False, "matrix": {"context": list(required.CONTEXTS)}}, "must always judge"),
             (contract.RELAY_AUTHORITY_MUTATIONS_JOB, "needs", ["changes"], "must use the verified skip"),
             (contract.RELAY_AUTHORITY_MUTATIONS_JOB, "if", "false", "must use the verified skip"),
-            (contract.RELAY_AUTHORITY_MUTATIONS_JOB, "if", contract.RUST_REQUIRED_IF.replace("!= 'true'", "== 'false'"), "must use the verified skip"),
+            (contract.RELAY_AUTHORITY_MUTATIONS_JOB, "if", contract.RUST_REQUIRED_IF.replace("== 'true'", "!= 'false'"), "must use the verified skip"),
             (contract.RELAY_AUTHORITY_MUTATIONS_JOB, "continue-on-error", True, "must use the verified skip"),
         ]
         for job_id, key, value, message in mutations:

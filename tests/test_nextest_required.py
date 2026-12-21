@@ -28,13 +28,13 @@ EXPECTED = {
     "High-risk recovery": (["rust_tests", "high_risk_recovery"], {}),
     "Dashboard (Node 22)": (["rust_tests"], {"dashboard": ["dashboard"]}),
     "Fast targeted tests (ubuntu-latest)": (["rust_tests"], {"pg15_owner_proof": ["rust_tests"]}),
-    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["!rust_tests_skip"]}),
+    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["relay_authority_mutations"]}),
     "Library test sweep (ubuntu-latest)": (["rust_tests"], {}),
     "Fast check cross OS required context (ubuntu-latest)": (
         ["rust_tests"], {"check_fast_cross_os": ["cross_os_rust"], "check_fast_cross_os_targets": ["cross_os_rust"]}),
 }
 ON = {"rust_build": "true", "rust_tests": "true", "rust_or_policy": "true", "relay_contract": "true", "high_risk_recovery": "true",
-      "dashboard": "true", "cross_os_rust": "true", "rust_tests_skip": "false"}
+      "dashboard": "true", "cross_os_rust": "true", "relay_authority_mutations": "true"}
 
 
 def jobs_of(name):

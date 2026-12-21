@@ -28,16 +28,12 @@ JUDGE_NEEDS = ("changes", "rust_build", "rust_tests", "test_evidence", RELAY_AUT
 FLOOR_COMMAND = 'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"'
 CONDITION3_MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
 CONDITION3_MUTATION_COMMAND = f"bash {CONDITION3_MUTATION_SCRIPT}"
-RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 VERIFIED_RUST_SKIP = ("${{ steps.comment_only.outcome == 'success' && "
                       "steps.comment_only.outputs.comment_only == 'true' && "
                       "steps.comment_only.outputs.rust_tests_skip == 'true' && 'true' || 'false' }}")
-# An absent filter or wiring output must run mutations; only two explicit falses skip them.
-CONDITION3_MUTATION_IF = (
-    "steps.mutation_paths.outputs.mutation_sources != 'false'"
-    " || steps.mutation_wiring.outputs.wiring_changed != 'false'"
-)
-MUTATION_FILTER_STEP_ID = "mutation_paths"
+MUTATION_FILTER_STEP_ID = "filter"
+MUTATION_FILTER_KEY = "relay_authority_mutation_sources"
 ROOT_BINARY = "agentdesk"
 PACKAGE_OPTION = "--package="
 SURFACE_GUARD_KINDS = ("mutation_row", "named_target", "entry_test", "known_gap")
@@ -151,15 +147,14 @@ def validate_workflow_contract(
         step for step in steps
         if isinstance(step, dict)
         and step.get("run") == CONDITION3_MUTATION_COMMAND
-        and step.get("if", CONDITION3_MUTATION_IF) == CONDITION3_MUTATION_IF
+        and "if" not in step
         and not step.get("continue-on-error")
     ]
     if len(mutation_steps) != 1:
         raise ManifestError(
             f"condition3_mutations_present is true but workflow "
             f"jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must contain exactly one unconditional "
-            f"run step invoking {CONDITION3_MUTATION_COMMAND}, or one guarded by "
-            f"exactly {CONDITION3_MUTATION_IF!r}"
+            f"run step invoking {CONDITION3_MUTATION_COMMAND}"
         )
     env = mutation_job.get("env")
     if (
@@ -293,13 +288,13 @@ def script_mutation_files(script: str) -> set[str]:
 
 
 def mutation_filter_patterns(workflow_job: WorkflowJob) -> set[str]:
-    job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
+    job = workflow_job("changes")
     for step in job.get("steps") or []:
         if isinstance(step, dict) and step.get("id") == MUTATION_FILTER_STEP_ID:
             filters = yaml.safe_load(str((step.get("with") or {}).get("filters", "")))
-            if isinstance(filters, dict) and isinstance(filters.get("mutation_sources"), list):
-                return set(filters["mutation_sources"])
-    raise ManifestError(f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must keep its {MUTATION_FILTER_STEP_ID} filter")
+            if isinstance(filters, dict) and isinstance(filters.get(MUTATION_FILTER_KEY), list):
+                return set(filters[MUTATION_FILTER_KEY])
+    raise ManifestError(f"workflow jobs.changes must keep its {MUTATION_FILTER_STEP_ID} filter key {MUTATION_FILTER_KEY}")
 
 
 @functools.cache
