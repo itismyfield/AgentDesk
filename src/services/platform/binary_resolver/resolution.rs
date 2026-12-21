@@ -26,10 +26,10 @@ pub(super) fn finalize_resolution(
         match std::path::absolute(&resolved_path) {
             Ok(path) => path,
             Err(error) => {
-                return unresolved_provider_binary_with_error(
+                return unresolved_provider_binary(
                     requested_binary,
                     attempts,
-                    format!("cwd_unavailable:{error}"),
+                    &format!("cwd_unavailable:{error}"),
                 );
             }
         }
@@ -66,38 +66,20 @@ pub(crate) fn finalize_fallback_resolution(
     )
 }
 
-pub(super) fn resolve_provider_binary_set(provider: &str) -> ProviderResolutionSet {
+/// Launch candidates in preference order, never empty: an unresolved provider is one entry
+/// carrying its failure kind.
+pub(super) fn resolve_provider_binary_set(provider: &str) -> Vec<BinaryResolution> {
     if !crate::config::test_instance::environment::provider_resolution_allowed(provider)
         .unwrap_or(false)
     {
-        return ProviderResolutionSet::Failure(unresolved_provider_binary_with_error(
+        return vec![unresolved_provider_binary(
             normalize_name(provider),
             Vec::new(),
-            "test_instance_provider_disabled".into(),
-        ));
+            "test_instance_provider_disabled",
+        )];
     }
-    if let Some(ctx) = active_provider_context(provider) {
-        let provider = normalize_name(provider);
-        let resolution = resolve_provider_binary_for_context(&ctx);
-        if resolution
-            .source
-            .as_deref()
-            .is_some_and(|source| source.starts_with("registry:"))
-        {
-            return ProviderResolutionSet::Candidates(vec![resolution]);
-        }
-        return match resolve_provider_binary_legacy_set(&provider) {
-            LegacyProviderResolution::Candidates(candidates) => {
-                ProviderResolutionSet::Candidates(candidates)
-            }
-            LegacyProviderResolution::Failure(failure) => ProviderResolutionSet::Failure(failure),
-        };
-    }
-
-    match resolve_provider_binary_legacy_set(provider) {
-        LegacyProviderResolution::Candidates(candidates) => {
-            ProviderResolutionSet::Candidates(candidates)
-        }
-        LegacyProviderResolution::Failure(failure) => ProviderResolutionSet::Failure(failure),
+    match active_provider_context(provider).and_then(|ctx| registry_resolution(&ctx)) {
+        Some(resolution) => vec![resolution],
+        None => scan_provider_binaries(provider),
     }
 }

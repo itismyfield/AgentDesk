@@ -1,16 +1,8 @@
-//! Platform helpers: the host's short name, and git helpers re-exported for
-//! platform callers.
+//! The host's short name.
 
 #[cfg(any(not(unix), test))]
 use std::process::Command;
 use std::sync::OnceLock;
-
-#[allow(unused_imports)]
-pub use crate::services::git::{
-    ManagedWorktreeCleanup, cleanup_managed_worktree, git_head_commit, git_mainline_issue_numbers,
-    is_no_repo_mapping_error, parse_github_repo_from_remote, resolve_repo_dir,
-    resolve_repo_dir_for_id, resolve_repo_dir_for_target,
-};
 
 /// Get the short hostname of the current machine.
 ///

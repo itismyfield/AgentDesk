@@ -1,156 +1,70 @@
 use chrono::Utc;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::registry::{SmokeCheckStatus, SmokeChecks, SmokeResult};
 
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct CheckRunner<'a> {
-    provider: &'a str,
-    binary: &'a str,
-    canonical_path: &'a str,
-}
-
-impl<'a> CheckRunner<'a> {
-    fn run_version(&self) -> SmokeCheckStatus {
-        if !crate::config::test_instance::environment::provider_resolution_allowed(self.provider)
-            .unwrap_or(false)
+fn version_check(provider: &str, binary: &str, canonical_path: &str) -> SmokeCheckStatus {
+    if !crate::config::test_instance::environment::provider_resolution_allowed(provider)
+        .unwrap_or(false)
+    {
+        return SmokeCheckStatus::Failed;
+    }
+    let mut command = if provider == "claude" {
+        match crate::services::claude_command::ClaudeCommandBuilder::for_version_smoke(
+            binary,
+            canonical_path,
+        )
+        .into_command()
         {
-            return SmokeCheckStatus::Failed;
+            Ok(command) => command,
+            Err(_) => return SmokeCheckStatus::Failed,
         }
-        let mut command = if self.provider == "claude" {
-            match crate::services::claude_command::ClaudeCommandBuilder::for_version_smoke(
-                self.binary,
-                self.canonical_path,
-            )
-            .into_command()
-            {
-                Ok(command) => command,
-                Err(_) => return SmokeCheckStatus::Failed,
-            }
-        } else {
-            let mut command = Command::new(self.binary);
-            crate::services::platform::augment_exec_path(&mut command, self.canonical_path);
-            command
-        };
-        command
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        match run_command_status_with_timeout(command, SMOKE_TIMEOUT) {
-            Ok(true) => SmokeCheckStatus::Ok,
-            _ => SmokeCheckStatus::Failed,
-        }
-    }
-
-    /// All checks beyond `version` require an actual authenticated session and
-    /// are marked Skipped unless a live environment is detected. This avoids
-    /// network calls or token usage during unit/integration tests.
-    fn run_auth(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-
-    fn run_simple(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-
-    fn run_structured(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-
-    fn run_stream(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-
-    fn run_resume(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-
-    fn run_cancel(&self) -> SmokeCheckStatus {
-        SmokeCheckStatus::Skipped
-    }
-}
-
-fn run_command_status_with_timeout(
-    mut command: Command,
-    timeout: Duration,
-) -> std::io::Result<bool> {
-    crate::services::process::configure_child_process_group(&mut command);
-    let mut child = command.spawn()?;
-    let deadline = Instant::now() + timeout;
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.success()),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(None) => {
-                crate::services::process::kill_child_tree(&mut child);
-                return Ok(false);
-            }
-            Err(error) => {
-                crate::services::process::kill_child_tree(&mut child);
-                return Err(error);
-            }
-        }
-    }
-}
-
-fn overall_status(checks: &SmokeChecks) -> &'static str {
-    let statuses = [
-        &checks.version,
-        &checks.auth,
-        &checks.simple,
-        &checks.structured,
-        &checks.stream,
-        &checks.resume,
-        &checks.cancel,
-    ];
-    let failed = statuses
-        .iter()
-        .any(|s| matches!(s, SmokeCheckStatus::Failed));
-    let all_ok = statuses.iter().all(|s| matches!(s, SmokeCheckStatus::Ok));
-    if failed {
-        "failed"
-    } else if all_ok {
-        "ok"
     } else {
-        "partial"
+        let mut command = Command::new(binary);
+        crate::services::platform::augment_exec_path(&mut command, canonical_path);
+        command
+    };
+    command
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    match crate::services::process::status_within(command, SMOKE_TIMEOUT) {
+        Ok(status) if status.success() => SmokeCheckStatus::Ok,
+        _ => SmokeCheckStatus::Failed,
     }
 }
 
 /// Run smoke checks against `binary_path` for `provider`/`channel`.
 ///
-/// The `version` check requires the binary to be executable. All other checks
-/// are `Skipped` unless a full live environment is available (PR-3 scope
-/// intentionally limits to version gate only to avoid auth/network dependency).
+/// The `version` check requires the binary to be executable. Every other check needs an
+/// authenticated live session, so it is reported as `Skipped` instead of spending one.
 pub fn run_smoke(
     provider: &str,
     channel: &str,
     binary_path: &str,
     canonical_path: &str,
 ) -> SmokeResult {
-    let runner = CheckRunner {
-        provider,
-        binary: binary_path,
-        canonical_path,
+    let version = version_check(provider, binary_path, canonical_path);
+    let overall_status = if matches!(version, SmokeCheckStatus::Failed) {
+        "failed"
+    } else {
+        "partial"
     };
-
     let checks = SmokeChecks {
-        version: runner.run_version(),
-        auth: runner.run_auth(),
-        simple: runner.run_simple(),
-        structured: runner.run_structured(),
-        stream: runner.run_stream(),
-        resume: runner.run_resume(),
-        cancel: runner.run_cancel(),
+        version,
+        auth: SmokeCheckStatus::Skipped,
+        simple: SmokeCheckStatus::Skipped,
+        structured: SmokeCheckStatus::Skipped,
+        stream: SmokeCheckStatus::Skipped,
+        resume: SmokeCheckStatus::Skipped,
+        cancel: SmokeCheckStatus::Skipped,
     };
 
-    let status = overall_status(&checks).to_string();
     let mut evidence = HashMap::new();
     evidence.insert("binary_path".to_string(), binary_path.to_string());
     evidence.insert("canonical_path".to_string(), canonical_path.to_string());
@@ -161,7 +75,7 @@ pub fn run_smoke(
         candidate_path: binary_path.to_string(),
         canonical_path: canonical_path.to_string(),
         checks,
-        overall_status: status,
+        overall_status: overall_status.to_string(),
         evidence,
         checked_at: Utc::now(),
     }

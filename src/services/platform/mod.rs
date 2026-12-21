@@ -53,9 +53,4 @@ mod instance_identity;
 pub use instance_identity::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 pub use shell::hostname_short;
 
-// Compatibility re-exports while git helpers move out of platform::shell.
-#[allow(unused_imports)]
-pub use crate::services::git::{
-    ManagedWorktreeCleanup, cleanup_managed_worktree, git_head_commit, is_no_repo_mapping_error,
-    resolve_repo_dir, resolve_repo_dir_for_id, resolve_repo_dir_for_target,
-};
+pub use crate::services::git::git_head_commit;

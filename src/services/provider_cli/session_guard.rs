@@ -187,9 +187,7 @@ fn artifact_active(
 ) -> Option<bool> {
     let mut active = false;
     if let Some(pid) = artifact.process_id {
-        let process_alive = crate::services::process::get_process_list()
-            .iter()
-            .any(|process| process.pid == pid as i32);
+        let process_alive = crate::services::process::process_is_alive(pid);
         evidence.insert("process_alive".to_string(), process_alive.to_string());
         active |= process_alive;
     }

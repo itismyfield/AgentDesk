@@ -121,7 +121,7 @@ fn merge_unique_issues(target: &mut Vec<GhIssue>, extras: Vec<GhIssue>) {
 static REPO_MAPPING_WARN_SENT: OnceLock<dashmap::DashSet<String>> = OnceLock::new();
 
 fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
-    let repo_dir = match crate::services::platform::shell::resolve_repo_dir_for_target(Some(repo)) {
+    let repo_dir = match crate::services::git::resolve_repo_dir_for_target(Some(repo)) {
         Ok(Some(repo_dir)) => repo_dir,
         Ok(None) => {
             tracing::debug!("[github-sync] {repo}: repo dir unavailable for mainline sync");
@@ -132,7 +132,7 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
             // safe to rate-suppress. Persistent misconfiguration errors — invalid
             // mapped dir, non-git worktree, wrong remote — must keep WARNing with an
             // accurate label so they aren't hidden behind a "no mapping" message (#3566).
-            if crate::services::platform::shell::is_no_repo_mapping_error(&error) {
+            if crate::services::git::is_no_repo_mapping_error(&error) {
                 let warned = REPO_MAPPING_WARN_SENT.get_or_init(dashmap::DashSet::new);
                 if warned.insert(repo.to_string()) {
                     tracing::warn!(
@@ -152,7 +152,7 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
         }
     };
 
-    match crate::services::platform::shell::git_mainline_issue_numbers(&repo_dir) {
+    match crate::services::git::git_mainline_issue_numbers(&repo_dir) {
         Ok(numbers) => numbers,
         Err(error) => {
             tracing::warn!("[github-sync] {repo}: mainline commit scan failed: {error}");

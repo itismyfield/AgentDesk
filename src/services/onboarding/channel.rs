@@ -403,35 +403,12 @@ mod tests {
             requested.guild_id = explicit.unwrap_or_default().into();
             let body = apply_config_defaults(&config, &requested);
             assert_eq!(body.guild_id, explicit.unwrap_or("222"));
-            let policy = onboarding::OnboardingRerunPolicy::ReuseExisting;
-            let ctx = onboarding::CompleteErrorContext {
-                provider: "codex",
-                rerun_policy: policy,
-                explicit_rerun_policy: false,
-            };
-            let mut checkpoint = onboarding::build_onboarding_completion_state(
-                "test",
-                &body.guild_id,
-                "codex",
-                policy,
-                onboarding::OnboardingCompletionStage::ChannelsResolved,
-                false,
-                false,
-                None,
-                &[],
-            );
-            let result = onboarding::persist_complete_filesystem_artifacts(
-                &ctx,
-                root,
-                &body,
-                "codex",
-                &[],
-                &mut checkpoint,
-            );
+            let result =
+                onboarding::persist_complete_filesystem_artifacts(root, &body, "codex", &[]);
             let saved = crate::config::load_from_path(&path).unwrap();
             assert_eq!(saved.discord.guild_id.as_deref(), Some(expected));
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
-            result.map_err(|(status, _)| status).unwrap();
+            result.unwrap();
             assert_eq!(
                 saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())

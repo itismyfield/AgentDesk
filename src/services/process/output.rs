@@ -1,6 +1,6 @@
 use std::{
     io::{self, Read},
-    process::{Child, ExitStatus, Output},
+    process::{Child, Command, ExitStatus, Output},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -248,20 +248,36 @@ pub fn wait_with_output_timeout(
     timeout: Duration,
     label: &str,
 ) -> Result<Output, String> {
-    wait_for_output(child, timeout, label, Child::wait_with_output)
-        .map_err(|error| error.to_string())
+    output_within(child, timeout, label).map_err(|error| error.to_string())
 }
 
-fn wait_for_output(
-    child: Child,
-    timeout: Duration,
-    label: &str,
-    read_output: impl FnOnce(Child) -> io::Result<Output> + Send + 'static,
-) -> io::Result<Output> {
+/// Runs `command` in its own process group and kills the group on timeout, which is reported as
+/// [`io::ErrorKind::TimedOut`].
+pub fn status_within(mut command: Command, timeout: Duration) -> io::Result<ExitStatus> {
+    super::configure_child_process_group(&mut command);
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let error = match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            Ok(None) => io::ErrorKind::TimedOut.into(),
+            Err(error) => error,
+        };
+        super::kill_child_tree(&mut child);
+        return Err(error);
+    }
+}
+
+/// Kills the child's process tree on timeout and reports it as [`io::ErrorKind::TimedOut`].
+pub fn output_within(child: Child, timeout: Duration, label: &str) -> io::Result<Output> {
     let pid = child.id();
     let (tx, rx) = mpsc::channel();
     let waiter = std::thread::spawn(move || {
-        let _ = tx.send(read_output(child));
+        let _ = tx.send(child.wait_with_output());
     });
     match rx.recv_timeout(timeout) {
         Ok(result) => {

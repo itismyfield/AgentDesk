@@ -6,7 +6,6 @@ use std::{
 use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::Row;
 
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
@@ -24,8 +23,8 @@ pub use resolve::{
 };
 pub use runtime_config_put::is_runtime_config_key;
 use runtime_config_put::{
-    accepts_runtime_value, mark_runtime_keys, runtime_config_keys, validate_runtime_values,
-    with_explicit_runtime_config_keys,
+    RUNTIME_KEYS, accepts_runtime_value, mark_runtime_keys, runtime_config_keys,
+    validate_runtime_values, with_explicit_runtime_config_keys,
 };
 
 const RETIRED_SETTINGS_JSON_KEYS: &[&str] = &[
@@ -133,9 +132,7 @@ impl SettingsService {
             .fetch_optional(pool)
             .await
             .map_err(|error| {
-                ServiceError::internal(format!("{error}"))
-                    .with_code(ErrorCode::Database)
-                    .with_operation("get_settings.load_pg")
+                ServiceError::database(error.to_string()).with_operation("get_settings.load_pg")
             })?
             .unwrap_or_else(|| "{}".to_string());
 
@@ -149,20 +146,11 @@ impl SettingsService {
         let normalized = prune_retired_settings_keys(body);
         let value_str = serde_json::to_string(&normalized).unwrap_or_else(|_| "{}".to_string());
 
-        sqlx::query(
-            "INSERT INTO kv_meta (key, value)
-             VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        )
-        .bind("settings")
-        .bind(&value_str)
-        .execute(pool)
-        .await
-        .map_err(|error| {
-            ServiceError::internal(format!("{error}"))
-                .with_code(ErrorCode::Database)
-                .with_operation("put_settings.upsert_pg")
-        })?;
+        upsert_kv(pool, "settings", &value_str)
+            .await
+            .map_err(|error| {
+                ServiceError::database(error.to_string()).with_operation("put_settings.upsert_pg")
+            })?;
 
         Ok(SettingsOkResponse::ok())
     }
@@ -182,13 +170,15 @@ impl SettingsService {
                 .with_code(ErrorCode::Settings)
                 .with_operation("patch_config_entries.validate_body")
         })?;
-        let allowed: HashSet<&str> = CONFIG_KEYS.iter().map(|item| item.key).collect();
         let pool = self.pg_pool("patch_config_entries.pg_pool")?;
         let mut updated = 0;
         let mut rejected = Vec::new();
 
         for (key, value) in entries {
-            if !allowed.contains(key.as_str()) || is_read_only_config_key(key) {
+            if !CONFIG_KEYS
+                .iter()
+                .any(|item| item.key == key && item.editable())
+            {
                 rejected.push(key.clone());
                 continue;
             }
@@ -196,18 +186,8 @@ impl SettingsService {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value)
-                 VALUES ($1, $2)
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-            )
-            .bind(key)
-            .bind(v)
-            .execute(pool)
-            .await
-            .map_err(|error| {
-                ServiceError::internal(format!("{error}"))
-                    .with_code(ErrorCode::Database)
+            upsert_kv(pool, key, &v).await.map_err(|error| {
+                ServiceError::database(error.to_string())
                     .with_operation("patch_config_entries.upsert_pg")
                     .with_context("key", key)
             })?;
@@ -294,6 +274,19 @@ impl SettingsService {
     }
 }
 
+async fn upsert_kv(pool: &sqlx::PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
 fn pg_unavailable_error(operation: &'static str) -> ServiceError {
     ServiceError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -312,142 +305,18 @@ fn prune_retired_settings_keys(mut body: Value) -> Value {
     body
 }
 
-fn stringified_number<T: ToString>(value: Option<T>) -> Option<String> {
-    value.map(|number| number.to_string())
-}
-
-fn yaml_section_value(config: &crate::config::Config, key: &str) -> Option<String> {
-    match key {
-        "kanban_relay_alert_threshold" => stringified_number(config.kanban.relay_alert_threshold),
-        "context_compact_percent" => stringified_number(config.runtime.context_compact_percent),
-        "context_compact_percent_codex" => {
-            stringified_number(config.runtime.context_compact_percent_codex)
-        }
-        "context_compact_percent_claude" => {
-            stringified_number(config.runtime.context_compact_percent_claude)
-        }
-        "context_compact_lower_bound_tokens" => {
-            stringified_number(config.runtime.context_compact_lower_bound_tokens)
-        }
-        _ => None,
-    }
-}
-
-fn config_entry_default(
-    config: &crate::config::Config,
-    key: &str,
-    hardcoded_default: Option<&str>,
-) -> Option<String> {
-    match key {
-        "server_port" => Some(config.server.port.to_string()),
-        _ => yaml_section_value(config, key).or_else(|| hardcoded_default.map(str::to_string)),
-    }
-}
-
-fn is_read_only_config_key(key: &str) -> bool {
-    matches!(key, "server_port")
-}
-
-fn config_entry_baseline_source(
-    config: &crate::config::Config,
-    key: &str,
-    hardcoded_default: Option<&str>,
-) -> Option<&'static str> {
-    match key {
-        "server_port" => Some("config"),
-        _ if yaml_section_value(config, key).is_some() => Some("yaml"),
-        _ if hardcoded_default.is_some() => Some("hardcoded"),
-        _ => None,
-    }
-}
-
-fn config_entry_effective_value(
-    key: &str,
-    stored_value: Option<String>,
-    baseline: Option<String>,
-) -> Option<String> {
-    if is_read_only_config_key(key) {
-        return baseline;
-    }
-    stored_value.or(baseline)
-}
-
-fn config_entry_override_active(
-    editable: bool,
-    effective: Option<&str>,
-    baseline: Option<&str>,
-) -> bool {
-    if !editable {
-        return false;
-    }
-
-    match (effective, baseline) {
-        (Some(current), Some(default_value)) => current != default_value,
-        (Some(_), None) => true,
-        _ => false,
-    }
-}
-
-fn config_entry_restart_behavior(
-    config: &crate::config::Config,
-    key: &str,
-    hardcoded_default: Option<&str>,
-) -> &'static str {
-    if is_read_only_config_key(key) {
-        return "config-only";
-    }
-
-    let baseline = config_entry_default(config, key, hardcoded_default);
-    if config.runtime.reset_overrides_on_restart {
-        return if baseline.is_some() {
-            "reset-to-baseline"
-        } else {
-            "clear-on-restart"
-        };
-    }
-
-    if yaml_section_value(config, key).is_some() {
-        "reseed-from-yaml"
-    } else {
-        "persist-live-override"
-    }
-}
-
 pub(crate) fn config_default_seed_actions(config: &crate::config::Config) -> Vec<KvSeedAction> {
+    let reset = config.runtime.reset_overrides_on_restart;
     let mut actions = Vec::new();
-
-    for item in CONFIG_KEYS {
-        let key = item.key;
-        if key == "server_port" {
-            continue;
-        }
-
-        let yaml_value = yaml_section_value(config, key);
-        let baseline = config_entry_default(config, key, item.default_value);
-
-        if config.runtime.reset_overrides_on_restart {
-            match baseline {
-                Some(value) => actions.push(KvSeedAction::Put {
-                    key: key.to_string(),
-                    value,
-                }),
-                None => actions.push(KvSeedAction::Delete {
-                    key: key.to_string(),
-                }),
+    for item in CONFIG_KEYS.iter().filter(|item| item.editable()) {
+        let key = item.key.to_string();
+        match item.baseline(config) {
+            Some((value, source)) if reset || source == "yaml" => {
+                actions.push(KvSeedAction::Put { key, value })
             }
-            continue;
-        }
-
-        match (yaml_value, baseline) {
-            (Some(value), _) => actions.push(KvSeedAction::Put {
-                key: key.to_string(),
-                value,
-            }),
-            (None, Some(value)) => actions.push(KvSeedAction::PutIfAbsent {
-                key: key.to_string(),
-                value,
-            }),
-            (None, None) => {}
+            Some((value, _)) => actions.push(KvSeedAction::PutIfAbsent { key, value }),
+            None if reset => actions.push(KvSeedAction::Delete { key }),
+            None => {}
         }
     }
 
@@ -455,45 +324,21 @@ pub(crate) fn config_default_seed_actions(config: &crate::config::Config) -> Vec
         key: "workspace_root".to_string(),
         value: crate::runtime_layout::REPO_ROOT.to_string(),
     });
-
-    for key in RETIRED_CONFIG_KEYS {
-        actions.push(KvSeedAction::Delete {
-            key: (*key).to_string(),
-        });
-    }
-
     actions
 }
 
 async fn load_pg_kv_values(pool: &sqlx::PgPool) -> ServiceResult<HashMap<String, String>> {
-    let rows = sqlx::query("SELECT key, value FROM kv_meta")
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT key, value FROM kv_meta")
         .fetch_all(pool)
         .await
         .map_err(|error| {
-            ServiceError::internal(format!("load postgres kv_meta: {error}"))
-                .with_code(ErrorCode::Database)
+            ServiceError::database(format!("load postgres kv_meta: {error}"))
                 .with_operation("settings.load_pg_kv_values")
         })?;
-    let mut values = HashMap::with_capacity(rows.len());
-    for row in rows {
-        values.insert(
-            row.get::<String, _>("key"),
-            row.get::<Option<String>, _>("value").unwrap_or_default(),
-        );
-    }
-    Ok(values)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RuntimeConfigKvWrite {
-    UpsertBlob(String),
-    DeleteScalar(&'static str),
-}
-
-fn runtime_config_write_plan(value: String) -> Vec<RuntimeConfigKvWrite> {
-    std::iter::once(RuntimeConfigKvWrite::UpsertBlob(value))
-        .chain(runtime_config_keys().map(RuntimeConfigKvWrite::DeleteScalar))
-        .collect()
+    Ok(rows
+        .into_iter()
+        .map(|(key, value)| (key, value.unwrap_or_default()))
+        .collect())
 }
 
 fn runtime_db_error(operation: &'static str) -> ServiceError {
@@ -533,95 +378,40 @@ async fn commit_runtime_config(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     value_str: &str,
 ) -> ServiceResult<()> {
-    for write in runtime_config_write_plan(value_str.to_string()) {
-        match write {
-            RuntimeConfigKvWrite::UpsertBlob(value) => {
-                sqlx::query(
-                    "INSERT INTO kv_meta (key, value, expires_at)
-                     VALUES ($1, $2, NULL)
-                     ON CONFLICT (key) DO UPDATE
-                         SET value = EXCLUDED.value,
-                             expires_at = EXCLUDED.expires_at",
-                )
-                .bind("runtime-config")
-                .bind(value)
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| runtime_db_error("put_runtime_config.upsert_runtime_config_pg"))?;
-            }
-            RuntimeConfigKvWrite::DeleteScalar(key) => {
-                sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| runtime_db_error("put_runtime_config.delete_scalar_pg"))?;
-            }
-        }
-    }
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ('runtime-config', $1, NULL)
+         ON CONFLICT (key) DO UPDATE
+             SET value = EXCLUDED.value,
+                 expires_at = EXCLUDED.expires_at",
+    )
+    .bind(value_str)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| runtime_db_error("put_runtime_config.upsert_runtime_config_pg"))?;
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(runtime_config_keys().collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| runtime_db_error("put_runtime_config.delete_scalar_pg"))?;
     tx.commit()
         .await
         .map_err(|_| runtime_db_error("runtime_config.commit_pg"))
 }
 
-fn insert_runtime_number(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
-    if let Some(number) = value {
-        map.insert(key.to_string(), json!(number));
-    }
-}
-
-fn insert_runtime_bool(map: &mut Map<String, Value>, key: &str, value: Option<bool>) {
-    if let Some(flag) = value {
-        map.insert(key.to_string(), json!(flag));
-    }
-}
-
 fn runtime_config_yaml_overrides(config: &crate::config::Config) -> Map<String, Value> {
-    let mut overrides = Map::new();
-    insert_runtime_number(
-        &mut overrides,
-        "rateLimitWarningPct",
-        config.runtime.rate_limit_warning_pct,
-    );
-    insert_runtime_number(
-        &mut overrides,
-        "rateLimitDangerPct",
-        config.runtime.rate_limit_danger_pct,
-    );
-    insert_runtime_number(
-        &mut overrides,
-        "rateLimitStaleSec",
-        config.runtime.rate_limit_stale_sec,
-    );
-    insert_runtime_bool(
-        &mut overrides,
-        "dispatchRateLimitGateEnabled",
-        config.runtime.dispatch_rate_limit_gate_enabled,
-    );
-    insert_runtime_number(
-        &mut overrides,
-        "dispatchRateLimitGateDangerPct",
-        config
-            .runtime
-            .dispatch_rate_limit_gate_danger_pct
-            .map(u64::from),
-    );
-    overrides
+    RUNTIME_KEYS
+        .iter()
+        .filter_map(|item| Some((item.key.to_string(), (item.yaml)(&config.runtime)?)))
+        .collect()
 }
 
 fn runtime_config_defaults_map(config: &crate::config::Config) -> Map<String, Value> {
-    let mut defaults = json!({
-        "rateLimitWarningPct": 80,
-        "rateLimitDangerPct": 95,
-        "rateLimitStaleSec": 600,
-        "dispatchRateLimitGateEnabled": true,
-        "dispatchRateLimitGateDangerPct": 100,
-    })
-    .as_object()
-    .cloned()
-    .unwrap_or_default();
-    for (key, value) in runtime_config_yaml_overrides(config) {
-        defaults.insert(key, value);
-    }
+    let mut defaults: Map<_, _> = RUNTIME_KEYS
+        .iter()
+        .map(|item| (item.key.to_string(), (item.default)()))
+        .collect();
+    defaults.extend(runtime_config_yaml_overrides(config));
     defaults
 }
 
@@ -658,58 +448,26 @@ pub async fn seed_runtime_config_defaults_pg(
 }
 
 fn seeded_runtime_config_map(
-    saved_obj: Option<Map<String, Value>>,
+    saved: Option<Map<String, Value>>,
     config: &crate::config::Config,
 ) -> Map<String, Value> {
     let defaults = runtime_config_defaults_map(config);
-    let yaml_overrides = runtime_config_yaml_overrides(config);
-    let has_yaml_overrides = !yaml_overrides.is_empty();
-    let explicit_keys = saved_obj
-        .as_ref()
-        .map(explicit_runtime_config_keys)
-        .unwrap_or_default();
-
-    let has_explicit_meta = saved_obj
-        .as_ref()
-        .is_some_and(|obj| obj.contains_key(RUNTIME_CONFIG_EXPLICIT_KEYS_META));
-    let mut current = if config.runtime.reset_overrides_on_restart {
-        defaults.clone()
-    } else if has_explicit_meta {
-        let mut seeded = defaults.clone();
-        if let Some(saved_obj) = saved_obj.as_ref() {
-            for key in &explicit_keys {
-                if let Some(value) = saved_obj.get(key) {
-                    seeded.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        seeded
-    } else {
-        saved_obj.clone().unwrap_or_else(|| defaults.clone())
+    let Some(saved) = saved.filter(|_| !config.runtime.reset_overrides_on_restart) else {
+        return defaults;
     };
-    current.remove(RUNTIME_CONFIG_EXPLICIT_KEYS_META);
-
-    if !config.runtime.reset_overrides_on_restart {
-        for (key, value) in yaml_overrides {
-            if explicit_keys.contains(&key) {
-                continue;
-            }
-            current.insert(key, value);
+    let explicit_keys = explicit_runtime_config_keys(&saved);
+    if !saved.contains_key(RUNTIME_CONFIG_EXPLICIT_KEYS_META) {
+        let mut current = saved;
+        current.extend(runtime_config_yaml_overrides(config));
+        return current;
+    }
+    let mut current = defaults;
+    for key in &explicit_keys {
+        if let Some(value) = saved.get(key) {
+            current.insert(key.clone(), value.clone());
         }
     }
-    if !config.runtime.reset_overrides_on_restart && has_explicit_meta {
-        current = mark_runtime_keys(current, explicit_keys);
-    }
-
-    if config.runtime.reset_overrides_on_restart
-        || saved_obj.is_none()
-        || has_yaml_overrides
-        || current != defaults
-    {
-        current
-    } else {
-        saved_obj.unwrap_or(current)
-    }
+    mark_runtime_keys(current, explicit_keys)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1125,27 +883,6 @@ pub mod tests {
         assert!(!is_runtime_config_key("runtime-config"));
         assert!(!is_runtime_config_key(RUNTIME_CONFIG_EXPLICIT_KEYS_META));
         assert!(!is_runtime_config_key("privateBlobField"));
-    }
-
-    #[test]
-    fn runtime_config_write_plan_has_one_blob_authority_and_cleanup_only() {
-        let plan = runtime_config_write_plan(r#"{"rateLimitDangerPct":7}"#.to_string());
-
-        assert_eq!(
-            plan.first(),
-            Some(&RuntimeConfigKvWrite::UpsertBlob(
-                r#"{"rateLimitDangerPct":7}"#.to_string()
-            ))
-        );
-        assert_eq!(plan.len(), runtime_config_keys().count() + 1);
-        assert!(
-            plan[1..]
-                .iter()
-                .all(|write| matches!(write, RuntimeConfigKvWrite::DeleteScalar(_)))
-        );
-        for key in runtime_config_keys() {
-            assert!(plan.contains(&RuntimeConfigKvWrite::DeleteScalar(key)));
-        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

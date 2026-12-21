@@ -202,6 +202,10 @@ impl GitCommandError {
         self.status.and_then(|status| status.code())
     }
 
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().to_string()
+    }
+
     #[cfg(test)]
     pub fn stderr(&self) -> &[u8] {
         &self.stderr

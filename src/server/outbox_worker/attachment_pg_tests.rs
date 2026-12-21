@@ -1,4 +1,5 @@
 use super::super::*;
+use super::settle::settle_outbox_lease_pg;
 use crate::services::message_outbox::*;
 
 type LegacyTextRow = (
@@ -157,17 +158,11 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     }
     let first = claimed.iter().find(|r| r.id == persistent).unwrap();
     let ids = first.delivery_ids();
-    schedule_message_outbox_retry_pg(
-        &pool,
-        first.id,
-        "lost response",
-        1,
-        0,
-        &first.claim_owner,
-        first.claimed_at,
-    )
-    .await
-    .unwrap();
+    let retry = MessageOutboxFailureAction::Retry {
+        retry_count: 1,
+        backoff_secs: 0,
+    };
+    assert!(settle_outbox_lease_pg(&pool, first, Some(("lost response", retry))).await);
     let retry = claim_pending_message_outbox_batch_pg(&pool, "after-restart").await;
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].id, persistent);
@@ -190,27 +185,11 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     let reclaimed = claim_pending_message_outbox_batch_pg(&pool, "stale-restart").await;
     assert_eq!(reclaimed.len(), 1);
     assert_eq!(reclaimed[0].delivery_ids(), ids);
-    assert!(matches!(
-        mark_message_outbox_sent_pg(
-            &pool,
-            persistent,
-            &retry[0].claim_owner,
-            retry[0].claimed_at
-        )
-        .await,
-        Err(MessageOutboxLeaseUpdateError::StaleLeaseLost { .. })
-    ));
-    let row = &reclaimed[0];
-    mark_message_outbox_failed_pg(
-        &pool,
-        row.id,
-        "retry exhausted",
-        6,
-        &row.claim_owner,
-        row.claimed_at,
-    )
-    .await
-    .unwrap();
+    assert!(!settle_outbox_lease_pg(&pool, &retry[0], None).await);
+    let exhausted = MessageOutboxFailureAction::Fail { retry_count: 6 };
+    assert!(
+        settle_outbox_lease_pg(&pool, &reclaimed[0], Some(("retry exhausted", exhausted))).await
+    );
     crate::services::message_outbox_recovery::redrive_failed_rows(
         &pool,
         &[persistent],
@@ -248,10 +227,11 @@ async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
     enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message("persistent"))
         .await
         .unwrap();
-    enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel(
+    enqueue_outbox_pg_with_exact_dedupe_and_attachment(
         &pool,
         message("exact"),
         "legacy-exact",
+        None,
         None,
     )
     .await
@@ -348,11 +328,9 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
         "prod delivery options must preserve the claimed image Arc"
     );
     assert!(options.trusted_internal_outbox);
-    assert!(
-        mark_message_outbox_sent_pg(&pool, id, "stale-owner", row.claimed_at)
-            .await
-            .is_err()
-    );
+    let mut stale = row.clone();
+    stale.claim_owner = "stale-owner".into();
+    assert!(!settle_outbox_lease_pg(&pool, &stale, None).await);
     let before: bool =
         sqlx::query_scalar("SELECT attachment_data IS NOT NULL FROM message_outbox WHERE id=$1")
             .bind(id)
@@ -360,9 +338,7 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
             .await
             .unwrap();
     assert!(before, "stale lease must retain image bytes");
-    mark_message_outbox_sent_pg(&pool, id, &row.claim_owner, row.claimed_at)
-        .await
-        .unwrap();
+    assert!(settle_outbox_lease_pg(&pool, row, None).await);
     let cleared: bool = sqlx::query_scalar("SELECT status='sent' AND attachment_filename IS NULL AND attachment_content_type IS NULL AND attachment_data IS NULL AND dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL FROM message_outbox WHERE id=$1").bind(id).fetch_one(&pool).await.unwrap();
     assert!(
         cleared,

@@ -4,11 +4,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    config_entry_baseline_source, config_entry_default, config_entry_effective_value,
-    config_entry_override_active, config_entry_restart_behavior, explicit_runtime_config_keys,
-    is_read_only_config_key, runtime_config_defaults_map,
+    explicit_runtime_config_keys, runtime_config_defaults_map,
     runtime_config_put::{RUNTIME_KEYS, accepts_runtime_value},
 };
+use crate::config::Config;
 
 pub(super) struct ConfigKey {
     pub key: &'static str,
@@ -16,7 +15,25 @@ pub(super) struct ConfigKey {
     label_ko: &'static str,
     label_en: &'static str,
     description_ko: &'static str,
-    pub default_value: Option<&'static str>,
+    default_value: Option<&'static str>,
+    yaml: fn(&Config) -> Option<u64>,
+}
+
+impl ConfigKey {
+    /// The listening port is reported here but only `agentdesk.yaml` may change it.
+    pub(super) fn editable(&self) -> bool {
+        self.key != "server_port"
+    }
+
+    /// The value in force without a stored override, and the layer it comes from.
+    pub(super) fn baseline(&self, config: &Config) -> Option<(String, &'static str)> {
+        if let Some(value) = (self.yaml)(config) {
+            let source = if self.editable() { "yaml" } else { "config" };
+            return Some((value.to_string(), source));
+        }
+        self.default_value
+            .map(|value| (value.to_string(), "hardcoded"))
+    }
 }
 
 pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
@@ -27,6 +44,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Relay Signal Alert Threshold",
         description_ko: "시간당 릴레이 누락 경보를 보내는 기준 횟수입니다. 비어 있으면 신호별 기본값을 씁니다.",
         default_value: None,
+        yaml: |config| config.kanban.relay_alert_threshold.map(Into::into),
     },
     ConfigKey {
         key: "server_port",
@@ -35,6 +53,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Server Port",
         description_ko: "서버가 요청을 받는 포트입니다.",
         default_value: None,
+        yaml: |config| Some(config.server.port.into()),
     },
     ConfigKey {
         key: "context_compact_percent",
@@ -43,6 +62,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Context Compact Threshold (%)",
         description_ko: "컨텍스트 압축을 시작하는 사용률입니다. 제공자별 값이 있으면 그 값이 우선합니다.",
         default_value: Some("60"),
+        yaml: |config| config.runtime.context_compact_percent,
     },
     ConfigKey {
         key: "context_compact_percent_codex",
@@ -51,6 +71,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Codex Context Compact Threshold (%)",
         description_ko: "Codex 컨텍스트 압축을 시작하는 사용률입니다.",
         default_value: None,
+        yaml: |config| config.runtime.context_compact_percent_codex,
     },
     ConfigKey {
         key: "context_compact_percent_claude",
@@ -59,6 +80,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Claude Context Compact Threshold (%)",
         description_ko: "Claude 컨텍스트 압축을 시작하는 사용률입니다.",
         default_value: None,
+        yaml: |config| config.runtime.context_compact_percent_claude,
     },
     ConfigKey {
         key: "context_compact_lower_bound_tokens",
@@ -67,6 +89,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         label_en: "Context Compact Lower Bound (tokens)",
         description_ko: "사용률과 함께 적용하는 컨텍스트 압축의 최소 토큰 수입니다.",
         default_value: Some("300000"),
+        yaml: |config| config.runtime.context_compact_lower_bound_tokens,
     },
 ];
 
@@ -113,39 +136,36 @@ pub(super) fn config_entries(
     config: &crate::config::Config,
     pg_values: &HashMap<String, String>,
 ) -> SettingsConfigEntriesResponse {
-    let mut entries = Vec::new();
-    for item in CONFIG_KEYS {
-        let key = item.key;
-        let stored_value: Option<String> = if is_read_only_config_key(key) {
-            None
-        } else {
-            pg_values.get(key).cloned()
-        };
-        let baseline = config_entry_default(config, key, item.default_value);
-        let effective = config_entry_effective_value(key, stored_value, baseline.clone());
-        let editable = !is_read_only_config_key(key);
-        entries.push(SettingsConfigEntry {
-            key: key.to_string(),
-            value: effective.clone(),
-            category: item.category.to_string(),
-            label_ko: item.label_ko.to_string(),
-            label_en: item.label_en.to_string(),
-            description_ko: item.description_ko,
-            default_value: baseline.clone(),
-            baseline: baseline.clone(),
-            baseline_source: config_entry_baseline_source(config, key, item.default_value)
-                .map(str::to_string),
-            override_active: config_entry_override_active(
+    let entries = CONFIG_KEYS
+        .iter()
+        .map(|item| {
+            let editable = item.editable();
+            let (baseline, source) = item.baseline(config).unzip();
+            let stored = pg_values.get(item.key).filter(|_| editable);
+            let value = stored.cloned().or_else(|| baseline.clone());
+            let restart_behavior = match source {
+                _ if !editable => "config-only",
+                Some(_) if config.runtime.reset_overrides_on_restart => "reset-to-baseline",
+                None if config.runtime.reset_overrides_on_restart => "clear-on-restart",
+                Some("yaml") => "reseed-from-yaml",
+                _ => "persist-live-override",
+            };
+            SettingsConfigEntry {
+                key: item.key.to_string(),
+                override_active: value != baseline,
+                value,
+                category: item.category.to_string(),
+                label_ko: item.label_ko.to_string(),
+                label_en: item.label_en.to_string(),
+                description_ko: item.description_ko,
+                default_value: baseline.clone(),
+                baseline,
+                baseline_source: source.map(str::to_string),
                 editable,
-                effective.as_deref(),
-                baseline.as_deref(),
-            ),
-            editable,
-            restart_behavior: config_entry_restart_behavior(config, key, item.default_value)
-                .to_string(),
-        });
-    }
-
+                restart_behavior: restart_behavior.to_string(),
+            }
+        })
+        .collect();
     SettingsConfigEntriesResponse { entries }
 }
 
@@ -180,7 +200,10 @@ pub(super) fn runtime_config(
         explicit_keys,
         key_metadata: RUNTIME_KEYS
             .iter()
-            .map(|&(key, label_ko, _)| (key, RuntimeConfigKeyMetadata { label_ko }))
+            .map(|item| {
+                let label_ko = item.label_ko;
+                (item.key, RuntimeConfigKeyMetadata { label_ko })
+            })
             .collect(),
     }
 }

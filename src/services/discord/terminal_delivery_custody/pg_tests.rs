@@ -30,7 +30,7 @@ async fn foreign_terminal_custody_pg_failure_restart_and_exact_dedupe() {
         async move {
             let state: InflightTurnState =
                 serde_json::from_value(value["inflight"].clone()).unwrap();
-            let result = outbox::enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel(
+            let result = outbox::enqueue_outbox_pg_with_exact_dedupe_and_attachment(
                 &pool,
                 outbox::OutboxMessage {
                     target: "channel:5521",
@@ -41,6 +41,7 @@ async fn foreign_terminal_custody_pg_failure_restart_and_exact_dedupe() {
                     session_key: None,
                 },
                 "foreign-custody-test:episode-A",
+                None,
                 None,
             )
             .await

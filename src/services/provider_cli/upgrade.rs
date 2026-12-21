@@ -1,9 +1,8 @@
 use chrono::Utc;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::registry::{
     MigrationHistoryEntry, MigrationState, ProviderCliChannel, ProviderCliMigrationState,
@@ -107,58 +106,29 @@ pub struct UpgradeResult {
     pub pre_version: String,
     pub post_version: String,
     pub candidate_channel: ProviderCliChannel,
-    // #3034: upgrade evidence captured for diagnostics; not yet surfaced by any
-    // consumer. Kept so the upgrade path keeps recording it for a future reader.
-    #[allow(dead_code)]
-    pub evidence: HashMap<String, String>,
 }
 
-struct UpgradeCommandOutput {
-    success: bool,
-    exit_code: Option<i32>,
-    stderr: String,
-}
-
-fn run_upgrade_command(argv: &[&str]) -> Result<UpgradeCommandOutput, UpgradeError> {
+fn run_upgrade_command(argv: &[&str]) -> Result<(), UpgradeError> {
     let (cmd, args) = argv.split_first().expect("command_argv is non-empty");
-
-    let mut command = crate::services::platform::binary_resolver::runtime_command(cmd)
-        .map_err(UpgradeError::Io)?;
-    command.args(args);
-    command.stdout(Stdio::null()).stderr(Stdio::null());
-    crate::services::process::configure_child_process_group(&mut command);
-
-    let mut child = command.spawn().map_err(UpgradeError::Io)?;
-
-    let deadline = Instant::now() + UPGRADE_COMMAND_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                crate::services::process::kill_child_tree(&mut child);
-                return Err(UpgradeError::UpgradeCommandTimedOut {
-                    seconds: UPGRADE_COMMAND_TIMEOUT.as_secs(),
-                });
-            }
-            Err(error) => {
-                crate::services::process::kill_child_tree(&mut child);
-                return Err(UpgradeError::Io(error));
-            }
+    let mut command = crate::services::platform::binary_resolver::runtime_command(cmd)?;
+    command
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match crate::services::process::status_within(command, UPGRADE_COMMAND_TIMEOUT) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(UpgradeError::UpgradeCommandFailed {
+            exit_code: status.code(),
+            stderr: "upgrade command output suppressed to avoid unbounded provider CLI logs"
+                .to_string(),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Err(UpgradeError::UpgradeCommandTimedOut {
+                seconds: UPGRADE_COMMAND_TIMEOUT.as_secs(),
+            })
         }
-    };
-
-    Ok(UpgradeCommandOutput {
-        success: status.success(),
-        exit_code: status.code(),
-        stderr: if status.success() {
-            String::new()
-        } else {
-            "upgrade command output suppressed to avoid unbounded provider CLI logs".to_string()
-        },
-    })
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn version_is_unknown(version: &str) -> bool {
@@ -282,39 +252,11 @@ fn npm_package_from_strategy(strategy: &ProviderCliUpdateStrategy) -> Option<&'s
 }
 
 fn npm_package_root(canonical_path: &Path, package_name: &str) -> Option<PathBuf> {
-    let (scope, name) = package_name
-        .strip_prefix('@')
-        .and_then(|pkg| pkg.split_once('/'))
-        .map(|(scope, name)| (Some(format!("@{scope}")), name.to_string()))
-        .unwrap_or((None, package_name.to_string()));
-
-    for ancestor in canonical_path.ancestors() {
-        if ancestor.file_name().and_then(|v| v.to_str()) != Some(name.as_str()) {
-            continue;
-        }
-
-        let Some(parent) = ancestor.parent() else {
-            continue;
-        };
-
-        if let Some(scope) = &scope {
-            if parent.file_name().and_then(|v| v.to_str()) != Some(scope.as_str()) {
-                continue;
-            }
-            if parent
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|v| v.to_str())
-                == Some("node_modules")
-            {
-                return Some(ancestor.to_path_buf());
-            }
-        } else if parent.file_name().and_then(|v| v.to_str()) == Some("node_modules") {
-            return Some(ancestor.to_path_buf());
-        }
-    }
-
-    None
+    let package = Path::new("node_modules").join(package_name);
+    canonical_path
+        .ancestors()
+        .find(|ancestor| ancestor.ends_with(&package))
+        .map(Path::to_path_buf)
 }
 
 fn previous_install_root(
@@ -405,21 +347,6 @@ fn restore_npm_global_entrypoint(
     Ok(())
 }
 
-fn restore_npm_global_entrypoint_after_failure(
-    strategy: &ProviderCliUpdateStrategy,
-    current_snapshot: &ProviderCliChannel,
-    previous_preservation_path: Option<&Path>,
-    failure: UpgradeError,
-) -> UpgradeError {
-    match restore_npm_global_entrypoint(strategy, current_snapshot, previous_preservation_path) {
-        Ok(()) => failure,
-        Err(restore_error) => UpgradeError::EntrypointRestoreFailed {
-            failure: failure.to_string(),
-            restore_error: restore_error.to_string(),
-        },
-    }
-}
-
 /// Run the allowlisted update strategy for `provider`.
 ///
 /// Guards (in order):
@@ -466,71 +393,31 @@ pub fn run_upgrade(
         remove_path_if_exists(Path::new(&current_snapshot.path))?;
     }
 
-    // Run the update command.
-    let argv = strategy.command_argv;
-    let output = match run_upgrade_command(argv) {
-        Ok(output) => output,
-        Err(error) => {
-            return Err(restore_npm_global_entrypoint_after_failure(
-                strategy,
-                current_snapshot,
-                previous_preservation_path,
-                error,
-            ));
-        }
-    };
-
-    if !output.success {
-        return Err(restore_npm_global_entrypoint_after_failure(
-            strategy,
-            current_snapshot,
-            previous_preservation_path,
+    let upgraded = run_upgrade_command(strategy.command_argv).and_then(|()| {
+        let channel = snapshot_current_channel(provider).ok_or_else(|| {
             UpgradeError::UpgradeCommandFailed {
-                exit_code: output.exit_code,
-                stderr: output.stderr,
+                exit_code: None,
+                stderr: "binary not found after upgrade".to_string(),
+            }
+        })?;
+        validate_post_upgrade_channel(strategy, current_snapshot, &channel, &pre_version)?;
+        Ok(channel)
+    });
+    let candidate_channel = upgraded.map_err(|failure| {
+        match restore_npm_global_entrypoint(strategy, current_snapshot, previous_preservation_path)
+        {
+            Ok(()) => failure,
+            Err(restore_error) => UpgradeError::EntrypointRestoreFailed {
+                failure: failure.to_string(),
+                restore_error: restore_error.to_string(),
             },
-        ));
-    }
-
-    // Re-snapshot after upgrade to get new version.
-    let post_channel = match snapshot_current_channel(provider) {
-        Some(channel) => channel,
-        None => {
-            return Err(restore_npm_global_entrypoint_after_failure(
-                strategy,
-                current_snapshot,
-                previous_preservation_path,
-                UpgradeError::UpgradeCommandFailed {
-                    exit_code: None,
-                    stderr: "binary not found after upgrade".to_string(),
-                },
-            ));
         }
-    };
-
-    let post_version = post_channel.version.clone();
-    if let Err(error) =
-        validate_post_upgrade_channel(strategy, current_snapshot, &post_channel, &pre_version)
-    {
-        return Err(restore_npm_global_entrypoint_after_failure(
-            strategy,
-            current_snapshot,
-            previous_preservation_path,
-            error,
-        ));
-    }
-
-    let mut evidence = HashMap::new();
-    evidence.insert("pre_version".to_string(), pre_version.clone());
-    evidence.insert("post_version".to_string(), post_version.clone());
-    evidence.insert("strategy".to_string(), strategy.install_source.to_string());
-    evidence.insert("command".to_string(), strategy.command_argv.join(" "));
+    })?;
 
     Ok(UpgradeResult {
         pre_version,
-        post_version,
-        candidate_channel: post_channel,
-        evidence,
+        post_version: candidate_channel.version.clone(),
+        candidate_channel,
     })
 }
 
@@ -618,36 +505,14 @@ pub fn migration_state_rank(state: &MigrationState) -> Option<u8> {
     })
 }
 
+/// The order is one step at a time; rollback and failure are reachable from every live state.
 fn is_valid_transition(from: &MigrationState, to: &MigrationState) -> bool {
     use MigrationState::*;
-    if matches!(from, RolledBack) {
-        return from == to;
+    match (from, to) {
+        (RolledBack, _) => to == &RolledBack,
+        (_, Failed | RolledBack) => true,
+        _ => migration_state_rank(from)
+            .zip(migration_state_rank(to))
+            .is_some_and(|(from, to)| to == from + 1),
     }
-    if matches!(from, Failed) {
-        return matches!(to, Failed | RolledBack);
-    }
-
-    matches!(
-        (from, to),
-        (Planned, CurrentSnapshotted)
-            | (CurrentSnapshotted, SmokeCurrentPassed)
-            | (SmokeCurrentPassed, PreviousPreserved)
-            | (PreviousPreserved, UpgradePlanned)
-            | (UpgradePlanned, UpgradeSucceeded)
-            | (UpgradeSucceeded, CandidateDiscovered)
-            | (CandidateDiscovered, SmokeCandidatePassed)
-            | (SmokeCandidatePassed, CanarySelected)
-            | (CanarySelected, CanarySessionSafeEnding)
-            | (CanarySessionSafeEnding, CanarySessionRecreated)
-            | (CanarySessionRecreated, CanaryActive)
-            | (CanaryActive, CanaryPassed)
-            | (CanaryPassed, AwaitingOperatorPromote)
-            | (AwaitingOperatorPromote, ProviderSessionsSafeEnding)
-            | (ProviderSessionsSafeEnding, ProviderSessionsRecreated)
-            | (ProviderSessionsRecreated, ProviderAgentsMigrated)
-            // Rollback is allowed from most states
-            | (_, RolledBack)
-            // Failed is a terminal state reachable from anywhere
-            | (_, Failed)
-    )
 }
