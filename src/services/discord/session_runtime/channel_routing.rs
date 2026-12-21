@@ -242,6 +242,7 @@ pub struct IntakeChannelObservation {
     channel_id: ChannelId,
     parent: Option<ChannelId>,
     facts: Option<IntakeRouteFacts>,
+    read_error: Option<serenity::Error>,
 }
 
 impl IntakeChannelObservation {
@@ -290,6 +291,7 @@ pub async fn observe_intake_channel(
         channel_id,
         parent: None,
         facts: None,
+        read_error: None,
     };
     let (channel_name, is_dm, parent_lookup) =
         match timed_channel_read(http, channel_id, "policy_http_target").await {
@@ -310,6 +312,10 @@ pub async fn observe_intake_channel(
                 };
                 (Some(channel.name), false, parent_lookup)
             }
+            Err(error) => {
+                observed.read_error = Some(error);
+                return observed;
+            }
             _ => return observed,
         };
     let parent_name = if let Some((parent_id, guild_id)) = parent_lookup {
@@ -324,6 +330,10 @@ pub async fn observe_intake_channel(
             {
                 Some(parent.name)
             }
+            Err(error) => {
+                observed.read_error = Some(error);
+                return observed;
+            }
             _ => return observed,
         }
     } else {
@@ -335,6 +345,25 @@ pub async fn observe_intake_channel(
         is_dm,
     });
     observed
+}
+
+pub async fn validate_queued_channel_routing(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+) -> Result<Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, serenity::Error> {
+    let observed = scope_intake_reads(false, observe_intake_channel(http, channel_id)).await;
+    let Some(facts) = &observed.facts else {
+        return Err(observed.read_error.unwrap_or(serenity::Error::Other("unverified channel route")));
+    };
+    if crate::config::remote_agents::blocks_local(channel_id.get(), observed.parent.map(ChannelId::get)) {
+        return Ok(Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed));
+    }
+    Ok(validate_bot_channel_routing_with_provider_channel(
+        settings, provider, observed.effective_channel_id(), facts.channel_name.as_deref(),
+        facts.parent_name.as_deref().or(facts.channel_name.as_deref()), facts.is_dm,
+    ).map(|_| observed.parent))
 }
 
 pub async fn validate_live_channel_routing(

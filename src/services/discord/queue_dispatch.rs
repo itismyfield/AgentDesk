@@ -180,63 +180,21 @@ impl From<ChannelId> for AutomaticQueueTarget {
 }
 
 #[cfg(unix)]
-fn hosted_promote_holds(
-    shared: &SharedData,
-) -> std::sync::MutexGuard<'_, std::collections::HashMap<ChannelId, Arc<()>>> {
-    shared
-        .restart
-        .hosted_promote_holds
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-#[cfg(unix)]
 pub async fn observe_hosted_promote_releases(shared: &Arc<SharedData>) {
-    let marks = hosted_promote_holds(shared).clone();
+    let holds = &shared.restart.hosted_promote_holds;
+    let marks: Vec<_> = holds.iter().map(|r| (*r.key(), r.value().clone())).collect();
     for (channel, mark) in marks {
+        let remove = || holds.remove_if(&channel, |_, v| Arc::ptr_eq(v, &mark)).is_some();
         let Some(mailbox) = shared.mailbox_peek(channel) else {
-            discard_hosted_promote_hold(shared, channel, &mark);
+            remove();
             continue;
         };
-        let Ok(snapshot) = mailbox.try_snapshot().await else {
-            continue;
-        };
-        if !super::mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog(
-            shared,
-            &shared.provider,
-            channel,
-            &snapshot,
-        ) {
-            discard_hosted_promote_hold(shared, channel, &mark);
-        } else if !(shared.router_ports.promote_readiness_blocked)(
-            shared,
-            &shared.provider,
-            channel,
-        )
-        .await
-            && discard_hosted_promote_hold(shared, channel, &mark)
-        {
-            schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                shared.provider.clone(),
-                channel,
-                "hosted_promote_ready",
-            );
+        let Ok(snapshot) = mailbox.try_snapshot().await else { continue; };
+        if !super::mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog(shared, &shared.provider, channel, &snapshot) {
+            remove();
+        } else if !(shared.router_ports.promote_readiness_blocked)(shared, &shared.provider, channel).await && remove() {
+            schedule_deferred_idle_queue_kickoff_immediate(shared.clone(), shared.provider.clone(), channel, "hosted_promote_ready");
         }
-    }
-}
-
-#[cfg(unix)]
-fn discard_hosted_promote_hold(shared: &SharedData, channel: ChannelId, mark: &Arc<()>) -> bool {
-    let mut holds = hosted_promote_holds(shared);
-    if holds
-        .get(&channel)
-        .is_some_and(|current| Arc::ptr_eq(current, mark))
-    {
-        holds.remove(&channel);
-        true
-    } else {
-        false
     }
 }
 
@@ -248,11 +206,11 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
 ) -> MailboxTakeNextSoftOutcome {
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await {
         #[cfg(unix)]
-        hosted_promote_holds(shared).insert(channel, Arc::new(()));
+        shared.restart.hosted_promote_holds.insert(channel, Arc::new(()));
         return MailboxTakeNextSoftOutcome::default();
     }
     #[cfg(unix)]
-    hosted_promote_holds(shared).remove(&channel);
+    shared.restart.hosted_promote_holds.remove(&channel);
     #[cfg(unix)]
     let target = AutomaticQueueTarget {
         channel,

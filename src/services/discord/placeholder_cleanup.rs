@@ -192,6 +192,7 @@ impl PlaceholderCleanupRegistry {
         self.terminal_cleanup_state(provider, channel_id, message_id) == Some(true)
     }
 
+    #[cfg(test)]
     pub(super) fn terminal_cleanup_retry_pending(
         &self,
         provider: &ProviderKind,
@@ -385,12 +386,11 @@ pub fn terminal_cleanup_protects_delete(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> Option<TerminalCleanupDeleteProtection> {
-    if committed_terminal_anchor_protects_delete(registry, provider, channel_id, message_id, None) {
-        return Some(TerminalCleanupDeleteProtection::CommittedTerminal);
+    match registry.terminal_cleanup_state(provider, channel_id, message_id) {
+        Some(true) => Some(TerminalCleanupDeleteProtection::CommittedTerminal),
+        Some(false) => Some(TerminalCleanupDeleteProtection::RetryPending),
+        None => None,
     }
-    registry
-        .terminal_cleanup_retry_pending(provider, channel_id, message_id)
-        .then_some(TerminalCleanupDeleteProtection::RetryPending)
 }
 
 /// #3607 panel-sweep terminal-anchor guard wrapper. Returns true (and emits the

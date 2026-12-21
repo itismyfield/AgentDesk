@@ -466,13 +466,25 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         fixture.refuse_channel_reads(true) > refused
     })
     .await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let past_old_horizon = fixture.refuse_channel_reads(true);
+    until("the same input is still awaiting a real parent read", || {
+        fixture.refuse_channel_reads(true) > past_old_horizon
+    })
+    .await;
     assert_eq!(fixture.pane.tmux_calls(), 0);
     assert_eq!(fixture.queue().await[0].message_id, h);
+    let held_parent = fixture.refuse_parent_reads(true);
     fixture.refuse_channel_reads(false);
+    until("a readable thread still waits for its unavailable parent", || {
+        fixture.refuse_parent_reads(true) > held_parent
+    }).await;
+    assert_eq!(fixture.pane.tmux_calls(), 0);
+    fixture.refuse_parent_reads(false);
     fixture
         .typed(
             2,
-            "the bounded parent read recovers with no new gateway event",
+            "the parent read recovers beyond the old bounded horizon without a gateway event",
         )
         .await;
     until("H and B are settled", || {

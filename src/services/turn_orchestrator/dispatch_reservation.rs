@@ -278,24 +278,13 @@ pub(super) fn clear_stale_pending_dispatch_reservation(
     channel_id: ChannelId,
 ) -> Option<MessageId> {
     let reserved_id = state.pending_user_dispatch?;
-    let Some(stored_lease) = state.pending_user_dispatch_lease.as_ref() else {
-        return None;
-    };
-    let reservation_age = state
-        .pending_user_dispatch_since
-        .map(|since| since.elapsed())
-        .unwrap_or_default();
-    if state.cancel_token.is_some()
-        || stored_lease.strong_count() > 0
-        || reservation_age < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
-    {
+    if !pending_dispatch_lease_is_orphaned(state) {
         return None;
     }
     clear_pending_user_dispatch(state);
     tracing::warn!(
         channel_id = channel_id.get(),
         user_message_id = reserved_id.get(),
-        reservation_age_ms = reservation_age.as_millis(),
         "cleared orphaned pending dispatch reservation before marker self-heal"
     );
     Some(reserved_id)

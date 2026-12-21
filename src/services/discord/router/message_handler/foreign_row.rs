@@ -125,22 +125,7 @@ async fn defer_foreign(
 ) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
-        #[cfg(unix)]
-        match crate::services::discord::inflight::row_removed::watch(provider, state.channel_id) {
-            Ok(watch) => {
-                let (shared, provider) = (shared.clone(), provider.clone());
-                let channel = ChannelId::new(state.channel_id);
-                crate::services::discord::task_supervisor::spawn_observed("foreign_start_row_removed", async move {
-                    if let Some(watch) = watch {
-                        watch.removed().await;
-                    }
-                    crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
-                        shared, provider, channel, reason,
-                    );
-                });
-            }
-            Err(error) => tracing::warn!(channel_id = state.channel_id, %error, "foreign inflight row release not observable"),
-        }
+        crate::services::discord::live_bridge::wake_after_foreign_row(shared, provider, ChannelId::new(state.channel_id));
         crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(());
     }
@@ -352,12 +337,27 @@ mod tests {
             &provider,
             channel.get(),
         );
-        // deliver answered `queued external_turn_active` with this intervention.
-        let enqueued =
-            mailbox_enqueue_intervention(&shared, &provider, channel, queued(message, &[message]))
-                .await;
+        let enqueued = crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+            mailbox_enqueue_intervention(&shared, &provider, channel, queued(message, &[message])),
+        ).await;
         assert!(enqueued.enqueued);
 
+        let (kicks, _hook) = {
+            let kicks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = kicks.clone();
+            let hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
+                Arc::new(move |_, _, candidate, _| {
+                    let seen = seen.clone();
+                    Box::pin(async move {
+                        if candidate == channel {
+                            seen.fetch_add(1, Ordering::SeqCst);
+                        }
+                        None
+                    })
+                }),
+            );
+            (kicks, hook)
+        };
         // The kickoff promotes it while the external row is still on disk.
         let (token, verdict) =
             promote_and_admit(&shared, channel, message, &[message], message, PROMPT).await;
@@ -387,7 +387,18 @@ mod tests {
         );
 
         // After the external row clears, the same prompt starts exactly once.
-        inflight::clear_inflight_state(&provider, channel.get());
+        {
+            tokio::task::yield_now().await;
+            assert_eq!(kicks.load(Ordering::SeqCst), 0);
+        }
+        assert!(inflight::clear_inflight_state(&provider, channel.get()));
+        crate::test_support::wait::poll_within(
+            async || (kicks.load(Ordering::SeqCst) == 1)
+                .then_some(())
+                .ok_or_else(|| "foreign row unlink has not kicked".to_owned()),
+            crate::test_support::wait::WAIT_CAP,
+            "front requeue wakes on matching foreign row unlink",
+        ).await.unwrap();
         let (_token, verdict) =
             promote_and_admit(&shared, channel, message, &[message], message, PROMPT).await;
         let snapshot = mailbox_snapshot(&shared, channel).await;

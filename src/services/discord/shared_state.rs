@@ -582,7 +582,7 @@ pub struct RestartLifecycle {
     pub queue_transition_waiters:
         std::sync::Mutex<std::collections::HashSet<(ChannelId, ChannelId)>>,
     #[cfg(unix)]
-    pub hosted_promote_holds: std::sync::Mutex<std::collections::HashMap<ChannelId, Arc<()>>>,
+    pub hosted_promote_holds: dashmap::DashMap<ChannelId, Arc<()>>,
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
@@ -682,10 +682,11 @@ impl SharedData {
             .is_some()
             && self.mailbox_peek(channel).is_some()
         {
-            super::queue_io::backstop::schedule_recovered_queue_kick(
+            super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
                 self.clone(),
                 self.provider.clone(),
                 channel,
+                "channel_restart_recovered",
             );
         }
     }

@@ -11,7 +11,6 @@ pub enum QueuedReach {
     Closed,
     /// Nothing typable is ready to paste, or the channel is held by recovery or cleanup.
     NoCandidate,
-    Wait,
     /// A typable first ready input stands behind nothing but parked ones.
     Ready,
 }
@@ -26,11 +25,21 @@ fn held(provider: &ProviderKind, channel_id: ChannelId, snapshot: &ChannelMailbo
         )
 }
 
-/// The switch is read first: closed, no REST call, classifier read or claim follows. The gate is
-/// then asked with the channel's actual parent, over `http` or, for `None`, the runtime's handle.
-pub async fn queued_reach(
-    http: Option<&Arc<serenity::Http>>,
-    shared: &Arc<SharedData>,
+pub fn first_ready(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+) -> Option<serenity::MessageId> {
+    let queue = &snapshot.intervention_queue;
+    match prefix::select(queue, |item| input_class(provider, channel, item)) {
+        Prefix::Ready { at } if prefix::eligible(&queue[at]) =>
+            Some(queue[at].message_id),
+        _ => None,
+    }
+}
+
+pub fn queued_reach(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
@@ -38,47 +47,10 @@ pub async fn queued_reach(
     if !(shared.router_ports.queued_head_ready)(provider, channel_id) {
         return QueuedReach::Closed;
     }
-    if snapshot.intervention_queue.is_empty() || held(provider, channel_id, snapshot) {
-        return QueuedReach::NoCandidate;
-    }
-    let runtime_http;
-    let http = match http {
-        Some(http) => http,
-        None => {
-            runtime_http = shared.serenity_http_or_token_fallback();
-            let Some(http) = runtime_http.as_ref() else {
-                return QueuedReach::Wait;
-            };
-            http
-        }
-    };
-    // An unread parent is no parent-less channel: a thread its parent gates would read closed.
-    let parent = match session_runtime::checked_thread_parent(http, channel_id).await {
-        Ok(parent) => parent,
-        Err(error) => {
-            let queue = &snapshot.intervention_queue;
-            if session_runtime::retryable_parent_read(&error)
-                && let Prefix::Ready { at } = prefix::select(queue, |item| input_class(provider, channel_id, item))
-                && prefix::eligible(&queue[at])
-            {
-                (shared.router_ports.watch_queued_parent)(
-                    shared, http, provider.clone(), (channel_id, queue[at].message_id),
-                );
-            }
-            return QueuedReach::Wait;
-        }
-    };
-    let gate = shared.router_ports.queued_head_inject_covers;
-    if !(shared.router_ports.queued_head_ready)(provider, channel_id) || !gate(channel_id, parent) {
-        return QueuedReach::Closed;
-    }
-    let class = |item: &Intervention| input_class(provider, channel_id, item);
-    let queue = &snapshot.intervention_queue;
-    match prefix::select(queue, class) {
-        Prefix::Ready { at } if prefix::eligible(&queue[at]) => QueuedReach::Ready,
-        Prefix::Unavailable => QueuedReach::Wait,
-        // The actor refuses an untypable first ready input; the idle start takes it later.
-        Prefix::Ready { .. } | Prefix::None => QueuedReach::NoCandidate,
+    if !held(provider, channel_id, snapshot) && first_ready(provider, channel_id, snapshot).is_some() {
+        QueuedReach::Ready
+    } else {
+        QueuedReach::NoCandidate
     }
 }
 
@@ -89,7 +61,7 @@ pub(in crate::services::discord) async fn run_queued_lane(
     snapshot: &ChannelMailboxSnapshot,
     reason: &'static str,
 ) {
-    let reach = queued_reach(None, shared, provider, channel_id, snapshot).await;
+    let reach = queued_reach(shared, provider, channel_id, snapshot);
     if reach == QueuedReach::Ready {
         kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason).await;
     }

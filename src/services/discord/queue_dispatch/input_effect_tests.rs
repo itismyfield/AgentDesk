@@ -240,5 +240,5 @@ async fn hosted_promote_permission_release_wakes_unchanged_activity_once() {
             .intervention_queue
             .is_empty()
     );
-    assert!(hosted_promote_holds(&shared).is_empty());
+    assert!(shared.restart.hosted_promote_holds.is_empty());
 }

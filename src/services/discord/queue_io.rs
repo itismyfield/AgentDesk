@@ -570,14 +570,7 @@ async fn kick_queue_channel_if_context_available(
         channel_id
     );
     let deps = transport.intake_deps(shared);
-    let kickoff = async {
-        match lane {
-            KickoffLane::Idle => {
-                super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
-            }
-            lane => kickoff_queue_channel(&deps, provider, channel_id, lane).await,
-        }
-    };
+    let kickoff = kickoff_queue_channel(&deps, provider, channel_id, lane);
     #[cfg(any(test, feature = "test-support"))]
     let kickoff =
         queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);

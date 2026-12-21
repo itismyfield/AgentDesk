@@ -203,11 +203,12 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
                 .await
         );
         seed(&shared, &provider, channel, waiting).await;
-        let outcome = super::release_zombie_foreground_turn_guarded(
+        let outcome = super::release_with_evidence(
             &shared,
             &provider,
             channel,
             "test/v2_depth",
+            None,
             move |_| kept,
         )
         .await;

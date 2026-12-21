@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-#[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -18,13 +17,15 @@ use poise::serenity_prelude::ChannelId;
 type Key = (PathBuf, String, u64);
 static SLOTS: LazyLock<Mutex<HashMap<Key, Weak<Slot>>>> = LazyLock::new(Mutex::default);
 pub const START_WAIT: Duration = Duration::from_secs(5);
+const RECOVERY_RELEASE: u8 = 1;
+const FOREIGN_ROW_RELEASE: u8 = 2;
 
 pub struct Slot {
     identity: (String, u64),
     deferred: Mutex<Option<DriftState>>,
     pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
-    queue_waiting: AtomicBool,
+    queue_waiting: AtomicU8,
 }
 
 impl Slot {
@@ -128,7 +129,7 @@ pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
         deferred: Mutex::default(),
         gate: Arc::new(RwLock::new(())),
         originals: Mutex::default(),
-        queue_waiting: AtomicBool::new(false),
+        queue_waiting: AtomicU8::new(0),
     });
     *slot = Arc::downgrade(&new);
     new
@@ -250,18 +251,49 @@ async fn register_for_turn(
             if queued {
                 let channel = ChannelId::new(state.channel_id);
                 let slot = slot(provider, state.channel_id);
-                if !slot.queue_waiting.swap(true, Ordering::AcqRel) {
-                    let (shared, provider) = (shared.clone(), provider.clone());
-                    super::task_supervisor::spawn_observed("original_bridge_recovery_release", async move {
-                        drop(slot.gate.read().await);
-                        slot.queue_waiting.store(false, Ordering::Release);
-                        super::schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
-                    });
-                }
+                let gate = slot.gate.clone();
+                wake_after(shared, provider, channel, slot, RECOVERY_RELEASE, reason, async move {
+                    drop(gate.read_owned().await);
+                });
             }
             Err(queued)
         }
     }
+}
+
+pub fn wake_after_foreign_row(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
+    match super::inflight::row_removed::watch(provider, channel.get()) {
+        Ok(watch) => {
+            wake_after(shared, provider, channel, slot(provider, channel.get()), FOREIGN_ROW_RELEASE, "foreign_row_start_deferred", async move {
+                if let Some(watch) = watch {
+                    watch.removed().await;
+                }
+            });
+        }
+        Err(error) => tracing::warn!(channel_id = channel.get(), %error, "foreign inflight row release not observable"),
+    }
+}
+
+fn wake_after(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    slot: Arc<Slot>,
+    source: u8,
+    reason: &'static str,
+    held: impl Future<Output = ()> + Send + 'static,
+) {
+    if slot.queue_waiting.fetch_or(source, Ordering::AcqRel) & source != 0 {
+        return;
+    }
+    let (owner, provider) = (Arc::downgrade(shared), provider.clone());
+    super::task_supervisor::spawn_observed("unstarted_turn_source_release", async move {
+        held.await;
+        slot.queue_waiting.fetch_and(!source, Ordering::AcqRel);
+        if let Some(shared) = owner.upgrade() {
+            super::schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        }
+    });
 }
 
 pub async fn defer_unstarted_turn(

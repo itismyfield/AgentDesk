@@ -46,7 +46,7 @@ struct Fixture {
     channel_gets: Arc<AtomicUsize>,
     parent_gets: Arc<AtomicUsize>,
     /// While set, every read of the channel itself fails; it counts the reads it refused.
-    refuse_reads: Arc<(std::sync::atomic::AtomicBool, AtomicUsize)>,
+    refuse_reads: Arc<(std::sync::atomic::AtomicBool, AtomicUsize, std::sync::atomic::AtomicBool)>,
     /// How the fake API answers name lookups ("answer", "fail" or "slow"), and who wrote every
     /// Discord message it serves.
     names: Arc<std::sync::Mutex<(&'static str, u64)>>,
@@ -162,6 +162,7 @@ impl Fixture {
         let refuse_reads = Arc::new((
             std::sync::atomic::AtomicBool::new(false),
             AtomicUsize::new(0),
+            std::sync::atomic::AtomicBool::new(false),
         ));
         let refused = refuse_reads.clone();
         let names = Arc::new(std::sync::Mutex::new(("answer", 200)));
@@ -248,6 +249,9 @@ impl Fixture {
                 }
             } else if let Some(parent) = parent.filter(|p| uri.path().ends_with(&format!("/{p}"))) {
                 counted_parent_gets.fetch_add(1, Relaxed);
+                if refused.2.load(Relaxed) {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
                 answer["id"] = json!(parent.get().to_string());
             }
             axum::Json(answer).into_response()
@@ -409,6 +413,11 @@ impl Fixture {
     fn refuse_channel_reads(&self, refuse: bool) -> usize {
         self.refuse_reads.0.store(refuse, Relaxed);
         self.refuse_reads.1.load(Relaxed)
+    }
+
+    fn refuse_parent_reads(&self, refuse: bool) -> usize {
+        self.refuse_reads.2.store(refuse, Relaxed);
+        self.parent_gets.load(Relaxed)
     }
 
     /// Makes name lookups answer, fail or answer too late, with every Discord message `writer`'s.

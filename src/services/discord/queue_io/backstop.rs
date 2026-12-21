@@ -111,19 +111,6 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
 }
 
-pub(in crate::services::discord) fn schedule_recovered_queue_kick(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel: ChannelId,
-) {
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared,
-        provider,
-        channel,
-        "channel_restart_recovered",
-    );
-}
-
 pub fn kick_after_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

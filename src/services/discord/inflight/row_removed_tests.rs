@@ -67,6 +67,7 @@ fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
     assert!(!observed.0.removed.load(Ordering::Acquire));
 }
 
+#[cfg(unix)]
 #[test]
 fn projection_lookup_reads_only_the_rows_namespace() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -84,6 +85,7 @@ fn projection_lookup_reads_only_the_rows_namespace() {
     assert!(claims_native_projection(&path, &row).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn interrupted_genesis_projection_has_no_owned_episode_after_owner_exits() {
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -106,6 +108,7 @@ fn interrupted_genesis_projection_has_no_owned_episode_after_owner_exits() {
     assert!(claims_native_projection(&path, &row).is_err());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn canonical_removal_wakes_waiters_registered_through_a_symlink() {
     let fixture = tempfile::tempdir().unwrap();
