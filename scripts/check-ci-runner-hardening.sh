@@ -406,8 +406,7 @@ expected_closure_if = {
 }.merge(script_needs.to_h { |id| [id, script_gate] }).merge({
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
-  "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
-  "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
+  "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate, "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 })
 %w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|

@@ -82,6 +82,9 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 pending.extend(unseen)
                 required.update(unseen)
             for job in required - {"lint"}:
+                if "steps" not in jobs[job]:
+                    self.assertRegex(jobs[job]["uses"], r"^\./\.github/workflows/[\w-]+\.yml$")
+                    continue
                 for step in jobs[job]["steps"]:
                     run = step.get("run", "").strip()
                     if not run or re.fullmatch(r'\./scripts/ci-script-checks\.sh(?: --check "[^"]+")?', run):
