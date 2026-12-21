@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_prompt_dedupe::binding_events as p5;
+use crate::services::tui_prompt_dedupe::{binding_events as p5, codex_verified_events_allowed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -227,8 +227,7 @@ impl BindingLog {
         after: u64,
         policy: fn(&[&p5::BindingEvent]) -> Vec<bool>,
     ) -> Result<Vec<BindingEvent>, String> {
-        let history = p5::binding_judgments(channel).map_err(|e| e.to_string())?;
-        let Some(history) = history else {
+        let Some(history) = p5::binding_judgments(channel).map_err(|e| e.to_string())? else {
             return Ok(Vec::new());
         };
         let events: Vec<_> = history.since(after).collect();
@@ -242,8 +241,7 @@ impl BindingLog {
 
 impl BindingEvents for BindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        let policy = crate::services::tui_prompt_dedupe::codex_verified_events_allowed;
-        Self::read(channel, after, policy)
+        Self::read(channel, after, codex_verified_events_allowed)
     }
 
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
@@ -254,9 +252,11 @@ impl BindingEvents for BindingLog {
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let projection = p5::project_binding_history(channel, |history| {
             let events = || history.iter().flat_map(|history| history.since(0));
+            let codex = events().any(|(event, _)| event.provider == "codex");
+            let foreign_channel = events().any(|(event, _)| event.channel_id != channel);
             Ok(BindingProjection {
-                codex: events().any(|(event, _)| event.provider == "codex"),
-                foreign_channel: events().any(|(event, _)| event.channel_id != channel),
+                codex,
+                foreign_channel,
                 history,
                 index: Mutex::default(),
             })
@@ -288,7 +288,7 @@ impl BindingProjection {
         let rows = || self.history.iter().flat_map(|history| history.since(0));
         let allowed = if self.codex {
             let events: Vec<_> = rows().map(|(event, _)| event).collect();
-            crate::services::tui_prompt_dedupe::codex_verified_events_allowed(&events)
+            codex_verified_events_allowed(&events)
         } else {
             Vec::new()
         };
