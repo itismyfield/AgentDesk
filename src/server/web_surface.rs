@@ -8,6 +8,7 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
+pub(super) mod cluster_setup;
 pub(super) mod host_allowlist;
 mod peer_filter;
 
@@ -75,6 +76,3 @@ fn redact_hook_path(path: &str) -> &str {
         _ => path,
     }
 }
-
-#[derive(Clone, Copy)]
-struct TrustedSetupPeer;

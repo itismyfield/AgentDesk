@@ -14,7 +14,7 @@ use super::{
     },
     runtime_state::{MEMENTO_HTTP_CLIENT, MementoRuntimeConfig, mcp_url},
 };
-use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::domain::memory::ResolvedMemorySettings;
 use crate::utils::format::normalize_whitespace;
 
 const MEMENTO_PROTOCOL_VERSION: &str = "2025-11-25";

@@ -1,7 +1,6 @@
 use std::{
     io::{self, Read},
     process::{Child, Command, ExitStatus, Output},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -208,7 +207,7 @@ impl Capture {
 #[cfg(not(unix))]
 struct BoundedReader {
     captured: std::sync::Arc<std::sync::Mutex<CapturedStream>>,
-    done: mpsc::Receiver<bool>,
+    done: std::sync::mpsc::Receiver<bool>,
 }
 
 #[cfg(not(unix))]

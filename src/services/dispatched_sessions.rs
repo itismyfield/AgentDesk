@@ -6,7 +6,7 @@ use crate::db::session_agent_resolution::{
 };
 use crate::db::session_status::normalize_incoming_session_status;
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{AppError, AppResult};
 use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,

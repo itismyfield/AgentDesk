@@ -8,21 +8,6 @@ use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
-pub(in crate::server) fn is_cluster_setup_path(path: &str) -> bool {
-    let path = path
-        .strip_prefix("/api")
-        .filter(|rest| rest.starts_with('/'))
-        .unwrap_or(path);
-    path == "/cluster/join-instructions"
-        || path
-            .strip_prefix("/cluster/nodes/")
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(id, action)| !id.is_empty() && action == "probe")
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::server) struct GuardedClusterSetup;
-
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
 pub(super) struct DashboardSession {
@@ -260,9 +245,12 @@ pub async fn auth_middleware(
     let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) else {
         return unauthorized_response();
     };
-    if is_cluster_setup_path(path)
+    if super::super::web_surface::cluster_setup::matches_path(path)
         && strength != AuthStrength::ServerAdmin
-        && req.extensions().get::<GuardedClusterSetup>().is_none()
+        && req
+            .extensions()
+            .get::<super::super::web_surface::cluster_setup::GuardedClusterSetup>()
+            .is_none()
     {
         return (
             axum::http::StatusCode::FORBIDDEN,
