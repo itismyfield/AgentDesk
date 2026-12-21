@@ -20,6 +20,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import yaml
@@ -1039,8 +1040,27 @@ class WorkflowWiringTests(unittest.TestCase):
         workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
         assets = (REPO_ROOT / "scripts/runtime-assets.txt").read_text(encoding="utf-8").splitlines()
-        self.assertCountEqual(gate.RUNTIME_GUIDES, ignored_paths)
+        pure_docs = {
+            "docs/generated/**", "docs/design/**", "docs/agent-maintenance/**",
+            "ARCHITECTURE.md", "TEST_PLAN.md", "docs/config-domains.md",
+        }
+        self.assertCountEqual(gate.RUNTIME_GUIDES | pure_docs, ignored_paths)
         self.assertCountEqual(gate.RUNTIME_GUIDES, [asset for asset in assets if asset.startswith("prompts/")])
+        contract_or_embedded_docs = (
+            "docs/data/api-endpoints.json", "docs/discord-slash-autocomplete.md", "docs/relay-state-contract.md",
+            "docs/statecharts/input-single-path/start-failure.classification.md",
+            "docs/user-feature-map.md", "docs/user-feature-map.rows.yaml",
+            "docs/source-of-truth.md", "docs/test-infra.design.md", "docs/e2e/multi-provider-e2e.md",
+            "README.md", "skills/manifest.json", "skills/decision-forum/SKILL.md",
+            "skills/decision-forum/scripts/decision_ask.py",
+            "docs/adr-settings-precedence.md", "docs/config-reload-classes.md",
+        )
+        for doc_path in contract_or_embedded_docs:
+            self.assertFalse(any(fnmatchcase(doc_path, pattern) for pattern in ignored_paths), doc_path)
+        for asset in (entry.strip() for entry in assets if entry.strip() and not entry.startswith("prompts/")):
+            candidates = (asset, f"{asset}/probe") if (REPO_ROOT / asset).is_dir() else (asset,)
+            for candidate in candidates:
+                self.assertFalse(any(fnmatchcase(candidate, pattern) for pattern in ignored_paths), candidate)
 
     def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
         template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
