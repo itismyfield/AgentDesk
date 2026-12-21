@@ -398,6 +398,7 @@ pub async fn turn_origins_carried(
 /// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {
+    pub provider: Option<String>,
     pub turn_id: String,
     pub channel_id: String,
     pub terminal_outcome: String,
@@ -412,21 +413,43 @@ pub async fn find_origin_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
+    origin_receipt(pool, origin_id, agent_id, channel_ids, false).await
+}
+
+pub async fn find_agent_input_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+) -> Result<Option<OriginReceipt>> {
+    origin_receipt(pool, origin_id, agent_id, channel_ids, true).await
+}
+
+async fn origin_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+    require_matching_scope: bool,
+) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at FROM (
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 0 AS tier
+        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 1 AS tier
+            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
          WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
+           AND (NOT $4 OR ((agent_id IS NULL OR $2 = '' OR agent_id = $2) AND
+                           (cardinality($3::text[]) = 0 OR channel_id = ANY($3))))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )
     .bind(origin_id)
     .bind(agent_id)
     .bind(channel_ids)
+    .bind(require_matching_scope)
     .fetch_optional(pool)
     .await
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))

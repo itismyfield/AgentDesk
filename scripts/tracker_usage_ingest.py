@@ -129,18 +129,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def post_snapshots(base_url, token, snapshots):
     url = urllib.parse.urlsplit(base_url)
+    loopback = url.hostname in ("127.0.0.1", "::1", "localhost")
     if (not url.hostname or url.username is not None or url.password is not None
             or url.path not in ("", "/") or url.query or url.fragment
-            or (url.scheme != "https" and
-                (url.scheme != "http" or url.hostname not in ("127.0.0.1", "::1", "localhost")))):
+            or (url.scheme != "https" and not (url.scheme == "http" and loopback))):
         raise ValueError("endpoint must be an HTTPS origin or an HTTP loopback origin")
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    elif not loopback:
+        print("tracker ingest: a remote HTTPS server requires --token-file", file=sys.stderr)
+        return 1
     endpoint = url._replace(path="/api/rate-limits/ingest").geturl()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     failures = 0
     for snapshot in snapshots:
         request = urllib.request.Request(endpoint, data=json.dumps(snapshot, allow_nan=False).encode(),
-                                         headers={"Authorization": f"Bearer {token}",
-                                                  "Content-Type": "application/json"})
+                                         headers=headers)
         try:
             with opener.open(request, timeout=10) as response:
                 if not 200 <= response.status < 300:
@@ -159,12 +164,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--plist", required=True, type=Path)
     parser.add_argument("--mapping", required=True, type=Path)
-    parser.add_argument("--token-file", required=True, type=Path)
+    parser.add_argument("--token-file", type=Path)
     parser.add_argument("--server", required=True)
     args = parser.parse_args()
     try:
         mapping = decode_json(args.mapping.read_bytes())
-        token = read_token(args.token_file)
+        token = read_token(args.token_file) if args.token_file is not None else None
         try:
             raw = args.plist.read_bytes()
         except OSError:

@@ -52,7 +52,7 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
             Box::pin(async move {
                 let _ = settlement::route_clear(
                     shared,
-                    &crate::domain::provider::ProviderKind::Claude,
+                    &shared.provider,
                     channel,
                     true,
                     (None, None),
