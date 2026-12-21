@@ -30,7 +30,8 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
     channel: u64,
     origin: &NoticeOrigin,
 ) -> Result<Vec<u64>, String> {
-    let events = bindings.binding_events_since(channel, 0)?;
+    let snapshot = bindings.binding_events_snapshot(channel)?;
+    let events = snapshot.events();
     let scoped = |event: &BindingEvent| {
         event.channel_id == channel
             && matches!(
@@ -47,7 +48,7 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
     let mut event = history
         .find(|row| row.seq == origin.binding_seq && scoped(row))
         .ok_or("native binding missing")?;
-    let named = event.resolved_source(&events)?.filter(|(_, seq)| {
+    let named = event.resolved_source(events)?.filter(|(_, seq)| {
         *seq == event.seq || events.iter().any(|row| row.seq == *seq && scoped(row))
     });
     if origin.binding_seq == 0
@@ -110,7 +111,7 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
                     || !matches!(&pending.record, BindingRecord::Bound {
                         new: BindingTarget::Pending { payload_session_id, .. }, ..
                     } if payload_session_id == &source.session_id)
-                    || pending.resolved_source(&events)? != Some((source, row.seq))
+                    || pending.resolved_source(events)? != Some((source, row.seq))
                 {
                     break;
                 }
