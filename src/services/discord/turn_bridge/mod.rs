@@ -173,7 +173,6 @@ use terminal_delivery::{
     silent_turn_skip_marks_committed, terminal_delivery_should_send_new_chunks,
     turn_bridge_replace_outcome_committed, warn_preserved_uncommitted as td_warn,
 };
-pub use terminal_outcome_delivery::NoVisibleResultLease;
 pub(super) use turn_analytics::persist_turn_analytics_row_with_handles;
 use turn_analytics::{
     assert_response_sent_offset_progress, discord_turn_id, emit_turn_quality_event,

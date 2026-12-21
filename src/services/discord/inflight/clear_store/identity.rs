@@ -1,10 +1,6 @@
 use super::*;
 use crate::services::turn_orchestrator::policy_close::{PolicyClear, PolicyReceipt};
 
-#[path = "operator_disposition.rs"]
-mod operator_disposition;
-pub(in crate::services::discord) use operator_disposition::operator_disposition_remove_pinned;
-
 pub fn clear_inflight_state_if_matches_identity_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,

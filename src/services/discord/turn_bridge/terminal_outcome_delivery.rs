@@ -44,7 +44,6 @@ mod cancel_prompt_replace;
 pub(super) mod completion_proof;
 mod contracts;
 mod delivery_epilogue;
-pub use delivery_epilogue::NoVisibleResultLease;
 #[cfg(any(test, feature = "test-support"))]
 pub mod delivery_epilogue_test_support;
 #[cfg(test)]

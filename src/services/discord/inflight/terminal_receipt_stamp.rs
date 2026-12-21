@@ -5,7 +5,6 @@ use std::fs;
 use std::path::Path;
 
 use super::{GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, TerminalReceiptStamp};
-use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
 
 impl InflightTurnState {
@@ -50,27 +49,6 @@ pub fn stamp_terminal_receipt_if_matches_identity(
     }
     on_disk.terminal_receipt = Some(stamp);
     publish(&path, &mut on_disk)
-}
-
-/// Under the caller's row lock: a row about to be discarded while it still owes an origin its
-/// receipt is kept instead, marked failed, or unmarked when the mark cannot be written.
-pub(super) fn keep_owed_row_marked(
-    path: &Path,
-    row: &InflightTurnState,
-) -> Option<InflightTurnState> {
-    if !row.owes_origin_receipt() {
-        return None;
-    }
-    let mut marked = row.clone();
-    marked.terminal_receipt = Some(TerminalReceiptStamp {
-        outcome: TerminalOutcome::Failed,
-        confirmed_at: chrono::Utc::now(),
-    });
-    if publish(path, &mut marked) == GuardedSaveOutcome::Saved {
-        Some(marked)
-    } else {
-        Some(row.clone())
-    }
 }
 
 fn publish(path: &Path, row: &mut InflightTurnState) -> GuardedSaveOutcome {

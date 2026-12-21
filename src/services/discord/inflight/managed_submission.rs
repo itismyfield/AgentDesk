@@ -11,8 +11,6 @@ use crate::services::turn_host::TurnHost;
 const MANAGED_SUBMISSION_PROTOCOL: u32 = 1;
 const FENCE_CALLER: &str = "managed_submission_fence";
 mod evidence;
-#[cfg(any(test, feature = "test-support"))]
-mod outcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmissionPhase {

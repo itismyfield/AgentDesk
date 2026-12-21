@@ -69,10 +69,6 @@ mod placeholder_suppression;
 pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
 pub mod watcher_lifecycle;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use watcher_lifecycle::commit_codex_watcher_restore_for_tests;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use watcher_lifecycle::commit_codex_watcher_restore_to_empty_registry_for_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use watcher_lifecycle::watcher_install_fixture;
@@ -89,15 +85,15 @@ use self::tmux_session_files::{
 };
 #[rustfmt::skip]
 #[cfg(any(test, feature = "test-support"))]
-pub use self::watcher_lifecycle::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_replace_watcher, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
+pub use self::watcher_lifecycle::{CLAIM_PAUSE, claim_cross_channel_tmux_watcher_for_test, claim_or_reuse_watcher, evict_claim_before_adoption_for_test};
 pub(super) use self::watcher_lifecycle::inflight_duration_ms;
 use self::watcher_lifecycle::*;
 pub use self::watcher_lifecycle::{
     HostSnapshot, ThreadFollowUpParent, WatchHost, WatchWithheld, WatcherClaimIncarnation,
-    claim_or_replace_watcher_for_host, claim_or_reuse_watcher_for_host,
-    clear_recovery_handled_channels, refresh_session_heartbeat_from_tmux_output,
-    restore_tmux_watchers, session_belongs_to_current_runtime, store_recovery_handled_channels,
-    thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live, watch_host_of,
+    claim_or_reuse_watcher_for_host, clear_recovery_handled_channels,
+    refresh_session_heartbeat_from_tmux_output, restore_tmux_watchers,
+    session_belongs_to_current_runtime, store_recovery_handled_channels,
+    thread_follow_up_parent_from_live, watch_host_of,
 };
 use super::watcher_lifecycle_decision::*;
 #[cfg(all(unix, any(test, feature = "test-support")))]
