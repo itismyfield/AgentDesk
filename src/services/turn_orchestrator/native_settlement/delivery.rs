@@ -84,6 +84,14 @@ impl ChannelStore {
             .map(|_| ())
     }
 
+    pub fn has_pending_reactions(&self) -> bool {
+        self.settlement()
+            .committed
+            .deliveries
+            .values()
+            .any(|d| d.received && !d.pending.is_empty())
+    }
+
     pub fn pending_reactions(&self) -> Vec<(Delivery, u64)> {
         self.settlement()
             .committed
