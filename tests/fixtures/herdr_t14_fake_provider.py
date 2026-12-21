@@ -554,7 +554,16 @@ def run(events):
                 row["parentUuid"] = turn
             append(source, row)
         elif kind == "answer":
-            for row in answer_rows(answer, turn):
+            rows = answer_rows(answer, turn)
+            if event.get("usage"):
+                if PROVIDER == "codex":
+                    usage = {"input_tokens": 25, "cached_input_tokens": 5, "output_tokens": 9}
+                    rows.insert(1, {"type": "event_msg", "payload": {
+                        "type": "token_count", "info": {"last_token_usage": usage}}})
+                else:
+                    rows[0]["message"]["usage"] = {"input_tokens": 17, "cache_read_input_tokens": 5,
+                                                   "cache_creation_input_tokens": 3, "output_tokens": 9}
+            for row in rows:
                 append(source, stamped(row))
         elif kind == "dialog":
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())

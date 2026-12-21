@@ -354,7 +354,12 @@ def wait_gateway_ready(
         sleep(min(interval_s, remaining))
 
 
-def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: Any) -> list[str]:
+class StuckTurn(ValueError):
+    pass
+
+
+def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: Any,
+                              base_url: str | None = None) -> list[str]:
     """Use E-1's session status and channel/workspace matching for both idle checks."""
     sessions = sessions_payload.get("sessions") if isinstance(sessions_payload, dict) else sessions_payload
     if not isinstance(sessions, list):
@@ -369,7 +374,14 @@ def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: A
             continue
         key = str(session.get("session_key") or "")
         channel = str(session.get("channel_id") or session.get("channelId") or "")
-        if channel == str(channel_id) or workspace in key:
+        agent = cell_driver.cell_default_agent(cell)
+        target = channel == str(channel_id) if channel else session.get("agent_id") == agent
+        if target and status == "turn_active" and base_url and session.get("provider") in (None, cell_driver.cell_provider(cell)):
+            code, turn = cell_driver._read_api_json(base_url, f"/api/agents/{agent}/turn")
+            presence = turn.get("turn_presence") if code == 200 and isinstance(turn, dict) else None
+            if isinstance(presence, dict) and presence.get("activity") == "idle":
+                raise StuckTurn(f"{cell} channel={channel_id} status=turn_active turn_presence=idle")
+        if target or workspace in key:
             busy.append(f"session {key or channel or '<unknown>'} status={status}")
     return busy
 
@@ -388,7 +400,11 @@ def _cell_guard(args: argparse.Namespace) -> int:
                 and cell_driver._mailbox_channel_id(box) == str(args.channel_id)  # noqa: SLF001
                 and cell_driver._mailbox_provider(box) == provider  # noqa: SLF001
                 if (reasons := cell_driver._mailbox_busy_reasons(box))]  # noqa: SLF001
-        busy.extend(cell_session_busy_reasons(cell=args.cell, channel_id=args.channel_id, sessions_payload=sessions))
+        busy.extend(cell_session_busy_reasons(cell=args.cell, channel_id=args.channel_id, sessions_payload=sessions,
+                                              base_url=args.base_url))
+    except StuckTurn as error:
+        print(error)
+        return 4
     except Exception as error:  # noqa: BLE001 - unreadable snapshots never prove idle
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 2
@@ -519,8 +535,9 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
     clearable = {"inflight_state_present=true", "queue_holds_input=true"}
     if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
-    if not reasons and not cell_session_busy_reasons(
-            cell=cell, channel_id=channel_id, sessions_payload=cell_driver._read_api_json(base_url, "/api/sessions")[1]):
+    sessions = cell_driver._read_api_json(base_url, "/api/sessions?restart_gate=1")[1]
+    active = cell_session_busy_reasons(cell=cell, channel_id=channel_id, sessions_payload=sessions, base_url=base_url)
+    if not reasons and not active:
         log("reset not needed: preserve warm session")
         return
     client = cell_driver.discord.DiscordClient(base_url=base_url)
@@ -554,6 +571,8 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
                 cell_reset(base_url=args.base_url, cell=cell, channel_id=channel, config_path=Path(args.config),
                            runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None)
             results[cell] = {"status": "ready", "channel_id": channel, "reason": "reset complete or unnecessary"}
+        except StuckTurn as error:
+            results[cell] = {"status": "failed", "channel_id": channel, "reason": str(error), "stuck": True}
         except CellResetBusy as error:
             results[cell] = {"status": "skipped", "channel_id": channel, "reason": str(error)}
         except SmokeConfigError as error:
@@ -566,7 +585,7 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
     relay = results[args.cell[0]]
     try:
         # E-1 must read observations made after !clear, rather than its earlier API probes.
-        for output, path in ((args.health_detail_output, "/api/health/detail"), (args.sessions_output, "/api/sessions")):
+        for output, path in ((args.health_detail_output, "/api/health/detail"), (args.sessions_output, "/api/sessions?restart_gate=1")):
             if output and relay["status"] == "ready":
                 _, payload = cell_driver._read_api_json(args.base_url, path)  # noqa: SLF001
                 Path(output).write_text(json.dumps(payload), encoding="utf-8")
@@ -592,7 +611,7 @@ def reset_status(path: Path, cell: str, channel_id: str) -> tuple[int, str]:
             raise ValueError("invalid reset outcome")
         if record["channel_id"] is not None and record["channel_id"] != channel_id:
             raise ValueError("reset channel changed")
-        if status == "failed" and record.get("relay") is True:
+        if status == "failed" and record.get("relay") is True and not record.get("stuck"):
             return 1, f"skipped: blocked by E-1 FAIL ({reason})"
         return {"ready": 0, "skipped": 1, "failed": 4}[status], f"cell-reset cell={cell} {status}: {reason}"
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -605,6 +624,7 @@ def main(argv: list[str] | None = None) -> int:
     guard = sub.add_parser("cell-guard")
     guard.add_argument("--health-detail", required=True)
     guard.add_argument("--sessions", required=True)
+    guard.add_argument("--base-url", required=True)
     guard.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     guard.add_argument("--channel-id", required=True)
     reset = sub.add_parser("cell-reset")
@@ -703,6 +723,10 @@ def main(argv: list[str] | None = None) -> int:
             detail = cell_driver._read_health_detail(args.base_url)  # noqa: SLF001
             observe_writer = _target_writer_observation if args.require_writer_ready else writer_not_ready
             writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
+            active = cell_session_busy_reasons(
+                cell=args.cell, channel_id=args.channel_id, base_url=args.base_url,
+                sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions?restart_gate=1")[1],
+            )
             busy = []
             if writer is None or not args.require_writer_ready:
                 busy = preflight_busy_reasons(
@@ -715,11 +739,10 @@ def main(argv: list[str] | None = None) -> int:
                     herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
                     herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
                 )
-                if cell_driver.cell_runtime(args.cell) != "herdr" and not busy:
-                    busy.extend(cell_session_busy_reasons(
-                        cell=args.cell, channel_id=args.channel_id,
-                        sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
-                    ))
+                if not busy:
+                    busy.extend(active)
+        except StuckTurn as error:
+            return _preflight_failed(args, 4, str(error), stage="preflight", detail=detail)
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
             return _preflight_failed(args, 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,

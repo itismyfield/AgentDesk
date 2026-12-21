@@ -1533,7 +1533,7 @@ mod fake_discord {
         let t = Scenario::start_for(
             provider,
             "clear",
-            json!({"native9901":{"answer":"delivered9901","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]}}),
+            json!({"native9901":{"answer":"delivered9901","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working","modal":true},{"wait":"release","modal":true},{"answer":true,"usage":true},{"hook":"Stop"},"ready"]}}),
         )
         .await;
         let event = t.send("native9901");
@@ -1558,6 +1558,39 @@ mod fake_discord {
                 })
         })
         .await;
+        let script: Value =
+            serde_json::from_slice(&std::fs::read(t.evidence.join("script.json")).unwrap())
+                .unwrap();
+        let endpoint = script["endpoint"].as_str().unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let channel = CHANNEL_ID.to_string();
+        let session = async || {
+            let body: Value = client
+                .get(format!("{endpoint}/api/sessions?restart_gate=1"))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let rows = body["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["provider"] == provider && row["channel_id"] == channel)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1, "{body}");
+            (
+                rows[0]["id"].as_i64().unwrap(),
+                rows[0]["status"].clone(),
+                rows[0]["tokens"].clone(),
+            )
+        };
+        let (row_id, active, _) = session().await;
+        assert_eq!(active, "turn_active");
         t.release();
         t.visible("delivered9901").await;
         t.completed(&event).await;
@@ -1571,6 +1604,19 @@ mod fake_discord {
                     .any(|entry| entry["identity"]["primary"] == id)
         })
         .await;
+        adk_test_support::test_support::wait::poll_within(
+            async || {
+                let (id, status, tokens) = session().await;
+                assert_eq!(id, row_id);
+                (status == "idle" && tokens == 25).then_some(()).ok_or_else(|| {
+                    format!("{provider} session {id} status={status} tokens={tokens}, expected idle and 25")
+                })
+            },
+            crate::scenario::FAKE_E2E_WAIT_CAP,
+            "Herdr session after native delivery",
+        )
+        .await
+        .unwrap();
         assert_eq!(t.count("delivered9901"), 1);
     }
 

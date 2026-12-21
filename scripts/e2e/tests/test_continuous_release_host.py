@@ -103,7 +103,7 @@ class Fixture(unittest.TestCase):
         # The smoke and harness read the same server snapshot through their own HTTP helper.
         api = mock.patch.object(smoke_driver._smoke()[0].cell_driver, "_read_api_json",  # noqa: SLF001
                                 side_effect=lambda _base, path, *_args, **_kwargs: (
-                                    200, {"sessions": []} if path == "/api/sessions" else self.detail.return_value))
+                                    200, {"sessions": []} if path.partition("?")[0] == "/api/sessions" else self.detail.return_value))
         api.start()
         self.addCleanup(api.stop)
 
