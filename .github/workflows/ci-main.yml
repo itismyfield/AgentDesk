@@ -739,30 +739,23 @@ jobs:
   scripts:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
-    # Distinct from the protected PR `Script checks` context. Main-push CI
-    # cannot enforce pre-merge anti-growth after a commit has already landed.
-    # Each job runs one ci-script-checks.sh shard, as in ci-pr.yml; only this
-    # cargo shard provisions Rust and uploads the shard's evidence artifacts.
     name: Main script checks
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      # Keep Rust available for the lib inventory fallback,
-      # on the pinned toolchain and shared cache.
+          fetch-depth: 2
       - name: Start runner memory sampler
         continue-on-error: true
         shell: bash
@@ -773,7 +766,6 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.94.1"
-
       - name: Setup sccache for lib inventory
         id: sccache
         timeout-minutes: 3
@@ -784,7 +776,6 @@ jobs:
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: "false"
-
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -792,20 +783,10 @@ jobs:
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      # See the matching step in ci-pr.yml: install PyYAML for the independent
-      # workflow-shape test oracles; the clean setup-python interpreter lacks it.
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -823,6 +804,8 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -830,13 +813,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: Upload giant-file progress evidence
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: target/giant-file-progress/evidence.json
-
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -856,6 +832,64 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  scripts_windows:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    name: Main script checks (windows)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        id: sccache
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.sccache.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap
+        uses: ./.github/actions/ensure-swap
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
+      - name: Run script checks
+        run: ./scripts/ci-script-checks.sh
+        env:
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REF: ${{ github.ref }}
+          GFP_REF_PROTECTED: ${{ github.ref_protected }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: windows
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+
   scripts_guards:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
@@ -864,32 +898,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: scripts/ci/python-quality-requirements.txt
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
-
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
-
+          quality-tools: "true"
+          apt-tool: shellcheck
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -909,27 +934,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -950,27 +968,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -981,6 +992,12 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
+      - name: Upload giant-file progress evidence
+        if: always()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/giant-file-progress/evidence.json
 
   scripts_contracts:
     needs: reuse_pr_sweep
@@ -990,30 +1007,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: sudo apt-get install -y zsh
-
+          apt-tool: zsh
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -1025,7 +1034,6 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-
       - name: Upload statechart index
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1033,7 +1041,6 @@ jobs:
           path: target/generated-contracts/statechart-index/
           if-no-files-found: error
           retention-days: 14
-
       - name: Upload user feature map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1041,7 +1048,6 @@ jobs:
           path: target/generated-contracts/user-feature-map/
           if-no-files-found: error
           retention-days: 14
-
       - name: Check landed user feature map
         run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
 
@@ -1053,27 +1059,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -1102,27 +1101,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 3
+        timeout-minutes: 2
         continue-on-error: true
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Retry checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
