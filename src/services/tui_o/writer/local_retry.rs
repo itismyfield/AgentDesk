@@ -179,6 +179,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             if let Some(step) = self.exclude_tool_result(&root.piece.unit_key) {
                 return step;
             }
+            if self
+                .stale_backlog
+                .as_ref()
+                .is_some_and(|boot| boot.is_stale_retry(&root.piece))
+            {
+                return self.record_stale_piece(&root.piece, None);
+            }
             if now < root.due {
                 if notice {
                     continue;
