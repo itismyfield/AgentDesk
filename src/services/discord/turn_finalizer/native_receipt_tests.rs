@@ -44,7 +44,7 @@ fn slot_rows(transcript: &mut File) {
     }
 }
 
-fn absorption_rows(transcript: &mut File, text: &str) {
+fn absorption_before_close(transcript: &mut File, text: &str) {
     for row in [
         json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":text}),
         json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":text,
@@ -54,6 +54,10 @@ fn absorption_rows(transcript: &mut File, text: &str) {
     ] {
         writeln!(transcript, "{row}").unwrap();
     }
+}
+
+fn absorption_rows(transcript: &mut File, text: &str) {
+    absorption_before_close(transcript, text);
     writeln!(transcript, "{CLOSE}").unwrap();
 }
 
@@ -393,6 +397,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     let mut file = File::create(&source.transcript).unwrap();
     writeln!(file, "{}", user("own", FRAME)).unwrap();
     source.offset = file.metadata().unwrap().len();
+    let mut attempts = Vec::new();
     for (offset, body) in [(2, "joined paste"), (3, "not consumed")] {
         let (attempt, key) = r3_reserve_at(
             &shared,
@@ -413,10 +418,31 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &key).await;
+        attempts.push(attempt);
     }
-    absorption_rows(&mut file, "joined paste");
+    let peer = &attempts[0];
+    absorption_before_close(&mut file, "joined paste");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
+    assert_eq!(owned_receipts(&owner, peer).await, ["own-command"]);
+    writeln!(file, "{CLOSE}").unwrap();
+    let through = file.metadata().unwrap().len();
+    let (ticket, revision) = {
+        let mut store = owner.lock().await;
+        let ticket = store.native_ticket(peer).unwrap();
+        let before = store.settlement().revision();
+        store.advance_source(peer, &ticket, through).await.unwrap();
+        assert!(store.settlement().revision() > before);
+        (ticket, store.settlement().revision())
+    };
+    assert!(receipts(&pool, turn).await.is_empty());
+    {
+        let mut store = owner.lock().await;
+        store.advance_source(peer, &ticket, through).await.unwrap();
+        assert_eq!(store.settlement().revision(), revision);
+    }
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, peer, ResultKind::Executed).await;
     let mut saved = receipts(&pool, turn).await;
     assert_eq!(
         saved.len(),
@@ -451,6 +477,18 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
         .collect::<Vec<_>>();
     completed.sort_unstable();
     assert_eq!(completed, [(channel, channel + 1), (channel, channel + 2)]);
+    let queue = shared
+        .mailbox(turn.channel_id)
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let retained: Vec<_> = queue["retained_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["input"]["identity"]["primary"].as_u64().unwrap())
+        .collect();
+    assert_eq!(retained, [channel + 3]);
     pool.close().await;
     db.drop().await;
 }

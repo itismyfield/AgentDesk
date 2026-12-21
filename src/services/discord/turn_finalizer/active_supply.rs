@@ -445,6 +445,8 @@ impl Port {
         .await
         .map_err(|error| error.to_string())??;
         super::native_effects::pin_classifier_view(&self.shared, &mut capture).await?;
+        let mut peers = Vec::new();
+        let consumed;
         {
             let mut state = owner.lock().await;
             self.check(&state, &observed, &current, &origin)?;
@@ -453,24 +455,21 @@ impl Port {
             }
             if matches!(capture.reason, EffectReason::Outcome) {
                 for (peer, evidence) in joined {
+                    state
+                        .advance_source(
+                            &peer,
+                            &evidence.ticket,
+                            current.through.max(evidence.range.1),
+                        )
+                        .await
+                        .map_err(store_error)?;
                     let entry = state
                         .settlement()
                         .attempt(&peer)
                         .ok_or("native joined attempt missing")?;
-                    if state.native_ticket(&peer).as_ref() != Some(&evidence.ticket)
-                        || !matches!(entry.phase, AttemptPhase::Receipted { .. })
-                        || !entry.phase.source().is_some_and(|s| {
-                            entry.phase.receipts().is_some_and(|receipts| {
-                                receipts.values().any(|r| {
-                                    r.source == s.source
-                                        && r.generation == s.generation
-                                        && Some((r.row, r.end)) == evidence.membership_range
-                                })
-                            })
-                        })
-                    {
-                        return Err("native joined receipt changed".into());
-                    }
+                    let (peer_command, peer_capture) =
+                        capture_evidence(entry, &peer, &evidence, None, None, None, false)?;
+                    peers.push((peer.clone(), peer_command, peer_capture));
                     let attr = entry
                         .attribution
                         .as_ref()
@@ -490,14 +489,18 @@ impl Port {
                     capture.joined.push(peer);
                 }
             }
+            consumed = capture.joined.clone();
             state
-                .publish_effect(id.clone(), command, capture)
+                .publish_run(id.clone(), command, capture, peers)
                 .await
                 .map_err(store_error)?;
         }
-        NativeEffectPorts::new(&self.shared)
-            .drive(&owner, &id)
-            .await
+        let ports = NativeEffectPorts::new(&self.shared);
+        let done = ports.drive(&owner, &id).await?;
+        for peer in consumed {
+            ports.drive(&owner, &peer).await?;
+        }
+        Ok(done)
     }
 
     async fn record_barriers(
