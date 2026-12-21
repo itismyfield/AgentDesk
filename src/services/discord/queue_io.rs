@@ -577,7 +577,7 @@ pub(in crate::services::discord) fn kick_after_transition(
         shared.restart.queue_transition_waiters.remove(&channel);
         drop(guard);
         kick_with_transport(
-            &transport,
+            Some(transport),
             &shared,
             &provider,
             channel,
@@ -594,8 +594,15 @@ pub async fn kick_idle_queue_channel_if_context_available(
     channel_id: ChannelId,
     reason: &'static str,
 ) -> IdleQueueKickoffChannelOutcome {
-    kick_queue_channel_if_context_available(shared, provider, channel_id, reason, KickoffLane::Idle)
-        .await
+    kick_with_transport(
+        QueueTransport::from_runtime(shared),
+        shared,
+        provider,
+        channel_id,
+        reason,
+        KickoffLane::Idle,
+    )
+    .await
 }
 
 /// The queued-only lane's kick: it may paste the first ready input into a busy TUI and nothing
@@ -607,10 +614,19 @@ pub async fn kick_queued_only_channel_if_context_available(
     reason: &'static str,
 ) {
     let lane = KickoffLane::QueuedOnly(reason);
-    kick_queue_channel_if_context_available(shared, provider, channel_id, reason, lane).await;
+    kick_with_transport(
+        QueueTransport::from_runtime(shared),
+        shared,
+        provider,
+        channel_id,
+        reason,
+        lane,
+    )
+    .await;
 }
 
-async fn kick_queue_channel_if_context_available(
+async fn kick_with_transport(
+    transport: Option<QueueTransport<'_>>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -629,7 +645,7 @@ async fn kick_queue_channel_if_context_available(
         return outcome;
     }
 
-    let Some(transport) = QueueTransport::from_runtime(shared) else {
+    let Some(transport) = transport else {
         tracing::debug!(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
@@ -639,17 +655,6 @@ async fn kick_queue_channel_if_context_available(
         return IdleQueueKickoffChannelOutcome::default();
     };
 
-    kick_with_transport(&transport, shared, provider, channel_id, reason, lane).await
-}
-
-async fn kick_with_transport(
-    transport: &QueueTransport<'_>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-    lane: KickoffLane,
-) -> IdleQueueKickoffChannelOutcome {
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] 🚀 Deferred drain: one-shot kick for channel {} ({reason})",
