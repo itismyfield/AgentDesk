@@ -31,8 +31,6 @@ fn store() -> crate::services::session_host::policy::consent::ConsentStore {
 
 pub struct ConsentHolds;
 impl HoldSource for ConsentHolds {
-    const INTRODUCED: bool = true;
-
     async fn unresolved(&self, channels: &BTreeSet<u64>) -> Result<Vec<u64>, String> {
         if channels.is_empty() {
             return Ok(Vec::new());

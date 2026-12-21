@@ -8,7 +8,6 @@ use sqlx::{PgPool, Row};
 pub struct TurnEventMeta {
     pub kind: &'static str,
     pub severity: TurnEventSeverity,
-    pub persist: bool,
     pub notify_user: bool,
 }
 
@@ -171,38 +170,25 @@ pub enum TurnEvent {
 }
 
 impl TurnEvent {
-    pub const SESSION_FRESH_PERSIST: bool = true;
-    pub const SESSION_FRESH_NOTIFY_USER: bool = false;
-    pub const SESSION_RESUMED_PERSIST: bool = true;
-    pub const SESSION_RESUMED_NOTIFY_USER: bool = false;
-    pub const SESSION_RESUME_FAILED_WITH_RECOVERY_PERSIST: bool = true;
-    pub const SESSION_RESUME_FAILED_WITH_RECOVERY_NOTIFY_USER: bool = true;
-    pub const CONTEXT_COMPACTED_PERSIST: bool = true;
-    pub const CONTEXT_COMPACTED_NOTIFY_USER: bool = true;
-
     pub const SESSION_FRESH_META: TurnEventMeta = TurnEventMeta {
         kind: "session_fresh",
         severity: TurnEventSeverity::Info,
-        persist: Self::SESSION_FRESH_PERSIST,
-        notify_user: Self::SESSION_FRESH_NOTIFY_USER,
+        notify_user: false,
     };
     pub const SESSION_RESUMED_META: TurnEventMeta = TurnEventMeta {
         kind: "session_resumed",
         severity: TurnEventSeverity::Info,
-        persist: Self::SESSION_RESUMED_PERSIST,
-        notify_user: Self::SESSION_RESUMED_NOTIFY_USER,
+        notify_user: false,
     };
     pub const SESSION_RESUME_FAILED_WITH_RECOVERY_META: TurnEventMeta = TurnEventMeta {
         kind: "session_resume_failed_with_recovery",
         severity: TurnEventSeverity::Warn,
-        persist: Self::SESSION_RESUME_FAILED_WITH_RECOVERY_PERSIST,
-        notify_user: Self::SESSION_RESUME_FAILED_WITH_RECOVERY_NOTIFY_USER,
+        notify_user: true,
     };
     pub const CONTEXT_COMPACTED_META: TurnEventMeta = TurnEventMeta {
         kind: "context_compacted",
         severity: TurnEventSeverity::Info,
-        persist: Self::CONTEXT_COMPACTED_PERSIST,
-        notify_user: Self::CONTEXT_COMPACTED_NOTIFY_USER,
+        notify_user: true,
     };
 
     pub const fn meta(&self) -> TurnEventMeta {
@@ -368,9 +354,6 @@ pub async fn emit_turn_lifecycle(
     event: TurnLifecycleEmit,
 ) -> Result<Option<TurnLifecyclePersistedEvent>> {
     let meta = event.event.meta();
-    if !meta.persist {
-        return Ok(None);
-    }
 
     let details_json = event.event.details_json();
     let details_text = serde_json::to_string(&details_json)
@@ -553,11 +536,10 @@ mod tests {
 
     #[test]
     fn turn_event_metadata_is_compile_time_constant_backed() {
-        assert!(TurnEvent::SESSION_FRESH_PERSIST);
-        assert!(!TurnEvent::SESSION_FRESH_NOTIFY_USER);
-        assert!(!TurnEvent::SESSION_RESUMED_NOTIFY_USER);
-        assert!(TurnEvent::SESSION_RESUME_FAILED_WITH_RECOVERY_NOTIFY_USER);
-        assert!(TurnEvent::CONTEXT_COMPACTED_NOTIFY_USER);
+        assert!(!TurnEvent::SESSION_FRESH_META.notify_user);
+        assert!(!TurnEvent::SESSION_RESUMED_META.notify_user);
+        assert!(TurnEvent::SESSION_RESUME_FAILED_WITH_RECOVERY_META.notify_user);
+        assert!(TurnEvent::CONTEXT_COMPACTED_META.notify_user);
 
         let recovery = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
             reason: "missing session transcript".to_string(),

@@ -112,7 +112,6 @@ pub trait RowSource {
 }
 
 pub trait HoldSource {
-    const INTRODUCED: bool;
     async fn unresolved(&self, channels: &BTreeSet<u64>) -> Result<Vec<u64>, String>;
     /// Held channels for this move; only a return reserved for `candidate` lets its input pass.
     async fn blocking(
@@ -169,15 +168,6 @@ pub fn approved_binding_digest(channel: u64) -> Option<[u8; 32]> {
         }
         super::with_boot(|boot| binding_digest(boot?, channel))
     })
-}
-
-pub struct NoHoldStore;
-const HOLDS_NOT_INTRODUCED: &[u64] = &[];
-impl HoldSource for NoHoldStore {
-    const INTRODUCED: bool = false;
-    async fn unresolved(&self, _: &BTreeSet<u64>) -> Result<Vec<u64>, String> {
-        Ok(HOLDS_NOT_INTRODUCED.to_vec())
-    }
 }
 
 pub struct PgRows<'a>(pub Option<&'a PgPool>);
@@ -411,7 +401,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
         );
     }
     let hold_changes = consent_holds::affected_user_default(&approved, &candidate, &changes);
-    let consult = H::INTRODUCED && !hold_changes.is_empty();
+    let consult = !hold_changes.is_empty();
     if !changes.is_empty() {
         if !rows.available() {
             return selection.diagnose(
@@ -433,7 +423,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
         let held = if consult {
             holds.blocking(&hold_changes, &candidate).await
         } else {
-            Ok(HOLDS_NOT_INTRODUCED.to_vec())
+            Ok(Vec::new())
         };
         let held = match held {
             Ok(held) => held,
