@@ -101,6 +101,8 @@ class DriverTests(unittest.TestCase):
                         "unavailable", "over_bound", "no_opt_in"):
             with self.subTest(missing=missing):
                 manifest = copy.deepcopy(self.manifest)
+                if missing is None:
+                    manifest["profile"]["features"]["herdr_codex"] = True
                 if missing != "no_opt_in":
                     manifest["codex_login"] = {}
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
@@ -342,27 +344,40 @@ class DriverTests(unittest.TestCase):
         self._codex_observed_requires_exact_turn_input_completion_and_transcript()
 
     def test_channel_input_observes_only_the_parent_turn_and_its_herdr_launch(self):
+        self._channel_launch_cases("claude", (
+            "ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn",
+            "no_assistant", "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel",
+            "wrong_session", "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log",
+        ))
+
+    def test_codex_channel_requires_its_own_herdr_launch(self):
+        self._channel_launch_cases("codex", ("ok", "no_launch", "claude_launch", "tmux"))
+
+    def _channel_launch_cases(self, provider, cases):
         from types import SimpleNamespace
         driver, _, rest = self.modules()
         client_type = rest.Client
         parent, foreign = self.manifest["profile"]["channels"]
+        if provider == "codex":
+            parent, foreign = foreign, parent
         message, response = "900011", "900012"
-        nonce, session = "a" * 32, "private-claude-trial"
-        key = "claude/fixture/node:" + session
+        nonce, session = "a" * 32, f"private-{provider}-trial"
+        key = f"{provider}/fixture/node:" + session
         launch = (f'2026-12-19T01:00:00Z \x1b[32mINFO\x1b[0m agentdesk::services::session_host::herdr::launch_host: herdr launch evidence '
-                  f'pane=private-pane-title probed=Ok(ExpectedExecution {{ binding_provider: "claude", '
+                  f'pane=private-pane-title probed=Ok(ExpectedExecution {{ binding_provider: "{provider}", '
                   f'binding_nonce: "{nonce}", root: ProcessStamp {{ pid: 3 }}, provenance: "private-path" }})')
-        folder = self.root / "runtime/binding_contexts/claude"
+        folder = self.root / "runtime/binding_contexts" / provider
         folder.mkdir(parents=True)
         output = self.root / "logs/dcserver.stdout.log"
-        for case in ("ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
-                     "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel", "wrong_session",
-                     "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log"):
+        for case in cases:
             with self.subTest(case=case):
                 manifest = copy.deepcopy(self.manifest)
-                manifest["profile"]["features"]["herdr_claude"] = case != "tmux"
+                manifest["profile"]["features"][f"herdr_{provider}"] = case != "tmux"
+                if provider == "codex":
+                    manifest["codex_login"] = {}
+                    manifest["profile"]["features"]["herdr_claude"] = case == "tmux"
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
-                context = dict(schema=1, provider="claude", execution_nonce=nonce, channel_id=int(
+                context = dict(schema=1, provider=provider, execution_nonce=nonce, channel_id=int(
                     foreign if case == "wrong_channel" else parent), tmux_session="other" if case == "wrong_session" else session,
                     owner_runtime_root=str(self.root), host="foreign" if case == "foreign_instance" else self.root.name)
                 output.write_text(launch + "\n" if case == "stale_launch" else "")
@@ -393,11 +408,17 @@ class DriverTests(unittest.TestCase):
                                         fixture_json(folder, other + ".json", {**context, "execution_nonce":other})
                                     print(launch.replace(nonce, other), file=stream)
                                 line = launch.replace("Ok(", "Err(") if case == "failed_probe" else launch
+                                if case == "claude_launch":
+                                    line = line.replace('"codex"', '"claude"')
                                 print(("INFO other::logger: quoted " if case == "quoted_log" else "") + line, file=stream)
                         return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
+                    if provider == "codex" and path == f"/channels/{parent}/messages/{message}":
+                        return {"id": message, "channel_id": parent, "content": sent[0],
+                                "author": {"id": self.ids["notify_bot_token"]},
+                                "reactions": [{"count": 1, "emoji": {"id": None, "name": "✅"}}]}
                     self.assertEqual((role, path), ("announce", f"/channels/{parent}/messages?after={message}&limit=100"))
                     return [] if case in ("no_response", "both_timeout") else [{"id": response, "type": 0, "channel_id": parent,
-                        "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else "claude_bot_token"],
+                        "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else f"{provider}_bot_token"],
                                    "bot": True}, "content": sent[0]}]
 
                 def factory(identity, deadline):
@@ -405,8 +426,8 @@ class DriverTests(unittest.TestCase):
                     return clients[-1]
 
                 def transcript(url, deadline, *, max_body_bytes):
-                    self.assertEqual(url, manifest["api"]["self_url"] + "/api/agents/claude/transcripts?limit=10")
-                    return {"agent_id": "claude", "transcripts": [{"provider": "claude", "channel_id": parent,
+                    self.assertEqual(url, manifest["api"]["self_url"] + f"/api/agents/{provider}/transcripts?limit=10")
+                    return {"agent_id": provider, "transcripts": [{"provider": provider, "channel_id": parent,
                         "turn_id": f"discord:{parent}:{'900007' if case == 'other_turn' else message}",
                         "session_key": key, "user_message": sent[0],
                         "assistant_message": "" if case == "no_assistant" else sent[0]}, *self.claude_transcripts]}
@@ -417,7 +438,7 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      contextlib.redirect_stdout(io.StringIO()) as captured:
-                    rc = driver.main(["--instance", self.root.name, "--provider", "claude",
+                    rc = driver.main(["--instance", self.root.name, "--provider", provider,
                                       "--timeout", "130" if case == "both_no_launch" else "2",
                                       "--input-target", "both" if both else "channel"])
                 result = json.loads(captured.getvalue())
@@ -448,6 +469,8 @@ class DriverTests(unittest.TestCase):
                     self.assertIn("herdr launch evidence", result["herdr_launch_log"])
                     self.assertNotIn("private-path", result["herdr_launch_log"])
                     self.assertNotIn("private-pane-title", result["herdr_launch_log"])
+                elif case in ("no_launch", "claude_launch"):
+                    self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
                 elif case == "no_response":
                     self.assertEqual(result["status"], "UNEVALUABLE(response)")
                     self.assertNotIn("response_ids", result)
