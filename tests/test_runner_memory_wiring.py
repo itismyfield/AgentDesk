@@ -338,7 +338,7 @@ class EvidenceUploadsAreBounded(unittest.TestCase):
 
     def steps(self, workflow):
         jobs = workflow_seed(workflow)["jobs"]
-        return {step.get("name"): step for job in ("scripts", "scripts_e2e", "scripts_contracts2")
+        return {step.get("name"): step for job in ("scripts", "scripts_census", "scripts_e2e", "scripts_contracts2")
                 for step in jobs[job]["steps"]}
 
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
