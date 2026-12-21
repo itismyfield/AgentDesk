@@ -54,20 +54,16 @@ def open_instance_log(root):
         os.close(parent)
 
 
-def diagnostic_snapshot(manifest, *, tail=False):
+def instance_log(manifest, *, tail=False):
     limit = 8*1024*1024
     with open_instance_log(Path(manifest['root'])) as source:
         size = os.fstat(source.fileno()).st_size
         if size <= limit:
-            return source.read(size), size
+            return source.read(size)
         if not tail:
             raise InstanceError('instance diagnostic snapshot exceeds its bound')
         source.seek(size-limit-1)
-        return source.read(limit+1).partition(b'\n')[2], size
-
-
-def instance_log(manifest):
-    return diagnostic_snapshot(manifest)[0]
+        return source.read(limit+1).partition(b'\n')[2]
 
 
 def preserve_instance_log(manifest, provider='claude'):
@@ -75,7 +71,7 @@ def preserve_instance_log(manifest, provider='claude'):
         return None
     child_environment(manifest, {})
     root, limit = Path(manifest['root']), 8*1024*1024
-    data, size = diagnostic_snapshot(manifest, tail=True)
+    data = instance_log(manifest)
     content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode('utf-8', errors='replace'))
     content = re.sub(r'https?://[^\s\"<>]+|[\w.!#$%&*+/=?^`{|}~-]+@[\w.-]+[.][A-Za-z]{2,}', '<redacted>', content)
     content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
@@ -83,7 +79,7 @@ def preserve_instance_log(manifest, provider='claude'):
     content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     save_attempt_text(root, relative, content)
-    return {'status': 'SAVED', 'path': relative, 'source_bytes': size, 'limit_bytes': limit, 'truncated': size > limit, 'redacted': True}
+    return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
 
 
 def save_attempt_text(root, relative, content):
@@ -100,7 +96,7 @@ def intake_evidence(manifest, inputs):
     facts = []
     records = (r'^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
                r'(?:\w+::)+(?:intake_stage: (intake_stage)|intake_dispatch::notice: (intake_notice_posted))\s+(.*)$')
-    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', diagnostic_snapshot(manifest, tail=True)[0].decode(errors='replace'))
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest, tail=True).decode(errors='replace'))
     for line in text.splitlines():
         header = re.match(records, line)
         if not header:
