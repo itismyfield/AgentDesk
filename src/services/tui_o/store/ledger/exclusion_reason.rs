@@ -5,6 +5,7 @@ use std::borrow::Cow;
 /// A tool call left to Legacy's live panel.
 pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
 pub const TOOL_CALL_CARD: &str = "tool_call_card";
+pub(crate) const STALE_BACKLOG: &str = "stale_backlog";
 
 /// Raw tool output is internal, including a command's nonfatal failure.
 pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
@@ -14,9 +15,10 @@ pub(super) static INPUT_NOTICE_LEGACY_IMPORTED: &str = "input_notice_legacy_impo
 pub(crate) const INPUT_NOTICE_MIGRATION_FLOOR: &str = "input_notice_migration_floor";
 pub(crate) static INPUT_NOTICE_SOURCE: &str = "input_notice_source";
 
-static SHARED_REASONS: [&str; 7] = [
+static SHARED_REASONS: [&str; 8] = [
     TOOL_CALL_PANEL,
     TOOL_CALL_CARD,
+    STALE_BACKLOG,
     TOOL_RESULT_INTERNAL,
     INPUT_NOTICE_CLEAR,
     INPUT_NOTICE_LEGACY_IMPORTED,
