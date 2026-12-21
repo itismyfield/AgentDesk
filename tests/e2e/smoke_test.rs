@@ -1403,7 +1403,12 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_claude_pg() {
-        await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+        await_within(Scenario::herdr_thread("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_bound_parent_thread_claude_pg() {
+        await_within(Scenario::herdr_thread("claude", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1436,7 +1441,12 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_codex_pg() {
-        await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
+        await_within(Scenario::herdr_thread("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_bound_parent_thread_codex_pg() {
+        await_within(Scenario::herdr_thread("codex", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

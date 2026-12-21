@@ -212,7 +212,7 @@ pub trait HerdrLaunchHost: Send + Sync {
         _: &HerdrLaunchEndpoint,
         _: &policy::ParentExecutionIdentity,
         _: &ServerWitness,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         Err("parent workspace observation unsupported".into())
     }
     fn child_panes(
@@ -805,13 +805,13 @@ async fn launch_as(
     if preparation.is_some() || child.is_some() {
         let (pool, owner, nonce) = (pool.clone(), owner.clone(), nonce.clone());
         let endpoint = endpoint.clone();
-        let parent_bound = parent_bound.as_ref().map(|(record, _)| record.clone());
+        let parent_bound = parent_bound.as_ref().and_then(|(record, _)| record.clone());
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
                 if let Some(child) = &child {
                     let Ok(parent) = child.check(&owner, &endpoint) else { return false };
                     let Ok(record) = parent_execution(&pool, &owner, &endpoint, parent).await else { return false };
-                    if parent_bound.as_ref() != Some(&record) { return false; }
+                    if parent_bound != record { return false; }
                 }
                 (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
@@ -1070,11 +1070,7 @@ async fn on_blocking_thread<R: Send + 'static>(
         .ok()
 }
 
-async fn load_row(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    kind: SessionIdentityKind,
-) -> Result<HostedObservation, HerdrLaunchError> {
+async fn lookup_row(pool: &PgPool, owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookup {
     let identity = CanonicalSessionIdentity {
         kind,
         discord_token_hash: &owner.discord_token_hash,
@@ -1084,7 +1080,15 @@ async fn load_row(
         provider: &owner.provider,
         identity,
     };
-    match load_hosted_execution_pg(pool, key).await {
+    load_hosted_execution_pg(pool, key).await
+}
+
+async fn load_row(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    kind: SessionIdentityKind,
+) -> Result<HostedObservation, HerdrLaunchError> {
+    match lookup_row(pool, owner, kind).await {
         HostedLookup::Found(observed) => Ok(observed),
         other => Err(HerdrLaunchError::Row(format!("{other:?}"))),
     }
@@ -1138,16 +1142,18 @@ pub async fn parent_execution(
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
     parent: u64,
-) -> Result<HostedExecution, String> {
+) -> Result<Option<HostedExecution>, String> {
     verify_parent(owner, endpoint, parent)?;
     let mut expected = owner.clone();
     expected.channel_id = parent.to_string();
-    let row = load_row(pool, &expected, CHANNEL_OWNER)
-        .await
-        .map_err(|error| match error {
-            HerdrLaunchError::Row(reason) => reason,
-            _ => "parent observation failed".into(),
-        })?;
+    let row = match lookup_row(pool, &expected, CHANNEL_OWNER).await {
+        HostedLookup::Missing => return Ok(None),
+        HostedLookup::Found(row) => row,
+        other => return Err(format!("parent observation failed: {other:?}")),
+    };
+    if matches!(row.record, HostedRecord::Legacy) {
+        return Ok(None);
+    }
     let key = row
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)
@@ -1160,17 +1166,26 @@ pub async fn parent_execution(
         || key.provider_from_key.as_ref() != Some(&owner.provider)
         || expected.logical_key == owner.logical_key
         || record.owner != expected
-        || record.state != HostedState::Bound
-        || record.expected.is_none()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.pane_id.trim().is_empty()
-                || *at != pane_location(endpoint, at.pane_id.clone())
-        })
+        || record
+            .location
+            .as_ref()
+            .is_some_and(|at| *at != pane_location(endpoint, at.pane_id.clone()))
     {
-        return Err("parent does not name a Bound pane at this endpoint".into());
+        return Err("parent owner or endpoint mismatch".into());
     }
-    Ok(record)
+    match record.state {
+        HostedState::Retired => Ok(None),
+        HostedState::Pending | HostedState::Bound
+            if record
+                .location
+                .as_ref()
+                .is_none_or(|at| at.pane_id.trim().is_empty()) =>
+        {
+            Ok(None)
+        }
+        HostedState::Bound if record.expected.is_some() => Ok(Some(record)),
+        _ => Err("parent execution not verified".into()),
+    }
 }
 
 async fn checked(
@@ -1180,8 +1195,10 @@ async fn checked(
     host: &Arc<dyn HerdrLaunchHost>,
     parent: u64,
     witness: &ServerWitness,
-) -> Result<(HerdrPlacement, HostedExecution), String> {
-    let record = parent_execution(pool, owner, endpoint, parent).await?;
+) -> Result<(HerdrPlacement, Option<HostedExecution>), String> {
+    let Some(record) = parent_execution(pool, owner, endpoint, parent).await? else {
+        return Ok((HerdrPlacement::Workspace, None));
+    };
     let parent_pane_id = record
         .location
         .as_ref()
@@ -1204,13 +1221,14 @@ async fn checked(
         on_blocking_thread(host, move |host| host.parent_workspace(&at, &pane, &peer))
             .await
             .ok_or("parent workspace read panicked")??;
-    Ok((
-        HerdrPlacement::ParentTab {
+    let placement = match workspace_id {
+        Some(workspace_id) => HerdrPlacement::ParentTab {
             workspace_id,
             parent,
         },
-        record,
-    ))
+        None => HerdrPlacement::Workspace,
+    };
+    Ok((placement, Some(record)))
 }
 
 async fn for_launch(
@@ -1223,7 +1241,7 @@ async fn for_launch(
 ) -> Result<
     (
         HerdrPlacement,
-        Option<(HostedExecution, ServerWitness)>,
+        Option<(Option<HostedExecution>, ServerWitness)>,
         Option<String>,
     ),
     HerdrLaunchError,

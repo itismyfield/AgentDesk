@@ -81,6 +81,12 @@ pub(super) async fn handle_text_message(
         ) {
             return pre_admission_control::handled_locally(owner).await;
         }
+        if let Some(channel) = channel_lookup.as_ref() {
+            let _ = crate::services::tui_o::cutover::record_discord_channel_read(
+                channel_id.get(),
+                Ok(channel),
+            );
+        }
         let live_events = &shared.ui.placeholder_live_events;
         live_events.observe_panel_channel_kind(channel_id, dm_hint, channel_lookup.as_ref());
         shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
@@ -118,12 +124,6 @@ pub(super) async fn handle_text_message(
                 .as_ref()
                 .and_then(|binding| binding.provider.clone())
                 .unwrap_or_else(|| settings_provider.clone());
-            if let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
-                && let Some(serenity::Channel::Guild(channel)) = channel_lookup.as_ref()
-                && channel.id == channel_id
-            {
-                snapshot.record_agy_thread(channel);
-            }
             agy_recorded::admission(
                 shared,
                 (&early_provider, &settings_provider),

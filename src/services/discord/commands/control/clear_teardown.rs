@@ -362,10 +362,7 @@ pub(super) async fn end_herdr(
             return HerdrEnd::NoExecution;
         }
         HostedRecord::Legacy
-            if expected_child.is_none()
-                && row
-                    .claude_session_id()
-                    .is_some_and(|id| id.is_none_or(|id| id.trim().is_empty())) =>
+            if expected_child.is_none() && row.has_tmux_selector() == Some(false) =>
         {
             return HerdrEnd::Ended;
         }

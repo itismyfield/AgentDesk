@@ -273,7 +273,7 @@ async fn judge(
     }
     if !continuing
         && (!crate::services::turn_host::herdr_turn_switched_on()
-            || !crate::services::session_host::thread_host::next_is_herdr(channel.get()))
+            || !crate::services::session_host::thread_host::legacy_handoff_target(channel.get()))
     {
         return Ok(None);
     }

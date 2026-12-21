@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::thread_host;
 use crate::services::session_host::thread_launch::{
-    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts, ThreadLaunchQuery,
+    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
 use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 
@@ -214,7 +214,7 @@ pub async fn for_key(
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
         TurnHost::Herdr(_) => verified_bound.then_some(true),
-        TurnHost::Tmux => Some(false),
+        TurnHost::Tmux => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
             | HerdrRefusal::EndpointNotLocal { .. }
@@ -361,9 +361,8 @@ async fn resolve(
             false,
         );
     }
-    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
+    let facts = ThreadLaunchFacts::new(channel_id);
     let preflight = facts.preflight(Some(provider));
-    let unconfigured = matches!(preflight, Some(ThreadLaunch::Tmux));
     let (launch, observed) = match preflight {
         Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
         initial => {
@@ -381,6 +380,14 @@ async fn resolve(
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
             {
+                if row.is_some() {
+                    return (
+                        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld {
+                            detail: "thread ACP",
+                        }),
+                        false,
+                    );
+                }
                 return (TurnHost::Tmux, false);
             }
             let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;
@@ -408,7 +415,7 @@ async fn resolve(
             };
             (TurnHost::Refused(refusal), false)
         }
-        (ThreadLaunch::Tmux, Some(row)) if unconfigured => {
+        (ThreadLaunch::Tmux, Some(row)) => {
             if let Some(plan) = return_plan(provider, &row) {
                 return (TurnHost::Return(Box::new(plan)), false);
             }
@@ -417,7 +424,7 @@ async fn resolve(
             });
             (host, false)
         }
-        (ThreadLaunch::Tmux, _) => (TurnHost::Tmux, false),
+        (ThreadLaunch::Tmux, None) => unreachable!(),
     }
 }
 
@@ -467,7 +474,7 @@ pub async fn refusal_before_turn<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    if !ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn).needs_turn_key() {
+    if !ThreadLaunchFacts::new(channel_id).needs_turn_key() {
         return None;
     }
     let key = session_key().await;

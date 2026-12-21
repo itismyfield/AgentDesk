@@ -22,8 +22,8 @@ stateDiagram-v2
   s7: Row deleted by thread_gc
   [*] --> s0
   s0 --> s1: a queued input starts the thread's session (turn host judges the host)
-  s1 --> s2: Herdr creates the pane (answer may be lost)
-  s1 --> s3: Herdr creates the pane (answer may be lost)
+  s1 --> s2: Bound parent → ParentTab, unbound parent → Workspace (reply may be lost)
+  s1 --> s3: Bound parent → ParentTab, unbound parent → Workspace (reply may be lost)
   s1 --> s4: unplaced row resolved: the pane adopted (not bound), or the row retired
   s2 --> s3: unplaced row resolved: the pane adopted (not bound), or the row retired
   s3 --> s3: the output reservation is made durable before the first key or the first input is submitted to the Herdr pane or AgentDesk restarts
