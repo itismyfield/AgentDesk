@@ -42,6 +42,15 @@ fn instance_child_refuses_missing_selector() {
 }
 
 #[test]
+fn host_scope_accepts_config_saved_after_clear() {
+    let (_temp, root) = fixture();
+    let path = root.join("config/agentdesk.yaml");
+    let config = serde_json::from_value(read_json(&path).unwrap()).unwrap();
+    crate::config::save_to_path(&path, &config).unwrap();
+    load_instance_declaration(&root.join("manifest.json"), &root, &path).unwrap();
+}
+
+#[test]
 fn host_scope_rejects_foreign_receipt_socket_and_node() {
     let (_temp, root) = fixture();
     let manifest_path = root.join("manifest.json");

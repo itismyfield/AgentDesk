@@ -200,6 +200,20 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 
+    def test_validate_accepts_yaml_config_after_clear(self):
+        import yaml
+        manifest = self.prepare()
+        path = self.base / self.instance_id / "config/agentdesk.yaml"
+        config = read_json(path)
+        del config["mcp_servers"]
+        del config["review_mcp_allowlist"]
+        path.write_text(yaml.safe_dump(config))
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        config["database"]["port"] = 5432
+        path.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+
     def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
         manifest = self.prepare()
         root = self.base / self.instance_id
