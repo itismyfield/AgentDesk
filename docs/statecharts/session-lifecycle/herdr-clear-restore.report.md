@@ -39,8 +39,8 @@ Clear 규칙의 범위는 정확한 기존 종료 권한과 종료 확인이 결
 
 | 모델 | 코드 근거와 판정 |
 | --- | --- |
-| `FenceInit → PrepareFence → CompareFencedRow` | `src/services/discord/herdr_terminate.rs`의 `terminate_with_scope`가 첫 실행 스냅샷을 읽고, `herdr_terminate/close_target.rs`의 `CloseTarget::fenced`로 종료 fence를 잡아 다시 확인한다. Claude native clear는 큐·selector 확정 뒤 고른 호스트만 닫는다(`src/services/discord/commands/control/native/settlement.rs:471–499,525–527`). |
-| 같은 대상의 첫 전진 → 새 fence 아래 재확인 | 동일 DB row·키와 owner·nonce·location·expected·source를 유지하는 advance만 `close_target::same_clear_advance`가 허용한다. 정확한 실행 증거가 있는 Pending→Bound 또는 동일 실행 Pending/Bound→Retired. 두 번째 비교에서 똑같은 실행이 계속 보일 때만 진행한다. |
+| `FenceInit → PrepareFence → CompareFencedRow` | `src/services/discord/herdr_terminate.rs`의 `terminate_with_scope`가 첫 실행 스냅샷을 읽고, 같은 파일의 `CloseTarget::fenced`로 종료 fence를 잡아 다시 확인한다. Claude native clear는 큐·selector 확정 뒤 고른 호스트만 닫는다(`src/services/discord/commands/control/native/settlement.rs:471–499,525–527`). |
+| 같은 대상의 첫 전진 → 새 fence 아래 재확인 | 동일 DB row·키와 owner·nonce·location·expected·source를 유지하는 advance만 `same_clear_advance`가 허용한다. 정확한 실행 증거가 있는 Pending→Bound 또는 동일 실행 Pending/Bound→Retired. 두 번째 비교에서 똑같은 실행이 계속 보일 때만 진행한다. |
 | 교체·불명·오류·두 번째 변경 → 거절 | 다른 row/nonce/owner/location/expected/source, 조회 누락·불명·오류, 상태 역행과 두 번째 변경은 종료를 전송하지 않는다. 아직 전송하지 않은 fence와 이미 전송했을 수 있는 종료를 구별한다. |
 | `SendClose → ObserveClose` | Retired 행만으로 성공하지 않는다. `src/services/session_host/herdr_gate/legacy_return.rs:119–131`의 `RetiredEnd::observe_with_os`가 저장된 실행 증거와 종료 확인을 요구한다. 배치 증거만 남았거나 아직 실행 중이거나 읽기가 불명인 Retired는 거절/미확인이고, 종료가 확인된 Retired는 다시 닫지 않는다. 전송 이후 불명은 종료 미확인으로 끝나며, 비교·재시도 경로로 돌아가지 않는다. |
 
