@@ -54,6 +54,7 @@ pub(in super::super) async fn route_clear(
         return Some(Err("native clear provider mismatch".into()));
     }
     let hosted = !existing_only
+        && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
         && (actions.herdr_hosted)(shared, channel).await;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
@@ -64,8 +65,7 @@ pub(in super::super) async fn route_clear(
     } else {
         owners.existing(channel.get()).await
     } {
-        Ok(Some(owner)) => owner,
-        Ok(None) => return None,
+        Ok(owner) => owner?,
         Err(detail) => return Some(Err(detail)),
     };
     let _driver = if existing_only {
