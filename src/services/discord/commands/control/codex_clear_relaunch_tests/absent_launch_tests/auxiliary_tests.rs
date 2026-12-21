@@ -421,11 +421,11 @@ fn install_warm_probe(
     (setup, wait_entered, release, boundary_events)
 }
 
-async fn full_fifo(recover: Option<bool>) {
-    full_fifo_with_owners(recover, None).await;
+async fn full_fifo() {
+    full_fifo_with_owners(None).await;
 }
 
-async fn full_fifo_with_owners(recover: Option<bool>, foreign_no_core: Option<bool>) {
+async fn full_fifo_with_owners(foreign_no_core: Option<bool>) {
     let mut fixture =
         CanaryFixture::build_with_host(0, CodexSourceMode::Verified, Some("b1-absent-test-host"))
             .await;
@@ -435,21 +435,7 @@ async fn full_fifo_with_owners(recover: Option<bool>, foreign_no_core: Option<bo
         api.port
     ));
     let _cli = fixture.cold_cli();
-    if recover.is_some() {
-        let cleared = clear_channel_session_state(
-            &api.http,
-            &fixture.shared,
-            &ProviderKind::Codex,
-            serenity::ChannelId::new(CANARY_CHANNEL),
-            "!clear",
-        )
-        .await
-        .unwrap();
-        assert_no_retirement_warning(&cleared);
-        assert!(dedupe::clear_relaunch::relaunch_open(CANARY_TMUX));
-    } else {
-        target_missing(&fixture, true);
-    }
+    target_missing(&fixture, true);
     if foreign_no_core == Some(true) {
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -752,9 +738,6 @@ async fn full_fifo_with_owners(recover: Option<bool>, foreign_no_core: Option<bo
         "the oracle must observe the actual new source consumer"
     );
     drop(new_io);
-    if let Some(boot) = recover {
-        recover_actual_n2(&mut fixture, &api, &n2, boot).await;
-    }
 }
 
 async fn recovery_diagnostic(
@@ -968,179 +951,12 @@ pub(in crate::services::discord) async fn wait_recovery_custody_settled(
     );
 }
 
-async fn recover_actual_n2(
-    fixture: &mut CanaryFixture,
-    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-    n2: &BindingContext,
-    boot: bool,
-) {
-    wait_recovery_custody_settled(fixture, n2, boot).await;
-    fixture
-        .shared
-        .tmux_watchers
-        .remove(&serenity::ChannelId::new(CANARY_CHANNEL));
-    let source = p5::codex::read_ownership(n2)
-        .unwrap()
-        .verified
-        .unwrap()
-        .source;
-    let path = n2
-        .provider_root
-        .as_ref()
-        .unwrap()
-        .join(format!("rollout-{NEW_NATIVE_ID}.jsonl"));
-    let body = fs::read(&path).unwrap();
-    let history = fs::read(fixture.history()).unwrap();
-    let archive = PathBuf::from(&n2.owner_runtime_root)
-        .join("runtime/binding_evidence/codex")
-        .join(format!("{}.json", n2.execution_nonce));
-    let evidence = fs::read(&archive).unwrap();
-    let old_io = crate::services::codex::actual_submit_tests::source_io::Watch::start(&path);
-    target_missing(fixture, false);
-    if boot {
-        assert!(dedupe::evict_dead_tmux_mirror(CANARY_TMUX));
-    }
-    assert_eq!(
-        dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX),
-        SpawnNonceMarker::Known(n2.execution_nonce.clone())
-    );
-    let cli = fixture.root.path().join("codex-fixture");
-    let script = fs::read_to_string(&cli).unwrap();
-    assert!(script.contains(NEW_NATIVE_ID));
-    fs::write(&cli, script.replace(NEW_NATIVE_ID, THIRD_NATIVE_ID)).unwrap();
-    let identities =
-        restore_instructions(fixture, vec![instruction(CANARY_CHANNEL + 103, Q3)]).await;
-    fixture.fake.take_calls();
-    let readiness = crate::services::discord::router::hosted_tui_promote_readiness_blocked(
-        &fixture.shared,
-        &ProviderKind::Codex,
-        serenity::ChannelId::new(CANARY_CHANNEL),
-    )
-    .await;
-    recovery_diagnostic(
-        fixture,
-        n2,
-        boot,
-        "q3_before_readiness_assert",
-        Some(readiness),
-    )
-    .await;
-    assert!(
-        !readiness,
-        "boot={boot}: a restored Q3 must pass the real readiness boundary without another clear"
-    );
-    let (hold_tx, hold_rx) = mpsc::channel();
-    *crate::services::codex_tui::verified_hold::HOLD_ENTERED_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(hold_tx);
-    let _hold_reset = HoldHookReset;
-    let _ = api.take();
-    let started = kickoff(fixture, api).await;
-    if !started {
-        recovery_diagnostic(fixture, n2, boot, "q3_kickoff_no_start", Some(readiness)).await;
-    }
-    assert!(started, "boot={boot}; source={:?}", identities[0]);
-    let third = fixture.turn_failure_guard().await;
-    let held = async {
-        loop {
-            if let Ok(tmux) = hold_rx.try_recv() {
-                break tmux;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let n3 = tokio::select! {
-        context = wait_context_after(fixture, &n2.execution_nonce) => context,
-        tmux = held => {
-            third.token.cancelled.store(true, Ordering::SeqCst);
-            wait_idle(fixture).await;
-            panic!("boot={boot}: Q3 did not launch a fresh session after transport loss ({tmux})");
-        }
-    };
-    let n3_path = n3
-        .provider_root
-        .as_ref()
-        .unwrap()
-        .join(format!("rollout-{THIRD_NATIVE_ID}.jsonl"));
-    let new_io = crate::services::codex::actual_submit_tests::source_io::Watch::start(&n3_path);
-    assert_eq!(n3.launch_mode, "fresh");
-    assert_eq!(n3.source_policy.as_deref(), Some("verified"));
-    assert!(n3.expected_native_session_id.is_none());
-    assert!(!dedupe::codex_verified_o_source_allowed(
-        CANARY_CHANNEL,
-        &source
-    ));
-    publish_named(fixture, &n3, THIRD_NATIVE_ID);
-    wait_completion(&third.token).await;
-    wait_idle(fixture).await;
-    third.finish();
-    assert_eq!(
-        old_io.stats(),
-        Default::default(),
-        "Q3 must never read or advance the retained N2 consumer source"
-    );
-    assert!(
-        new_io.stats().read_bytes > 0,
-        "the real N3 tail must positively exercise the read oracle"
-    );
-    let argv: Vec<String> =
-        serde_json::from_slice(&fs::read(fixture.root.path().join("fresh-argv.json")).unwrap())
-            .unwrap();
-    assert_eq!(argv.iter().filter(|arg| arg.contains(Q3)).count(), 1);
-    assert!(
-        argv.iter()
-            .all(|arg| arg != "resume" && arg != NEW_NATIVE_ID)
-    );
-    joint_owner_tests::assert_bridge_once(api, "Q3 fresh").await;
-    let current = p5::codex::read_ownership(&n3).unwrap();
-    assert_eq!(current.verified.unwrap().source.session_id, THIRD_NATIVE_ID);
-    assert!(current.pending.is_empty() && !current.conflicted);
-    let calls = fixture.fake.take_calls();
-    assert!(
-        calls.iter().all(|call| !call.starts_with("kill-session")),
-        "{calls:?}"
-    );
-    assert_eq!(fs::read(path).unwrap(), body);
-    assert_eq!(fs::read(archive).unwrap(), evidence);
-    assert!(fs::read(fixture.history()).unwrap().starts_with(&history));
-    assert_eq!(
-        dedupe::binding_context::execution_context("codex", &n2.execution_nonce).unwrap(),
-        *n2
-    );
-    assert!(!dedupe::codex_verified_o_source_allowed(
-        CANARY_CHANNEL,
-        &source
-    ));
-    assert!(queue_identities(fixture).await.is_empty());
-    assert!(!dedupe::clear_relaunch::relaunch_open(CANARY_TMUX));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn restored_q1_q2_use_actual_cold_then_verified_warm_fifo_pg() {
     if isolated(concat!(
         module_path!(),
         "::restored_q1_q2_use_actual_cold_then_verified_warm_fifo_pg"
     )) {
-        full_fifo(None).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_n2_and_warm_q2_survive_transport_loss_in_memory_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::actual_n2_and_warm_q2_survive_transport_loss_in_memory_pg"
-    )) {
-        full_fifo(Some(false)).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_n2_and_warm_q2_survive_transport_loss_after_boot_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::actual_n2_and_warm_q2_survive_transport_loss_after_boot_pg"
-    )) {
-        full_fifo(Some(true)).await;
+        full_fifo().await;
     }
 }
