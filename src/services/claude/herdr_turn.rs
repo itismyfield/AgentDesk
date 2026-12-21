@@ -72,6 +72,7 @@ use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingEvent, BindingTarget, binding_events_since, claude_history,
+    latest_logged_read, start_log_read,
 };
 
 const SESSION_START_WAIT: Duration = Duration::from_secs(30);
@@ -455,43 +456,9 @@ pub(crate) fn start_logged(channel: u64, logical: &str, nonce: &str, session_id:
     start_log_read(channel, logical, nonce, session_id).unwrap_or(false)
 }
 
-/// As `start_logged`, but a log that cannot be read is an error rather than a missing start.
-pub fn start_log_read(
-    channel: u64,
-    logical: &str,
-    nonce: &str,
-    session_id: &str,
-) -> std::io::Result<bool> {
-    Ok(latest_logged_read(channel, logical)?.is_some_and(|event| {
-        event.execution_nonce.as_deref() == Some(nonce)
-            && logged_session(&event.new) == Some(session_id)
-    }))
-}
-
 /// The pane's latest logged record that moved it; refusal audits do not.
 fn latest_logged(channel: u64, logical: &str) -> Option<BindingEvent> {
     latest_logged_read(channel, logical).ok().flatten()
-}
-
-fn latest_logged_read(channel: u64, logical: &str) -> std::io::Result<Option<BindingEvent>> {
-    let events = binding_events_since(channel, 0)?;
-    Ok(events
-        .into_iter()
-        .rev()
-        .filter(|event| event.tmux_session == logical)
-        .find(|event| !matches!(event.new, BindingTarget::Rejected { .. })))
-}
-
-fn logged_session(target: &BindingTarget) -> Option<&str> {
-    match target {
-        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
-            Some(&source.session_id)
-        }
-        BindingTarget::Pending {
-            payload_session_id, ..
-        } => Some(payload_session_id),
-        BindingTarget::Rejected { .. } => None,
-    }
 }
 
 /// Where a prompt that may sit unsubmitted in execution `nonce`'s composer is recorded.

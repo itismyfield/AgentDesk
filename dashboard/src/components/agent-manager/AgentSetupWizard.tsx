@@ -197,7 +197,7 @@ export default function AgentSetupWizard({
                       setStepIndex(index);
                     }}
                     aria-current={stepIndex === index ? "step" : undefined}
-                    className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-(--r-md) px-3 py-2 text-left text-xs text-(--fg) transition-colors hover:bg-(--bg-2) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent) motion-reduce:transition-none ${
+                    className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-(--r-md) px-3 py-2 text-left text-xs text-(--fg) transition-colors hover:bg-(--bg-2) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] motion-reduce:transition-none ${
                       stepIndex === index
                         ? "bg-(--accent-soft) shadow-[inset_0_0_0_1px_var(--accent)]"
                         : "shadow-[inset_0_0_0_1px_var(--line-soft)]"

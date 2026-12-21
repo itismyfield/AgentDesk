@@ -1,8 +1,114 @@
 use serde_json::json;
 
-use super::io::{load_registry, save_registry};
+use super::io::{load_registry, save_migration_state, save_registry};
 use super::registry::{MigrationState, ProviderChannels, ProviderCliMigrationState};
 use super::session_guard::{SessionGuardEvaluation, evaluate_session_migration_guards};
+use super::upgrade::{advance_to, transition};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromotePolicy {
+    pub clear_all_overrides: bool,
+    pub propagate_guard_errors: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PromoteMigrationError {
+    Validation(String),
+    AdvanceTransition(String),
+    Transition(String),
+    SaveState(String),
+    UpdateRegistry(String),
+    GuardBlocked {
+        blockers: String,
+        override_clear_error: Option<String>,
+    },
+}
+
+pub fn promote_provider_migration(
+    root: &std::path::Path,
+    provider: &str,
+    state: &mut ProviderCliMigrationState,
+    evidence: Option<&str>,
+    policy: PromotePolicy,
+) -> Result<(), PromoteMigrationError> {
+    use PromoteMigrationError as E;
+    if state.state == MigrationState::ProviderAgentsMigrated {
+        return Ok(());
+    }
+    let adv = |s: &mut ProviderCliMigrationState, next, ev| {
+        advance_to(s, next, ev).map_err(E::AdvanceTransition)
+    };
+    let save = |s: &ProviderCliMigrationState| {
+        save_migration_state(root, s).map_err(|e| E::SaveState(e.to_string()))
+    };
+
+    if state.state == MigrationState::CanaryActive {
+        let ev = canary_promotion_evidence(root, state, evidence).map_err(E::Validation)?;
+        adv(state, MigrationState::CanaryPassed, Some(ev))?;
+    }
+    match state.state {
+        MigrationState::CanaryPassed => {
+            adv(
+                state,
+                MigrationState::AwaitingOperatorPromote,
+                evidence.map(str::to_string),
+            )?;
+            save(state)?;
+        }
+        MigrationState::AwaitingOperatorPromote => {}
+        _ => {
+            return Err(E::Validation(format!(
+                "promotion requires canary_active, canary_passed, or awaiting_operator_promote state; current state is {:?}",
+                state.state
+            )));
+        }
+    }
+
+    let guard = evaluate_provider_session_guard(
+        root,
+        provider,
+        state.selected_agent_id.as_deref(),
+        "candidate",
+    );
+    if !guard.is_clear() {
+        let selected = state.selected_agent_id.clone();
+        let tr = transition(state, MigrationState::Failed, Some(guard.evidence_json()));
+        if policy.propagate_guard_errors {
+            tr.map_err(E::Transition)?;
+        }
+        let clear = if policy.clear_all_overrides {
+            clear_provider_channel_overrides(root, provider)
+        } else {
+            selected
+                .as_deref()
+                .map(|id| clear_canary_override(root, provider, id))
+                .transpose()
+                .map(|_| ())
+        };
+        let saved = save(state);
+        if policy.propagate_guard_errors {
+            saved?;
+        }
+        return Err(E::GuardBlocked {
+            blockers: guard.blockers.join("; "),
+            override_clear_error: clear.err(),
+        });
+    }
+
+    adv(
+        state,
+        MigrationState::ProviderSessionsSafeEnding,
+        Some(session_guard_evidence(evidence, &guard)),
+    )?;
+    adv(
+        state,
+        MigrationState::ProviderSessionsRecreated,
+        Some(guard.evidence_json()),
+    )?;
+    promote_registry_candidate(root, provider).map_err(E::UpdateRegistry)?;
+    adv(state, MigrationState::ProviderAgentsMigrated, None)?;
+    save(state)
+}
 
 pub fn apply_canary_override(
     root: &std::path::Path,

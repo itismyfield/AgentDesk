@@ -744,12 +744,23 @@ const STYLES = `
   min-width: 0;
 }
 
+.aui-tool-calls-network-col-header {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-right: 1px solid var(--_line-soft);
+}
+
+.aui-tool-calls-network-col-header:last-child {
+  border-right: 0;
+}
+
 .aui-tool-calls-network-col-btn {
+  width: 100%;
   min-width: 44px;
   min-height: 44px;
   padding: 6px 8px;
   border: 0;
-  border-right: 1px solid var(--_line-soft);
   background: transparent;
   color: var(--_muted);
   font-family: inherit;
@@ -761,11 +772,6 @@ const STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  min-width: 0;
-}
-
-.aui-tool-calls-network-col-btn:last-child {
-  border-right: 0;
 }
 
 .aui-tool-calls-network-col-btn:hover {
@@ -1788,49 +1794,53 @@ export function ToolCallsNetwork({
         <div className="aui-tool-calls-network-grid-pane" role="treegrid" aria-label={title ?? text.title}>
           {/* Sortable Column Headers */}
           <div className="aui-tool-calls-network-cols" role="row">
-            <button
-              type="button"
-              role="columnheader"
-              aria-sort={ariaSortOf("name")}
-              className="aui-tool-calls-network-col-btn"
-              onClick={() => toggleSort("name")}
-            >
-              <span>{text.colName}</span>
-              {sortIconOf("name")}
-            </button>
+            <div role="columnheader" aria-sort={ariaSortOf("name")} className="aui-tool-calls-network-col-header">
+              <button
+                type="button"
+                className="aui-tool-calls-network-col-btn"
+                onClick={() => toggleSort("name")}
+              >
+                <span>{text.colName}</span>
+                {sortIconOf("name")}
+              </button>
+            </div>
             <div role="columnheader" className="aui-tool-calls-network-col-static aui-tool-calls-network-col-agent">
               {text.colAgent}
             </div>
-            <button
-              type="button"
-              role="columnheader"
-              aria-sort={ariaSortOf("status")}
-              className="aui-tool-calls-network-col-btn"
-              onClick={() => toggleSort("status")}
-            >
-              <span>{text.colStatus}</span>
-              {sortIconOf("status")}
-            </button>
-            <button
-              type="button"
+            <div role="columnheader" aria-sort={ariaSortOf("status")} className="aui-tool-calls-network-col-header">
+              <button
+                type="button"
+                className="aui-tool-calls-network-col-btn"
+                onClick={() => toggleSort("status")}
+              >
+                <span>{text.colStatus}</span>
+                {sortIconOf("status")}
+              </button>
+            </div>
+            <div
               role="columnheader"
               aria-sort={ariaSortOf("size")}
-              className="aui-tool-calls-network-col-btn aui-tool-calls-network-col-size"
-              onClick={() => toggleSort("size")}
+              className="aui-tool-calls-network-col-header aui-tool-calls-network-col-size"
             >
-              <span>{text.colSize}</span>
-              {sortIconOf("size")}
-            </button>
-            <button
-              type="button"
-              role="columnheader"
-              aria-sort={ariaSortOf("duration")}
-              className="aui-tool-calls-network-col-btn"
-              onClick={() => toggleSort("duration")}
-            >
-              <span>{text.colWaterfall}</span>
-              {sortIconOf("duration")}
-            </button>
+              <button
+                type="button"
+                className="aui-tool-calls-network-col-btn"
+                onClick={() => toggleSort("size")}
+              >
+                <span>{text.colSize}</span>
+                {sortIconOf("size")}
+              </button>
+            </div>
+            <div role="columnheader" aria-sort={ariaSortOf("duration")} className="aui-tool-calls-network-col-header">
+              <button
+                type="button"
+                className="aui-tool-calls-network-col-btn"
+                onClick={() => toggleSort("duration")}
+              >
+                <span>{text.colWaterfall}</span>
+                {sortIconOf("duration")}
+              </button>
+            </div>
           </div>
 
           {/* Call Rows */}

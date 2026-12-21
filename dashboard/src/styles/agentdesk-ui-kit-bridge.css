@@ -30,7 +30,7 @@
   --aui-fg: var(--fg, #f2f5fa);
   --aui-fg-dim: var(--fg-dim, #c4cddd);
   --aui-fg-muted: var(--fg-muted, #9aa8bd);
-  --aui-fg-faint: var(--fg-faint, #738198);
+  --aui-fg-faint: var(--fg-faint, #868a8e);
   --aui-line: var(--line, #3a4558);
   --aui-line-soft: var(--line-soft, #2d3647);
   --aui-accent: var(--accent, #9692ff);
@@ -53,7 +53,8 @@
   --aui-th-line-soft: var(--th-border-subtle, var(--aui-line-soft));
   --aui-th-nav: var(--th-nav-bg, var(--aui-bg-1));
   --aui-th-overlay: var(--th-modal-overlay, rgb(0 0 0 / 50%));
-  --aui-th-focus: var(--th-accent-primary, var(--aui-accent));
+  --aui-th-focus: var(--th-focus-ring, var(--accent, var(--aui-accent)));
+  --aui-agent-monitor-run-fg: var(--accent-fg, var(--aui-accent));
 
   --aui-provider-claude: var(--claude, #e0a15a);
   --aui-provider-codex: var(--codex, #6ec4d4);
@@ -88,7 +89,7 @@
   --aui-fg: var(--fg, #182235);
   --aui-fg-dim: var(--fg-dim, #465269);
   --aui-fg-muted: var(--fg-muted, #64748b);
-  --aui-fg-faint: var(--fg-faint, #8693a5);
+  --aui-fg-faint: var(--fg-faint, #65696f);
   --aui-line: var(--line, #d9e1ec);
   --aui-line-soft: var(--line-soft, #e7ecf3);
   --aui-accent: var(--accent, #6366f1);
@@ -111,7 +112,8 @@
   --aui-th-line-soft: var(--th-border-subtle, var(--aui-line-soft));
   --aui-th-nav: var(--th-nav-bg, var(--aui-bg-1));
   --aui-th-overlay: var(--th-modal-overlay, rgb(15 23 42 / 22%));
-  --aui-th-focus: var(--th-accent-primary, var(--aui-accent));
+  --aui-th-focus: var(--th-focus-ring, var(--accent, var(--aui-accent)));
+  --aui-agent-monitor-run-fg: var(--accent-fg, var(--aui-accent));
 
   --aui-provider-claude: var(--claude, #a86b22);
   --aui-provider-codex: var(--codex, #1d6f86);

@@ -269,6 +269,19 @@ where
     }
 }
 
+fn token_analytics_period_start(
+    now: chrono::DateTime<chrono::Utc>,
+    days: i64,
+) -> chrono::DateTime<chrono::Utc> {
+    let local_now = now.with_timezone(&Local);
+    let start_date = local_now.date_naive() - chrono::Duration::days(days.saturating_sub(1));
+    Local
+        .from_local_datetime(&start_date.and_hms_opt(0, 0, 0).unwrap())
+        .single()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| now - chrono::Duration::days(days))
+}
+
 async fn collect_token_analytics_under_lock<Collect>(
     period_id: String,
     days: i64,
@@ -306,13 +319,7 @@ where
         });
     }
 
-    let local_now = now.with_timezone(&Local);
-    let start_date = local_now.date_naive() - chrono::Duration::days(days.saturating_sub(1));
-    let start = Local
-        .from_local_datetime(&start_date.and_hms_opt(0, 0, 0).unwrap())
-        .single()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|| now - chrono::Duration::days(days));
+    let start = token_analytics_period_start(now, days);
     let period_owned = period_id.clone();
     let data =
         match tokio::task::spawn_blocking(move || collect(start, now, label, period_owned)).await {
@@ -356,30 +363,87 @@ pub(crate) fn spawn_token_analytics_cache_prewarm() {
 /// individual failures so a transient parse error in one period doesn't
 /// kill the prewarm for the others.
 pub async fn prewarm_token_analytics_cache() {
-    for period in ["7d", "30d", "90d"] {
-        let (days, label) = match period {
-            "7d" => (7_i64, "Last 7 Days"),
-            "90d" => (90_i64, "Last 90 Days"),
-            _ => (30_i64, "Last 30 Days"),
-        };
-        let now = chrono::Utc::now();
-        let started = Instant::now();
-        match cached_or_collect_token_analytics(period, days, label, now).await {
-            Some(result) => {
-                tracing::info!(
-                    period,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    cache_state = result.cache_state.as_header_value(),
-                    "token-analytics prewarm done"
-                );
-            }
-            None => {
-                tracing::warn!(period, "token-analytics prewarm failed");
-                continue;
-            }
-        }
-        tokio::time::sleep(StdDuration::from_millis(250)).await;
+    const PREWARM_PERIODS: [(&str, i64, &str); 3] = [
+        ("7d", 7, "Last 7 Days"),
+        ("30d", 30, "Last 30 Days"),
+        ("90d", 90, "Last 90 Days"),
+    ];
+    prewarm_token_analytics_cache_with(&PREWARM_PERIODS, chrono::Utc::now(), |specs, end| {
+        receipt::collect_token_analytics_batch(specs, end)
+    })
+    .await;
+}
+
+async fn prewarm_token_analytics_cache_with<Collect>(
+    periods: &[(&str, i64, &str)],
+    now: chrono::DateTime<chrono::Utc>,
+    collect: Collect,
+) where
+    Collect: FnOnce(
+            &[receipt::TokenAnalyticsPeriodSpec<'_>],
+            chrono::DateTime<chrono::Utc>,
+        ) -> Vec<receipt::TokenAnalyticsData>
+        + Send
+        + 'static,
+{
+    let locks: Vec<_> = periods
+        .iter()
+        .map(|(period, _, _)| TOKEN_ANALYTICS_COLLECT_LOCKS.lock_for(period))
+        .collect();
+    let mut guards = Vec::with_capacity(locks.len());
+    for lock in &locks {
+        guards.push(lock.lock().await);
     }
+
+    let missing: Vec<(String, String, chrono::DateTime<chrono::Utc>)> = periods
+        .iter()
+        .filter(|(period, _, _)| !matches!(read_cached_token_analytics(period), Some((_, true))))
+        .map(|(period, days, label)| {
+            (
+                (*period).to_string(),
+                (*label).to_string(),
+                token_analytics_period_start(now, *days),
+            )
+        })
+        .collect();
+
+    if missing.is_empty() {
+        return;
+    }
+
+    let started = Instant::now();
+    let results = match tokio::task::spawn_blocking(move || {
+        let specs: Vec<receipt::TokenAnalyticsPeriodSpec<'_>> = missing
+            .iter()
+            .map(|(period, label, start)| receipt::TokenAnalyticsPeriodSpec {
+                period: period.as_str(),
+                period_label: label.as_str(),
+                start: *start,
+            })
+            .collect();
+        collect(&specs, now)
+    })
+    .await
+    {
+        Ok(results) => results,
+        Err(error) => {
+            tracing::warn!(error = %error, "token-analytics prewarm failed");
+            return;
+        }
+    };
+
+    let elapsed_ms = started.elapsed().as_millis();
+    for data in results {
+        let period = data.period.clone();
+        write_cached_token_analytics(&period, Arc::new(data), false);
+        tracing::info!(
+            period = %period,
+            elapsed_ms,
+            cache_state = CacheState::Miss.as_header_value(),
+            "token-analytics prewarm done"
+        );
+    }
+    drop(guards);
 }
 
 /// `/api/receipt` keeps one entry per period, valid only for the window start it
@@ -998,5 +1062,160 @@ mod tests {
         .expect("refreshed entry");
         assert_eq!(refreshed.period_label, "fresh");
         assert_eq!(collect_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn prewarm_populates_all_periods_in_single_scan_and_reuses_file_cache() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let claude_dir = home.path().join(".claude/projects/-tmp-workspaces-alpha");
+        let codex_dir = home.path().join(".codex/sessions/2026/10");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let claude_file = claude_dir.join("session.jsonl");
+        let codex_file = codex_dir.join("rollout.jsonl");
+        let now: chrono::DateTime<chrono::Utc> = "2026-10-14T12:00:00Z".parse().unwrap();
+
+        let claude_line_1 = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-12T10:00:00Z",
+            "sessionId": "claude-prewarm-1",
+            "requestId": "req-1",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 100, "output_tokens": 50}
+            }
+        })
+        .to_string();
+        std::fs::write(&claude_file, format!("{claude_line_1}\n")).unwrap();
+
+        let codex_lines = [
+            r#"{"type":"session_meta","payload":{"id":"codex-prewarm-1"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-10-12T11:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":60,"cached_input_tokens":20,"output_tokens":30}}}}"#,
+        ]
+        .join("\n")
+            + "\n";
+        std::fs::write(&codex_file, codex_lines).unwrap();
+
+        let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst);
+        let p7 = format!("test-prewarm-7d-{suffix}");
+        let p30 = format!("test-prewarm-30d-{suffix}");
+        let p90 = format!("test-prewarm-90d-{suffix}");
+        let periods = [
+            (p7.as_str(), 7_i64, "Last 7 Days"),
+            (p30.as_str(), 30_i64, "Last 30 Days"),
+            (p90.as_str(), 90_i64, "Last 90 Days"),
+        ];
+
+        let batch_scans = Arc::new(AtomicUsize::new(0));
+        let batch_scans_for_cb = Arc::clone(&batch_scans);
+        let home_path = home.path().to_path_buf();
+        prewarm_token_analytics_cache_with(&periods, now, move |specs, end| {
+            batch_scans_for_cb.fetch_add(1, Ordering::SeqCst);
+            receipt::collect_token_analytics_batch_from_home(&home_path, specs, end)
+        })
+        .await;
+
+        assert_eq!(batch_scans.load(Ordering::SeqCst), 1);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 2);
+
+        for (period, days, label) in &periods {
+            let hit = cached_or_collect_token_analytics_using(
+                period,
+                *days,
+                label,
+                now,
+                |_start, _now, _label, _period| {
+                    panic!("prewarmed period must be served from TOKEN_ANALYTICS_CACHE");
+                },
+            )
+            .await
+            .expect("cached period");
+            assert_eq!(hit.cache_state, CacheState::Hit);
+            assert_eq!(hit.data.summary.total_tokens, 240);
+        }
+
+        let home_for_fresh = home.path().to_path_buf();
+        let fresh_unchanged = collect_token_analytics_with_lock_using(
+            &p30,
+            30,
+            "Last 30 Days",
+            now,
+            true,
+            move |start, end, label, period| {
+                receipt::collect_token_analytics_from_home(
+                    &home_for_fresh,
+                    start,
+                    end,
+                    &label,
+                    &period,
+                )
+            },
+        )
+        .await
+        .expect("fresh result");
+        assert_eq!(fresh_unchanged.cache_state, CacheState::Bypass);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 2);
+        assert_eq!(fresh_unchanged.data.summary.total_tokens, 240);
+
+        let claude_line_2 = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-13T10:00:00Z",
+            "sessionId": "claude-prewarm-1",
+            "requestId": "req-2",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 40, "output_tokens": 10}
+            }
+        })
+        .to_string();
+        std::fs::write(&claude_file, format!("{claude_line_1}\n{claude_line_2}\n")).unwrap();
+
+        let home_for_modified = home.path().to_path_buf();
+        let fresh_modified = collect_token_analytics_with_lock_using(
+            &p30,
+            30,
+            "Last 30 Days",
+            now,
+            true,
+            move |start, end, label, period| {
+                receipt::collect_token_analytics_from_home(
+                    &home_for_modified,
+                    start,
+                    end,
+                    &label,
+                    &period,
+                )
+            },
+        )
+        .await
+        .expect("fresh modified result");
+        assert_eq!(fresh_modified.cache_state, CacheState::Bypass);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 3);
+        assert_eq!(receipt::file_parse_count_for(&claude_file), 2);
+        assert_eq!(receipt::file_parse_count_for(&codex_file), 1);
+        assert_eq!(fresh_modified.data.summary.total_tokens, 290);
+
+        let receipt_period = unique_receipt_period("shared-cache");
+        let receipt_start = token_analytics_period_start(now, 30);
+        let home_for_receipt = home.path().to_path_buf();
+        let (receipt_data, receipt_state) = cached_or_collect_receipt_using(
+            receipt_period,
+            receipt_start,
+            now,
+            "Last 30 Days",
+            move |start, end, label| {
+                receipt::collect_from_home(&home_for_receipt, start, end, label)
+            },
+        )
+        .await
+        .expect("receipt result");
+        assert_eq!(receipt_state, CacheState::Miss);
+        assert_eq!(receipt::file_parse_count_under(home.path()), 3);
+        let receipt_tokens: u64 = receipt_data.models.iter().map(|m| m.total_tokens).sum();
+        assert_eq!(receipt_tokens, 290);
+        assert_eq!(receipt_data.stats.total_sessions, 2);
+        assert_eq!(receipt_data.stats.total_messages, 3);
     }
 }
