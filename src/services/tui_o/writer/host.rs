@@ -155,6 +155,8 @@ pub struct Readiness {
     live: Mutex<BTreeMap<u64, Live>>,
     startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    publication_pauses: Mutex<BTreeMap<u64, managed_start::PublicationPause>>,
 }
 
 struct HostSlot {
@@ -516,14 +518,17 @@ pub fn channel_startup_failure(channel: u64) -> Option<String> {
     locked(&PROCESS.startup_failures).get(&channel).cloned()
 }
 
-pub(crate) fn channel_starting(channel: u64) -> bool {
+pub(crate) fn channel_starting(channel: u64, observed_unready: bool) -> bool {
     let hosted = locked(&PROCESS.hosted);
     let live = locked(&PROCESS.live);
     if !hosted.contains_key(&channel) || locked(&PROCESS.startup_failures).contains_key(&channel) {
         return false;
     }
     live.get(&channel).is_none_or(|live| {
-        !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
+        !*live.stopping.borrow()
+            && live.resumed.has_changed().is_ok()
+            && (!*live.resumed.borrow()
+                || (owned_now(&live.gate) && (observed_unready || !PROCESS.is_ready(channel))))
     })
 }
 /// [`Readiness::rotation_unsettled`] of this process's writer.
@@ -933,6 +938,10 @@ async fn publish(
             on_resumed();
         }
         let ready = owned && up && !*stop.borrow();
+        #[cfg(any(test, feature = "test-support"))]
+        if ready && !was_ready {
+            readiness.await_publication_for_test(channel).await;
+        }
         readiness.set(channel, ready);
         if ready && !was_ready {
             input_ready();
@@ -976,7 +985,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let claim = readiness
         .claim(channel)
         .expect("fixture channel already hosted");
-    assert!(channel_starting(channel));
+    assert!(channel_starting(channel, false));
     let starting = before_start.await;
     let (gate, gate_rx) = watch::channel(GatewayObservation::default());
     let (resumed, resumed_rx) = watch::channel(false);
@@ -1000,7 +1009,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     );
     drop((gate, resumed));
     claim.clear(false);
-    assert!(!channel_starting(channel));
+    assert!(!channel_starting(channel, false));
     let aborted = after_abort.await;
     claim.release();
     locked(&readiness.startup_failures).remove(&channel);

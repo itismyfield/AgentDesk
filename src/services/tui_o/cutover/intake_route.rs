@@ -302,9 +302,9 @@ pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
 }
 
 pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
-    crate::services::tui_o::writer::host::channel_starting(channel)
+    crate::services::tui_o::writer::host::channel_starting(channel, false)
         && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
-        && writer_wait(provider, channel) == Some(TransientIntake::WriterStarting)
+        && writer_wait(provider, channel, false) == Some(TransientIntake::WriterStarting)
 }
 
 fn writer_route(channel: u64) -> IntakeRoute {
@@ -338,7 +338,7 @@ pub fn startup_failed(provider: &str, channel: u64) -> bool {
 }
 
 /// The saved local permit is still evidence for custody while its execution gate is uncertain.
-fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
+fn writer_wait(provider: &str, channel: u64, observed_unready: bool) -> Option<TransientIntake> {
     use crate::services::tui_o::{ownership, writer::host};
     use ownership::GatewayOwnership::{Lost, Unknown};
     let gateway = ownership::gate(provider).current();
@@ -371,8 +371,9 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
     if gateway == Unknown {
         return Some(TransientIntake::GatewayLease);
     }
-    (host::channel_starting(channel) || !host::process_readiness().is_hosted(channel))
-        .then_some(TransientIntake::WriterStarting)
+    (host::channel_starting(channel, observed_unready)
+        || !host::process_readiness().is_hosted(channel))
+    .then_some(TransientIntake::WriterStarting)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {

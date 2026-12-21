@@ -91,6 +91,33 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg() {
+    scenario("boot_input_gateway_tests::first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg",
+        73_369_879, "mac-a", |f| Box::pin(async move {
+            prepare_gateway(f).await;
+            use crate::services::tui_o::cutover::intake_route;
+            let readiness = host::process_readiness();
+            let (resumed, publish) = readiness.pause_publication_for_test(f.channel);
+            f.release.add_permits(1);
+            tokio::time::timeout(Duration::from_secs(5), resumed).await.unwrap().unwrap();
+            let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+            let boot = cutover::boot_snapshot().unwrap().adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
+            let adopted = cutover::test_override::force_boot(boot);
+            let observed = intake_route::observe_input_placement("claude", f.channel).await.unwrap();
+            let event = gateway_message(f);
+            assert_route_reason(f.message, "transient", "WriterStarting", deliver_gateway(f, &event)).await;
+            assert_one_custody(f);
+            assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+            drop(adopted);
+            drop(home);
+            publish.send(()).unwrap();
+            release_and_assert_one_effect(f).await;
+            assert!(matches!(intake_route::transient_placement("claude", f.channel, &observed),
+                Some(crate::services::cluster::intake_router_hook::TransientIntake::WriterStarting)));
+        })).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
     use crate::config::Config;
     use crate::services::cluster::{
