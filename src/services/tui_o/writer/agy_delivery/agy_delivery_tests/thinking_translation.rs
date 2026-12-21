@@ -6,6 +6,42 @@ use crate::services::tui_o::store::agy_delivery::{Journal, survey};
 const ENGLISH: &str = "Checking the status of the current request.";
 const KOREAN: &str = "현재 요청의 상태를 확인합니다.";
 
+struct Recorded {
+    root: tempfile::TempDir,
+    key: TurnKey,
+    lease: TurnLease,
+    gate: OwnershipGate,
+}
+
+impl Recorded {
+    fn new() -> Self {
+        let key = TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        };
+        let gate = OwnershipGate::default();
+        gate.acquired();
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            key,
+            lease: TurnLease {
+                key,
+                revision: id(1),
+            },
+            gate,
+        }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.gate.current().epoch().unwrap()
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.path().join("o_store/7/agy-delivery")
+    }
+}
+
 fn output() -> TurnOutput {
     let mut output = TurnOutput::default();
     output.activity.push((0, Activity::Thought(ENGLISH.into())));
@@ -24,7 +60,7 @@ fn messages(wire: &Wire) -> Vec<(NonZeroU64, String)> {
 
 #[tokio::test]
 async fn translated_thought_card_survives_subsequent_capture_and_restart() {
-    let f = Fixture::new();
+    let f = Recorded::new();
     let root = f.root.path();
     let epoch = f.epoch();
     let execution = Uuid::new_v4();
@@ -77,7 +113,7 @@ async fn translated_thought_card_survives_subsequent_capture_and_restart() {
 
 #[tokio::test]
 async fn unconfirmed_english_post_keeps_its_witness_when_translation_arrives() {
-    let f = Fixture::new();
+    let f = Recorded::new();
     let root = f.root.path();
     let epoch = f.epoch();
     let execution = Uuid::new_v4();
@@ -112,7 +148,7 @@ async fn unconfirmed_english_post_keeps_its_witness_when_translation_arrives() {
 
 #[tokio::test]
 async fn late_translation_after_seal_is_discarded_without_damage() {
-    let f = Fixture::new();
+    let f = Recorded::new();
     let root = f.root.path();
     let epoch = f.epoch();
     let execution = Uuid::new_v4();
