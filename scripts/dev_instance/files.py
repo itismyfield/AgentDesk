@@ -182,6 +182,42 @@ def credential_alias(root, relative, descriptor, metadata):
     return True
 
 
+def codex_arg0_path(relative) -> bool:
+    return (
+        len(relative) == 9
+        and relative[:7] == ("home", ".adk", "profiles", "codex", "test-codex", "tmp", "arg0-macos")
+        and re.fullmatch(r"codex-arg0[A-Za-z0-9_-]+", relative[7]) is not None
+        and relative[8] in {"applypatch", "apply_patch"}
+    )
+
+
+def codex_arg0_link(root, relative, descriptor, metadata) -> bool:
+    try:
+        if not stat.S_ISLNK(metadata.st_mode) or not codex_arg0_path(relative):
+            return False
+        uid = os.geteuid()
+        if metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(descriptor).st_uid != uid:
+            return False
+        from .manifest import read_json
+        declaration = read_json(Path(root) / "manifest.json")
+        login = declaration.get("codex_login") if isinstance(declaration, dict) else None
+        cli = login.get("cli") if isinstance(login, dict) else None
+        if not isinstance(cli, str) or os.readlink(relative[-1], dir_fd=descriptor) != cli:
+            return False
+        target = safe_absolute(cli)
+        mode = target.lstat().st_mode
+        if not stat.S_ISREG(mode) or mode & 0o022 or not os.access(target, os.X_OK):
+            return False
+        current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+        return (
+            stat.S_ISLNK(current.st_mode)
+            and (current.st_dev, current.st_ino, current.st_uid, current.st_nlink)
+            == (metadata.st_dev, metadata.st_ino, uid, 1)
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def agy_cli_log_link(relative, descriptor, metadata):
     if relative != AGY_CLI_LOG_LINK or not stat.S_ISLNK(metadata.st_mode):
         return False
@@ -277,7 +313,9 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
     for name in os.listdir(descriptor):
         child = relative + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        if credential_alias(root, child, descriptor, metadata) or agy_cli_log_link(child, descriptor, metadata):
+        if (credential_alias(root, child, descriptor, metadata)
+                or agy_cli_log_link(child, descriptor, metadata)
+                or codex_arg0_link(root, child, descriptor, metadata)):
             continue
         if stat.S_ISLNK(metadata.st_mode):
             raise InstanceError("instance tree contains a symlink")

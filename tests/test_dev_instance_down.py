@@ -103,6 +103,34 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), 'retained')
         self.assertTrue((self.root/'manifest.json').exists())
 
+    def test_down_unlinks_codex_arg0_links_and_preserves_external_cli(self):
+        import uuid
+        from scripts.dev_instance.config import codex_slot_dir, host_codex_login
+
+        home = self.fixture.home
+        slot = codex_slot_dir(home, 1)
+        slot.mkdir(mode=0o700, parents=True)
+        (slot / "auth.json").write_text("synthetic login")
+        (slot / "auth.json").chmod(0o600)
+        binary = home / "codex"
+        binary.write_bytes(bytes.fromhex("cffaedfe"))
+        binary.chmod(0o755)
+        before = binary.stat()
+        self.fixture.instance_id = str(uuid.uuid4())
+        self.root = self.fixture.base / self.fixture.instance_id
+        with patch("scripts.dev_instance.config.discover_codex_cli", return_value=str(binary)):
+            login = host_codex_login(home, 1, self.root)
+        self.fixture.prepare(codex_login=login)
+        directory = Path(login["codex_home"]) / "tmp/arg0-macos/codex-arg0A9"
+        directory.mkdir(parents=True)
+        for name in ("applypatch", "apply_patch"):
+            (directory / name).symlink_to(binary)
+        code, result = self.down()
+        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
+        self.assertFalse(self.root.exists())
+        self.assertTrue(os.path.samestat(before, binary.stat()))
+        self.assertEqual(binary.read_bytes(), bytes.fromhex("cffaedfe"))
+
     def test_down_unlinks_the_agy_log_alias_before_its_target(self):
         from scripts.dev_instance import down
 
