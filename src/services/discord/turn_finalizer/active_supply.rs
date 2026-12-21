@@ -9,6 +9,12 @@ use super::terminal_handler::{
     },
 };
 use super::{Arc, ChannelId, SharedData, TurnKey};
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+};
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
@@ -55,7 +61,7 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
     };
     tokio::spawn(async move {
-        port.progress().await;
+        port.progress(true).await;
     });
 }
 
@@ -107,6 +113,83 @@ impl Port {
         }
         Ok(matches)
     }
+}
+
+pub async fn canonical_host(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+) -> HostedLookup {
+    let channel_id = channel.get().to_string();
+    load_hosted_execution_pg(
+        pool,
+        HostedLookupKey::Canonical {
+            provider: shared.provider.as_str(),
+            identity: CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: &shared.token_hash,
+                channel_id: &channel_id,
+            },
+        },
+    )
+    .await
+}
+
+pub async fn recover_ended(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+) -> Result<(), String> {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    if settlement
+        .clear_fence()
+        .is_some_and(|clear| !clear.confirmed())
+    {
+        return Ok(());
+    }
+    let candidates = settlement.held_recovery_candidates(shared.provider.as_str());
+    drop(state);
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
+        return Ok(());
+    };
+    let HostedRecord::Known(host) = row.record else {
+        return Ok(());
+    };
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    mailbox.v2_ensure_channel(&persistence, channel).await?;
+    let ended = mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            queue.recover()?;
+            Ok(candidates
+                .into_iter()
+                .filter_map(|(id, group, keyed)| {
+                    let target = &group.0.attempt.target;
+                    ((target.execution_nonce != host.execution_nonce
+                        || host.state == HostedState::Retired)
+                        && queue.holds_native_group(&group))
+                    .then_some((id, keyed))
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
+    for (id, keyed) in ended {
+        if keyed {
+            cancel_captured(owner, &shared.provider, channel.get(), &id).await?;
+        }
+        NativeEffectPorts::new(shared)
+            .drive_execution(owner, &id, true)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn recover_terminated(
@@ -595,7 +678,7 @@ impl Port {
         Ok(())
     }
 
-    async fn progress(&self) {
+    async fn progress(&self, boot: bool) {
         let Ok(owner) = self.owner().await else {
             return;
         };
@@ -611,6 +694,14 @@ impl Port {
             && let Err(detail) = owners.recover_source_grants(self.channel, &owner).await
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
+        }
+        if boot {
+            let _driver = owner.clear_driver.lock().await;
+            if let Err(detail) =
+                recover_ended(&self.shared, ChannelId::new(self.channel), &owner).await
+            {
+                tracing::warn!(channel_id = self.channel, %detail, "native execution recovery pending");
+            }
         }
         if let Err(detail) = recover_terminated(&owner, &self.shared.provider, self.channel).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
@@ -827,6 +918,6 @@ impl EvidencePort for Port {
     }
 
     fn retry(&self) -> Reply<'_, ()> {
-        Box::pin(self.progress())
+        Box::pin(self.progress(false))
     }
 }
