@@ -800,6 +800,23 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.channel = THREAD_ID;
             fs::write(t.evidence.join("hold-session-start"), "").unwrap();
             let first = t.send("held8118");
+            t.until("child SessionStart timed out", || {
+                t.runtime_log().contains(":own_timeout")
+            })
+            .await;
+            assert_eq!(t.receipts("inputs").len(), 1);
+            t.until("never-started child retired", || {
+                let log = t.runtime_log();
+                let Some(outcome) = log.lines().find(|line| {
+                    line.contains("never-started pending recovery finished")
+                        && line.contains(&THREAD_ID.to_string())
+                }) else {
+                    return false;
+                };
+                assert!(outcome.contains("retired"), "{outcome}");
+                true
+            })
+            .await;
             t.until("replacement child after missing SessionStart", || {
                 t.receipts("starts").len() >= 3
             })
