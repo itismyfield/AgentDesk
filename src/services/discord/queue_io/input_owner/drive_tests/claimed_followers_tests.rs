@@ -218,17 +218,18 @@ async fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order(
     }));
     await_within(observed.recv(), WAIT_CAP).await.unwrap();
     follower.store(1, Ordering::SeqCst);
+    let mut arrival = super::original(channel, 1);
+    arrival.message_id = 1_500_000_000_000_006_731;
+    arrival.source_message_ids = vec![arrival.message_id];
     let raw = pending_queue_item_to_intervention(
-        super::original(channel, 1),
+        arrival,
         std::time::SystemTime::now(),
         std::time::Instant::now(),
     );
-    assert!(
-        ingress::enqueue(&shared, &shared.provider, id, &raw)
-            .await
-            .unwrap()
-            .enqueued
-    );
+    let outcome = ingress::enqueue(&shared, &shared.provider, id, &raw)
+        .await
+        .unwrap();
+    assert!(outcome.enqueued, "{:?}", outcome.persistence_error);
     follower.store(2, Ordering::SeqCst);
     await_within(
         async {
