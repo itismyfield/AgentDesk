@@ -49,15 +49,10 @@ impl Pair {
         };
         host::start(ShadowProvider::Claude, true, parts)
     }
-    /// The entire O transport is empty or the exact expected body followed by its summary.
-    fn posts(&self, io: &TestHost, leg: usize, expected_body: Option<&str>) -> (u64, u64) {
+    fn posts(&self, io: &TestHost, leg: usize, expected: &[&str]) -> (u64, u64) {
         let leg = &self.legs[leg];
         let o_posts = io.posts.to(leg.channel);
-        let expected = expected_body.map_or_else(Vec::new, |body| vec![body, TURN_DONE]);
-        assert_eq!(
-            o_posts, expected,
-            "raw O posts: exact body then summary, or empty"
-        );
+        assert_eq!(o_posts, expected);
         let units = o_posts.iter().filter(|p| p.contains(&leg.body)).count() as u64;
         (units, leg.legacy_posts())
     }
@@ -95,12 +90,12 @@ async fn settle() {
 fn assert_released(pair: &Pair) {
     assert_eq!(adoption(A), Adoption::Released);
     assert_eq!(
-        pair.posts(&pair.io, 0, None),
+        pair.posts(&pair.io, 0, &[]),
         (0, 1),
         "A goes through Legacy only"
     );
     assert!(!pair.init_exists(), "a rejected adoption writes no init");
-    assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
+    assert_eq!(pair.posts(&pair.io, 1, &[]), (0, 1), "B stays Legacy");
 }
 
 #[tokio::test(start_paused = true)]
@@ -152,7 +147,7 @@ async fn body_during_the_write() {
     let locked_at = paused.recv().unwrap();
     // Another channel's body judgement never takes A's lock.
     finish(&pair.legs[1]).await;
-    assert_eq!(pair.posts(&pair.io, 1, None), (0, 1));
+    assert_eq!(pair.posts(&pair.io, 1, &[]), (0, 1));
     let neighbour = locked_at.elapsed();
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
@@ -179,7 +174,7 @@ async fn body_during_the_write() {
     let hosts = pair.host(&pair.io);
     settle().await;
     assert_eq!(
-        pair.posts(&pair.io, 0, Some(&pair.legs[0].body)),
+        pair.posts(&pair.io, 0, &[&pair.legs[0].body, OMITTED]),
         (1, 0),
         "O posts the unit from offset 0"
     );
@@ -241,7 +236,7 @@ async fn failure_after_publication() {
     finish(&pair.legs[0]).await;
     settle().await;
     assert_eq!(
-        pair.posts(&pair.io, 0, Some(&pair.legs[0].body)),
+        pair.posts(&pair.io, 0, &[&pair.legs[0].body, TURN_DONE]),
         (1, 0),
         "O posts the unit in this process and Legacy only consumes it"
     );
@@ -259,7 +254,7 @@ async fn failure_after_publication() {
     let io = TestHost::new([(A, pair.legs[0].source())]);
     let hosts = pair.host(&io);
     settle().await;
-    assert_eq!(pair.posts(&io, 0, None), (0, 0), "restart is silent");
+    assert_eq!(pair.posts(&io, 0, &[]), (0, 0), "restart is silent");
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
@@ -440,7 +435,7 @@ async fn unit_after_the_pin() {
             .contains("length moved")
     );
     assert!(!pair.init_exists());
-    assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
+    assert_eq!(pair.posts(&pair.io, 0, &[]), (0, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -484,7 +479,7 @@ async fn adopted_by_the_host() {
     let seconds = pair.io.posts.to(A);
     assert_eq!(
         seconds,
-        [format!("{} second", pair.legs[0].body), TURN_DONE.into()]
+        [format!("{} second", pair.legs[0].body), OMITTED.into()]
     );
     assert_eq!(
         pair.legs[0].legacy_posts(),
@@ -558,7 +553,7 @@ async fn unit_after_the_recheck() {
     let seconds = pair.io.posts.to(A);
     assert_eq!(
         seconds,
-        [format!("{} second", pair.legs[0].body), TURN_DONE.into()]
+        [format!("{} second", pair.legs[0].body), OMITTED.into()]
     );
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
@@ -686,7 +681,7 @@ async fn row_over_delivered_history() {
     let leg = &pair.legs[0];
     retry_first_turn(leg).await;
     assert_eq!(
-        pair.posts(&pair.io, 0, None),
+        pair.posts(&pair.io, 0, &[]),
         (0, 1),
         "the retried turn is posted by neither"
     );
@@ -702,7 +697,7 @@ async fn row_over_delivered_history() {
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
     drop(candidates);
     let io = pair.restarted().await;
-    assert_eq!(pair.posts(&io, 0, None), (0, 1), "restart is silent");
+    assert_eq!(pair.posts(&io, 0, &[]), (0, 1), "restart is silent");
     assert_eq!(*io.alarms.0.lock().unwrap(), []);
 }
 
