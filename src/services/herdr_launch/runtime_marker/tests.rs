@@ -234,3 +234,25 @@ async fn claude_fresh_move_keeping_tmux_is_unchanged() {
     tmux(&["kill-session", "-t", &format!("={name}")]);
     assert_eq!(rig.runtime(), "claude_tui");
 }
+
+#[tokio::test]
+async fn i8478_retired_claude_clears_tmux_era_wrapper_hint_only_once_vacant() {
+    let rig = Rig::of("claude");
+    let name = rig.owner.logical_key.clone();
+    rig.write(tc::TMUX_RUNTIME_KIND_TEMP_EXT, "legacy_tmux_wrapper");
+    tmux(&["-f", "/dev/null", "new-session", "-d", "-s", &name, "cat"]);
+    let live = clear_retired(&rig.retired()).await;
+    tmux(&["kill-session", "-t", &format!("={name}")]);
+    assert!(live.is_err());
+    assert_eq!(rig.runtime(), "legacy_tmux_wrapper");
+    assert_eq!(clear_retired(&rig.retired()).await, Ok(true));
+    assert!(!rig.path(tc::TMUX_RUNTIME_KIND_TEMP_EXT).exists());
+    assert_eq!(
+        std::fs::read_to_string(rig.path("host_kind")).unwrap(),
+        "herdr"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.path("spawn_nonce")).unwrap(),
+        NONCE
+    );
+}
