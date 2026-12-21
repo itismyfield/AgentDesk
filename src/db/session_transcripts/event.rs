@@ -110,9 +110,9 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
         .filter(|(_, event)| is(event, "result"));
     let (index, result) = results.next()?;
     if results.next().is_some()
-        || events.iter().any(|event| is(event, "error"))
         || events[index + 1..].iter().any(|event| {
-            is(event, "user")
+            is(event, "error")
+                || is(event, "user")
                 || is(event, "assistant")
                 || provider == "codex" && (is(event, "tool_use") || is(event, "tool_result"))
         })
@@ -139,7 +139,7 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
 
     let before_result = &events[..index];
     let (assistant_index, assistant) = before_result.iter().enumerate().rfind(|(_, event)| {
-        ["assistant", "user", "tool_use", "tool_result"]
+        ["assistant", "user", "tool_use", "tool_result", "error"]
             .iter()
             .any(|kind| is(event, kind))
     })?;

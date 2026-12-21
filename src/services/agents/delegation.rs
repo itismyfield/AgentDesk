@@ -507,19 +507,21 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         .map(|(staged, _)| staged)
 }
 
+type DueCard = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    chrono::DateTime<chrono::Utc>,
+    String,
+    Option<String>,
+    Option<sqlx::types::Json<CallerRoute>>,
+);
+
 async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), String> {
     // Compare padded channel strings in byte order so even malformed values need no numeric cast.
-    let due: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        chrono::DateTime<chrono::Utc>,
-        String,
-        Option<String>,
-        Option<sqlx::types::Json<CallerRoute>>,
-    )> = sqlx::query_as(
+    let due: Vec<DueCard> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
                 (SELECT a.action FROM audit_logs a

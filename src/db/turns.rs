@@ -424,7 +424,7 @@ async fn origin_receipt(
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
          WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
-           AND (NOT $4 OR ((agent_id IS NULL OR agent_id = $2) AND
+           AND (NOT $4 OR ((agent_id IS NULL OR $2 = '' OR agent_id = $2) AND
                            (cardinality($3::text[]) = 0 OR channel_id = ANY($3))))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",

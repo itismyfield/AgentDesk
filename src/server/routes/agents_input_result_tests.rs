@@ -414,6 +414,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let assistant = |text: &str| json!({"kind":"assistant", "content":text});
     let commentary = assistant("intermediate text never returned");
     let tool = json!({"kind":"tool_use", "tool_name":"Read"});
+    let tool_error = json!({"kind":"error", "content":"Read failed"});
     let agy_answer = agy_done_body(&[
         json!({"event":"init", "init":{"conversation_id":"c0ffee00-0000-4000-8000-000000000001"}}),
         json!({"event":"step_update", "step_update":{"step_type":"agent_response", "text_delta":"The answer is 42."}}),
@@ -466,6 +467,10 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "success"),
         ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
         ("no-record", "antigravity", Completed, json!([result(answer)]), None, "success"),
+        ("claude-tool-error", "claude", Completed, json!([commentary, tool, tool_error, result(answer)]), claude(answer, 3), "success"),
+        ("codex-tool-error", "codex", Completed, json!([commentary, tool_error, assistant(&codex_final), result(&codex_done)]), codex, "success"),
+        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "success"),
+        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "success"),
         ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
         ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
         ("thread-agy", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
@@ -561,7 +566,10 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             let boundary = &terminal["final_answer_boundary"];
             assert_eq!(boundary["turn_id"], turn_id, "{origin}: {body}");
             assert_eq!(boundary[boundary_key], boundary_index, "{origin}: {body}");
-            if matches!(origin, "codex-boundary" | "thread-codex") {
+            if matches!(
+                origin,
+                "codex-boundary" | "codex-tool-error" | "thread-codex"
+            ) {
                 assert_eq!(boundary["result_event_index"], 3, "{origin}: {body}");
             }
         } else {
