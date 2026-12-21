@@ -111,7 +111,6 @@ pub struct DecisionRequest {
     pub question: Question,
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) struct DecisionObservation {
     pub(crate) template_version: String,
@@ -122,6 +121,5 @@ pub(crate) struct DecisionObservation {
 #[derive(Debug, PartialEq)]
 pub struct DecisionAttempt {
     pub result: DecisionResult,
-    #[cfg(test)]
     pub(crate) observation: DecisionObservation,
 }

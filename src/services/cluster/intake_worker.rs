@@ -39,14 +39,14 @@ mod host;
 mod o_input;
 #[cfg(unix)]
 pub use crate::intake_consent_authority::BeforeEffects;
-use consent_scope::execute_before_effects as execute_intake_turn_core;
-#[cfg(unix)]
-pub use consent_scope::scope_key::WorkerScopeKey;
 pub use host::{
     CheckpointWaits, ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort,
     IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
 };
+use o_input::execute_before_effects as execute_intake_turn_core;
 use o_input::hold_off_o_gateway;
+#[cfg(unix)]
+pub use o_input::scope_key::WorkerScopeKey;
 
 const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
 
@@ -873,8 +873,7 @@ mod tests {
         for (stored, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
             let mut row = fake_row();
             row.preserve_on_cancel = stored;
-            let request = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS)
-                .expect("convert preservation");
+            let request = intake_request_from_row(&row, |_| false).expect("convert preservation");
             assert_eq!(request.preserve_on_cancel, expected);
         }
     }

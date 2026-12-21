@@ -230,7 +230,6 @@ mod runtime {
                 .unwrap_or_else(|reason| (DecisionResult::NoAnswer(reason), None));
             DecisionAttempt {
                 result: result.0,
-                #[cfg(test)]
                 observation: DecisionObservation {
                     template_version: request.template_version.clone(),
                     elapsed_ms: start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,

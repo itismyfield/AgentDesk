@@ -1,5 +1,4 @@
 use super::*;
-use super::super::consent_scope::execute_before_effects;
 
 #[tokio::test]
 async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
@@ -7,7 +6,7 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
     let pool = db.connect_and_migrate().await;
     let (row, _root, _store, _consent, _intent) =
         crate::db::intake_outbox::consent_handoff::tests::setup(&pool, "891213").await;
-    let request = intake_request_from_row(&row, test_executor::CHECKPOINT_WAITS).unwrap();
+    let request = intake_request_from_row(&row, |_| false).unwrap();
     let http = Arc::new(serenity::Http::new("fixture"));
     let expected = Arc::new(row.id);
     let execute: ExecuteIntakeTurn<i64, WorkerTurn> = |_, expected, _, turn, _| {
@@ -18,7 +17,7 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
             Ok(IntakeExecution::Executed)
         })
     };
-    let port = (execute, test_executor::CHECKPOINT_WAITS);
+    let port: (_, CheckpointWaits) = (execute, |_| false);
     let mut changed = request.clone();
     changed.user_text.push('!');
     assert!(
