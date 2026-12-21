@@ -32,6 +32,7 @@ fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> Pie
     PieceRecord {
         tool_card_members: Vec::new(),
         notice_origin: None,
+        nonce: None,
         local_retry: None,
         outcome_at: None,
         unit_key: unit(native_key, UnitKind::Body),

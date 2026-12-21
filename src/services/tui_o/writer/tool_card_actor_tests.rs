@@ -231,6 +231,7 @@ fn seed_notice_retry(harness: &Harness) -> UnitKey {
             payload: input_notice_content("waiting for source").unwrap(),
             anchor_id,
             epoch: 1,
+            nonce: None,
             local_retry: Some(LocalRetryMark::Budget),
         },
         LedgerEntry::NotFound { serial },
