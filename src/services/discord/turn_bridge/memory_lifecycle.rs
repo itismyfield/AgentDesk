@@ -8,7 +8,7 @@ use crate::services::provider::ProviderKind;
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use poise::serenity_prelude::ChannelId;
 
-pub(super) fn spawn_memory_capture_task(
+pub(in super::super) fn spawn_memory_capture_task(
     channel_id: ChannelId,
     capture_memory_settings: crate::domain::memory::ResolvedMemorySettings,
     capture_request: CaptureRequest,
@@ -51,7 +51,7 @@ pub fn spawn_memory_reflect_task(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BackgroundMemoryTaskKind {
+pub(in super::super) enum BackgroundMemoryTaskKind {
     Reflect,
     Capture,
 }
@@ -65,9 +65,9 @@ impl BackgroundMemoryTaskKind {
     }
 }
 
-pub(super) struct BackgroundMemoryTask {
-    pub(super) kind: BackgroundMemoryTaskKind,
-    pub(super) handle: tokio::task::JoinHandle<crate::services::memory::CaptureResult>,
+pub(in super::super) struct BackgroundMemoryTask {
+    pub(in super::super) kind: BackgroundMemoryTaskKind,
+    pub(in super::super) handle: tokio::task::JoinHandle<crate::services::memory::CaptureResult>,
 }
 
 const BACKGROUND_MEMORY_TASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -103,7 +103,7 @@ async fn observe_one_background_memory_task(
     }
 }
 
-pub(super) async fn observe_background_memory_tasks(
+pub(in super::super) async fn observe_background_memory_tasks(
     channel_id: ChannelId,
     tasks: Vec<BackgroundMemoryTask>,
     accumulated_memory_input_tokens: &mut u64,
@@ -581,15 +581,15 @@ pub(in crate::services::discord) fn note_memento_context_from_turn(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct TurnEndMemoryPlan {
+pub(in super::super) struct TurnEndMemoryPlan {
     pub(super) session_end_reason: Option<SessionEndReason>,
     pub(super) clear_provider_session: bool,
     pub(super) persist_transcript: bool,
     pub(super) analyze_recall_feedback: bool,
-    pub(super) spawn_capture: bool,
+    pub(in super::super) spawn_capture: bool,
 }
 
-pub(super) fn plan_turn_end_memory(
+pub(in super::super) fn plan_turn_end_memory(
     session: &DiscordSession,
     backend: crate::domain::memory::MemoryBackendKind,
     is_prompt_too_long: bool,
@@ -635,20 +635,11 @@ pub(super) fn plan_turn_end_memory(
     })
 }
 
-pub(super) fn optional_metric_token_fields(usage: TokenUsage) -> (Option<u64>, Option<u64>) {
-    if usage.is_zero() {
-        return (None, None);
-    }
+pub(in super::super) fn optional_metric_token_fields(
+    usage: TokenUsage,
+) -> (Option<u64>, Option<u64>) {
     (
-        if usage.input_tokens > 0 {
-            Some(usage.input_tokens)
-        } else {
-            None
-        },
-        if usage.output_tokens > 0 {
-            Some(usage.output_tokens)
-        } else {
-            None
-        },
+        (usage.input_tokens > 0).then_some(usage.input_tokens),
+        (usage.output_tokens > 0).then_some(usage.output_tokens),
     )
 }

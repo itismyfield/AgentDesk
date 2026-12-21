@@ -39,29 +39,45 @@ impl WriterTurn {
         let channel_id = ChannelId::new(inflight_state.channel_id);
         tokio::spawn(async move {
             let submitted = producer.await.unwrap_or(false);
-            #[cfg(unix)]
-            let selector = if submitted && !primary {
-                rx.try_iter()
-                    .filter_map(|message| match message {
-                        StreamMessage::Init { session_id, .. }
-                        | StreamMessage::Done {
-                            session_id: Some(session_id),
-                            ..
+            let mut selector = None;
+            let mut usage = crate::db::turns::TurnTokenUsage::default();
+            let mut body = String::new();
+            if submitted && !primary {
+                for message in rx.try_iter() {
+                    match message {
+                        StreamMessage::Init { session_id, .. } if !session_id.trim().is_empty() => {
+                            selector = Some(session_id)
                         }
+                        StreamMessage::Done { session_id, result }
                         | StreamMessage::ClaudeTuiTerminalDone {
-                            session_id: Some(session_id),
-                            ..
+                            session_id, result, ..
                         }
                         | StreamMessage::CodexTuiTerminalDone {
-                            session_id: Some(session_id),
+                            session_id, result, ..
+                        } => {
+                            if let Some(id) = session_id.filter(|id| !id.trim().is_empty()) {
+                                selector = Some(id);
+                            }
+                            body = result;
+                        }
+                        StreamMessage::StatusUpdate {
+                            input_tokens,
+                            cache_create_tokens,
+                            cache_read_tokens,
+                            output_tokens,
                             ..
-                        } if !session_id.trim().is_empty() => Some(session_id),
-                        _ => None,
-                    })
-                    .last()
-            } else {
-                None
-            };
+                        } => {
+                            usage.input_tokens = input_tokens.unwrap_or(usage.input_tokens);
+                            usage.cache_create_tokens =
+                                cache_create_tokens.unwrap_or(usage.cache_create_tokens);
+                            usage.cache_read_tokens =
+                                cache_read_tokens.unwrap_or(usage.cache_read_tokens);
+                            usage.output_tokens = output_tokens.unwrap_or(usage.output_tokens);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             drop(rx);
             if submitted && !primary {
                 use crate::services::discord::mailbox_finish::{
@@ -69,8 +85,7 @@ impl WriterTurn {
                 };
                 use crate::services::turn_orchestrator::TokenFinish;
                 #[cfg(unix)]
-                if let Some(session) = selector
-                    && !inflight_state.routine_presentation.isolated_run()
+                if !inflight_state.routine_presentation.isolated_run()
                     && inflight_state.replay_receipt_id.is_none()
                     && !inflight_state.replay_rerun_blocked()
                     && cancel_token.replay_attempt().is_none()
@@ -80,12 +95,14 @@ impl WriterTurn {
                     && !crate::services::provider::cancel_requested(Some(&cancel_token))
                 {
                     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
-                    native_completion::record_selector(
+                    native_completion::finish_unowned(
                         &shared,
                         &inflight_state,
-                        &session,
+                        selector.as_deref(),
                         selector_generation,
                         launched,
+                        usage,
+                        &body,
                     )
                     .await;
                 }

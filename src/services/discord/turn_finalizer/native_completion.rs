@@ -1,5 +1,7 @@
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
+use crate::services::api_friction::{ApiFrictionExtraction, extract_api_friction_reports};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::native_owners::ChannelOwner;
@@ -30,6 +32,9 @@ use std::{
 use tracing::Instrument;
 
 use super::native_terminal::stamp as capture_stamp;
+
+#[path = "writer_completion.rs"]
+mod writer_completion;
 
 /// Records an executed primary's completion once its result is durable and before its row CAS.
 /// A missing or replaced row, or an unreadable run, ends the step without records.
@@ -206,7 +211,7 @@ fn read_run(
     evidence: &Evidence,
     source: &Source,
     file: &std::fs::File,
-) -> Result<(String, Vec<SessionTranscriptEvent>), String> {
+) -> Result<CompletionPayload, String> {
     let (start, end) = evidence.range;
     let start = evidence
         .run
@@ -249,7 +254,17 @@ fn read_run(
         process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
     }
     tools.attach_native_claude_tools(&source.transcript);
-    Ok((body, tools.transcript_events))
+    Ok(CompletionPayload {
+        body,
+        events: tools.transcript_events,
+        usage: TurnTokenUsage {
+            input_tokens: state.accum_input_tokens,
+            cache_create_tokens: state.accum_cache_create_tokens,
+            cache_read_tokens: state.accum_cache_read_tokens,
+            output_tokens: state.accum_output_tokens,
+        },
+        verified: true,
+    })
 }
 
 fn read_opener_timestamp(
@@ -265,13 +280,13 @@ fn read_opener_timestamp(
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge
 /// turn end leaves it; a channel cleared since the turn began stays empty.
-pub async fn record_selector(
+async fn record_selector(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     session: &str,
     generation: Option<u64>,
     started: chrono::DateTime<chrono::Utc>,
-) {
+) -> bool {
     // A pane that already left this session keeps the one it runs now.
     let rotated = row
         .tmux_session_name
@@ -293,7 +308,7 @@ pub async fn record_selector(
         .get(&channel)
         .is_some_and(|live| !current(live))
     {
-        return;
+        return false;
     }
     if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
         let store = crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
@@ -304,7 +319,7 @@ pub async fn record_selector(
             .await
         {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return false,
             Err(error) => {
                 tracing::warn!(channel_id = row.channel_id, %error, "native selector not stored")
             }
@@ -314,6 +329,7 @@ pub async fn record_selector(
     if let Some(live) = data.sessions.get_mut(&channel).filter(|live| current(live)) {
         live.restore_provider_session(Some(session.to_string()));
     }
+    true
 }
 
 fn transcript_entry<'a>(
@@ -349,6 +365,8 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     events: Vec<SessionTranscriptEvent>,
     #[serde(skip)]
     verified: bool,
+    #[serde(skip)]
+    usage: TurnTokenUsage,
 }
 
 impl CompletionPayload {
@@ -373,15 +391,11 @@ impl CompletionPayload {
         if stamp.len < end {
             return Err("native completion range is not in the source".into());
         }
-        let (body, events) = read_run(evidence, source, &file)?;
+        let payload = read_run(evidence, source, &file)?;
         if capture_stamp(source, &file)? != stamp {
             return Err("native completion source changed during capture".into());
         }
-        Ok(Self {
-            body,
-            events,
-            verified: true,
-        })
+        Ok(payload)
     }
 
     fn digest(&self) -> Result<String, String> {
@@ -448,11 +462,17 @@ impl CompletionPayload {
             channel,
             row.channel_name.as_deref(),
         );
-        if !self.body.trim().is_empty() && (routine || !isolated) {
+        let friction = extract_api_friction_reports(&self.body);
+        let body = if friction.reports.is_empty() {
+            &self.body
+        } else {
+            &friction.cleaned_response
+        };
+        if !body.trim().is_empty() && (routine || !isolated) {
             let expected = expected.ok_or("native transcript revision not captured")?;
             let entry = transcript_entry(
                 row,
-                &self.body,
+                body,
                 &self.events,
                 &turn_id,
                 &channel_text,
@@ -516,7 +536,8 @@ impl CompletionPayload {
             shared,
             row,
             session_id,
-            self.verified.then_some(self.body.as_str()),
+            self,
+            friction,
             actor.as_deref(),
             isolated,
             owner,
@@ -530,13 +551,14 @@ async fn complete_metadata(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     session: &str,
-    body: Option<&str>,
+    payload: &CompletionPayload,
+    friction: ApiFrictionExtraction,
     actor: Option<&CancelToken>,
     isolated: bool,
     exact: Option<(&ChannelOwner, &AttemptId)>,
 ) {
     let pool = shared.pg_pool.as_ref();
-    let answered = body.is_none_or(|body| !body.trim().is_empty());
+    let answered = !payload.verified || !payload.body.trim().is_empty();
     let isolated_run = row.routine_presentation.isolated_run();
     let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;
@@ -554,24 +576,64 @@ async fn complete_metadata(
             None => unprotected,
         }
     };
-    if !ordinary {
+    if !ordinary || !owns_channel {
         return;
     }
-    if owns_channel {
-        let started = *MessageId::new(row.user_msg_id).created_at();
-        if let Some((owner, attempt)) = exact {
+    let started = *MessageId::new(row.user_msg_id).created_at();
+    let store = match exact {
+        Some((owner, attempt)) => {
             let store = owner.lock().await;
-            if !store.settlement().clear_fence().is_some_and(|clear| {
+            if store.settlement().clear_fence().is_some_and(|clear| {
                 clear
                     .fence()
                     .episode
                     .as_ref()
                     .is_some_and(|episode| &episode.attempt == attempt)
             }) {
-                record_selector(shared, row, session, None, started).await;
+                return;
             }
-        } else {
-            record_selector(shared, row, session, None, started).await;
+            Some(store)
         }
+        None => None,
+    };
+    let current = record_selector(shared, row, session, None, started).await;
+    drop(store);
+    if current {
+        writer_completion::record(
+            shared,
+            row,
+            Some(session),
+            payload.usage,
+            friction,
+            &payload.events,
+            actor.is_some(),
+        )
+        .await;
     }
+}
+
+pub async fn finish_unowned(
+    shared: &Arc<SharedData>,
+    row: &InflightTurnState,
+    selector: Option<&str>,
+    generation: Option<u64>,
+    started: chrono::DateTime<chrono::Utc>,
+    usage: TurnTokenUsage,
+    body: &str,
+) {
+    if let Some(session) = selector
+        && !record_selector(shared, row, session, generation, started).await
+    {
+        return;
+    }
+    writer_completion::record(
+        shared,
+        row,
+        selector,
+        usage,
+        extract_api_friction_reports(body),
+        &[],
+        true,
+    )
+    .await;
 }
