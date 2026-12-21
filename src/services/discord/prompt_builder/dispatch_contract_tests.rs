@@ -150,8 +150,13 @@ fn secretary_channel_replaces_peer_directory() {
             if is_secretary {
                 use crate::services::agent_identity::{identity_from_parts, identity_label};
                 let provider = crate::services::provider::ProviderKind::Claude;
-                let identity =
-                    identity_from_parts("build-specialist", "Build Specialist", provider, None, None);
+                let identity = identity_from_parts(
+                    "build-specialist",
+                    "Build Specialist",
+                    provider,
+                    None,
+                    None,
+                );
                 let before = format!(
                     "[Secretary Delegation]\n\
                      Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.\n\
@@ -180,7 +185,8 @@ fn secretary_channel_replaces_peer_directory() {
             "[Secretary Delegation]\nDelegate as {{agent.id}}.",
         )
         .unwrap();
-        let prompt = build(secretary, PromptProfiles::foreground(DispatchProfile::Full)).system_prompt;
+        let prompt =
+            build(secretary, PromptProfiles::foreground(DispatchProfile::Full)).system_prompt;
         assert!(prompt.contains(
             "<adk:secretary-delegation>\n[Secretary Delegation]\nDelegate as triage.\n</adk:secretary-delegation>"
         ));

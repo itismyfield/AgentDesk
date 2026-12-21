@@ -698,7 +698,10 @@ fn moved_rule_templates_match_pre_move_bodies() {
             PromptSection::LiteChannelRules,
             "[Lite Channel Rules]\n- 한국어로 간결하게 소통한다\n- 현재 요청에 필요한 범위만 확인하고 불필요한 파일 탐색을 피한다\n- 큰 변경이나 장시간 작업이 필요하면 먼저 범위와 다음 행동을 짧게 확인한다",
             &[
-                ("한국어로 간결하게 소통한다", "Communicate concisely in Korean."),
+                (
+                    "한국어로 간결하게 소통한다",
+                    "Communicate concisely in Korean.",
+                ),
                 (
                     "현재 요청에 필요한 범위만 확인하고 불필요한 파일 탐색을 피한다",
                     "Inspect only what the current request requires and avoid unnecessary file exploration.",

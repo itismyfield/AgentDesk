@@ -131,11 +131,15 @@ fn locate(input: &str, content: &str) -> Option<Range<usize>> {
 }
 
 fn locate_runtime_guide(input: &str, layer: &PromptManifestLayer) -> Option<Range<usize>> {
-    const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+    let header = format!(
+        "{}\n",
+        crate::services::discord::response_sanitizer::RUNTIME_GUIDE_HEADER
+    );
+    let header = header.as_str();
     let chars = usize::try_from(layer.chars).ok()?;
-    let mut matches = input.match_indices(HEADER);
+    let mut matches = input.match_indices(header);
     let (start, _) = matches.next()?;
-    if chars < HEADER.len()
+    if chars < header.len()
         || matches.next().is_some()
         || (start != 0 && !input[..start].ends_with('\n'))
     {

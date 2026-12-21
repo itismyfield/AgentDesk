@@ -483,15 +483,12 @@ pub fn build_system_prompt_with_manifest(
         let role_id = role_binding.map(|binding| binding.role_id.as_str());
         let reason = role_id.map(|id| format!("agent_id={id}"));
         if let Some(section) = render_secretary_delegation(channel_id, role_id) {
-            system_prompt_owned.push_str("\n\n");
-            system_prompt_owned.push_str(&section);
-            prompt_manifest_layers.push(prompt_manifest_layer(
+            section.append_to(
+                &mut system_prompt_owned,
+                &mut prompt_manifest_layers,
                 "secretary_delegation",
-                "settings.render_secretary_delegation",
                 reason,
-                PromptContentVisibility::AdkProvided,
-                &section,
-            ));
+            );
         } else if let Some(directory) = role_binding
             .filter(|binding| binding.peer_agents_enabled)
             .and_then(|binding| binding.peer_directory(inspection))

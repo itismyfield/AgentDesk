@@ -45,6 +45,7 @@ RUNTIME_GUIDES = {
     "prompts/channel-role-binding.md",
     "prompts/longterm-memory.md",
     "prompts/queued-turn-rules.md",
+    "prompts/secretary-delegation.md",
 }
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
                     "relay_contract", "cross_os_rust", "win32_build_token", "script_check_files"}
