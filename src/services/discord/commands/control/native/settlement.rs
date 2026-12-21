@@ -47,10 +47,14 @@ pub(in super::super) async fn route_clear(
     command: (Option<&str>, Option<&mut dyn Checkpoint>),
     actions: ClearActions,
 ) -> Option<Result<ClearProgress, String>> {
-    if *provider != ProviderKind::Claude {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
+    if *provider != shared.provider {
+        return Some(Err("native clear provider mismatch".into()));
+    }
     let hosted = !existing_only
+        && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
         && (actions.herdr_hosted)(shared, channel).await;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
@@ -61,9 +65,13 @@ pub(in super::super) async fn route_clear(
     } else {
         owners.existing(channel.get()).await
     } {
-        Ok(Some(owner)) => owner,
-        Ok(None) => return None,
+        Ok(owner) => owner?,
         Err(detail) => return Some(Err(detail)),
+    };
+    let _driver = if existing_only {
+        owner.clear_driver.try_lock().ok()?
+    } else {
+        owner.clear_driver.lock().await
     };
     let relevant = {
         let state = owner.lock().await;
@@ -278,7 +286,7 @@ async fn settle(
         let lookup = load_hosted_execution_pg(
             pool,
             HostedLookupKey::Canonical {
-                provider: "claude",
+                provider: provider.as_str(),
                 identity: CanonicalSessionIdentity {
                     kind: SessionIdentityKind::DiscordChannel,
                     discord_token_hash: &shared.token_hash,
@@ -494,7 +502,7 @@ async fn settle(
             .await
             .map_err(|e| format!("{e:?}"))?;
     }
-    if !acknowledge_native_selector(pool, &mut state, &shared.token_hash, channel.get()).await? {
+    if !acknowledge_native_selector(pool, &mut state, shared, channel.get()).await? {
         return Err("native clear selector not confirmed".into());
     }
     let current = state
@@ -543,7 +551,7 @@ async fn settle(
 async fn acknowledge_native_selector(
     pool: &sqlx::PgPool,
     store: &mut crate::services::turn_orchestrator::native_settlement::ChannelStore,
-    token_hash: &str,
+    shared: &SharedData,
     channel: u64,
 ) -> Result<bool, String> {
     use crate::db::dispatched_sessions::rotation_selector::{
@@ -552,6 +560,8 @@ async fn acknowledge_native_selector(
     use crate::services::turn_orchestrator::native_settlement::{
         ClearAck, ClearEvent, SelectorExpectation, SelectorResult,
     };
+    let provider = shared.provider.as_str();
+    let token_hash = &shared.token_hash;
     let state = store.settlement();
     let clear = state.clear_fence().ok_or("native clear fence missing")?;
     if clear.selector_result().is_some() {
@@ -563,7 +573,7 @@ async fn acknowledge_native_selector(
     let request = clear.fence().request;
     let status = match &clear.fence().selector {
         SelectorExpectation::VerifiedAbsent => {
-            if !clear_absent_selector_pg(pool, token_hash, channel, request).await? {
+            if !clear_absent_selector_pg(pool, provider, token_hash, channel, request).await? {
                 return Ok(false);
             }
             SelectorResult::VerifiedAbsent
@@ -571,7 +581,7 @@ async fn acknowledge_native_selector(
         SelectorExpectation::Captured(value) => {
             let snapshot: SelectorSnapshot =
                 serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            if !snapshot.matches_scope("claude", token_hash, channel) {
+            if !snapshot.matches_scope(provider, token_hash, channel) {
                 return Ok(false);
             }
             match clear_selector_pg(pool, &snapshot, request).await? {
