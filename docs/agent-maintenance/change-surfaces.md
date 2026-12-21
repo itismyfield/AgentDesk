@@ -1649,7 +1649,6 @@ Measured giant paths (planning metadata remains manual):
 
 - `src/cli/client.rs`
 - `src/cli/dcserver.rs`
-- `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
