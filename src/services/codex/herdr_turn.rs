@@ -612,12 +612,12 @@ fn owned_composer(
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
     }
-    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::codex_tui::busy_inject::{Veto, admit};
 
     let capture = target
         .capture_ansi(-80)
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
-    screen::admit(&capture, true).map_err(|veto| {
+    admit(&capture, true).map_err(|veto| {
         owned_hold(if veto == Veto::Modal {
             "Modal"
         } else {

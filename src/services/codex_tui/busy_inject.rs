@@ -169,6 +169,18 @@ pub fn key(
         .into_key()
 }
 
+pub(crate) fn admit(capture: &str, owned: bool) -> Result<(), Veto> {
+    let veto = if owned {
+        if capture.trim().is_empty() {
+            return Err(Veto::PaneUnavailable);
+        }
+        screen::delivery_veto(capture)
+    } else {
+        screen::read(capture).modal.then_some(Veto::Modal)
+    };
+    veto.map_or(Ok(()), Err)
+}
+
 fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto> {
     let query = "#{pane_id}|#{pane_pid}|#{pane_width}|#{pane_height}|#{cursor_x}|#{cursor_y}|#{pane_in_mode}";
     let before = TmuxHost
@@ -180,7 +192,7 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
     let after = TmuxHost
         .busy_property(pane, query)
         .ok_or(Veto::PaneUnavailable)?;
-    screen::admit(&capture, owned)?;
+    admit(&capture, owned)?;
     tracing::debug!(
         native_queue = screen::queued(&capture),
         "Codex composer admission"

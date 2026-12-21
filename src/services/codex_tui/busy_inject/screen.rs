@@ -39,15 +39,3 @@ pub fn delivery_veto(capture: &str) -> Option<super::Veto> {
         .owned_modal()
         .then_some(super::Veto::Modal)
 }
-
-pub(crate) fn admit(capture: &str, owned: bool) -> Result<(), super::Veto> {
-    let veto = if owned {
-        if capture.trim().is_empty() {
-            return Err(super::Veto::PaneUnavailable);
-        }
-        delivery_veto(capture)
-    } else {
-        read(capture).modal.then_some(super::Veto::Modal)
-    };
-    veto.map_or(Ok(()), Err)
-}

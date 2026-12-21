@@ -46,7 +46,7 @@ fn standard_tier_status_row_under_dim_composer_is_input_ready() {
 
 #[test]
 fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
-    use crate::services::codex_tui::busy_inject::screen::admit;
+    use crate::services::codex_tui::busy_inject::admit;
 
     assert!(submission_readiness_from_ansi_pane("› \n\n  Fast off · Standard · Con…").0);
     let footer = "\n\n  gpt-5.4 · Fast off · Context 100% left";
