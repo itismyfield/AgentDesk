@@ -53,8 +53,7 @@ impl SnapshotV2 {
                 .and_then(|intent| intent.pending())
                 .is_some_and(|pending| item(&pending.original))
             || self.owed_drop_receipts.iter().any(|receipt| receipt.message_id == message)
-            || self.refused_inputs.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
-            || self.refused_fronts.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
+            || self.closed.refusals().any(|entry| !entry.notice.enqueued && entry.names(message))
             || self.admission_binds.iter().any(|bind| {
                 matches!(&bind.at, BindAt::Attempt { identity, attempt }
                     if names(identity) && !self.retained_inputs.iter().any(|entry| entry.closes_bind(identity, attempt)))
@@ -88,8 +87,7 @@ impl SnapshotV2 {
             || !self.owed_drop_receipts.is_empty()
             || self.head_injection.is_some()
             || (self.retained_inputs.iter()).any(|entry| entry.owed_to_owner())
-            || (self.refused_inputs.iter()).any(|entry| !entry.notice.enqueued)
-            || (self.refused_fronts.iter()).any(|entry| !entry.notice.enqueued)
+            || (self.closed.refusals()).any(|entry| !entry.notice.enqueued)
             || self.admission_binds.iter().any(bound)
     }
 }

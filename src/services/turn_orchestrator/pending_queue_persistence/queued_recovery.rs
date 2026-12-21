@@ -174,9 +174,8 @@ pub fn v2_held_sources(
         };
         held.extend(entry.input.members().flat_map(ids));
     }
-    let settled = snapshot.terminal_identities.iter();
-    let refused = (snapshot.refused_inputs.iter().flat_map(|r| &r.members))
-        .chain(snapshot.refused_fronts.iter().flat_map(|r| &r.members));
+    let settled = snapshot.closed.terminals();
+    let refused = snapshot.closed.refusals().flat_map(|r| &r.members);
     let settled = (settled.map(|terminal| &terminal.identity))
         .chain(refused.map(|member| &member.identity))
         .flat_map(|identity| identity.sources.iter().map(|s| s.message_id));

@@ -141,10 +141,16 @@ fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
     assert!(is_front(&owner.front().unwrap(), &front));
     owner.tick(11_000).unwrap();
     assert!(owner.front().is_none());
-    let refused = &owner.snapshot.refused_fronts;
+    let refused: Vec<_> = owner.snapshot.closed.refusals().collect();
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].input.identity, hold.identity);
     assert_eq!(refused[0].reason, "readiness_deadline: identity");
+    let later = 11_000 + 86_400_000;
+    owner.tick(later).unwrap();
+    assert!(owner.holds(6));
+    owner.attemptless_notice_enqueued(hold.identity).unwrap();
+    owner.tick(later).unwrap();
+    assert!(!owner.holds(6));
     assert!(owner.snapshot.readiness_holds.is_empty());
 }
 
@@ -186,7 +192,7 @@ fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
         let owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
         assert!(owner.front().is_none());
 
-        let refused = &owner.snapshot.refused_fronts;
+        let refused: Vec<_> = owner.snapshot.closed.refusals().collect();
         assert_eq!(refused.len(), 1);
         assert_eq!(
             refused
@@ -231,7 +237,17 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
     assert!(recovered.followers().is_empty());
     recovered.tick(11_000).unwrap();
     assert_eq!(recovered.front().unwrap().1.message_id, 9);
-    assert_eq!(recovered.snapshot.refused_fronts[0].members.len(), 1);
+    assert_eq!(
+        recovered
+            .snapshot
+            .closed
+            .refusals()
+            .next()
+            .unwrap()
+            .members
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -242,7 +258,7 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
         let s = &o.snapshot;
         (
             s.items.len(),
-            s.refused_fronts.len(),
+            s.closed.refusals().count(),
             s.retained_inputs.len(),
         )
     };
@@ -326,7 +342,7 @@ fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
     owner.tick(601_000).unwrap();
     owner.tick(601_001).unwrap();
     assert!(owner.front().is_none());
-    assert!(owner.snapshot.refused_fronts.is_empty());
+    assert!(owner.snapshot.closed.refusals().next().is_none());
     assert_eq!(owner.snapshot.retained_inputs.len(), 1);
 }
 
@@ -550,4 +566,29 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
         }
         assert_eq!(claimed, stages, "row {row}");
     }
+}
+
+#[test]
+fn native_custody_and_settlement_survive_expiry_until_acknowledged() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let dir = queue_dir();
+    let mut live = owner(&dir, &[(6, 7)]);
+    let key = live.reserve(attempt(), payload(Vec::new())).unwrap();
+    drop(live.arm(&key, 0).unwrap());
+    let originals = std::slice::from_ref(&key.identity);
+    live.retain_native_custody(&key, originals).unwrap();
+    let day = 86_400_000;
+    live.tick(day).unwrap();
+    live.settle_native(&key, originals, day).unwrap();
+    drop(live);
+    let mut restored = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
+    restored.tick(2 * day).unwrap();
+    restored.settle_native(&key, originals, 2 * day).unwrap();
+    assert!(restored.holds(6));
+    restored.ack_native_terminal(&key, originals).unwrap();
+    restored.tick(2 * day).unwrap();
+    assert!(!restored.holds(6));
+    drop(restored);
+    drop(dir);
+    drop(root);
 }

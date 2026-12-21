@@ -234,28 +234,8 @@ impl Owner {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
                 version: 2,
-                admission_receipts: vec![],
-                unbound_admission_members: Default::default(),
-                admission_sequence: 0,
-                admission_binds: Vec::new(),
-                routine_withdrawals: Default::default(),
-                items: vec![],
-                head_injection: None,
-                retained_inputs: vec![],
-                refused_inputs: vec![],
-                readiness_holds: vec![],
-                unkeyed_attempts: vec![],
-                hold_notices: vec![],
-                refused_fronts: vec![],
-                terminal_identities: vec![],
-                native_clear: None,
-                source_bindings: Vec::new(),
                 namespace: Some(namespace),
-                owed_drop_receipts: Vec::new(),
-                unfinished_handoff: None,
-                effort_restart: None,
-                retry: Default::default(),
-                rotation: None,
+                ..Default::default()
             },
         };
         let mut owner = Self {
@@ -747,10 +727,15 @@ impl Owner {
 
     #[cfg(unix)]
     pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
-        self.snapshot.refused_fronts.iter().any(|refused| {
-            let id = &refused.input.identity;
-            id.primary == message && generation.is_none_or(|queued| queued == id.queued_generation)
-        })
+        self.snapshot
+            .closed
+            .refusals()
+            .filter(|r| r.input.attempt.is_none())
+            .any(|refused| {
+                let id = &refused.input.identity;
+                id.primary == message
+                    && generation.is_none_or(|queued| queued == id.queued_generation)
+            })
     }
 
     /// Withdraws that right; only taking or replacing the queue front itself does.
@@ -774,12 +759,11 @@ impl Owner {
         let names = |item: &PendingQueueItem| {
             item.message_id == message || item.source_message_ids.contains(&message)
         };
-        let settled = (s.terminal_identities.iter()).any(|t| {
+        let settled = (s.closed.terminals()).any(|t| {
             t.identity.primary == message
                 || t.identity.sources.iter().any(|x| x.message_id == message)
         });
-        let refused = (s.refused_inputs.iter()).any(|r| r.names(message))
-            || (s.refused_fronts.iter()).any(|r| r.names(message));
+        let refused = (s.closed.refusals()).any(|r| r.names(message));
         held.any(names) || settled || refused
     }
 

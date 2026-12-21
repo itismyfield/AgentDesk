@@ -366,8 +366,9 @@ impl Owner {
         }
         next.cancel_refused_continuation(&unit);
         next.readiness_holds.retain(|hold| hold != expected);
-        next.refused_fronts.push(RefusedFront {
-            input: FrontRef {
+        next.closed.refuse(RefusedInput {
+            input: RefusalKey {
+                attempt: None,
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
@@ -571,20 +572,6 @@ impl Owner {
             || self
                 .attempt_readiness_hold(key)
                 .is_some_and(|hold| now() >= hold.due_at_ms)
-    }
-
-    /// Marks an attemptless front refusal's notice sent; `None` when none names `identity`.
-    pub(super) fn front_refusal_told(
-        &mut self,
-        identity: &QueueIdentity,
-    ) -> Option<Result<(), String>> {
-        let mut next = self.snapshot.clone();
-        let entry = (next.refused_fronts.iter_mut()).find(|r| r.input.identity == *identity)?;
-        if entry.notice.enqueued {
-            return Some(Ok(()));
-        }
-        entry.notice.enqueued = true;
-        Some(self.commit(next))
     }
 }
 

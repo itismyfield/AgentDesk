@@ -20,6 +20,8 @@ use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
+mod closed;
+pub(crate) use closed::{Closed, ClosedEntry};
 pub(crate) mod cold_source;
 pub(crate) mod effort_restart;
 #[cfg(any(test, feature = "test-support"))]
@@ -28,28 +30,21 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {
     pub(crate) version: u32,
     pub items: Vec<PendingQueueItem>,
     pub head_injection: Option<InputAttempt>,
     pub retained_inputs: Vec<RetainedInput>,
-    /// Inputs refused for good: no body, only what blocks a second admission and owes a notice.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) refused_inputs: Vec<RefusedInput>,
+    #[serde(flatten)]
+    pub(crate) closed: Closed,
     /// The fixed deadline of each front readiness held before any attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) readiness_holds: Vec<ReadinessHold>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) unkeyed_attempts: Vec<UnkeyedAttempt>,
     /// The delay notices of each original held before any key: stage, open request and message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hold_notices: Vec<HoldNotice>,
-    /// Fronts refused for good before any attempt, kept like `refused_inputs`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) refused_fronts: Vec<RefusedFront>,
-    pub terminal_identities: Vec<TerminalIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) native_clear: Option<(uuid::Uuid, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -255,8 +250,7 @@ pub(crate) struct UnkeyedAttempt {
 /// What stays of an input the owner refused for good; nothing here can run again.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RefusedInput {
-    /// The refused unit and its one attempt, as its notice and the history name it.
-    pub(crate) input: AttemptRef,
+    pub(crate) input: RefusalKey,
     pub(crate) members: Vec<RefusedMember>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
@@ -390,29 +384,16 @@ pub(crate) struct HoldNotice {
     pub(crate) message_id: Option<u64>,
 }
 
-/// The front original a refusal before any attempt names; it carries no attempt by construction.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct FrontRef {
-    pub(crate) identity: QueueIdentity,
-}
-
-/// A front refused for good before any attempt: what blocks its sources and the notice it owes.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct RefusedFront {
-    pub(crate) input: FrontRef,
-    pub(crate) members: Vec<RefusedMember>,
-    pub(crate) reason: String,
-    pub(crate) notice: NoticeIntent,
-    pub(crate) refused_at_ms: u64,
+pub(crate) struct RefusalKey {
+    pub(crate) identity: QueueIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attempt: Option<AttemptIdentity>,
 }
 
-impl RefusedFront {
-    /// Whether any source of this refusal is `message`.
-    pub(crate) fn names(&self, message: u64) -> bool {
-        self.members.iter().any(|member| {
-            let id = &member.identity;
-            id.primary == message || id.sources.iter().any(|s| s.message_id == message)
-        })
+impl RefusalKey {
+    pub(crate) fn matches(&self, key: &AttemptRef) -> bool {
+        self.identity == key.identity && self.attempt.as_ref() == Some(&key.attempt)
     }
 }
 

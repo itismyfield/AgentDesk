@@ -54,7 +54,7 @@ impl SnapshotV2 {
                     .map(|r| &r.input),
             )
             .filter(|input| input.has_native_intent() && key.matches(input));
-        let mut terminals = self.terminal_identities.iter().filter(|t| {
+        let mut terminals = self.closed.terminals().filter(|t| {
             t.identity == key.identity || t.native_attempt.as_ref() == Some(&key.attempt.nonce)
         });
         if let Some(input) = inputs.next() {
@@ -94,8 +94,8 @@ impl Owner {
                 held.notice.kind.clear();
             } else {
                 let terminal = next
-                    .terminal_identities
-                    .iter_mut()
+                    .closed
+                    .terminals_mut()
                     .find(|t| t.identity == key.identity)
                     .ok_or("legacy terminal missing")?;
                 terminal.native_attempt = Some(key.attempt.nonce.clone());
@@ -188,14 +188,10 @@ impl Owner {
         if self.head_due().is_some_and(|due| now >= due) {
             next.retain_unconfirmed()?;
         }
-        next.forget_told_refusals(now);
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
-        next.terminal_identities.retain(|terminal| {
-            terminal.native_attempt.is_some()
-                || now.saturating_sub(terminal.settled_at_ms) < 86_400_000
-        });
+        next.closed.expire(now);
         self.commit(next)?;
         self.project_slots();
         Ok(())
@@ -226,8 +222,8 @@ impl Owner {
         }
         let stamped = self
             .snapshot
-            .terminal_identities
-            .iter()
+            .closed
+            .terminals()
             .filter(|entry| entry.native_attempt.as_deref() == Some(&key.attempt.nonce));
         if stamped.clone().next().is_some() {
             return stamped
@@ -294,8 +290,8 @@ impl Owner {
     fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
         let stamped = self
             .snapshot
-            .terminal_identities
-            .iter()
+            .closed
+            .terminals()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
         if stamped.clone().next().is_none() {
             return Ok(false);
@@ -327,8 +323,8 @@ impl Owner {
         self.recover()?;
         let receipts = self
             .snapshot
-            .terminal_identities
-            .iter()
+            .closed
+            .terminals()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
         if receipts.clone().next().is_none() {
             return Ok(());
@@ -340,8 +336,8 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         for terminal in next
-            .terminal_identities
-            .iter_mut()
+            .closed
+            .terminals_mut()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce))
         {
             terminal.native_attempt = None;
@@ -392,11 +388,11 @@ impl Owner {
             }
             // A local submit settles the whole unit in this one transition.
             for identity in members {
-                next.terminal_identities.push(TerminalIdentity {
+                next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {
                     identity,
                     settled_at_ms: now,
                     native_attempt: native.map(|_| key.attempt.nonce.clone()),
-                });
+                }));
             }
         } else if active {
             next.head_injection
@@ -566,8 +562,8 @@ impl Owner {
                     && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
                     && entry.input.same_members(expected)
             });
-            let refused = self.snapshot.refused_inputs.iter().any(|entry| {
-                entry.input == *key
+            let refused = self.snapshot.closed.refusals().any(|entry| {
+                entry.input.matches(key)
                     && entry
                         .members
                         .iter()
@@ -653,7 +649,7 @@ impl Owner {
     }
 
     pub fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
-        if let Some(told) = self.refusal_told(key) {
+        if let Some(told) = self.refusal_told(&key.identity, Some(&key.attempt)) {
             return told;
         }
         let mut next = self.snapshot.clone();
@@ -738,7 +734,7 @@ pub(super) fn permanently_refused(entry: &RetainedInput) -> bool {
 
 /// Whether a retained input was refused before any key for a reason a later look may clear. One
 /// whose resend ask already went out stays retained: resending it is now the person's choice.
-pub(super) fn requeueable(entry: &RetainedInput, terminal: &[TerminalIdentity]) -> bool {
+pub(super) fn requeueable(entry: &RetainedInput, terminal: &Closed) -> bool {
     let RetainedReason::Rejected { reason, .. } = &entry.reason else {
         return false;
     };
@@ -749,7 +745,7 @@ pub(super) fn requeueable(entry: &RetainedInput, terminal: &[TerminalIdentity]) 
         && entry.input.attempt.is_some()
         && refused.is_some_and(|refused| !permanent_no_key(refused))
         && !(entry.input.members().map(sources::identity))
-            .any(|member| terminal.iter().any(|t| t.identity == member))
+            .any(|member| terminal.terminals().any(|t| t.identity == member))
 }
 
 impl SnapshotV2 {
@@ -782,7 +778,7 @@ impl SnapshotV2 {
             let conflict = members.iter().any(|m| {
                 found(m).is_some_and(|(at, q)| at < slot || !source_admission::same_original(q, m))
             });
-            if !pick(entry) || !requeueable(entry, &self.terminal_identities) || conflict {
+            if !pick(entry) || !requeueable(entry, &self.closed) || conflict {
                 index += 1;
                 continue;
             }

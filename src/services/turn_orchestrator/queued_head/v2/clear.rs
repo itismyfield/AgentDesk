@@ -482,15 +482,15 @@ impl Owner {
                 next.retained_inputs.remove(index);
                 for member in members {
                     if !next
-                        .terminal_identities
-                        .iter()
+                        .closed
+                        .terminals()
                         .any(|receipt| &receipt.identity == member)
                     {
-                        next.terminal_identities.push(TerminalIdentity {
+                        next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {
                             identity: member.clone(),
                             settled_at_ms: at,
                             native_attempt: None,
-                        });
+                        }));
                     }
                 }
             } else {

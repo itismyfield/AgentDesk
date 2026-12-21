@@ -336,7 +336,7 @@ impl Owner {
             .snapshot
             .retained_inputs
             .iter()
-            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.terminal_identities))
+            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.closed))
             .flat_map(|entry| entry.input.members().map(|item| (item, true)));
         queued.chain(retained)
     }

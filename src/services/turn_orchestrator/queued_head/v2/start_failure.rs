@@ -158,7 +158,7 @@ impl Owner {
         true
     }
     pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
-        if let Some(told) = self.front_refusal_told(&identity) {
+        if let Some(told) = self.refusal_told(&identity, None) {
             return told;
         }
         let mut next = self.snapshot.clone();

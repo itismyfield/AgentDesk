@@ -39,16 +39,12 @@ impl Owner {
         if s.items.iter().any(names) {
             return Held::Waiting;
         }
-        let refused = (s.refused_inputs.iter())
-            .find_map(|r| r.names(message).then_some(&r.reason))
-            .or_else(|| {
-                (s.refused_fronts.iter()).find_map(|r| r.names(message).then_some(&r.reason))
-            });
+        let refused = (s.closed.refusals()).find_map(|r| r.names(message).then_some(&r.reason));
         if let Some(reason) = refused {
             return Held::NotSent(reason.clone());
         }
         let settled = |t: &TerminalIdentity| t.identity.primary == message;
-        match s.terminal_identities.iter().any(settled) {
+        match s.closed.terminals().any(settled) {
             true => Held::Delivered,
             false => Held::Gone,
         }
@@ -126,14 +122,11 @@ impl Owner {
                         .any(|item| named(item, message, origin))
             })
             .map(|entry| &mut entry.notice);
-        let refused = (next.refused_inputs.iter_mut())
-            .filter(|r| r.names(message))
-            .map(|r| &mut r.notice);
-        let fronts = (next.refused_fronts.iter_mut())
+        let refused = (next.closed.refusals_mut())
             .filter(|r| r.names(message))
             .map(|r| &mut r.notice);
         let mut owed = false;
-        for notice in kept.chain(refused).chain(fronts) {
+        for notice in kept.chain(refused) {
             owed |= !notice.enqueued;
             notice.enqueued = true;
         }
