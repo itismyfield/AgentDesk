@@ -1,4 +1,5 @@
-use crate::services::settings;
+use crate::services::settings::{self, SettingSource};
+use serde::Serialize;
 use serde_json::Value;
 
 pub const DEFAULT_DANGER_PCT: u64 = 100;
@@ -11,6 +12,36 @@ pub(super) fn live_setting<T: Copy>(
 ) -> settings::Resolved<T> {
     let live = crate::config_live_reload::current();
     settings::resolve_with_kv(key, kv, live.as_deref())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DispatchGateDiagnostics {
+    pub enabled: bool,
+    pub enabled_source: SettingSource,
+    pub danger_pct: u64,
+    pub danger_pct_source: SettingSource,
+    evaluations: u64,
+    deferrals: u64,
+    bypasses: u64,
+    providers_tracked: usize,
+}
+
+pub fn diagnostics_with_overrides(
+    enabled_override: Option<bool>,
+    danger_override: Option<u64>,
+) -> DispatchGateDiagnostics {
+    let enabled = live_setting(&settings::DISPATCH_GATE_ENABLED, enabled_override);
+    let danger = live_setting(&settings::DISPATCH_GATE_DANGER_PCT, danger_override);
+    DispatchGateDiagnostics {
+        enabled: enabled.value,
+        enabled_source: enabled.source,
+        danger_pct: danger.value,
+        danger_pct_source: danger.source,
+        evaluations: 0,
+        deferrals: 0,
+        bypasses: 0,
+        providers_tracked: super::snapshots::providers_tracked(),
+    }
 }
 
 pub fn stale_sec() -> i64 {

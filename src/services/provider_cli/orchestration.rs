@@ -1,7 +1,7 @@
 use serde_json::json;
 
-use super::io::{load_registry, save_migration_state, save_registry};
 use super::registry::{MigrationState, ProviderCliMigrationState, ProviderCliRegistry};
+use super::registry::{load_registry, save_migration_state, save_registry};
 use super::session_guard::{SessionGuardEvaluation, evaluate_session_migration_guards};
 use super::upgrade::{advance_to, transition};
 

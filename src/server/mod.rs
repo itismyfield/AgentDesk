@@ -358,7 +358,7 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 
 /// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
-    crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool).await;
+    crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(pg_pool).await;
 }
 
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {

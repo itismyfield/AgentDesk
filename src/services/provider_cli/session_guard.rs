@@ -4,8 +4,8 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::io::load_launch_artifacts;
 use super::registry::LaunchArtifact;
+use super::registry::load_launch_artifacts;
 
 const DEFAULT_SAFE_END_TIMEOUT_SECONDS: u64 = 5 * 60;
 

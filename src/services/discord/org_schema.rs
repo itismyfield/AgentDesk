@@ -49,10 +49,9 @@ pub use crate::services::provider_auth_profile::queries::provider_auth_catalog;
 fn fallback_profile_available(
     provider: &ProviderKind,
     id: &str,
-    agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> bool {
-    !crate::services::provider_usage::auth_profiles::profile_deferred(provider, id, agent_id)
+    !crate::services::provider_usage::snapshots::profile_deferred(provider, id)
         && crate::services::provider_auth_profile::resolve(
             provider.clone(),
             Some(id),
@@ -77,21 +76,13 @@ pub fn advance_auth_profile(
         .cloned()
         .unwrap_or_default();
     let catalog = schema.profiles;
-    let binding = resolve_role_binding(ChannelId::new(channel), None);
     Ok(crate::services::provider_auth_profile::fallback::fail(
         provider,
         channel,
         request,
         &policy,
         &catalog,
-        |id| {
-            fallback_profile_available(
-                provider,
-                id,
-                binding.as_ref().map(|binding| binding.role_id.as_str()),
-                &catalog,
-            )
-        },
+        |id| fallback_profile_available(provider, id, &catalog),
     ))
 }
 
@@ -334,7 +325,7 @@ fn routed_launch_overlay(
             &primary_overlay.profile_id,
             &catalog,
         );
-        let available = |id: &str| fallback_profile_available(provider, id, agent_id, &catalog);
+        let available = |id: &str| fallback_profile_available(provider, id, &catalog);
         crate::services::provider_auth_profile::fallback::launch_account(
             provider,
             channel,

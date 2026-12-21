@@ -1540,7 +1540,7 @@ mod tests {
             retry_after: after.map(secs),
         };
         let defers = |row: &pressure::ProviderPressureSnapshot, danger, at| {
-            snapshots::is_deferring_snapshot("claude", Some(row), danger, at)
+            snapshots::is_deferring_snapshot(Some(row), danger, at)
         };
         // Wake-ups are irregular (the loop sleeps `base` *after* the other providers' fetches),
         // so 310 and 620 outrun any fixed slack; the OAuth row caches nothing, so it ages past
@@ -1604,7 +1604,7 @@ mod tests {
             policy::persisted_runtime_overrides(Some(&value))
         };
         let defers = |row: &pressure::ProviderPressureSnapshot, danger| {
-            snapshots::is_deferring_snapshot("claude", Some(row), danger, now)
+            snapshots::is_deferring_snapshot(Some(row), danger, now)
         };
         // Persisting danger 95 makes 97 % pressure; the YAML default of 100
         // does not, so reading the persisted row is what keeps the floor alive.
@@ -1654,7 +1654,6 @@ mod tests {
         assert_eq!(resolved, None);
         // And `None` is pressure, so the loop keeps the base cadence rather than failing open.
         assert!(snapshots::is_deferring_snapshot(
-            "claude",
             Some(&cached(40, 1_000_000 + 3600, 1_000_000)),
             None,
             1_000_000,

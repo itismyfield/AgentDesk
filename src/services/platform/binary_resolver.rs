@@ -1043,7 +1043,7 @@ fn registry_resolution(
 ) -> Option<BinaryResolution> {
     let provider = normalize_name(&ctx.provider);
     let root = crate::config::runtime_root()?;
-    let registry = crate::services::provider_cli::io::load_registry(&root).ok()??;
+    let registry = crate::services::provider_cli::registry::load_registry(&root).ok()??;
     let channels = registry.providers.get(&provider)?;
     let agent_channel = ctx
         .agent_id
@@ -1121,7 +1121,7 @@ fn record_context_launch_artifact(
         launched_at: chrono::Utc::now(),
     };
 
-    let _ = crate::services::provider_cli::io::save_launch_artifact(&root, &artifact);
+    let _ = crate::services::provider_cli::registry::save_launch_artifact(&root, &artifact);
 }
 
 #[cfg(test)]

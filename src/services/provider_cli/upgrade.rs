@@ -295,7 +295,7 @@ fn preserve_previous_install(
     remove_path_if_exists(dest_entry)?;
 
     if let Some(source_root) = previous_install_root(strategy, source_entry) {
-        let tree_dest = super::paths::preserved_previous_tree_path(dest_entry);
+        let tree_dest = super::registry::preserved_previous_tree_path(dest_entry);
         remove_path_if_exists(&tree_dest)?;
         copy_dir_recursive(&source_root, &tree_dest)?;
 

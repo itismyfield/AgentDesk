@@ -5,8 +5,8 @@ mod start;
 pub use hold_notice::recover_hold_notice;
 pub(crate) use hold_notice::withhold_and_notify;
 pub use start::{
-    BeginAck, BeginFrom, CanonicalInput, EffectProjection, begin, bind_session,
-    ensure_same_request, register_or_reuse, register_or_reuse_on_tx,
+    BeginAck, BeginFrom, CanonicalInput, EffectProjection, begin, ensure_same_request,
+    register_or_reuse, register_or_reuse_on_tx,
 };
 
 use crate::domain::replay_evidence::live::{NoEffectEvidence, TerminalEvidence};

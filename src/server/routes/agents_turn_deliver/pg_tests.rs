@@ -987,15 +987,11 @@ mod s1a {
     use sqlx::PgPool;
     use tokio::sync::{Barrier, Notify, mpsc};
     use tokio::task::JoinHandle;
-    use uuid::Uuid;
 
     use super::super::DeliveryProbe;
     use super::super::tests::deliver_with_probe;
     use super::{Arc, TestPostgresDb, router};
-    use crate::db::imsg_reply::{
-        AckOutcome, ActionAck, ClaimAction, Obligation, Purpose, ack_action, claim_action,
-        read_obligation,
-    };
+    use crate::db::imsg_reply::{Obligation, read_obligation};
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
         HealthRegistry, InjectPane, inject_hook, queue_texts, register_inject_runtime,
@@ -1128,51 +1124,6 @@ mod s1a {
             .expect("authorized admission must reach the parked delivery");
         assert_eq!(f.row(origin).await.admission, "admitting");
         (task, release)
-    }
-
-    fn claim<'a>(origin: &'a str, purpose: Purpose, key: &'a str) -> ClaimAction<'a> {
-        ClaimAction {
-            id: Uuid::new_v4(),
-            origin_id: origin,
-            purpose,
-            action_key: key,
-            reply_episode_key: Some("early-episode"),
-        }
-    }
-
-    async fn final_ack(f: &Fixture, origin: &str) -> Uuid {
-        let id = claim_action(&f.peer, &claim(origin, Purpose::Final, "early-final"))
-            .await
-            .unwrap()
-            .expect("Final must claim an admitting obligation");
-        assert!(
-            ack_action(
-                &f.peer,
-                &ActionAck {
-                    origin_id: origin,
-                    id,
-                    outcome: AckOutcome::Sent,
-                    receipt: Some(json!({"message_id": "early-final-receipt"})),
-                },
-            )
-            .await
-            .unwrap(),
-            "Final ACK must settle before delivery finishes"
-        );
-        id
-    }
-
-    async fn make_automatic_eligible(pool: &PgPool, origin: &str) {
-        sqlx::query(
-            "UPDATE imsg_reply_obligations SET admission_kind='started',
-                 delivery_confirmed=TRUE, episode_key='early-episode', terminal_seen_at=NOW(),
-                 opened_at=NOW()-INTERVAL '24 hours', expires_at=NOW()
-             WHERE origin_id=$1",
-        )
-        .bind(origin)
-        .execute(pool)
-        .await
-        .unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1442,96 +1393,6 @@ mod s1a {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn p1_3_a_admitting_early_final_ack() {
-        let f = Fixture::create(8_624_510).await;
-        f.busy();
-        let (task, release) = parked(&f, "early-final").await;
-        final_ack(&f, "early-final").await;
-        let row = f.row("early-final").await;
-        release.notify_one();
-        assert_eq!(task.await.unwrap().0, StatusCode::OK);
-        assert_eq!(
-            (row.admission.as_str(), row.resolution.as_str()),
-            ("admitting", "replied")
-        );
-        assert!(row.active_send_action.is_none());
-        f.assert_calls(1);
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn p1_3_b_late_settlement_keeps_replied() {
-        let f = Fixture::create(8_624_511).await;
-        f.busy();
-        let (task, release) = parked(&f, "late-settlement").await;
-        let id = final_ack(&f, "late-settlement").await;
-        let closed_at = f.row("late-settlement").await.closed_at;
-        release.notify_one();
-        let delivered = task.await.unwrap();
-        assert_eq!(delivered.0, StatusCode::OK, "{}", delivered.1);
-        let row = f.row("late-settlement").await;
-        assert_eq!(
-            (row.admission.as_str(), row.resolution.as_str()),
-            ("admitted", "replied")
-        );
-        assert_eq!(row.closed_at, closed_at);
-        assert!(row.active_send_action.is_none());
-        let action = crate::db::imsg_reply::read_action(&f.peer, id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(action.status, "sent");
-        assert_eq!(
-            action.receipt,
-            Some(json!({"message_id": "early-final-receipt"}))
-        );
-        f.assert_calls(1);
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn p1_3_c_replied_restart_not_fallback_candidate() {
-        let f = Fixture::create(8_624_512).await;
-        f.busy();
-        let (task, release) = parked(&f, "restart-replied").await;
-        final_ack(&f, "restart-replied").await;
-        release.notify_one();
-        assert_eq!(task.await.unwrap().0, StatusCode::OK);
-        make_automatic_eligible(&f.peer, "restart-replied").await;
-        f.pool.close().await;
-        f.peer.close().await;
-        let restarted = f.db.connect_and_migrate().await;
-        assert_eq!(
-            read_obligation(&restarted, "restart-replied")
-                .await
-                .unwrap()
-                .unwrap()
-                .resolution,
-            "replied"
-        );
-        let candidates: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE origin_id='restart-replied' AND resolution='open' AND expires_at<=NOW()")
-            .fetch_one(&restarted).await.unwrap();
-        assert_eq!(
-            candidates, 0,
-            "restart reads must not revive an already replied origin"
-        );
-        for purpose in [Purpose::Fallback, Purpose::Expiry] {
-            assert!(
-                claim_action(&restarted, &claim("restart-replied", purpose, "restart"))
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM imsg_reply_obligations), (SELECT COUNT(*) FROM imsg_reply_actions)")
-            .fetch_one(&restarted).await.unwrap();
-        assert_eq!(counts, (1, 1));
-        f.assert_calls(1);
-        restarted.close().await;
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn s1a_settlement_failure_keeps_admitting_without_success_or_redelivery() {
         let f = Fixture::create(8_624_514).await;
         f.busy();
@@ -1562,7 +1423,6 @@ mod s1a {
         use poise::serenity_prelude::ChannelId;
 
         use super::*;
-        use crate::db::imsg_reply::bind_consumed;
         use crate::services::discord::health::{end_turn, start_without_gateway};
         use crate::services::imsg_reply::ReplyObligation;
         use crate::services::turn_orchestrator::Intervention;
@@ -1590,17 +1450,6 @@ mod s1a {
         async fn clear_fault(f: &Fixture) {
             let drop = sqlx::raw_sql("DROP TRIGGER s1b_fault ON imsg_reply_obligations");
             drop.execute(&f.pool).await.unwrap();
-        }
-
-        async fn fallback(f: &Fixture, origin: &str, episode: &str) -> Option<Uuid> {
-            let claim = ClaimAction {
-                id: Uuid::new_v4(),
-                origin_id: origin,
-                purpose: Purpose::Fallback,
-                action_key: "terminal-v1",
-                reply_episode_key: Some(episode),
-            };
-            claim_action(&f.peer, &claim).await.unwrap()
         }
 
         /// Records the end of `episode` the way the terminal observer will: by its exact key.
@@ -1745,22 +1594,9 @@ mod s1a {
                 (None, Some(q.clone()), None)
             );
             assert!(row.inject_nonce.is_some(), "the nonce stays for diagnosis");
-            // E0 ends late: only the GUID still in it may fall back on that end.
             assert_eq!(episode_ended(&f, &e0).await, 1);
-            assert!(fallback(&f, guid, &e0).await.is_none());
-            assert!(fallback(&f, joined, &e0).await.is_some());
-            // The local turn that actually claims Q names E1; only E1's own end counts.
-            let e1 = format!("turn:claude:{}:{q}", f.channel);
-            let channel = f.channel.to_string();
-            assert_eq!(bind_consumed(&f.peer, &channel, &q, &e1).await.unwrap(), 1);
-            let row = f.row(guid).await;
-            assert_eq!(
-                (row.episode_key.as_deref(), row.terminal_seen_at),
-                (Some(e1.as_str()), None)
-            );
-            assert!(fallback(&f, guid, &e1).await.is_none());
-            assert_eq!(episode_ended(&f, &e1).await, 1);
-            assert!(fallback(&f, guid, &e1).await.is_some());
+            assert!(f.row(guid).await.terminal_seen_at.is_none());
+            assert!(f.row(joined).await.terminal_seen_at.is_some());
             drop(pane);
             f.close().await;
         }

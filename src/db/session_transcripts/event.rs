@@ -2,8 +2,6 @@ use crate::utils::format::is_no_reply_only;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const NO_REPLY_RESULT_STATUS: &str = "no_reply";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTranscriptEventKind {

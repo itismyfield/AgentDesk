@@ -1,15 +1,15 @@
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::services::provider_cli::io::{
-    load_migration_state, load_registry, save_migration_state, save_registry, save_smoke_result,
-};
 use crate::services::provider_cli::orchestration::{
     PromoteMigrationError, PromotePolicy, apply_canary_override, clear_canary_override,
     configured_provider_agents, promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::{
     MigrationState, PROVIDER_UPDATE_STRATEGIES, ProviderCliChannel, ProviderCliMigrationState,
+};
+use crate::services::provider_cli::registry::{
+    load_migration_state, load_registry, save_migration_state, save_registry, save_smoke_result,
 };
 use crate::services::provider_cli::smoke::run_smoke;
 use crate::services::provider_cli::snapshot::snapshot_current_channel;

@@ -154,7 +154,6 @@ pub mod services {
     pub mod operator_connectors;
     #[allow(dead_code)]
     pub mod pr_summary;
-    pub mod provider_error_transcript;
     pub mod provider_exec;
     pub mod queue;
     pub mod routines;

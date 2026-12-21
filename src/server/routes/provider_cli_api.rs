@@ -7,14 +7,14 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::services::provider_cli::io::{
-    load_migration_state, load_registry, load_smoke_result, save_migration_state,
-};
 use crate::services::provider_cli::orchestration::{
     PromoteMigrationError, PromotePolicy, clear_provider_channel_overrides,
     promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::MigrationState;
+use crate::services::provider_cli::registry::{
+    load_migration_state, load_registry, load_smoke_result, save_migration_state,
+};
 use crate::services::provider_cli::upgrade::transition;
 use crate::services::provider_cli::{
     MigrationDiagnostics, ProviderCliActionRequest, ProviderCliStatusResponse, ProviderDiagnostics,

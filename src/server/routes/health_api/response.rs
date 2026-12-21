@@ -271,7 +271,7 @@ fn dispatch_gate_json(kv: Option<&health_diagnostics::HealthKvMeta>) -> serde_js
         .map(|kv| kv.dispatch_gate_overrides())
         .unwrap_or((None, None));
     let mut gate = serde_json::to_value(
-        crate::services::provider_usage::admission::diagnostics_with_overrides(
+        crate::services::provider_usage::policy::diagnostics_with_overrides(
             enabled_override,
             danger_override,
         ),
