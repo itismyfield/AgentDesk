@@ -18,6 +18,7 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
         payload: "원장 본문 ```x```".into(),
         anchor_id: 100,
         epoch: 1,
+        nonce: None,
         local_retry: mark,
     }
 }

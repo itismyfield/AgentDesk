@@ -28,6 +28,7 @@ struct PreparedSummary {
     payload: PayloadSummary,
     anchor_id: u64,
     epoch: u64,
+    nonce: Option<String>,
     local_retry: Option<LocalRetryMark>,
     notice_origin: Option<Box<NoticeOrigin>>,
     #[serde(default, deserialize_with = "reply_to::present")]
@@ -101,6 +102,7 @@ impl Held {
                         payload: String::new(),
                         anchor_id: entry.anchor_id,
                         epoch: entry.epoch,
+                        nonce: entry.nonce,
                         local_retry: entry.local_retry,
                         notice_origin: entry.notice_origin,
                         reply_to: entry.reply_to,

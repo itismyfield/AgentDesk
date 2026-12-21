@@ -22,6 +22,22 @@ def fixture_json(root,relative,value):
     path.write_text(json.dumps(value));path.chmod(0o600)
 
 
+def lifecycle_fixture(channel, mid, provider, ids, prompt):
+    sent = dict(id=mid, channel_id=channel, author={'id': ids['notify_bot_token']}, content=prompt,
+                reactions=[{'count': 1, 'emoji': {'name': '✅', 'id': None}}])
+    reply = dict(id=str(int(mid) + 1), channel_id=channel, author={'id': ids[f'{provider}_bot_token'], 'bot': True}, type=0)
+    if prompt.startswith('!'):
+        reply.update(type=19, content={'!stop': '중지할 활성 턴이 없어요.', '!clear': '세션을 초기화했어요.'}[prompt],
+                     message_reference={'message_id': mid, 'channel_id': channel})
+        return sent, reply, None
+    marker = prompt.split()[-1]
+    reply['content'] = marker
+    record = dict(turn_id=f'discord:{channel}:{mid}', provider=provider, channel_id=channel,
+                  session_key=f'{provider}/fixture/node:' + ('fresh' if mid == '900017' else 'thread'),
+                  user_message=marker, assistant_message=marker)
+    return sent, reply, record
+
+
 class DriverTests(unittest.TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests(methodName='runTest')
@@ -111,11 +127,20 @@ class DriverTests(unittest.TestCase):
                 parent = manifest["profile"]["channels"][1]
                 if missing == "direct":
                     thread = parent
+                lifecycle_inputs, lifecycle_replies, lifecycle_records = {}, {}, []
+
                 def discord(role, method, path, body=None):
                     if path.endswith("/threads"):
                         self.assertNotEqual(missing, "direct")
                         return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
                     if method == "POST":
+                        if marker and missing is None:
+                            mid = str(900011 + 2 * len(lifecycle_inputs))
+                            original, reply, record = lifecycle_fixture(thread, mid, 'codex', ids, body['content'])
+                            lifecycle_inputs[mid], lifecycle_replies[mid] = original, reply
+                            if record:
+                                lifecycle_records.append(record)
+                            return original
                         marker.append(body["content"].split()[-1])
                         if missing not in ("admission", "direct"):
                             rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
@@ -127,6 +152,12 @@ class DriverTests(unittest.TestCase):
                             "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
                     self.assertEqual(role, "announce")
+                    method_target = path.rsplit('/', 1)[1]
+                    if method_target in lifecycle_inputs:
+                        return lifecycle_inputs[method_target]
+                    after = path.partition('?after=')[2].split('&')[0]
+                    if after in lifecycle_replies:
+                        return [lifecycle_replies[after]]
                     if path.endswith("/messages/"+message):
                         reactions = [] if missing == "reaction" else [{"count":0 if missing == "empty_reaction" else 1,
                             "emoji":{"id":"900007" if missing == "custom_emoji" else None, "name":"✅"}}]
@@ -147,7 +178,7 @@ class DriverTests(unittest.TestCase):
                         "channel_id":"900007" if missing == "foreign_channel" else thread,
                         "user_message":marker[0], "assistant_message":"" if missing == "assistant" else marker[0],
                         "events":"x"*(2*1024*1024 if missing == "over_bound" else 18000)}
-                    response = io.BytesIO(json.dumps({"agent_id":"codex","transcripts":[record]}).encode())
+                    response = io.BytesIO(json.dumps({"agent_id":"codex","transcripts":[record, *lifecycle_records]}).encode())
                     response.status = 200
                     return response
                 @contextlib.contextmanager
@@ -244,10 +275,20 @@ class DriverTests(unittest.TestCase):
         root=self.root;ids=self.ids;records=self.claude_transcripts
         class Fake:
             sent=0
+            def __init__(self):
+                self.inputs, self.replies = {}, {}
             def create_thread(self,channel,name):
                 self.parent=channel;return '900008'
             def send_prompt(self,channel,text):
-                self.sent+=1;self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
+                self.sent += 1
+                if self.sent > 1:
+                    mid = str(900009 + 2 * (self.sent - 1))
+                    original, reply, record = lifecycle_fixture(channel, mid, 'claude', ids, text)
+                    self.inputs[mid], self.replies[mid] = original, reply
+                    if record:
+                        records.append(record)
+                    return mid
+                self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
                 transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
                 transcript.parent.mkdir(parents=True, exist_ok=True)
                 fixture_json(root, transcript, dict(type='user', sessionId='native-session', message={'content':text}))
@@ -264,11 +305,194 @@ class DriverTests(unittest.TestCase):
                                  'content':text, 'reactions':[{'emoji':{'id':None,'name':'✅'}, 'count':1}]}
                 return '900009'
             def message(self, channel, message):
-                return self.original
+                return self.inputs.get(message, self.original)
             def messages(self,channel,after):
+                if after in self.replies:
+                    return [self.replies[after]]
                 return [{'id':str(int(after)+1),'channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
+
+    def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
+                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.',
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh'):
+        from types import SimpleNamespace
+
+        driver, _, rest = self.modules()
+        manifest = copy.deepcopy(self.manifest)
+        if provider == 'codex':
+            manifest['codex_login'] = {}
+        admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
+        thread = '900008'
+        parent = manifest['profile']['channels'][('claude', 'codex').index(provider)]
+        steps = ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn')
+        sent, inputs, posts, records = [], {}, {}, []
+        clock, visible_at = [1000.0], {}
+        read_failures = set()
+
+        def transcript(url, deadline, *, max_body_bytes):
+            self.assertEqual(url, manifest['api']['self_url'] + f'/api/agents/{provider}/transcripts?limit=10')
+            phase = steps[len(sent) - 1]
+            if fault == (phase, 'read_once') and phase not in read_failures:
+                read_failures.add(phase)
+                raise ConnectionResetError('synthetic transcript read loss')
+            return {'agent_id': provider, 'transcripts': records}
+
+        def discord(role, method, path, body=None):
+            if method == 'POST':
+                self.assertEqual(role, 'notify')
+                if path == f'/channels/{parent}/threads':
+                    return dict(id=thread, owner_id=self.ids['notify_bot_token'], parent_id=parent, type=11)
+                self.assertEqual(path, f'/channels/{thread}/messages')
+                text = body['content']
+                self.assertEqual(body['allowed_mentions'], {'parse': []})
+                step = steps[len(sent)]
+                sent.append(text)
+                mid = str(900009 + 2 * (len(sent) - 1))
+                original, post, record = lifecycle_fixture(thread, mid, provider, self.ids, text)
+                inputs[mid] = original
+                if step in ('stop', 'clear'):
+                    self.assertEqual(text, '!' + step)
+                    post['content'] = stop_text if step == 'stop' else clear_text
+                else:
+                    marker = text.split()[-1]
+                    self.assertTrue(marker.startswith('ADK_INSTANCE_'))
+                    if fault != (step, 'witness'):
+                        session = {'followup_turn': followup_key, 'post_clear_turn': post_clear_key}.get(step, 'original')
+                        records.append({**record, 'session_key': session})
+                        if fault == (step, 'wrong_turn_id'):
+                            records[-1]['turn_id'] = f'discord:{thread}:900001'
+                        if fault == (step, 'wrong_transcript_marker'):
+                            records[-1]['assistant_message'] = 'different turn body'
+                    if step == 'first_turn':
+                        if provider == 'claude':
+                            native = provider_home(self.root, provider) / 'projects/fixture/native-session.jsonl'
+                            rows = [dict(type='user', sessionId='native-session', message={'content': text})]
+                        else:
+                            native = provider_home(self.root, provider) / 'sessions/rollout-probe-native.jsonl'
+                            rows = [dict(type='session_meta', payload={'id': 'native'}),
+                                    dict(type='response_item', payload=dict(type='message', role='user',
+                                         content=[{'type': 'input_text', 'text': text}]))]
+                        native.parent.mkdir(parents=True, exist_ok=True)
+                        native.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                        native.chmod(0o600)
+                        (self.root/'logs/dcserver.stdout.log').write_text(
+                            f'owner front handoff channel_id={thread} message_id={mid} delivered=true held=false at_ms=1\n')
+                if fault == (step, 'reference'):
+                    post['message_reference']['message_id'] = '900001'
+                if fault == (step, 'unreferenced'):
+                    del post['message_reference']
+                if fault == (step, 'author'):
+                    post['author']['id'] = self.ids['announce_bot_token']
+                if fault == (step, 'reaction') or (provider == 'claude' and step in ('followup_turn', 'post_clear_turn')):
+                    inputs[mid]['reactions'] = []
+                posts[mid] = [] if fault == (step, 'absent') else [post]
+                visible_at[mid] = clock[0] + (evidence_delays or {}).get(step, 0)
+                return inputs[mid]
+            self.assertEqual(role, 'announce')
+            if '?after=' in path:
+                mid = path.partition('?after=')[2].split('&')[0]
+                return posts[mid] if clock[0] >= visible_at[mid] else []
+            return inputs[path.rsplit('/', 1)[1]]
+
+        with mock.patch.object(driver, 'admit', return_value=admitted), \
+             mock.patch.object(driver, 'request_json', side_effect=transcript), \
+             mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}), \
+             mock.patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(driver.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0] + d)):
+            result = driver.run(self.fixture.base, self.root.name, provider, timeout,
+                                rest_factory=lambda a, d: rest.Client(a, d, request=discord))
+        if fault and fault[1] == 'read_once':
+            self.assertEqual(read_failures, {fault[0]})
+        return result, sent
+
+    def test_thread_lifecycle_fail_closed(self):
+        cases = (
+            ('claude', 'followup_turn', 'absent', {}),
+            ('claude', 'followup_turn', 'witness', {}),
+            ('codex', 'followup_turn', 'wrong_turn_id', {}),
+            ('codex', 'followup_turn', 'reaction', {}),
+            ('claude', 'stop', 'absent', {}),
+            ('claude', 'stop', 'reference', {}),
+            ('claude', 'stop', 'unreferenced', {}),
+            ('claude', 'stop', 'author', {}),
+            ('claude', 'stop', 'text', {'stop_text': '이 세션의 호스트를 확인하지 못해 중지하지 않았어요.'}),
+            ('claude', 'stop', 'text', {'stop_text': '중단 미확인: 중지하고 있어요...'}),
+            ('claude', 'clear', 'absent', {}),
+            ('claude', 'clear', 'reference', {}),
+            ('claude', 'clear', 'text', {
+                'clear_text': '대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.'}),
+            ('claude', 'clear', 'text', {'clear_text': '세션을 초기화했어요.\n이전 세션의 종료를 확인하지 못했어요.'}),
+            ('codex', 'clear', 'text', {'clear_text': '대화는 초기화했어요.\n세션 정리 실패'}),
+            ('claude', 'clear', 'text', {
+                'clear_text': '대화는 초기화했어요.\n이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.'}),
+            ('claude', 'post_clear_turn', 'absent', {}),
+            ('claude', 'post_clear_turn', 'witness', {}),
+            ('codex', 'post_clear_turn', 'wrong_transcript_marker', {}),
+            ('codex', 'post_clear_turn', 'reaction', {}),
+        )
+        phases = ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn')
+        for provider, stage, reason, texts in cases:
+            with self.subTest(provider=provider, stage=stage, reason=reason, **texts):
+                result, sent = self.observe_lifecycle((stage, reason), provider=provider, **texts)
+                self.assertEqual(result['status'], f'FAIL({stage})')
+                steps = result['lifecycle_steps']
+                count = phases.index(stage) + 1
+                self.assertEqual(tuple(steps), phases[:count])
+                self.assertTrue(all(steps[phase]['ok'] for phase in phases[:count-1]))
+                self.assertFalse(steps[stage]['ok'])
+                self.assertEqual(len(sent), count)
+                self.assertEqual(result['transmissions'], count + 1)
+
+    def test_thread_lifecycle_records_all_success_steps(self):
+        cases = (
+            ('claude', '중지하고 있어요...', '세션을 초기화했어요.'),
+            ('claude', '이미 중지 중이에요.', '대화는 초기화했어요.'),
+            ('codex', '중지할 활성 턴이 없어요.', '세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.'),
+            ('codex', 'holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.', '대화는 초기화했어요.'),
+        )
+        for provider, stop, clear in cases:
+            with self.subTest(provider=provider, stop=stop, clear=clear):
+                result, sent = self.observe_lifecycle(provider=provider, stop_text=stop, clear_text=clear)
+                self.assertEqual(result['status'], 'OBSERVED')
+                steps = result.get('lifecycle_steps', {})
+                self.assertEqual(tuple(steps), ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn'))
+                self.assertEqual(len(sent), 5)
+                self.assertEqual(sent[2:4], ['!stop', '!clear'])
+                self.assertEqual(len({sent[i].split()[-1] for i in (0, 1, 4)}), 3)
+                self.assertEqual(result['transmissions'], 6)
+                for index, step in enumerate(steps.values()):
+                    self.assertTrue(step['ok'])
+                    self.assertEqual(step['in'], str(900009 + 2 * index))
+                    self.assertEqual(step['out'], [str(900010 + 2 * index)])
+                self.assertIs(steps['followup_turn']['same_session'], True)
+                self.assertEqual(steps['post_clear_turn']['api_session_key'], 'fresh')
+                self.assertEqual((steps['stop']['text'], steps['clear']['text']), (stop, clear))
+
+    def test_thread_lifecycle_reports_logical_session_key_without_requiring_rotation(self):
+        result, _ = self.observe_lifecycle(provider='codex', followup_key='different', post_clear_key='different')
+        self.assertEqual(result['status'], 'OBSERVED')
+        self.assertIn('lifecycle_steps', result)
+        self.assertIs(result['lifecycle_steps']['followup_turn']['same_session'], False)
+        self.assertEqual(result['lifecycle_steps']['post_clear_turn']['api_session_key'], 'different')
+
+    def test_thread_lifecycle_recovers_evidence_read_without_resending(self):
+        for phase in ('followup_turn', 'post_clear_turn'):
+            with self.subTest(phase=phase):
+                result, sent = self.observe_lifecycle((phase, 'read_once'), provider='codex')
+                self.assertEqual(result['status'], 'OBSERVED')
+                self.assertEqual(result['transmission_attempts'], 6)
+                self.assertEqual(len(sent), 5)
+                self.assertIs(result['lifecycle_steps'][phase]['ok'], True)
+
+    def test_thread_lifecycle_gets_remaining_time_after_first_turn(self):
+        delays = {'first_turn': 250, 'followup_turn': 100, 'stop': 10, 'clear': 10, 'post_clear_turn': 120}
+        for timeout, expected in ((600, 'OBSERVED'), (420, 'FAIL(post_clear_turn)')):
+            with self.subTest(timeout=timeout):
+                result, sent = self.observe_lifecycle(provider='codex', timeout=timeout, evidence_delays=delays)
+                self.assertEqual(result['status'], expected)
+                self.assertEqual(len(sent), 5)
+                self.assertIs(result['lifecycle_steps']['post_clear_turn']['ok'], timeout == 600)
 
     def test_partial_transcript_completes_on_next_poll(self):
         driver, _, _ = self.modules()
@@ -277,11 +501,12 @@ class DriverTests(unittest.TestCase):
             child = self.client(admitted, deadline)
             messages = child.messages
             def observe(channel, after):
-                with path.open('a') as output:
-                    output.write('\n{"type":"assistant"' if now[0] == 0 else '}\n\n')
                 rows = messages(channel, after)
-                if now[0] == 0:
-                    rows[0]['id'] = '900011'
+                if after == '900009':
+                    with path.open('a') as output:
+                        output.write('\n{"type":"assistant"' if now[0] == 0 else '}\n\n')
+                    if now[0] == 0:
+                        rows[0]['id'] = '900011'
                 return rows
             child.messages = observe
             return child
@@ -290,7 +515,7 @@ class DriverTests(unittest.TestCase):
              mock.patch.object(driver.time, 'sleep', side_effect=lambda delay: now.__setitem__(0, now[0]+delay)):
             result = self.execute(rest_factory=factory)
         self.assertEqual(result['status'], 'OBSERVED', result)
-        self.assertEqual(result['transmissions'], 2)
+        self.assertEqual(result['transmissions'], 6)
         self.assertIn('900010', result['response_ids'])
 
     def test_normal_turn_accepts_delivery_after_hold(self):
@@ -331,6 +556,7 @@ class DriverTests(unittest.TestCase):
                 result = self.execute(rest_factory=factory, busy_wake=True)
             self.assertEqual([item['source'] for item in posted], ['wake-watch'])
             self.assertEqual(result['status']=='OBSERVED', held=='false', result)
+            self.assertNotIn('lifecycle_steps', result)
 
     def test_one_allowed_bot_turn_uses_current_instance_and_author_adapter(self):
         driver,_,_=self.modules()
@@ -338,7 +564,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['status'],'OBSERVED')
         self.assertEqual(result['input_source'],'allowed_bot')
         self.assertEqual(result['admission']['user_msg_id'],900009)
-        self.assertEqual(result['transmissions'],2)
+        self.assertEqual(result['transmissions'],6)
         encoded=json.dumps(result)
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
         self._codex_observed_requires_exact_turn_input_completion_and_transcript()
@@ -391,10 +617,10 @@ class DriverTests(unittest.TestCase):
                     if both and path == "/channels/900008/messages":
                         return {"id":thread.send_prompt("900008", body["content"]), "channel_id":"900008",
                                 "author":{"id":self.ids["notify_bot_token"]}}
-                    if both and path == "/channels/900008/messages?after=900009&limit=100":
-                        return thread.messages("900008", "900009")
-                    if both and path == "/channels/900008/messages/900009":
-                        return thread.message("900008", "900009")
+                    if both and path.startswith("/channels/900008/messages?after="):
+                        return thread.messages("900008", path.partition("?after=")[2].split("&")[0])
+                    if both and path.startswith("/channels/900008/messages/"):
+                        return thread.message("900008", path.rsplit("/", 1)[1])
                     if method == "POST":
                         self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
                         sent.append(body["content"].split()[-1])
@@ -455,10 +681,14 @@ class DriverTests(unittest.TestCase):
                     else:
                         self.assertEqual(reply["status"], "OBSERVED")
                         self.assertEqual(reply["admission"]["thread_id"], 900008)
+                        self.assertEqual(set(reply["lifecycle_steps"]),
+                                         {"first_turn", "followup_turn", "stop", "clear", "post_clear_turn"})
+                    self.assertNotIn("lifecycle_steps", channel)
                     continue
                 self.assertEqual((result.get("input_target"), result.get("channel_id"), result.get("message_id")),
                                  ("channel", parent, message))
                 self.assertNotIn("thread_id", result)
+                self.assertNotIn("lifecycle_steps", result)
                 self.assertEqual((result["transmissions"], len(sent)), (1, 1))
                 self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first"))
                 self.assertEqual(result["status"] == "OBSERVED", rc == 0)
@@ -502,7 +732,7 @@ class DriverTests(unittest.TestCase):
 
         result = self.execute(input_target="both", rest_factory=factory)
         self.assertEqual(result["status"], "OBSERVED")
-        self.assertEqual(result["transmissions"], 3)
+        self.assertEqual(result["transmissions"], 7)
         channel, thread = result["observations"]["channel"], result["observations"]["thread"]
         self.assertEqual(channel["admission"]["turn_id"], f"discord:{parent}:900011")
         self.assertEqual(channel["response_ids"], ["900012"])
@@ -530,7 +760,7 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}):
                     result = driver.run(self.fixture.base, self.root.name, provider, timeout,
                                         rest_factory=factory)
-                self.assertEqual(deadlines, [1000+expected])
+                self.assertEqual(deadlines, [1000+timeout])
                 self.assertEqual(now[0], 1000+expected)
                 self.assertEqual(result['status'], 'UNEVALUABLE(observation)')
                 self.assertEqual(result['transmissions'], 2)
@@ -556,16 +786,19 @@ class DriverTests(unittest.TestCase):
              contextlib.redirect_stdout(output):
             code = driver.main(['--instance', self.root.name, '--provider', 'claude'])
         self.assertEqual(code, 0)
-        self.assertEqual(deadlines, [1300])
+        self.assertEqual(deadlines, [1600])
         self.assertEqual(now[0], 1210)
         self.assertEqual(json.loads(output.getvalue())['response_ids'], ['900010'])
 
     def test_non_opt_in_observed_output(self):
         result = self.execute(rest_factory=self.client)
+        lifecycle = result.pop('lifecycle_steps')
+        self.assertEqual(tuple(lifecycle), ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn'))
+        self.assertTrue(all(step['ok'] for step in lifecycle.values()))
         self.assertEqual(result, {
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
             'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
-            'authors':self.manifest['profile']['bots'], 'transmissions':2, 'transmission_attempts':2,
+            'authors':self.manifest['profile']['bots'], 'transmissions':6, 'transmission_attempts':6,
             'input_target':'thread', 'transcript_persisted':True, 'completion_mark':'✅',
             'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
             'admission':{

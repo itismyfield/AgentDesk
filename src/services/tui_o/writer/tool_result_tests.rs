@@ -230,6 +230,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
                 payload: "legacy private traceback".into(),
                 anchor_id: 100,
                 epoch: 1,
+                nonce: None,
                 local_retry: Some(LocalRetryMark::Budget),
             })
             .unwrap();
@@ -708,6 +709,7 @@ fn tool_image_post_open_image_closes_at_boot_without_lookup() {
             anchor_id: 100,
             epoch: 1,
             reply_to: Some(None),
+            nonce: None,
             local_retry: None,
             notice_origin: None,
         })

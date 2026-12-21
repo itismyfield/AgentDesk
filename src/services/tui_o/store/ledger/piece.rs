@@ -18,6 +18,7 @@ pub struct PieceRecord {
     pub epoch: u64,
     pub prepared_at: DateTime<Utc>,
     pub outcome: Option<PieceOutcome>,
+    pub nonce: Option<String>,
     pub local_retry: Option<LocalRetryMark>,
     pub notice_origin: Option<Box<NoticeOrigin>>,
     pub outcome_at: Option<DateTime<Utc>>,

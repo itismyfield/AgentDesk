@@ -424,6 +424,7 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
             tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
+            nonce: None,
             local_retry: Some(LocalRetryMark::Budget),
             serial,
             unit_key: card_key("legacy"),

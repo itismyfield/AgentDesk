@@ -21,6 +21,12 @@ on:
       - 'prompts/longterm-memory.md'
       - 'prompts/queued-turn-rules.md'
       - 'prompts/secretary-delegation.md'
+      - 'docs/generated/**'
+      - 'docs/design/**'
+      - 'docs/agent-maintenance/**'
+      - 'ARCHITECTURE.md'
+      - 'TEST_PLAN.md'
+      - 'docs/config-domains.md'
   workflow_dispatch:
     inputs:
       cold_build:

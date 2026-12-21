@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 WORKFLOW = ".github/workflows/ci-pr.yml"
+CHANGES_JOB = "changes"
 MUTATION_JOB = "relay_authority_mutations"
 # The judge's relay-authority-contract verdict reads the mutation job result.
 JUDGE_JOB = "required_contexts"
@@ -78,6 +79,48 @@ def _load(repo: Path, rev: str) -> dict:
     return document
 
 
+def _step_by_id(steps: object, step_id: str) -> dict:
+    if not isinstance(steps, list):
+        raise WiringUnknown("jobs.changes.steps is not a sequence")
+    matches = [s for s in steps if isinstance(s, dict) and s.get("id") == step_id]
+    if len(matches) != 1:
+        raise WiringUnknown(f"jobs.changes step {step_id!r} count is {len(matches)}")
+    return matches[0]
+
+
+def _changes_relay_gate(job: dict) -> dict[str, object]:
+    outputs = job.get("outputs")
+    if not isinstance(outputs, dict):
+        raise WiringUnknown("jobs.changes.outputs is missing")
+    steps = job.get("steps")
+    flt = _step_by_id(steps, "filter")
+    raw_filters = (flt.get("with") or {}).get("filters") if isinstance(flt.get("with"), dict) else None
+    if not isinstance(raw_filters, str):
+        raise WiringUnknown("jobs.changes filter.with.filters is missing")
+    import yaml
+
+    parsed = yaml.load(raw_filters, Loader=_raw_scalar_loader())
+    if not isinstance(parsed, dict) or "relay_authority_mutation_sources" not in parsed:
+        raise WiringUnknown("jobs.changes filter lacks relay_authority_mutation_sources")
+    return {
+        "if": job.get("if", _ABSENT),
+        "permissions": job.get("permissions", _ABSENT),
+        "runs-on": job.get("runs-on", _ABSENT),
+        "outputs": {
+            "relay_authority_mutations": outputs.get("relay_authority_mutations", _ABSENT),
+            "rust_tests_skip": outputs.get("rust_tests_skip", _ABSENT),
+        },
+        "filter": {
+            "uses": flt.get("uses", _ABSENT),
+            "if": flt.get("if", _ABSENT),
+            "continue-on-error": flt.get("continue-on-error", _ABSENT),
+            "relay_authority_mutation_sources": parsed["relay_authority_mutation_sources"],
+        },
+        "comment_only": _step_by_id(steps, "comment_only"),
+        "mutation_wiring": _step_by_id(steps, "mutation_wiring"),
+    }
+
+
 def wiring_subtrees(document: dict) -> dict[str, object]:
     """Every subtree whose resolved value the mutation gate depends on."""
     trigger = document.get("on", _ABSENT)
@@ -87,10 +130,11 @@ def wiring_subtrees(document: dict) -> dict[str, object]:
     subtrees: dict[str, object] = {"on": trigger}
     for key in TOP_LEVEL_KEYS:
         subtrees[key] = document.get(key, _ABSENT)
-    for job in (MUTATION_JOB, JUDGE_JOB):
+    for job in (CHANGES_JOB, MUTATION_JOB, JUDGE_JOB):
         if not isinstance(jobs.get(job), dict):
             raise WiringUnknown(f"jobs.{job} is missing")
-        subtrees[f"jobs.{job}"] = jobs[job]
+    subtrees[f"jobs.{CHANGES_JOB}"] = _changes_relay_gate(jobs[CHANGES_JOB])
+    subtrees[f"jobs.{MUTATION_JOB}"] = jobs[MUTATION_JOB]
     subtrees[f"jobs.{JUDGE_JOB}"] = _mask_hardening_pin(jobs[JUDGE_JOB])
     return subtrees
 
