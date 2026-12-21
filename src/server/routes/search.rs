@@ -10,7 +10,7 @@ use super::AppState;
 use crate::{
     db::{agent_read::search_agents, campaigns::search_legacy_campaigns, search::KIND_LIMIT},
     domain::tool_text::redact_sensitive_for_placeholder,
-    error::{AppError, AppResult, ErrorCode},
+    error::{AppError, AppResult},
     services::routines::search_routines,
     utils::redact::redact_known_secrets,
 };
@@ -55,7 +55,7 @@ fn redact(value: &str) -> String {
 }
 
 fn database_error() -> AppError {
-    AppError::internal("search database unavailable").with_code(ErrorCode::Database)
+    AppError::database("search database unavailable")
 }
 
 pub(super) async fn get(

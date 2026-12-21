@@ -1,18 +1,15 @@
-pub mod boot_id;
 mod config_merge;
 mod paths;
-mod skill_refresh;
 pub mod skill_sync;
 #[cfg(windows)]
 mod windows_links;
 
-use config_merge::update_org_yaml_prompt_paths;
-use serde::{Deserialize, Serialize};
+use crate::config::{FileMemoryConfig, MemoryConfig};
 use skill_sync::{ensure_managed_skills_manifest, migrate_legacy_skill_links};
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+pub use paths::boot_id;
 #[allow(unused_imports)]
 pub use paths::{
     config_dir, config_file_path, credential_dir, credential_token_path, expand_user_path,
@@ -24,83 +21,7 @@ pub use paths::{
 /// Source checkout root at build time, set by this crate's build script from its manifest location.
 pub const REPO_ROOT: &str = env!("ADK_REPO_ROOT");
 
-pub const MEMORY_LAYOUT_VERSION: u32 = 2;
 const DEFAULT_MEMORY_BACKEND: &str = "auto";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MemoryBackendConfig {
-    #[serde(default = "default_memory_layout_version")]
-    pub version: u32,
-    #[serde(default = "default_memory_backend")]
-    pub backend: String,
-    #[serde(default)]
-    pub file: FileMemoryBackendConfig,
-    #[serde(default)]
-    pub mcp: McpMemoryBackendConfig,
-}
-
-impl Default for MemoryBackendConfig {
-    fn default() -> Self {
-        Self {
-            version: default_memory_layout_version(),
-            backend: default_memory_backend(),
-            file: FileMemoryBackendConfig::default(),
-            mcp: McpMemoryBackendConfig::default(),
-        }
-    }
-}
-
-impl MemoryBackendConfig {
-    fn with_defaults(mut self) -> Self {
-        self.backend = normalize_memory_backend_name(Some(&self.backend));
-        self.file = self.file.with_defaults();
-        self
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FileMemoryBackendConfig {
-    #[serde(default = "default_sak_path")]
-    pub sak_path: String,
-    #[serde(default = "default_sam_path")]
-    pub sam_path: String,
-    #[serde(default = "default_ltm_root")]
-    pub ltm_root: String,
-}
-
-impl Default for FileMemoryBackendConfig {
-    fn default() -> Self {
-        Self {
-            sak_path: default_sak_path(),
-            sam_path: default_sam_path(),
-            ltm_root: default_ltm_root(),
-        }
-    }
-}
-
-impl FileMemoryBackendConfig {
-    fn with_defaults(mut self) -> Self {
-        if self.sak_path.trim().is_empty() {
-            self.sak_path = default_sak_path();
-        }
-        if self.sam_path.trim().is_empty() {
-            self.sam_path = default_sam_path();
-        }
-        if self.ltm_root.trim().is_empty() {
-            self.ltm_root = default_ltm_root();
-        }
-        self
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct McpMemoryBackendConfig {
-    pub endpoint: String,
-    pub access_key_env: String,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillSyncReport {
@@ -109,49 +30,42 @@ pub struct SkillSyncReport {
     pub skipped_existing: usize,
 }
 
-fn default_memory_layout_version() -> u32 {
-    MEMORY_LAYOUT_VERSION
-}
-
-fn default_memory_backend() -> String {
-    DEFAULT_MEMORY_BACKEND.to_string()
-}
-
-fn default_sak_path() -> String {
-    "memories/shared-agent-knowledge/shared_knowledge.md".to_string()
-}
-
-fn default_sam_path() -> String {
-    "memories/shared-agent-memory".to_string()
-}
-
-fn default_ltm_root() -> String {
-    "memories/long-term".to_string()
-}
-
-fn default_skill_manifest_version() -> u32 {
-    1
-}
-
-fn normalize_memory_backend_name(raw: Option<&str>) -> String {
-    match raw.map(str::trim).filter(|value| !value.is_empty()) {
-        None => DEFAULT_MEMORY_BACKEND.to_string(),
-        Some(value) if value.eq_ignore_ascii_case("auto") => "auto".to_string(),
-        Some(value) if value.eq_ignore_ascii_case("file") => "file".to_string(),
-        Some(value) if value.eq_ignore_ascii_case("local") => "file".to_string(),
-        Some(value) if value.eq_ignore_ascii_case("mem0") => "file".to_string(),
-        Some(value) if value.eq_ignore_ascii_case("memento") => "memento".to_string(),
-        Some(_) => DEFAULT_MEMORY_BACKEND.to_string(),
+fn normalize_memory_backend_name(raw: &str) -> String {
+    let value = raw.trim();
+    if ["file", "local", "mem0"]
+        .iter()
+        .any(|name| value.eq_ignore_ascii_case(name))
+    {
+        "file".to_string()
+    } else if value.eq_ignore_ascii_case("memento") {
+        "memento".to_string()
+    } else {
+        DEFAULT_MEMORY_BACKEND.to_string()
     }
 }
 
-pub fn load_memory_backend(root: &Path) -> MemoryBackendConfig {
+fn with_memory_defaults(mut config: MemoryConfig) -> MemoryConfig {
+    config.backend = normalize_memory_backend_name(&config.backend);
+    let defaults = FileMemoryConfig::default();
+    for (value, default) in [
+        (&mut config.file.sak_path, defaults.sak_path),
+        (&mut config.file.sam_path, defaults.sam_path),
+        (&mut config.file.ltm_root, defaults.ltm_root),
+    ] {
+        if value.trim().is_empty() {
+            *value = default;
+        }
+    }
+    config
+}
+
+pub fn load_memory_backend(root: &Path) -> MemoryConfig {
     if let Some(config) = load_memory_backend_from_yaml(root) {
-        return config.with_defaults();
+        return with_memory_defaults(config);
     }
 
     if let Ok(content) = fs::read_to_string(memory_backend_path(root))
-        && let Ok(config) = serde_json::from_str::<MemoryBackendConfig>(&content)
+        && let Ok(config) = serde_json::from_str::<MemoryConfig>(&content)
     {
         static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
         if once_should_fire(&YAML_FALLBACK_WARN) {
@@ -159,9 +73,9 @@ pub fn load_memory_backend(root: &Path) -> MemoryBackendConfig {
                 "memory backend config not found in YAML, falling back to memory-backend.json"
             );
         }
-        return config.with_defaults();
+        return with_memory_defaults(config);
     }
-    MemoryBackendConfig::default()
+    with_memory_defaults(MemoryConfig::default())
 }
 
 /// Returns `true` only for the first caller of the given [`std::sync::Once`]
@@ -183,7 +97,6 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
 
     ensure_layout_dirs(root)?;
     ensure_credential_layout(root)?;
-    update_org_yaml_prompt_paths(root)?;
     ensure_managed_skills_manifest(root)?;
     migrate_legacy_skill_links(root)
 }
@@ -225,7 +138,7 @@ pub fn distributed_workspace_names(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn ensure_layout_dirs(root: &Path) -> Result<(), String> {
-    let backend = load_memory_backend(root).with_defaults();
+    let backend = load_memory_backend(root);
     for dir in [
         config_dir(root),
         credential_dir(root),
@@ -252,69 +165,25 @@ pub fn ensure_credential_layout(root: &Path) -> Result<(), String> {
     fs::create_dir_all(&canonical)
         .map_err(|e| format!("Failed to create '{}': {e}", canonical.display()))?;
 
-    if !crate::config::allows_host_defaults() {
+    if !crate::config::allows_host_defaults() || path_exists(&legacy) {
         return Ok(());
     }
-    if path_exists(&legacy) {
-        if same_canonical_path(&legacy, &canonical) {
-            return Ok(());
-        }
-
-        migrate_legacy_credential_entries(&legacy, &canonical)?;
-        remove_link_or_path(&legacy)?;
+    if let Some(parent) = legacy.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
     }
-
-    if !path_exists(&legacy) {
-        if let Some(parent) = legacy.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
-        }
-        create_symlink_entry(&canonical, &legacy, true)?;
-    }
-
-    Ok(())
+    create_symlink_entry(&canonical, &legacy, true)
 }
 
-fn migrate_legacy_credential_entries(legacy: &Path, canonical: &Path) -> Result<(), String> {
-    for entry in read_dir_resolved(legacy)? {
-        let Some(name) = entry.file_name() else {
-            continue;
-        };
-        let destination = canonical.join(name);
-        if path_exists(&destination) {
-            continue;
-        }
-        copy_path_resolving_symlinks(&entry, &destination)?;
-    }
-
-    Ok(())
-}
-
-fn load_memory_backend_from_yaml(root: &Path) -> Option<MemoryBackendConfig> {
+fn load_memory_backend_from_yaml(root: &Path) -> Option<MemoryConfig> {
     if crate::config::runtime_root().as_deref() == Some(root)
         && let Some(config) = crate::config::snapshot()
     {
-        return config.memory.clone().map(memory_backend_from_config);
+        return config.memory.clone();
     }
     let path = crate::config::config_path::config_path_in(root);
     let config = crate::config::config_path::load_config_file(&path).ok()??;
-    config.memory.map(memory_backend_from_config)
-}
-
-fn memory_backend_from_config(config: crate::config::MemoryConfig) -> MemoryBackendConfig {
-    MemoryBackendConfig {
-        version: MEMORY_LAYOUT_VERSION,
-        backend: config.backend,
-        file: FileMemoryBackendConfig {
-            sak_path: config.file.sak_path,
-            sam_path: config.file.sam_path,
-            ltm_root: config.file.ltm_root,
-        },
-        mcp: McpMemoryBackendConfig {
-            endpoint: config.mcp.endpoint,
-            access_key_env: config.mcp.access_key_env,
-        },
-    }
+    config.memory
 }
 
 fn normalize_provider_name(value: &str) -> Option<String> {
@@ -438,62 +307,8 @@ fn normalize_components(path: &Path) -> Vec<Component<'_>> {
         .collect()
 }
 
-fn read_dir_resolved(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let root = resolved_existing_dir(path).unwrap_or_else(|| path.to_path_buf());
-    let entries =
-        fs::read_dir(&root).map_err(|e| format!("Failed to read '{}': {e}", root.display()))?;
-    Ok(entries.flatten().map(|entry| entry.path()).collect())
-}
-
-fn resolved_existing_dir(path: &Path) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() {
-        fs::canonicalize(path).ok()
-    } else {
-        Some(path.to_path_buf())
-    }
-}
-
 fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
-}
-
-fn copy_path_resolving_symlinks(src: &Path, dest: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(src)
-        .map_err(|e| format!("Failed to stat '{}': {e}", src.display()))?;
-    if meta.file_type().is_symlink() {
-        let resolved = fs::canonicalize(src)
-            .map_err(|e| format!("Failed to resolve symlink '{}': {e}", src.display()))?;
-        return copy_path_resolving_symlinks(&resolved, dest);
-    }
-
-    if meta.is_dir() {
-        fs::create_dir_all(dest)
-            .map_err(|e| format!("Failed to create '{}': {e}", dest.display()))?;
-        let entries =
-            fs::read_dir(src).map_err(|e| format!("Failed to read '{}': {e}", src.display()))?;
-        for entry in entries.flatten() {
-            let child = entry.path();
-            let Some(name) = child.file_name() else {
-                continue;
-            };
-            copy_path_resolving_symlinks(&child, &dest.join(name))?;
-        }
-        return Ok(());
-    }
-
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
-    }
-    fs::copy(src, dest).map_err(|e| {
-        format!(
-            "Failed to copy '{}' -> '{}': {e}",
-            src.display(),
-            dest.display()
-        )
-    })?;
-    Ok(())
 }
 
 fn remove_link_or_path(path: &Path) -> Result<(), String> {
@@ -502,49 +317,26 @@ fn remove_link_or_path(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("Failed to stat '{}': {error}", path.display())),
     };
-    if meta.file_type().is_symlink() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTypeExt;
-
-            if meta.file_type().is_symlink_dir() {
-                return remove_dir_idempotent(path);
-            }
+    #[cfg(windows)]
+    let symlink_dir = {
+        use std::os::windows::fs::FileTypeExt;
+        meta.file_type().is_symlink_dir()
+    };
+    #[cfg(not(windows))]
+    let symlink_dir = false;
+    let removed = if meta.is_dir() {
+        remove_dir_all_if_present(path)
+    } else if symlink_dir {
+        match fs::remove_dir(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            result => result.map(|()| true),
         }
-        return remove_file_idempotent(path);
-    }
-
-    if meta.is_dir() {
-        remove_dir_all_idempotent(path)
     } else {
-        #[cfg(windows)]
-        {
-            match fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(file_err) if file_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(file_err) if meta.file_type().is_symlink() => {
-                    fs::remove_dir(path).or_else(|dir_err| {
-                        if dir_err.kind() == std::io::ErrorKind::NotFound {
-                            return Ok(());
-                        }
-                        Err(dir_err)
-                    }).map_err(|dir_err| {
-                        format!(
-                            "Failed to remove '{}': {file_err}; fallback remove_dir also failed: {dir_err}",
-                            path.display()
-                        )
-                    })
-                }
-                Err(file_err) => {
-                    Err(format!("Failed to remove '{}': {file_err}", path.display()))
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            remove_file_idempotent(path)
-        }
-    }
+        remove_file_if_present(path)
+    };
+    removed
+        .map(|_| ())
+        .map_err(|error| format!("Failed to remove '{}': {error}", path.display()))
 }
 
 /// Accept the lowercase hexadecimal Git object names used by review markers.
@@ -556,35 +348,12 @@ pub fn is_valid_commit_sha(commit: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn remove_file_idempotent(path: &Path) -> Result<(), String> {
-    remove_file_if_present(path)
-        .map(|_| ())
-        .map_err(|error| format!("Failed to remove '{}': {error}", path.display()))
-}
-
 pub fn remove_file_if_present(path: &Path) -> std::io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-// Only reachable from the `#[cfg(windows)]` symlink-removal branch in
-// `remove_link_or_path`; dead on other platforms.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn remove_dir_idempotent(path: &Path) -> Result<(), String> {
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("Failed to remove '{}': {error}", path.display())),
-    }
-}
-
-fn remove_dir_all_idempotent(path: &Path) -> Result<(), String> {
-    remove_dir_all_if_present(path)
-        .map(|_| ())
-        .map_err(|error| format!("Failed to remove '{}': {error}", path.display()))
 }
 
 pub fn remove_dir_all_if_present(path: &Path) -> std::io::Result<bool> {
@@ -688,19 +457,11 @@ mod credential_layout_tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         }
-        fs::write(
-            org_schema_path(&root),
-            "promptFile: role-context/example.md\n",
-        )
-        .unwrap();
         for _ in 0..2 {
             prepare(&root);
             for (path, content) in &files {
                 assert_eq!(fs::read_to_string(path).unwrap(), *content);
             }
-            let org: serde_yaml::Value =
-                serde_yaml::from_str(&fs::read_to_string(org_schema_path(&root)).unwrap()).unwrap();
-            assert_eq!(org["promptFile"], "agents/example.md");
         }
     }
 

@@ -8,7 +8,7 @@ use serde_json::json;
 use sqlx::{PgPool, QueryBuilder, Row};
 
 use super::AppState;
-use super::respond::{Reply, ok, pool_unavailable_error};
+use super::respond::{Reply, ok, require_config_pool};
 use crate::error::{AppError, AppResult};
 
 fn internal(error: sqlx::Error) -> AppError {
@@ -48,7 +48,7 @@ pub async fn list_messages(
     State(state): State<AppState>,
     Query(params): Query<ListMessagesQuery>,
 ) -> AppResult<Reply> {
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     let messages = list_messages_pg(pool, &params).await.map_err(internal)?;
     Ok(ok(json!({"messages": messages})))
 }
@@ -67,7 +67,7 @@ pub async fn create_message(
         .clone()
         .unwrap_or_else(|| "chat".to_string());
 
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     let message = create_message_pg(pool, &body, &sender_type, &message_type).await;
     Ok((StatusCode::CREATED, Json(message.map_err(internal)?)))
 }

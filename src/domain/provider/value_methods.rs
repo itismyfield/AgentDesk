@@ -1,7 +1,7 @@
 use super::{
-    LegacyDispatchKind, ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior,
-    ProviderDescriptor, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
-    StreamJsonDialectId, derived_counterpart_ids, provider_catalog,
+    ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior, ProviderDescriptor,
+    ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter, derived_counterpart_ids,
+    provider_catalog,
 };
 
 impl ProviderKind {
@@ -45,14 +45,6 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.execution_adapter)
     }
 
-    #[cfg(test)]
-    pub fn stream_json_dialect(&self) -> Option<StreamJsonDialectId> {
-        match self.execution_adapter()? {
-            ProviderExecutionAdapter::StreamJsonCli(dialect) => Some(dialect),
-            _ => None,
-        }
-    }
-
     pub fn compaction_adapter(&self) -> Option<ProviderCompactionAdapter> {
         self.catalog_entry().map(|entry| entry.compaction_adapter)
     }
@@ -89,22 +81,6 @@ impl ProviderKind {
             .collect()
     }
 
-    #[cfg(test)]
-    pub fn cli_init_label(&self) -> &'static str {
-        self.catalog_entry()
-            .map(|entry| entry.cli_init_label)
-            .unwrap_or("claude")
-    }
-
-    pub fn legacy_streaming_dispatch_kind(&self) -> LegacyDispatchKind {
-        match self {
-            Self::Claude => LegacyDispatchKind::Claude,
-            Self::Codex => LegacyDispatchKind::Codex,
-            Self::Antigravity => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Agy),
-            Self::Unsupported(name) => LegacyDispatchKind::Unsupported(name.clone()),
-        }
-    }
-
     pub fn provider_for_cli_init_index(index: usize) -> Option<Self> {
         provider_catalog()
             .get(index)
@@ -121,26 +97,6 @@ impl ProviderKind {
     /// Parse a provider string, returning Unsupported for unknown providers.
     pub fn from_str_or_unsupported(raw: &str) -> Self {
         Self::from_str(raw).unwrap_or_else(|| Self::Unsupported(raw.trim().to_string()))
-    }
-
-    /// Returns generic provider environment variables for auto-compact.
-    ///
-    /// Claude intentionally has no generic percent environment variable: its
-    /// launch path resolves a model-aware absolute
-    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from launch provenance instead.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn compact_env_vars(&self, percent: u64) -> Vec<(String, String)> {
-        let Some(adapter) = self.compaction_adapter() else {
-            return Vec::new();
-        };
-        match adapter {
-            ProviderCompactionAdapter::ClaudeEnvironment => {
-                let _ = percent;
-                Vec::new()
-            }
-            ProviderCompactionAdapter::CodexCli
-            | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
-        }
     }
 
     /// Default context window size in tokens for this provider.

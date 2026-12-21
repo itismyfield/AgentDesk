@@ -1,5 +1,4 @@
 //! Runtime auth projections retain the org loader's recovery registration.
-use super::fallback::FallbackPolicy;
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::{ProfileBinding, ProviderAuthProfileDef};
 use crate::services::org_catalog::{
@@ -28,12 +27,6 @@ pub fn codex_subscription_profile(profile: &str) -> bool {
 pub fn provider_auth_primary_profiles() -> PrimaryProfileMap {
     load_runtime_auth_catalog()
         .map(|snapshot| snapshot.primary_profiles)
-        .unwrap_or_default()
-}
-
-pub(crate) fn provider_auth_fallback_policies() -> HashMap<String, FallbackPolicy> {
-    load_runtime_auth_catalog()
-        .map(|snapshot| snapshot.fallback_policies)
         .unwrap_or_default()
 }
 

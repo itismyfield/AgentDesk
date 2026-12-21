@@ -1,8 +1,8 @@
 //! Session-guard host test that scripts tmux through the discord host-defer gate, moved out of KRX
 //! provider_cli.
 
-use crate::services::provider_cli::io::save_launch_artifact;
 use crate::services::provider_cli::registry::LaunchArtifact;
+use crate::services::provider_cli::registry::save_launch_artifact;
 use crate::services::provider_cli::session_guard::*;
 use crate::services::session_host;
 use chrono::Utc;

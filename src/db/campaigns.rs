@@ -1,6 +1,6 @@
 //! Durable, revision-fenced campaign DAGs on the canonical PostgreSQL pool.
 //! Callers write node state; github-sync also makes linked nodes follow their issue (`issue_sync`).
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -622,6 +622,45 @@ pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<Campaign
     Ok(rows.into_iter().map(|v| v.0).collect())
 }
 
+const SUMMARY_SQL: &str = concat!(
+    "WITH page AS MATERIALIZED (",
+    campaign_page_sql!("id, updated_at, document"),
+    r#")
+        SELECT ((document - 'node_limit_warned_at') || jsonb_build_object(
+            'nodes', COALESCE((
+                SELECT jsonb_agg(node - $3::TEXT[] ORDER BY ordinal)
+                FROM jsonb_array_elements(document->'nodes') WITH ORDINALITY AS nodes(node, ordinal)
+            ), '[]'::jsonb),
+            'nodes_partial', true
+        ))::TEXT
+        FROM page "#,
+    campaign_page_sql!(@order),
+);
+
+pub async fn list_summary(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+    omitted_node_fields: &[&str],
+) -> Result<Vec<(Campaign, Box<serde_json::value::RawValue>)>, CampaignError> {
+    let rows: Vec<String> = sqlx::query_scalar(SUMMARY_SQL)
+        .bind(limit)
+        .bind(offset)
+        .bind(omitted_node_fields)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter()
+        .map(|document| -> Result<_, serde_json::Error> {
+            let campaign: Campaign = serde_json::from_str(&document)?;
+            Ok((
+                campaign,
+                serde_json::value::RawValue::from_string(document)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| CampaignError::Database(sqlx::Error::Decode(Box::new(error))))
+}
+
 pub async fn get(pool: &PgPool, id: &str) -> Result<Campaign, CampaignError> {
     sqlx::query_scalar::<_, Json<Campaign>>("SELECT document FROM campaigns WHERE id = $1")
         .bind(id)
@@ -676,7 +715,7 @@ pub fn issue_ref(raw: &str) -> Option<(String, i64)> {
 pub async fn live_status(
     pool: &PgPool,
     campaigns: &[Campaign],
-) -> Result<HashMap<String, HashMap<String, NodeLiveStatus>>, CampaignError> {
+) -> Result<BTreeMap<String, BTreeMap<String, NodeLiveStatus>>, CampaignError> {
     let mut nodes_by_issue: HashMap<(String, i64), Vec<(&str, &str)>> = HashMap::new();
     for campaign in campaigns {
         for node in &campaign.nodes {
@@ -688,7 +727,7 @@ pub async fn live_status(
             }
         }
     }
-    let mut live: HashMap<String, HashMap<String, NodeLiveStatus>> = HashMap::new();
+    let mut live: BTreeMap<String, BTreeMap<String, NodeLiveStatus>> = BTreeMap::new();
     if nodes_by_issue.is_empty() {
         return Ok(live);
     }
@@ -815,16 +854,8 @@ pub async fn create(
     id: String,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
-    create_with_deploy_targets(pool, id, input, &deploy_checks::Targets::default()).await
-}
-
-pub async fn create_with_deploy_targets(
-    pool: &PgPool,
-    id: String,
-    input: CampaignInput,
-    targets: &deploy_checks::Targets,
-) -> Result<Campaign, CampaignError> {
-    Ok(create_with_warning(pool, id, input, targets)
+    let targets = deploy_checks::Targets::default();
+    Ok(create_with_warning(pool, id, input, &targets)
         .await?
         .campaign)
 }
@@ -870,28 +901,9 @@ pub async fn replace(
     expected_revision: i64,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
-    replace_with_deploy_targets(
-        pool,
-        id,
-        expected_revision,
-        input,
-        &deploy_checks::Targets::default(),
-    )
-    .await
-}
-
-pub async fn replace_with_deploy_targets(
-    pool: &PgPool,
-    id: &str,
-    expected_revision: i64,
-    input: CampaignInput,
-    targets: &deploy_checks::Targets,
-) -> Result<Campaign, CampaignError> {
-    Ok(
-        replace_with_warning(pool, id, expected_revision, input, targets)
-            .await?
-            .campaign,
-    )
+    let targets = deploy_checks::Targets::default();
+    let write = replace_with_warning(pool, id, expected_revision, input, &targets).await?;
+    Ok(write.campaign)
 }
 
 pub async fn replace_with_warning(

@@ -11,10 +11,6 @@ tokio::task_local! {
     static TURN_IDENTITY: (ProviderKind, Option<String>);
 }
 
-pub async fn with_recovery_start<F: Future>(lease: RecoveryLease, future: F) -> F::Output {
-    RECOVERY_START.scope(lease, future).await
-}
-
 pub fn recovery_start_active() -> bool {
     RECOVERY_START.try_with(|_| ()).is_ok()
 }
@@ -126,7 +122,7 @@ mod tests {
     use super::*;
     use crate::services::agent_recovery::{
         DetectorSignal, ObserveInput,
-        tests::{CHANNEL, enabled_runtime},
+        tests::{CHANNEL, acknowledge, enabled_runtime},
     };
 
     #[test]
@@ -166,7 +162,7 @@ mod tests {
         let mut stale = lease.clone();
         stale.generation -= 1;
         assert!(!allows(state, &ProviderKind::Codex, None, Some(&stale)));
-        runtime.acknowledge_start(&lease).unwrap();
+        acknowledge(&mut runtime);
         assert!(allows(
             &runtime.states[CHANNEL],
             &ProviderKind::Codex,
@@ -205,7 +201,7 @@ mod tests {
             Some("monitoring"),
             Some(&lease)
         ));
-        runtime.acknowledge_start(&lease).unwrap();
+        acknowledge(&mut runtime);
         let state = &runtime.states[CHANNEL];
         assert!(!allows(state, &ProviderKind::Codex, None, None));
         assert!(!allows(state, &ProviderKind::Codex, Some("claude"), None));

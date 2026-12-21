@@ -15,7 +15,7 @@ use crate::services::{
     discord::prompt_builder::audit, memory::backend_state, provider::ProviderKind,
 };
 
-use super::respond::pool_unavailable_error;
+use super::respond::require_config_pool;
 use super::{AppState, agents_turn_target::resolve_agent_turn_target};
 
 mod anchors;
@@ -51,7 +51,7 @@ async fn binding(
     params: AuditQuery,
 ) -> AppResult<(ProviderKind, u64, Option<String>)> {
     let target = resolve_agent_turn_target(
-        pool(state)?,
+        require_config_pool(state.pg_pool_ref())?,
         state.health_registry.as_deref(),
         id,
         params.provider.as_deref(),
@@ -79,12 +79,8 @@ async fn binding(
     Ok((provider, channel, current))
 }
 
-fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
-    state.pg_pool_ref().ok_or_else(pool_unavailable_error)
-}
-
 fn database_error() -> AppError {
-    AppError::internal("prompt audit query failed").with_code(ErrorCode::Database)
+    AppError::database("prompt audit query failed")
 }
 
 async fn load_snapshot(
@@ -112,7 +108,7 @@ pub(super) async fn prompt(
     Query(query): Query<AuditQuery>,
 ) -> AppResult<impl IntoResponse> {
     let (provider, channel, current) = binding(&state, &id, query).await?;
-    let pool = pool(&state)?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
     let snapshot = load_snapshot(pool, &provider, channel, current.as_deref()).await?;
     let snapshot = snapshot.map(|snapshot| snapshot.saved);
     let manifest = match &snapshot {
@@ -142,7 +138,13 @@ pub(super) async fn anchors(
     Query(query): Query<AuditQuery>,
 ) -> AppResult<impl IntoResponse> {
     let (provider, channel, current) = binding(&state, &id, query).await?;
-    let snapshot = load_snapshot(pool(&state)?, &provider, channel, current.as_deref()).await?;
+    let snapshot = load_snapshot(
+        require_config_pool(state.pg_pool_ref())?,
+        &provider,
+        channel,
+        current.as_deref(),
+    )
+    .await?;
     let health = backend_state(crate::domain::memory::MemoryBackendKind::Memento);
     let canon = audit::canon(&state.config, &id, &provider);
     let body = anchors::response(&id, &provider, current, snapshot.as_ref(), health, &canon);

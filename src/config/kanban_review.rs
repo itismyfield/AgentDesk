@@ -13,9 +13,3 @@ pub struct KanbanConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_alert_threshold: Option<u32>,
 }
-
-impl KanbanConfig {
-    pub fn is_empty(&self) -> bool {
-        self.relay_alert_threshold.is_none()
-    }
-}

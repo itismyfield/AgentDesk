@@ -105,37 +105,51 @@ fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
     }
 }
 
-fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
-    let background =
-        trim_non_empty(&body.background).ok_or_else(|| "background is required".to_string())?;
+struct IssueBodyParts {
+    background: String,
+    content: Vec<String>,
+    dod: Vec<String>,
+    block_on: Vec<i64>,
+}
+
+fn validate_issue_body(body: &CreateIssueBody) -> Result<IssueBodyParts, Vec<String>> {
+    let mut errors = Vec::new();
+    let background = trim_non_empty(&body.background);
+    if background.is_none() {
+        errors.push("background is required".to_string());
+    }
     let content = normalize_string_list(&body.content);
     if content.is_empty() {
-        return Err("content must contain at least one item".to_string());
+        errors.push("content must contain at least one item".to_string());
     }
     let dod = normalize_string_list(&body.dod);
     if dod.is_empty() {
-        return Err("dod must contain at least one item".to_string());
+        errors.push("dod must contain at least one item".to_string());
+    } else if dod.len() > 10 {
+        errors.push("dod items must be 10 or fewer".to_string());
     }
-    if dod.len() > 10 {
-        return Err("dod items must be 10 or fewer".to_string());
+    let block_on = normalize_block_on_issue_numbers(body)
+        .map_err(|error| errors.push(error))
+        .ok();
+    match (background, block_on) {
+        (Some(background), Some(block_on)) if errors.is_empty() => Ok(IssueBodyParts {
+            background,
+            content,
+            dod,
+            block_on,
+        }),
+        _ => Err(errors),
     }
+}
 
-    let mut dependencies = body
+fn render_issue_body(body: &CreateIssueBody, parts: &IssueBodyParts) -> String {
+    let mut dependencies: Vec<String> = body
         .dependencies
-        .as_deref()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(render_dependency_line)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let block_on_issue_numbers = normalize_block_on_issue_numbers(body)?;
-    dependencies.extend(
-        block_on_issue_numbers
-            .into_iter()
-            .map(|issue_number| format!("- #{issue_number}")),
-    );
+        .iter()
+        .flatten()
+        .filter_map(render_dependency_line)
+        .collect();
+    dependencies.extend(parts.block_on.iter().map(|issue| format!("- #{issue}")));
     let risks = body
         .risks
         .as_deref()
@@ -149,11 +163,11 @@ fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
 
     let mut lines = vec![
         "## 배경".to_string(),
-        background,
+        parts.background.clone(),
         String::new(),
         "## 내용".to_string(),
     ];
-    lines.extend(content.into_iter().map(|item| format!("- {item}")));
+    lines.extend(parts.content.iter().map(|item| format!("- {item}")));
 
     if !dependencies.is_empty() {
         lines.push(String::new());
@@ -180,29 +194,9 @@ fn build_pmd_issue_body(body: &CreateIssueBody) -> Result<String, String> {
 
     lines.push(String::new());
     lines.push("## DoD".to_string());
-    lines.extend(dod.into_iter().map(|item| format!("- [ ] {item}")));
+    lines.extend(parts.dod.iter().map(|item| format!("- [ ] {item}")));
 
-    Ok(lines.join("\n"))
-}
-
-fn collect_issue_body_validation_errors(body: &CreateIssueBody) -> Vec<String> {
-    let mut errors = Vec::new();
-    if trim_non_empty(&body.background).is_none() {
-        errors.push("background is required".to_string());
-    }
-    if normalize_string_list(&body.content).is_empty() {
-        errors.push("content must contain at least one item".to_string());
-    }
-    let dod = normalize_string_list(&body.dod);
-    if dod.is_empty() {
-        errors.push("dod must contain at least one item".to_string());
-    } else if dod.len() > 10 {
-        errors.push("dod items must be 10 or fewer".to_string());
-    }
-    if let Err(error) = normalize_block_on_issue_numbers(body) {
-        errors.push(error);
-    }
-    errors
+    lines.join("\n")
 }
 
 fn issue_create_capabilities() -> Value {
@@ -266,7 +260,9 @@ pub async fn create_issue(
         if trim_non_empty(&body.title).is_none() {
             validation_warnings.push("title is required".to_string());
         }
-        validation_warnings.extend(collect_issue_body_validation_errors(&body));
+        let parts = validate_issue_body(&body)
+            .map_err(|errors| validation_warnings.extend(errors))
+            .ok();
         let block_on_issue_numbers = normalize_block_on_issue_numbers(&body).unwrap_or_default();
         let mut reply = json!({
             "dry_run": true,
@@ -274,14 +270,14 @@ pub async fn create_issue(
             "unsupported_features": unsupported_features,
             "block_on": block_on_issue_numbers,
         });
-        if let Some(error) = validation_warnings.first().cloned() {
+        let (None, Some(parts)) = (validation_warnings.first().cloned(), parts) else {
             validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
-            reply["error"] = json!(error);
+            reply["error"] = json!(validation_warnings.first());
             reply["validation_warnings"] = json!(validation_warnings);
             return Ok(unprocessable(reply));
-        }
+        };
 
-        let issue_body = build_pmd_issue_body(&body).expect("validated issue body must render");
+        let issue_body = render_issue_body(&body, &parts);
         if let (Some(pool), Some(agent_id)) = (state.pg_pool_ref(), agent_id.as_deref()) {
             match resolve_known_agent_id_pg(pool, Some(agent_id)).await {
                 Ok(Some(_)) => {}
@@ -314,14 +310,15 @@ pub async fn create_issue(
         Ok::<_, String>((
             state.config.github.issue_repo(&body.repo)?,
             trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
-            build_pmd_issue_body(&body)?,
-            normalize_block_on_issue_numbers(&body)?,
+            validate_issue_body(&body).map_err(|mut errors| errors.swap_remove(0))?,
         ))
     })();
-    let (repo, title, issue_body, block_on_issue_numbers) = match validated {
+    let (repo, title, parts) = match validated {
         Ok(validated) => validated,
         Err(error) => return Ok(respond::error(StatusCode::UNPROCESSABLE_ENTITY, error)),
     };
+    let issue_body = render_issue_body(&body, &parts);
+    let block_on_issue_numbers = parts.block_on;
 
     let issue_create_request =
         GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
@@ -679,7 +676,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
 }
 
 fn database_error(error: impl std::fmt::Display) -> AppError {
-    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
+    AppError::database(error.to_string())
 }
 
 fn repo_json(row: &PgRow) -> Value {
@@ -693,9 +690,7 @@ fn repo_json(row: &PgRow) -> Value {
 
 /// GET /api/github/repos
 pub async fn list_repos(State(state): State<AppState>) -> AppResult<Reply> {
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
+    let pool = respond::require_config_pool(state.pg_pool_ref())?;
     let rows = sqlx::query(
         "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
          FROM github_repos
@@ -716,9 +711,7 @@ pub async fn register_repo(
     if body.id.is_empty() || !body.id.contains('/') {
         return Err(AppError::bad_request("id must be in 'owner/repo' format"));
     }
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
+    let pool = respond::require_config_pool(state.pg_pool_ref())?;
     crate::db::postgres::register_repo(pool, &body.id)
         .await
         .map_err(database_error)?;
@@ -740,9 +733,7 @@ pub async fn sync_repo(
     Path((owner, repo)): Path<(String, String)>,
 ) -> AppResult<Reply> {
     let repo_id = format!("{owner}/{repo}");
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(respond::pool_unavailable_error)?;
+    let pool = respond::require_config_pool(state.pg_pool_ref())?;
     let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_repos WHERE id = $1")
         .bind(&repo_id)
         .fetch_one(pool)

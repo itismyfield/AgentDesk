@@ -21,14 +21,13 @@ pub(super) fn runtime_path_entries() -> Vec<PathBuf> {
             .map(|path| std::env::split_paths(path).collect())
             .unwrap_or_default();
     }
-    let mut entries = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    extend_split_paths(std::env::var_os("PATH"), &mut entries, &mut seen);
-    extend_split_paths(resolve_login_shell_path_os(), &mut entries, &mut seen);
-    for dir in standard_fallback_dirs() {
-        push_unique_path(dir, &mut entries, &mut seen);
-    }
+    let search_paths = [std::env::var_os("PATH"), resolve_login_shell_path_os()];
+    let split = search_paths
+        .iter()
+        .flatten()
+        .filter(|value| !os_value_is_empty(value))
+        .flat_map(std::env::split_paths);
+    let entries = unique_paths(split.chain(standard_fallback_dirs()));
 
     if let Some(path) = join_paths_lossy(entries.clone()) {
         let _ = PREPARED_RUNTIME_PATH.set(path);

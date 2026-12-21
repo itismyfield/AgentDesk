@@ -1,10 +1,4 @@
 {
-  "src/config/session_hosts/approval_store.rs": 1,
-  "src/config/test_instance.rs": 11,
-  "src/db/o_piece_attempts.rs": 7,
-  "src/db/o_piece_delivery.rs": 9,
-  "src/db/replay_disposition/hold_notice.rs": 1,
-  "src/db/replay_disposition/receipt.rs": 1,
   "src/domain/file_sync.rs": 1,
   "src/domain/outbound/key.rs": 2,
   "src/domain/outbound/result.rs": 3,

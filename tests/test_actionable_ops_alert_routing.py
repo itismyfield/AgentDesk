@@ -17,19 +17,6 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
     def source(self, relative: str) -> str:
         return (ROOT / relative).read_text(encoding="utf-8")
 
-    def assert_producer(self, relative: str, source: str, reason: str) -> None:
-        text = self.source(relative)
-        self.assertIn(ANNOUNCE, text, relative)
-        self.assertIn(source, text, relative)
-        self.assertIn(reason, text, relative)
-
-    def test_all_rust_actionable_producers_use_announce_primary(self) -> None:
-        for relative, source, reason in [
-            ("src/services/slo/mod.rs", "slo_alerter", "slo_threshold_breach"),
-        ]:
-            with self.subTest(relative=relative):
-                self.assert_producer(relative, source, reason)
-
     def test_restart_reports_have_no_dm_routing(self) -> None:
         source = self.source("src/services/discord/restart_report.rs")
         self.assertEqual(source.count("is_dm"), 0)

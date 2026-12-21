@@ -15,6 +15,28 @@ use super::worker_recovery::WorkerLocalTerminalReason;
 use crate::eventbus::{BatchBuffer, BroadcastTx};
 use crate::services::cluster::node_registry::ClusterRuntime;
 
+macro_rules! worker_event {
+    ($level:ident, $spec:expr, $($rest:tt)+) => {{
+        let spec = $spec;
+        tracing::$level!(
+            worker = spec.name,
+            target = spec.target,
+            observability_target = spec.target,
+            kind = spec.kind.as_doc_str(),
+            stage = spec.start_stage.as_doc_str(),
+            order = spec.start_order,
+            restart = spec.restart_policy.as_doc_str(),
+            shutdown = spec.shutdown_policy.as_doc_str(),
+            execution_scope = spec.execution_scope.as_doc_str(),
+            owner = spec.owner,
+            health = spec.health_owner,
+            responsibility = spec.responsibility,
+            notes = spec.notes,
+            $($rest)+
+        )
+    }};
+}
+
 mod registry;
 mod status;
 
@@ -31,26 +53,6 @@ pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_ac
 
 #[cfg(unix)]
 type TranscriptContext = fn() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BootStepId {
-    RefreshMemoryHealth,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BootStepSpec {
-    id: BootStepId,
-    name: &'static str,
-    responsibility: &'static str,
-    order: u8,
-}
-
-const BOOT_ONLY_STEPS: [BootStepSpec; 1] = [BootStepSpec {
-    id: BootStepId::RefreshMemoryHealth,
-    name: "refresh_memory_health_for_startup",
-    responsibility: "Prime runtime memory backend health before long-lived workers start",
-    order: 10,
-}];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerWorkerId {

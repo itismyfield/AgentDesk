@@ -1198,9 +1198,10 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
         ]);
         serde_json::from_value::<CampaignInput>(input).unwrap()
     };
-    let start = campaigns::create_with_deploy_targets(&pool, "patch".into(), plan(), &targets)
+    let start = campaigns::create_with_warning(&pool, "patch".into(), plan(), &targets)
         .await
-        .unwrap();
+        .unwrap()
+        .campaign;
     assert!(ledger::dependency_held(&start.nodes[0]));
     assert_eq!(launch_order("patch").await, json!([]));
     let armed = start.nodes[0].deploy_verification.as_ref().unwrap();
@@ -1436,9 +1437,10 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
     );
 
     for (id, expire) in [("repair", false), ("expire", true)] {
-        let initial = campaigns::create_with_deploy_targets(&pool, id.into(), plan(), &targets)
+        let initial = campaigns::create_with_warning(&pool, id.into(), plan(), &targets)
             .await
-            .unwrap();
+            .unwrap()
+            .campaign;
         let armed_at = initial.nodes[0]
             .deploy_verification
             .as_ref()

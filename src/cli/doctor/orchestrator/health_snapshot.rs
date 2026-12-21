@@ -40,7 +40,7 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             attach_checker_evidence(&cfg, &mut body, || {
                 crate::cli::client::get_json_at(
                     &base,
-                    crate::cli::doctor::startup::LATEST_STARTUP_DOCTOR_ENDPOINT,
+                    crate::cli::doctor::contract::LATEST_STARTUP_DOCTOR_ENDPOINT,
                 )
             });
             HealthSnapshot {

@@ -57,7 +57,6 @@ pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
 mod search;
-pub(crate) mod session_activity;
 mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
