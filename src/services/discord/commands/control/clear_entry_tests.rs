@@ -1,5 +1,3 @@
-//! `/clear` and `!clear` with a failing queue file, marker, boundary or stop still answer the
-//! cleared notice once with one warning, and leave the channel cleared for every later reader.
 #![cfg(unix)]
 
 use crate::services::session_host;
@@ -322,12 +320,19 @@ async fn run_matrix(entry: Entry) {
         let replies = rig.clear(entry, channel).await;
 
         // The queued input waits; the dequeued one is starting and an active turn's is running.
-        let count = match fault {
-            Fault::CorruptMarker => "대기 메시지 수를 확인하지 못했어요.".to_string(),
-            Fault::ActiveMarker(_) => "대기 메시지 2건을 비웠어요.".to_string(),
-            _ => "대기 메시지 1건을 비웠어요.".to_string(),
+        let notice = match fault {
+            Fault::CorruptMarker
+            | Fault::UnreadableSnapshot
+            | Fault::MarkerRemoval { times: 2, .. }
+            | Fault::Publish(2) => {
+                "대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요."
+                    .to_string()
+            }
+            Fault::ActiveMarker(_) => {
+                format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.")
+            }
+            _ => format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요."),
         };
-        let notice = format!("{SESSION_CLEARED_RESPONSE}\n{count}");
         let expected = match fault.warning() {
             Some(warning) => format!("{notice}\n{warning}"),
             None => notice,
