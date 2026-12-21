@@ -391,7 +391,7 @@ mod work_dispatch {
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..7 {
+        for variant in 0..10 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 7).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 10).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -465,13 +465,15 @@ mod work_dispatch {
         let _hosted = readiness.claim_for_test(channel);
         let logical = "AgentDesk-claude-restarted-clear";
         let locator = channel_key(&shared, logical);
-        let idle_primary = channel == T2_CHANNEL + 4;
+        let variant = channel - T2_CHANNEL;
+        let executed = matches!(variant, 7 | 8);
+        let idle_primary = matches!(variant, 4 | 7..=9);
         let _switches = rig
             .bind(
                 &fixture.pool,
                 &shared.token_hash,
                 &locator,
-                if idle_primary {
+                if idle_primary || variant == 6 {
                     herdr::HostedState::Retired
                 } else {
                     herdr::HostedState::Bound
@@ -495,7 +497,7 @@ mod work_dispatch {
         std::fs::write(&transcript, "").unwrap();
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
-        let source = crate::domain::human_input::native_source::Source {
+        let mut source = crate::domain::human_input::native_source::Source {
             target: json!({
                 "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
             }),
@@ -522,6 +524,34 @@ mod work_dispatch {
         )
         .await;
         r3_keyed(&shared, channel, &old, &old_key).await;
+        let clear_idle = async |shared: &Arc<SharedData>| {
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let report = await_within(
+                clear_channel_session_state(
+                    &http,
+                    shared,
+                    &ProviderKind::Claude,
+                    ChannelId::new(channel),
+                    "/clear",
+                ),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            assert!(report.confirmed(), "{report:?}");
+            assert!(rig.writes().is_empty());
+            let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+            assert_eq!(notices, 0);
+            assert_ne!(
+                persisted_holds_input(&ProviderKind::Claude, &shared.token_hash)
+                    .unwrap()
+                    .get(&channel),
+                Some(&Some(true))
+            );
+        };
         if committed {
             use crate::services::discord::turn_finalizer::native_effects::{
                 capture_evidence, port_for_tests,
@@ -578,33 +608,10 @@ mod work_dispatch {
                         ..
                     }
                 ));
-                assert!(rig.writes().is_empty());
+                clear_idle(&shared).await;
                 return;
             }
         }
-        let clear_idle = || async {
-            let http = Arc::new(poise::serenity_prelude::Http::new(""));
-            let report = await_within(
-                clear_channel_session_state(
-                    &http,
-                    &shared,
-                    &ProviderKind::Claude,
-                    ChannelId::new(channel),
-                    "/clear",
-                ),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-            assert!(report.confirmed(), "{report:?}");
-            assert!(rig.writes().is_empty());
-            assert_ne!(
-                persisted_holds_input(&ProviderKind::Claude, &shared.token_hash)
-                    .unwrap()
-                    .get(&channel),
-                Some(&Some(true))
-            );
-        };
         if channel == T2_CHANNEL + 5 {
             let deleted = sqlx::query("DELETE FROM sessions WHERE session_key = $1")
                 .bind(&locator)
@@ -612,10 +619,17 @@ mod work_dispatch {
                 .await
                 .unwrap();
             assert_eq!(deleted.rows_affected(), 1);
-            clear_idle().await;
+            clear_idle(&shared).await;
             return;
         }
-        let message = channel + 1;
+        if executed || variant == 9 {
+            source.target["execution_nonce"] = json!("older-primary");
+            if variant == 8 {
+                source.target["host"] = json!("tmux");
+            }
+        }
+        let message = recent + 1;
+        let text = "한국어 원본 입력";
         let mut input = inflight::InflightTurnState::new(
             ProviderKind::Claude,
             channel,
@@ -623,7 +637,7 @@ mod work_dispatch {
             7,
             message,
             0,
-            "smoke input".into(),
+            text.into(),
             Some("native".into()),
             Some(logical.into()),
             Some(source.transcript.display().to_string()),
@@ -635,7 +649,7 @@ mod work_dispatch {
         let (attempt, reservation) = r3_reserve_at(
             &shared,
             channel,
-            (message, "smoke input", Some(context)),
+            (message, text, (variant != 9).then_some(context)),
             "restarted-clear",
             &source,
             true,
@@ -648,8 +662,102 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
+        if executed {
+            use crate::db::session_transcripts::capture_native_transcript_revision;
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            use crate::services::turn_orchestrator::native_settlement as settlement;
+            use sha2::{Digest, Sha256};
+            let owner = owners.channel(channel).await.unwrap();
+            let mut store = owner.lock().await;
+            let entry = Fixture {
+                ticket: store.native_ticket(&attempt).unwrap(),
+                history: Registry::at(fixture.root.join("injected_frames.json")),
+                input: serde_json::Value::Null,
+            };
+            let proof = proof_in(
+                &entry,
+                &attempt.namespace,
+                Some("already answered"),
+                super::Disposition::Executed,
+            );
+            let (row, end) = proof.membership_range.unwrap();
+            let receipt = settlement::Receipt {
+                source: settlement::SourceId {
+                    path: entry
+                        .ticket
+                        .source
+                        .as_ref()
+                        .unwrap()
+                        .transcript
+                        .display()
+                        .to_string(),
+                    ino,
+                },
+                generation: shared.restart.current_generation,
+                kind: settlement::ReceiptKind::User,
+                row,
+                end,
+            };
+            assert!(
+                store
+                    .record_exact_receipt(
+                        &attempt,
+                        &entry.ticket,
+                        receipt,
+                        "own",
+                        &hex::encode(Sha256::digest(text.as_bytes())),
+                        proof.range.1
+                    )
+                    .await
+                    .unwrap()
+            );
+            let version = capture_native_transcript_revision(
+                &fixture.pool,
+                &turn(&input),
+                &channel.to_string(),
+            )
+            .await
+            .unwrap();
+            let (command, capture) = capture_evidence(
+                store.settlement().attempt(&attempt).unwrap(),
+                &attempt,
+                &proof,
+                None,
+                None,
+                Some(version),
+                false,
+            )
+            .unwrap();
+            store
+                .publish_effect(attempt.clone(), command, capture)
+                .await
+                .unwrap();
+            drop(store);
+            drop(owner);
+            drop(shared);
+            let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
+            clear_idle(&restarted).await;
+            let owner = restarted
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .channel(channel)
+                .await
+                .unwrap();
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Retired {
+                    disposition: Disposition::Executed,
+                    ..
+                }
+            ));
+            assert!(!state.settlement().queue_eligible(&attempt));
+            return;
+        }
         if idle_primary {
-            clear_idle().await;
+            clear_idle(&shared).await;
             return;
         }
         let refused: crate::services::turn_orchestrator::PendingQueueItem =
