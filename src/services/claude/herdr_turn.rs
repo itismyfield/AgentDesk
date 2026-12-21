@@ -573,9 +573,41 @@ pub fn not_held(nonce: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn check_input_hold(
+    owner: &HostedOwner,
+    record: &HostedExecution,
+    receipt: fn(&hold_record::HoldRecord) -> bool,
+) -> Result<(), String> {
+    let nonce = &record.execution_nonce;
+    if !input_held(nonce)? {
+        return Ok(());
+    }
+    if record.owner != *owner {
+        return Err("herdr turn: held execution owner changed".into());
+    }
+    let logical = &owner.logical_key;
+    let check = || {
+        let ports = hold_resolve::LivePorts {
+            target: &gate(record)?,
+            notice: None,
+        };
+        match hold_resolve::judge(logical, nonce, &ports, &mut None, receipt)? {
+            hold_resolve::Verdict::Clear(_) => Ok(()),
+            hold_resolve::Verdict::Kept => not_held(nonce),
+        }
+    };
+    match owner.provider.as_str() {
+        "codex" => crate::services::codex_tui::input::with_composer_mutation_lock(logical, check),
+        "claude" => {
+            crate::services::claude_tui::composer_lock::with_composer_mutation_lock(logical, check)
+        }
+        _ => not_held(nonce),
+    }
+}
+
 fn legacy_not_held(owner: &HostedOwner, record: &HostedExecution) -> Result<(), String> {
     match crate::services::claude_tui::owner_input::launch_refuses_live() {
-        Ok(()) => hold_resolve::before_start(owner, record),
+        Ok(()) => check_input_hold(owner, record, hold_resolve::delivered),
         Err(_) => Ok(()),
     }
 }

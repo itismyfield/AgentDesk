@@ -33,7 +33,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    HoldRelease, composer, gate, hold_record, hold_resolve, launched, load, not_held, release_hold,
+    HoldRelease, check_input_hold, composer, gate, hold_record, hold_resolve, launched, load,
+    not_held, release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
@@ -185,7 +186,7 @@ pub fn execute_planned(
         let settings = TurnSettings::new(&turn);
         let (nonce, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                hold_resolve::before_start(&turn.owner, record)?;
+                check_input_hold(&turn.owner, record, delivered)?;
                 let target = gate(record)?;
                 ports.confirm_bound(&turn.owner, record, &target)?;
                 let plan = plan_prompt_submit(turn.prompt)?;
@@ -199,7 +200,7 @@ pub fn execute_planned(
                 (nonce, Lineage::Replaced { previous_nonce })
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                hold_resolve::before_start(&turn.owner, record)?;
+                check_input_hold(&turn.owner, record, delivered)?;
                 settings.kept(&record.execution_nonce)?;
                 let nonce = pending_launch(&turn, &runtime, ports, record, settings)?;
                 (nonce, Lineage::Pending)
@@ -523,7 +524,7 @@ fn logged_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
     execution_source(turn.channel_id, &turn.owner.logical_key, nonce)
 }
 
-pub(crate) fn hold_source(record: &hold_record::HoldRecord) -> Option<(SourceId, u64)> {
+fn hold_source(record: &hold_record::HoldRecord) -> Option<(SourceId, u64)> {
     use crate::services::tui_prompt_dedupe::{binding_context, binding_events::codex::settled};
 
     let nonce = &record.execution_nonce;
@@ -536,6 +537,33 @@ pub(crate) fn hold_source(record: &hold_record::HoldRecord) -> Option<(SourceId,
         .source;
     let offset = binding_context::herdr_resume::start_offset(&context, &source).ok()?;
     Some((source, offset))
+}
+
+fn delivered(record: &hold_record::HoldRecord) -> bool {
+    if record.provider != "codex" {
+        return false;
+    }
+    let Some((source, start)) = hold_source(record) else {
+        return false;
+    };
+    let file = Some((source.dev, source.ino));
+    if !record.transcript.is_empty()
+        && (Path::new(&record.transcript) != source.path || record.file != file)
+    {
+        return false;
+    }
+    let mut pinned = record.clone();
+    pinned.transcript = source.path.display().to_string();
+    pinned.file = file;
+    pinned.offset_before = start.max(record.offset_before);
+    hold_resolve::transcript_matches(&pinned, |line| {
+        serde_json::from_str(line)
+            .ok()
+            .and_then(|row| crate::services::codex_tui::busy_inject::user_input(&row))
+            .is_some_and(|(body, _)| {
+                hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256
+            })
+    })
 }
 
 fn record_hold(

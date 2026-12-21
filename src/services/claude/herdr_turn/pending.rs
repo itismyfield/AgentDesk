@@ -27,7 +27,7 @@ pub(super) fn pending_source(
         {
             return Err("pending child owner changed".into());
         }
-        hold_resolve::before_start(&turn.owner, record)?;
+        check_input_hold(&turn.owner, record, hold_resolve::delivered)?;
     }
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
         if parent.is_some() {

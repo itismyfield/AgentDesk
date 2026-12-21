@@ -334,7 +334,13 @@ fn write(
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
                 true => !matches!(
-                    hold_resolve::judge(logical, &attached.nonce, &ports, &mut seen.borrow_mut()),
+                    hold_resolve::judge(
+                        logical,
+                        &attached.nonce,
+                        &ports,
+                        &mut seen.borrow_mut(),
+                        hold_resolve::delivered
+                    ),
                     Ok(hold_resolve::Verdict::Clear(_))
                 ),
                 false => input_held(&attached.nonce).unwrap_or(true),
