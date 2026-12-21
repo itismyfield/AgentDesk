@@ -14,9 +14,7 @@ Last refreshed: 2026-08-17
 `runtime.execution_identity_mode` (`config::ExecutionIdentityMode`) is the
 three-stage rollout switch for the #5071 T3 execution-identity fence. This
 runbook covers the **Legacy → Observe → Enforce** promotion decision only; the
-cutover is [`execution-identity-enforce-rollout.md`](execution-identity-enforce-rollout.md)
-and the operator-API tension is
-[`execution-identity-manual-recovery-under-enforce.md`](execution-identity-manual-recovery-under-enforce.md).
+cutover is [`execution-identity-enforce-rollout.md`](execution-identity-enforce-rollout.md).
 `tmux_watcher_registry::execution_identity_mode` resolves
 `config_live_reload::current()` per decision and falls back to the compiled-in
 `Legacy`, so **a mode change applies without a dcserver restart**, at the next
@@ -27,12 +25,11 @@ fenced decision.
 This is the inventory the formula may depend on. Nothing outside it exists as a
 rollout signal today.
 
-Two call sites consult the fence — both capture a `WatcherIdentityFence` and pass
-it to `TmuxWatcherRegistry::under_identity_fence`:
+One call site consults the fence — it captures a `WatcherIdentityFence` and
+passes it to `TmuxWatcherRegistry::under_identity_fence`:
 
 | `site` label | Call site | Registry helper |
 |---|---|---|
-| `relay_recovery_dead_frontier_cancel` | `relay_recovery::apply` (`DEAD_FRONTIER_CANCEL_IDENTITY_SITE`) | `cancel_and_remove_channel_if_current` |
 | `tui_direct_stale_foreign_cancel` | `tui_direct_pending_start::submit_stale_foreign_inflight_cancel` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`) | `remove_tmux_session_if_current` |
 
 `execution_identity::record_incarnation_observation` is the only writer of the
@@ -70,10 +67,7 @@ Four constraints on that evidence:
    `WatcherIdentityFence::permits_pinned_binding` logs
    `execution_identity_binding_mismatch` at `info!` on the
    `agentdesk::services::discord::tmux_watcher_registry` target and moves no
-   `AtomicU64`. Only `tui_direct_pending_start` calls `with_pinned_binding`;
-   `relay_recovery::apply` pins nothing, because
-   `cancel_and_remove_channel_if_current` already compares channel binding,
-   session name and output path in every mode.
+   `AtomicU64`. `tui_direct_pending_start` calls `with_pinned_binding`.
 
 `Observe` never denies (`denies_on_incarnation_mismatch()` is false), so every
 destructive outcome under `Observe` is identical to `Legacy`. The only runtime
@@ -83,11 +77,11 @@ emission fences T3-A1 deleted are gone in every mode.
 
 ## When Observations Actually Fire
 
-Both sites are rare by construction — the dominant risk to any sample floor.
+This site is rare by construction — the dominant risk to any sample floor.
 Counters move only when a decision reaches the registry CAS, since
 `destruction_permitted_under_identity` runs inside
-`WatcherIdentityFence::permits_destruction`, called only from the two locked CAS
-cores. A fence captured and then abandoned before the CAS (gate denial, mailbox
+`WatcherIdentityFence::permits_destruction`, called only from the locked CAS
+core. A fence captured and then abandoned before the CAS (gate denial, mailbox
 episode change, failed pin commit) reads the marker and records **nothing**.
 
 - `tui_direct_stale_foreign_cancel` fires from the
@@ -154,7 +148,7 @@ the default filter, so this yields a numerator with per-session attribution and
 
 ```bash
 ADK_LOG="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/logs/dcserver.stdout.log"
-grep -c 'execution_identity_nonce_mismatch'   "$ADK_LOG"   # both sites
+grep -c 'execution_identity_nonce_mismatch'   "$ADK_LOG"   # tui_direct_stale_foreign_cancel
 grep -c 'execution_identity_binding_mismatch' "$ADK_LOG"   # tui_direct only
 grep -E 'execution_identity_(nonce|binding)_mismatch' "$ADK_LOG"  # attribution
 ```
@@ -183,8 +177,9 @@ or `legacy` (stops both, per #5411) in the live `agentdesk.yaml`. The next fence
 decision already uses it — no restart, no in-flight turn disturbed. Restart the
 window from zero: `Observe` and `Enforce` share the counter path, so totals
 accumulated under `Enforce` are indistinguishable from Observe-era ones. If the
-rollback was triggered by a deny that stranded a session, recover via
-[`execution-identity-manual-recovery-under-enforce.md`](execution-identity-manual-recovery-under-enforce.md),
+rollback was triggered by a deny that stranded a session, recover via the
+unfenced session reset step in
+[`execution-identity-enforce-rollout.md`](execution-identity-enforce-rollout.md#3-clear-every-marker-absent-session-you-do-identify-before-the-flip),
 not this document.
 
 ## What a Passed Formula Does Not Establish
@@ -199,7 +194,7 @@ fixed by
 **not an emission lease, not linearizable** — a `Match` says the session name
 still denotes the captured spawn, says nothing about a terminal POST the *same*
 incarnation has in flight, and the in-lock re-read shares no lock with the spawn
-path's marker rename. For what the switch leaves untouched (the other 10 registry
+path's marker rename. For what the switch leaves untouched (the other 5 registry
 removals, the `tmux_kill`/`process_kill` families, non-unix hosts) see
 [the rollout runbook's coverage section](execution-identity-enforce-rollout.md#what-enforce-does-not-cover).
 
