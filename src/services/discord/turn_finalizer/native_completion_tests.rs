@@ -501,6 +501,53 @@ mod work_dispatch {
             offset: 0,
             binding_watermark: None,
         };
+        use crate::services::turn_orchestrator::native_settlement::{
+            AttemptPhase, Command, Disposition, EffectCapture, EffectReason, Outcome,
+        };
+        let mut prior = source.clone();
+        prior.target["execution_nonce"] = json!("previous-execution");
+        let (old, old_key) = r3_reserve_at(
+            &shared,
+            channel,
+            (channel + 3, "already submitted", None),
+            "previous-held",
+            &prior,
+            false,
+            true,
+        )
+        .await;
+        r3_keyed(&shared, channel, &old, &old_key).await;
+        let committed = channel == T2_CHANNEL + 3;
+        if committed {
+            let owner = shared
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .channel(channel)
+                .await
+                .unwrap();
+            owner
+                .lock()
+                .await
+                .publish_effect(
+                    old.clone(),
+                    Command::CommitOutcome(Outcome {
+                        disposition: Disposition::Withdrawn,
+                        range: Some([0, 1]),
+                    }),
+                    EffectCapture {
+                        row: None,
+                        proof: None,
+                        joined: vec![],
+                        origins: vec![],
+                        confirmed_at: chrono::Utc::now(),
+                        reason: EffectReason::Outcome,
+                    },
+                )
+                .await
+                .unwrap();
+        }
         let message = channel + 1;
         let mut input = inflight::InflightTurnState::new(
             ProviderKind::Claude,
@@ -637,6 +684,21 @@ mod work_dispatch {
                 .phase
                 .unresolved()
         );
+        {
+            let store = owner.lock().await;
+            let phase = &store.settlement().attempt(&old).unwrap().phase;
+            assert!(
+                matches!(phase, AttemptPhase::Retired { disposition }
+                if !committed || *disposition == Disposition::Withdrawn),
+                "{phase:?}"
+            );
+            assert!(!store.settlement().queue_eligible(&old));
+        }
+        let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+        assert_eq!(notices, 0);
         let outcome: String =
             sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
                 .bind(&turn_id)

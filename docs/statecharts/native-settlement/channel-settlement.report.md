@@ -449,3 +449,24 @@ using the pinned TLA+ tools 1.7.4. All 34 TLC runs completed in 96.0 seconds
 (exit 0). All three After configurations reported no violation. The channel,
 store and drain Before cases reproduced exactly 15, 7 and 4 listed failures.
 The expectations file is unchanged.
+
+## 상태 차트
+
+Refs #9054. The entry-point census below uses the source at `ca9f4232143b`.
+Paths start at `src/services/`. D means `discord/`, S means
+`turn_orchestrator/native_settlement/` and Q means `turn_orchestrator/queued_head/v2/`.
+The held case models a retained follower and a second input that belongs to the successor.
+The primary's own cancellation and receipt protocol remains in the Clear and Effects cases.
+
+| file:line | Values and actions in the held case |
+|---|---|
+| D/herdr_terminate.rs:343,801,938,954,983–1015 and D/native_owners.rs:202–244 | A verified end retires the host and seals sources. The clear episode or a claimed primary gets a driver. An unrelated follower has neither claim. |
+| claude/herdr_return.rs:84, herdr_launch.rs:988, herdr_launch/retire.rs:117, D/session_idle_cleanup.rs:568 | Other Herdr callers retire a hosted execution. Retirement itself does not acknowledge any held input. tui_o/writer/agy_delivery/producer.rs:308 retires agy outside native clear. |
+| D/runtime_bootstrap.rs:41,338, D/runtime_bootstrap/recovery_flush.rs:57, D/runtime_bootstrap/native_input.rs:52–59 and D/runtime_bootstrap/queued_recovery.rs:27–29,73,118–131 | Both boot paths enumerate queue and owner channels. A restart can reload the same execution or a successor. |
+| S/boot.rs:118,425, S/store.rs:124,919–937 and S/retention.rs:103–123,273 | Opening advances the store epoch. OutcomeCommitted requires effect debt. Both unsettled phases survive pruning. Store epoch alone proves no host change. |
+| D/router/message_handler/provider_dispatch/owner_input/native_input.rs:217–245 and S/evidence.rs:432–484 | Re-adopt the queue and retain unresolved keyed originals. The previous-epoch abandonment rule covers Planned and Bound only. |
+| D/turn_finalizer/active_supply.rs:45–59,112–132,615–658 | Boot runs progress. Ended control targets are cancelled. Other Keyed inputs retry source binding. OutcomeCommitted resumes its next effect. |
+| D/commands/control.rs:627, D/commands/control/native.rs:53 and D/commands/control/native/settlement.rs:253–310,360–380,419,442,486,503 | Explicit clear and resume read the episode and canonical host. A different execution or a retired one can prove an end. A matching live nonce must stay protected. Clear captures held groups outside the active episode. |
+| Q/clear.rs:309–373,471–495 and S/control.rs:242–320 | An exact original listed as settled requires CleanupDone or Retired. Otherwise the fence refuses ControlMismatch. |
+| S/phase.rs:605–637,884–911,1001–1021 and S/effects.rs:315–393,501–517 | Keyed can commit a control outcome. OutcomeCommitted retains its first outcome. A pending withdrawal can emit a notice. ObserveAck completes follower cleanup before retirement. |
+| D/turn_finalizer/native_effects.rs:385–448,507–510,538–547,660–690 and Q/retained.rs:246–276,324–350,380–408 | Settlement replaces held originals with terminal identities. A queue retry would reissue an input. Withdrawal sends a notice. Neither effect is permitted during stale cleanup. |

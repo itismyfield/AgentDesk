@@ -1380,6 +1380,91 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(test.count("old9054"), 0);
         }
 
+        async fn retain_prior_execution(
+            &self,
+            queue: &std::path::Path,
+            namespace: &str,
+            mut target: Value,
+        ) {
+            use adk_engine::services::turn_orchestrator::{
+                ChannelMailboxRegistry,
+                native_settlement::{
+                    AttemptId, Command, Disposition, EffectCapture, EffectReason, Outcome,
+                    boot::ActivationRoot,
+                },
+            };
+            let path = self.root.path();
+            let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+            let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
+            let mut store = root.open(self.channel).unwrap();
+            let mailbox = ChannelMailboxRegistry::default()
+                .handle(serenity::all::ChannelId::new(self.channel));
+            mailbox
+                .v2_adopt(queue.to_owned(), namespace.to_owned())
+                .await
+                .unwrap();
+            target["execution_nonce"] = json!("previous-execution");
+            for n in 0..6 {
+                let message = self.mock.message_id();
+                let channel = self.channel;
+                let attempt = serde_json::from_value(json!({
+                    "nonce":format!("held-{n}"), "provider":"codex", "target":target,
+                    "source":{"kind":"pre_source"}
+                }))
+                .unwrap();
+                let (key, item) = mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let item = serde_json::from_value(json!({
+                            "author_id":USER_ID,"message_id":message,"channel_id":channel,
+                            "text":format!("prior9054-{n}"),"queued_generation":1
+                        }))
+                        .unwrap();
+                        assert!(owner.enqueue(&item)?);
+                        let key = owner
+                            .reserve_unit(attempt, |item| Some(("a".into(), item.text.clone())))?;
+                        Ok((key, item))
+                    })
+                    .await
+                    .unwrap();
+                store
+                    .with_first_key(
+                        store.settlement().epoch(),
+                        &mailbox,
+                        &key,
+                        &item,
+                        |_, _, _| (),
+                    )
+                    .await
+                    .unwrap();
+                let id = AttemptId {
+                    namespace: namespace.to_owned(),
+                    key: key.attempt.nonce.clone(),
+                };
+                store.retain_native_custody(&mailbox, &id).await.unwrap();
+                if n >= 2 {
+                    store
+                        .publish_effect(
+                            id,
+                            Command::CommitOutcome(Outcome {
+                                disposition: Disposition::Withdrawn,
+                                range: Some([0, 1]),
+                            }),
+                            EffectCapture {
+                                row: None,
+                                proof: None,
+                                joined: vec![],
+                                origins: vec![],
+                                confirmed_at: chrono::Utc::now(),
+                                reason: EffectReason::Outcome,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+
         pub(crate) async fn clear_settled_native_held() {
             use adk_runtime::utils::discord::discord_token_hash;
 
@@ -1452,17 +1537,34 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
 
             test.drain().await;
+            let posts = test.mock.messages.lock().unwrap().len();
+            test.retain_prior_execution(
+                &queue,
+                &format!("codex/{hash}"),
+                retained["input"]["attempt"]["target"].clone(),
+            )
+            .await;
             let mut snapshot = read(&queue).unwrap();
             snapshot["terminal_identities"]
                 .as_array_mut()
                 .unwrap()
                 .retain(|entry| entry["identity"]["primary"] != id);
-            snapshot["retained_inputs"] = json!([retained]);
+            let entries = snapshot["retained_inputs"].as_array_mut().unwrap();
+            assert_eq!(entries.len(), 6);
+            entries.push(retained.clone());
             fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             test.restart().await;
+            test.until("only the settled original remains before clear", || {
+                read(&queue)
+                    .is_some_and(|snapshot| snapshot["retained_inputs"] == json!([retained]))
+            })
+            .await;
+            assert_eq!(test.mock.messages.lock().unwrap().len(), posts);
+            test.assert_inputs(&["held9054"]);
             test.expect_idle_queue_hold(true).await;
             test.send("!clear");
             test.visible("세션을 초기화했어요.").await;
+            assert_eq!(test.mock.messages.lock().unwrap().len(), posts + 1);
             assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
             test.expect_idle_queue_hold(false).await;
 
