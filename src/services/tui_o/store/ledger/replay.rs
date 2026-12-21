@@ -7,6 +7,7 @@ use serde::de::Visitor;
 
 use super::super::durable;
 use super::*;
+use crate::services::tui_o::shadow::THINKING_LABEL;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +38,7 @@ struct PreparedSummary {
 struct PayloadSummary {
     bytes: usize,
     nonblank: bool,
+    thinking: bool,
 }
 
 impl<'de> Deserialize<'de> for PayloadSummary {
@@ -54,6 +56,7 @@ impl<'de> Deserialize<'de> for PayloadSummary {
                 Ok(PayloadSummary {
                     bytes: body.len(),
                     nonblank: !body.trim().is_empty(),
+                    thinking: body.starts_with(THINKING_LABEL),
                 })
             }
         }
@@ -179,11 +182,9 @@ impl Bodies {
             }
             LedgerEntry::Posted { serial, .. } => {
                 if let Some((_, summary)) = self.pending.remove(serial) {
-                    state
-                        .pieces
-                        .get_mut(serial)
-                        .unwrap()
-                        .posted_payload_nonblank = summary.nonblank;
+                    let piece = state.pieces.get_mut(serial).unwrap();
+                    piece.posted_payload_nonblank = summary.nonblank;
+                    piece.posted_payload_thinking = summary.thinking;
                     self.avoided_owned_bytes += summary.bytes as u64;
                 }
             }
@@ -268,7 +269,12 @@ pub(super) fn run(
                 && *serial != u64::MAX
                 && matches!(&parsed.line.entry, LedgerEntry::Posted { serial: posted, .. } if serial == posted)
             {
-                state.apply_with_posted_payload(last.line.at, last.line.entry, summary.nonblank);
+                state.apply_with_posted_payload(
+                    last.line.at,
+                    last.line.entry,
+                    summary.nonblank,
+                    summary.thinking,
+                );
                 bodies.avoided_owned_bytes += summary.bytes as u64;
             } else {
                 bodies.apply(&mut state, &mut reader, last, end)?;

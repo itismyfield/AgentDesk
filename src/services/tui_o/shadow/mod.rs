@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
 pub const THINKING_LABEL: &str = "-# 💭 생각\n";
+pub const TURN_SUMMARY_SUFFIX: &str = "#turn_end";
 pub const THINKING_LABEL_VERSION: u32 = 9;
 pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 pub const SAFETY_CLASSIFIER_VERSION: u32 = 11;
@@ -54,6 +55,10 @@ pub struct UnitKey {
 }
 
 impl UnitKey {
+    pub(super) fn is_turn_summary(&self) -> bool {
+        self.kind == UnitKind::Tool && self.native_key.ends_with(TURN_SUMMARY_SUFFIX)
+    }
+
     pub(super) fn card_last_member(&self) -> Option<&str> {
         self.native_key
             .strip_suffix("#card")
