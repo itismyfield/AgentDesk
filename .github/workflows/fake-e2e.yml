@@ -14,14 +14,15 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Prepare fake E2E binaries
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+  test:
+    name: Fake Discord and Herdr
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
+      - name: Initialize fake E2E evidence
+        run: mkdir -m700 "$RUNNER_TEMP/fake-e2e-evidence" && date -u > "$RUNNER_TEMP/fake-e2e-evidence/start.txt"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -45,35 +46,10 @@ jobs:
         run: |
           cargo build --locked -p agentdesk --bin agentdesk --target-dir "$GITHUB_WORKSPACE/target"
           install -Dm700 "$GITHUB_WORKSPACE/target/debug/agentdesk" "$RUNNER_TEMP/fake-e2e-bin/previous/agentdesk"
-      - name: Upload fake E2E binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: fake-e2e-bin
-          path: ${{ runner.temp }}/fake-e2e-bin
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-
-  test:
-    name: Fake Discord and Herdr
-    needs: build
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Initialize fake E2E evidence
-        run: mkdir -m700 "$RUNNER_TEMP/fake-e2e-evidence" && date -u > "$RUNNER_TEMP/fake-e2e-evidence/start.txt"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: fake-e2e-bin
-          path: ${{ runner.temp }}/fake-e2e-bin
       - id: setup
         uses: ./.github/actions/pr-nextest-setup
       - name: Exercise dcserver in the PostgreSQL network namespace
+        timeout-minutes: 5
         shell: bash
         env:
           ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
@@ -88,7 +64,7 @@ jobs:
             env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_E2E_AGENTDESK="$bin/agentdesk" \
             ADK_TEST_HERDR_BIN="$ADK_TEST_HERDR_BIN" FAKE_E2E_EVIDENCE="$evidence" \
             POSTGRES_TEST_DATABASE_URL_BASE="$POSTGRES_TEST_DATABASE_URL_BASE" \
-            "$bin/e2e" smoke_test::fake_discord:: --test-threads=1 --nocapture 2>&1 | tee "$evidence/suite.log"
+            "$bin/e2e" smoke_test::fake_discord:: --test-threads=4 --nocapture 2>&1 | tee "$evidence/suite.log"
           grep -Eq '^test result: ok\. [1-9]' "$evidence/suite.log"
       - if: always()
         run: ./scripts/ci/postgres-service.sh stop

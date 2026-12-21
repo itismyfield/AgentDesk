@@ -76,7 +76,7 @@ impl NeverStartedTerminate {
         let logical = record.owner.logical_key.as_str();
         session_host::with_tmux_source_authority(logical, |_| {
             let (nonce, session) = (&self.execution_nonce, &self.session_id);
-            let read = crate::services::claude::herdr_turn::start_log_read;
+            let read = crate::services::tui_prompt_dedupe::binding_events::start_log_read;
             match read(channel.get(), logical, nonce, session) {
                 Ok(false) => {}
                 Ok(true) => return Err(Refused("execution started".into())),
