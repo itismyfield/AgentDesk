@@ -614,3 +614,42 @@ async fn begin_commit_failure_reports_ack_unknown_not_a_start_pg() {
     );
     finish(fixture, pool).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn intake_exact_retry_binds_terminal_actor_without_session_key_pg() {
+    let (fixture, pool) = setup().await;
+    let first = start(&pool, &input("intake-retry", "chan", &["42"])).await;
+    let id = first.receipt_id();
+    let previous = first.nonce().to_owned();
+    sqlx::query("INSERT INTO sessions(session_key, channel_id, provider, status, current_replay_receipt_id, replay_episode_nonce, active_turn_nonce)
+                 VALUES ('intake-session','chan','claude','turn_active',$1,$2,'old-actor')")
+        .bind(id).bind(&previous).execute(&pool).await.unwrap();
+    let quiet = observed(&first, &COMPLETE).no_effect_evidence().unwrap();
+    write::classify_no_effect(&pool, first, &quiet)
+        .await
+        .unwrap();
+    let binding = serde_json::json!({"turn_nonce":"next-actor", "user_msg_id":42});
+    let retry = BeginFrom::NoEffect {
+        previous: &previous,
+        next: "next-nonce",
+        session_key: "intake-session",
+    };
+    let next = write::begin(&pool, id, retry, &effect(&binding), "incarnation-a")
+        .await
+        .unwrap()
+        .into_parts()
+        .0;
+    let done = [&COMPLETE[..], &[Seen::Terminal(TerminalKind::Done)]].concat();
+    let terminal = observed(&next, &done).terminal_evidence().unwrap();
+    write::classify_normal(&pool, &next, &terminal)
+        .await
+        .unwrap();
+    let actor: String = sqlx::query_scalar(
+        "SELECT active_turn_nonce FROM sessions WHERE session_key='intake-session'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, "next-actor");
+    finish(fixture, pool).await;
+}
