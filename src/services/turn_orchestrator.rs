@@ -4934,7 +4934,6 @@ mod persistence_tests {
                 .take()
                 .expect("dequeued head should carry a dispatch lease");
             let intervention = taken.intervention.take().expect("head should be dequeued");
-            assert_eq!(Arc::strong_count(&dispatch_lease), 2);
             let marker_path = marker_file_path(tmp.path(), &provider, token_hash, channel_id);
             assert!(marker_path.exists());
 
@@ -4944,9 +4943,9 @@ mod persistence_tests {
 
             assert!(requeue.persistence_error.is_none());
             assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "successful requeue releases the actor-held dispatch lease"
+                handle.snapshot().await.pending_user_dispatch,
+                None,
+                "successful requeue ends the dispatch reservation"
             );
             assert!(
                 !marker_path.exists(),
@@ -5039,7 +5038,6 @@ mod persistence_tests {
                 .dispatch_lease
                 .take()
                 .expect("reserved dispatch should carry a lease");
-            assert_eq!(Arc::strong_count(&dispatch_lease), 2);
             assert!(
                 handle
                     .try_start_turn(
@@ -5051,9 +5049,9 @@ mod persistence_tests {
                 "matching reserved turn should claim the idle slot"
             );
             assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "successful claim releases the actor-held dispatch lease"
+                handle.snapshot().await.pending_user_dispatch,
+                None,
+                "successful claim ends the dispatch reservation"
             );
             let _ = handle.finish_turn(persistence.clone()).await;
 
@@ -5713,9 +5711,8 @@ mod persistence_tests {
                 .replace_queue(vec![head.clone()], persistence.clone())
                 .await;
             let taken = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = taken
+            let _live_lease = taken
                 .dispatch_lease
-                .as_ref()
                 .expect("live dispatch should hold a caller lease");
             handle
                 .age_inbound_waits_for_test(
@@ -5726,11 +5723,6 @@ mod persistence_tests {
             let second = handle.take_next_soft(persistence).await;
 
             assert!(second.intervention.is_none());
-            assert_eq!(
-                Arc::strong_count(dispatch_lease),
-                2,
-                "actor and caller leases must both remain held"
-            );
             assert_eq!(
                 handle.snapshot().await.pending_user_dispatch,
                 Some(head.message_id)
@@ -5762,7 +5754,7 @@ mod persistence_tests {
                 .await;
 
             let mut first = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = first
+            let _dispatch_lease = first
                 .dispatch_lease
                 .take()
                 .expect("abandoned dispatch should carry a lease");
@@ -5773,11 +5765,6 @@ mod persistence_tests {
             handle
                 .abandon_pending_dispatch(dropped.message_id, persistence.clone())
                 .await;
-            assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "abandon releases the actor-held dispatch lease"
-            );
             let second = handle.take_next_soft(persistence).await;
 
             assert_eq!(

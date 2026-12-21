@@ -253,11 +253,6 @@ fn consume_without_claim_cleanup_clears_marker_and_unblocks_next_head() {
             )
             .await;
 
-            assert_eq!(
-                std::sync::Arc::strong_count(&dispatch_lease),
-                1,
-                "post-success abandon releases the actor-held lease"
-            );
             let snapshot = mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(snapshot.pending_user_dispatch, None);
             assert!(

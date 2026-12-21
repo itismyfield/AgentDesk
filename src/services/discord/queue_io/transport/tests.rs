@@ -204,7 +204,7 @@ async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free
             queue_persistence_context(&shared, &provider, channel),
         )
         .await;
-    let outcome = crate::services::discord::kickoff_idle_queue_channel(
+    let outcome = crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queue_channel(
         &transport.intake_deps(&shared),
         &provider,
         channel,

@@ -680,7 +680,7 @@ async fn supervisor_drains_pair(
     .await;
     let a_cleared = tokio::time::Instant::now();
     let ticks_at_cleanup = driver.ticks.load(Ordering::SeqCst);
-    Box::pin(driver.advance_periodic(supervisor, &mut second.entered)).await;
+    Box::pin(driver.wake_changed_head(supervisor, &mut second.entered)).await;
     ledger.push(
         wait_recovery_entry(
             &mut second,

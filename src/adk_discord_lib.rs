@@ -430,7 +430,7 @@ pub mod services {
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
-        use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
+        use queue_dispatch::kickoff::kickoff_idle_queues_with_deps;
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,

@@ -13,7 +13,7 @@ use super::pending_queue_persistence::{
     pending_queue_file_path, remove_channel_pending_dispatch_marker,
 };
 use super::{
-    ChannelMailboxState, DispatchLease, HydratePendingQueueResult, Intervention, InterventionMode,
+    ChannelMailboxState, DispatchLease, HydratePendingQueueResult, Intervention,
     QueuePersistenceContext, RequeueInterventionResult, RestartDrainResult, TakeNextSoftResult,
     persist_queue, persist_queue_or_restore,
 };
