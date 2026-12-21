@@ -31,6 +31,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
+  SCRIPT_CHECKS_SETUP_SHA = "27d29775594978a504fc7d347ed1b836a63b484dc1683d33d6baa9e7e4c17cbf"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
   MAIN_REUSE_JOB_SHA = "53b11d17605ab40be4521eeef7aef1237269a3b191f73b5789904aeb8a8005f1"
 
@@ -108,18 +109,13 @@ module PrNextestWiring
     ]
   end
 
-  def self.script_python_steps(shard, python_action)
-    options = {"python-version" => "3.11"}
-    install = "python3 -m pip install --disable-pip-version-check pyyaml"
-    if shard == "guards"
-      lock = "scripts/ci/python-quality-requirements.txt"
-      options.merge!("cache" => "pip", "cache-dependency-path" => lock)
-      install += " -r #{lock}"
-    end
-    [
-      {"name" => "Setup Python for script checks", "uses" => python_action, "with" => options},
-      {"name" => "Install script-test Python deps", "run" => install},
-    ]
+  def self.script_setup_step(shard)
+    inputs = {}
+    inputs["quality-tools"] = "true" if shard == "guards"
+    tool = {"guards" => "shellcheck", "contracts" => "zsh"}[shard]
+    inputs["apt-tool"] = tool if tool
+    step = {"name" => "Setup script checks environment", "uses" => "./.github/actions/script-checks-setup"}
+    inputs.empty? ? step : step.merge("with" => inputs)
   end
 
   def self.memory_steps(json, upload_action)

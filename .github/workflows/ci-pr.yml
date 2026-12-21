@@ -1289,6 +1289,7 @@ jobs:
       - scripts_contracts2
       - scripts_contracts3
       - scripts_e2e
+      - scripts_windows
       - dashboard
       - pg15_owner_proof
       - relay_authority_mutations
@@ -1328,7 +1329,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py ce75fde5c42d93bb105de557954a024c294317b83261b87452b7b7a3e1f2ee5d
-          pin scripts/check-ci-runner-hardening.sh 160af207007873bb2b008233829802257b5a53c07c9ef91f63209b1cefeb41d4
+          pin scripts/check-ci-runner-hardening.sh 68575bf6b7d20ccd9f82a661b02e731624c70a129da29e9ec2b77a4802fe86ed
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1744,9 +1745,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      # Keep Rust available for the lib inventory fallback.
-
+          fetch-depth: 2
       - name: Start runner memory sampler
         continue-on-error: true
         shell: bash
@@ -1758,12 +1757,10 @@ jobs:
         with:
           toolchain: "1.94.1"
           components: clippy
-
       - name: Setup sccache for lib inventory
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
-
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -1771,19 +1768,11 @@ jobs:
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      # Install PyYAML for independent workflow-shape test oracles.
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1796,8 +1785,6 @@ jobs:
         run: ./scripts/ci-script-checks.sh
         env:
           ADK_LIB_TEST_ARTIFACT: ${{ runner.temp }}/lib-test-artifact
-          # Keep the aggregate interpreter and non-interactive Bash startup
-          # behavior explicit at the protected step boundary.
           BASH_ENV: /dev/null
           PYTHON: python3
           GFP_EVENT_NAME: ${{ github.event_name }}
@@ -1806,10 +1793,7 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # Required Script checks only run on protected PR candidates. Their
-          # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
-          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           SCRIPT_CHECK_SHARD: cargo
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
@@ -1822,16 +1806,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: Upload giant-file progress evidence
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: target/giant-file-progress/evidence.json
-
-  # Parallel Script checks shards without cargo. ci-script-checks.sh assigns
-  # every check to one shard, and the required-context judge requires all of them.
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -1850,6 +1824,57 @@ jobs:
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  scripts_windows:
+    name: Script checks runner (windows)
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: ${{ runner.environment == 'github-hosted' }}
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-bin: false
+          shared-key: cargo-dependencies-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
+      - name: Run script checks
+        shell: bash
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: windows
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
+          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+
   scripts_guards:
     name: Script checks runner (guards)
     needs: changes
@@ -1860,21 +1885,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: scripts/ci/python-quality-requirements.txt
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck; fi
-
+          quality-tools: "true"
+          apt-tool: shellcheck
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1902,16 +1918,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1950,15 +1959,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1972,9 +1974,17 @@ jobs:
           GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
+          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           SCRIPT_CHECK_SHARD: census
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+      - name: Upload giant-file progress evidence
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/giant-file-progress/evidence.json
 
   scripts_contracts:
     name: Script checks runner (contracts)
@@ -1987,18 +1997,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
         with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y zsh; fi
-
+          apt-tool: zsh
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -2016,7 +2018,6 @@ jobs:
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-
       - name: Upload statechart index
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -2024,7 +2025,6 @@ jobs:
           path: target/generated-contracts/statechart-index/
           if-no-files-found: error
           retention-days: 14
-
       - name: Upload user feature map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -2043,16 +2043,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -2090,16 +2083,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Python for script checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.11"
-
-      - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
-
+          fetch-depth: 2
+      - name: Setup script checks environment
+        uses: ./.github/actions/script-checks-setup
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
