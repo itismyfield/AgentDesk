@@ -35,6 +35,15 @@ pub struct LoadedRoutineScript {
     source: String,
 }
 
+impl LoadedRoutineScript {
+    pub(super) fn consumes(&self, field: &str) -> bool {
+        self.source.contains(field)
+            || self.source.contains("ctx[")
+            || self.source.contains("...ctx")
+            || self.source.contains("Object.keys(")
+    }
+}
+
 pub type RoutineScriptStore = Arc<Mutex<HashMap<String, LoadedRoutineScript>>>;
 
 #[derive(Debug)]
@@ -67,7 +76,7 @@ struct RoutineScriptFailure {
 struct SharedRoutineLoaderState {
     scripts: RoutineScriptStore,
     failed_scripts: Mutex<HashMap<PathBuf, RoutineScriptFailure>>,
-    load_gate: Mutex<()>,
+    load_gate: Mutex<discovery::DiscoveryCache>,
     #[cfg(any(test, feature = "test-support"))]
     evaluation_attempts: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
@@ -79,7 +88,7 @@ impl SharedRoutineLoaderState {
         Self {
             scripts: Arc::new(Mutex::new(HashMap::new())),
             failed_scripts: Mutex::new(HashMap::new()),
-            load_gate: Mutex::new(()),
+            load_gate: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             evaluation_attempts: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -222,7 +231,7 @@ impl RoutineScriptLoader {
         roots: &[PathBuf],
         mut read_source: impl FnMut(&Path) -> std::io::Result<String>,
     ) -> Result<usize> {
-        let _load_permit = self
+        let mut cache = self
             .state
             .load_gate
             .lock()
@@ -250,7 +259,9 @@ impl RoutineScriptLoader {
             }
 
             let mut entries = Vec::new();
-            if let Err(e) = collect_routine_script_paths(root, &existing_scripts, &mut entries) {
+            if let Err(e) =
+                collect_routine_script_paths(root, &existing_scripts, &mut entries, &mut cache)
+            {
                 tracing::warn!(
                     routines_dir = %root.display(),
                     error = %e,
@@ -595,7 +606,14 @@ pub fn discover_routine_script_refs(roots: &[PathBuf]) -> Vec<String> {
             continue;
         }
         let mut entries = Vec::new();
-        if collect_routine_script_paths(root, &HashMap::new(), &mut entries).is_err() {
+        if collect_routine_script_paths(
+            root,
+            &HashMap::new(),
+            &mut entries,
+            &mut Default::default(),
+        )
+        .is_err()
+        {
             continue;
         }
         for path in entries {

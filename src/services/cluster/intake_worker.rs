@@ -30,8 +30,8 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tracing::Instrument as _;
 mod host;
@@ -40,33 +40,17 @@ mod o_input;
 pub use crate::intake_consent_authority::BeforeEffects;
 pub use host::{
     CheckpointWaits, ExecuteIntakeTurn, IntakeHost, IntakeTurnFuture, IntakeTurnPort,
-    IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe,
+    IntakeWorkerRuntime, ResolveRuntimeFuture, ShutdownProbe, WorkerTurn,
 };
-use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
 #[cfg(unix)]
-pub use o_input::{scope_key::WorkerScopeKey, take_before_effects};
+pub use o_input::scope_key::WorkerScopeKey;
+use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
 
 const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
-
-#[derive(Default)]
-struct MarkDoneMissCounters {
-    stamp_handoff_observed: AtomicU64,
-    lost_to_settlement: AtomicU64,
-    divergence: AtomicU64,
-}
-
-static MARK_DONE_MISS_COUNTERS: OnceLock<MarkDoneMissCounters> = OnceLock::new();
-
-fn mark_done_miss_counters() -> &'static MarkDoneMissCounters {
-    MARK_DONE_MISS_COUNTERS.get_or_init(MarkDoneMissCounters::default)
-}
 
 async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, user_msg_id: &str) {
     match observe_status(pool, row_id).await {
         Ok(Some(IntakeOutboxStatus::Dispatched)) => {
-            mark_done_miss_counters()
-                .stamp_handoff_observed
-                .fetch_add(1, Ordering::Relaxed);
             tracing::debug!(
                 counter = "worker_stamp_handoff_observed",
                 row_id,
@@ -76,9 +60,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Ok(Some(IntakeOutboxStatus::Done)) => {
-            mark_done_miss_counters()
-                .lost_to_settlement
-                .fetch_add(1, Ordering::Relaxed);
             tracing::info!(
                 counter = "worker_mark_done_lost_to_settlement",
                 row_id,
@@ -88,9 +69,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Ok(observed) => {
-            mark_done_miss_counters()
-                .divergence
-                .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 counter = "worker_mark_done_divergence",
                 row_id,
@@ -101,9 +79,6 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
             );
         }
         Err(error) => {
-            mark_done_miss_counters()
-                .divergence
-                .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 counter = "worker_mark_done_divergence",
                 row_id,
@@ -277,6 +252,7 @@ pub enum TickOutcome {
 ///
 /// This is the unit a poll loop schedules — extracted so tests can
 /// drive single-tick scenarios without spawning a long-running task.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_intake_worker_tick<S: IntakeHost>(
     pool: &PgPool,
     shared: &Arc<S>,
@@ -285,6 +261,27 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     claim_owner: &str,
     cancelled: &(dyn Fn() -> bool + Sync),
     port: IntakeTurnPort<S>,
+) -> Result<TickOutcome, sqlx::Error> {
+    worker_tick(
+        pool,
+        shared,
+        target_instance_id,
+        provider,
+        claim_owner,
+        cancelled,
+        port,
+    )
+    .await
+}
+
+async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
+    pool: &PgPool,
+    shared: &Arc<S>,
+    target_instance_id: &str,
+    provider: &str,
+    claim_owner: &str,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    port: IntakeTurnPort<S, T>,
 ) -> Result<TickOutcome, sqlx::Error> {
     let Some(_active_tick) = shared.intake_lifecycle().try_begin_tick() else {
         return Ok(TickOutcome::Cancelled);
@@ -504,7 +501,7 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     test_executor::checkpoint(test_executor::Checkpoint::Spawned).await;
     let result = execute_intake_turn_core(
         &row,
-        port.execute,
+        (port.execute, port.checkpoint_waits),
         &runtime.http,
         &runtime.shared,
         &runtime.token,
@@ -605,7 +602,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
     provider: String,
     claim_owner: String,
     (config, wakeups): (IntakeWorkerConfig, impl Stream<Item = ()> + Send),
-    port: IntakeTurnPort<S>,
+    port: IntakeTurnPort<S, WorkerTurn>,
 ) {
     // Own the probe for the lifetime of the loop; `cancelled` is the single
     // live probe handed to every checkpoint, so the loop and the tick can never
@@ -629,7 +626,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             return;
         }
 
-        let tick = run_intake_worker_tick(
+        let tick = worker_tick(
             &pool,
             &shared,
             &target_instance_id,
@@ -957,10 +954,6 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "intake_worker/dispatch_stamp_tests.rs"]
-mod dispatch_stamp_tests;
 
 #[cfg(test)]
 #[path = "intake_worker/drain_tests.rs"]

@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::services::routines::execution_mode::RunnerSpec;
 use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecutionDefinition};
-use crate::services::routines::execution_mode::{ProviderChoice, RunnerSpec};
 
 impl RoutineStore {
     pub(super) async fn insert_scheduled_run(
@@ -69,6 +69,7 @@ impl RoutineStore {
 
     /// The routine as `run_id` was claimed (pinned strategy, thread, agents) so a mid-run PATCH
     /// cannot retarget its session cleanup; runs with a NULL `run_spec` keep the live row.
+    #[cfg(test)]
     pub async fn routine_as_claimed(
         &self,
         routine_id: &str,
@@ -128,38 +129,8 @@ impl RoutineStore {
         };
         Ok((has_runner, wake, has_deadline))
     }
-
-    pub async fn load_provider_choices(
-        &self,
-        routine_ids: &[String],
-    ) -> Result<HashMap<String, ProviderChoice>> {
-        let rows: Vec<(String, Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT id, provider, model FROM routines WHERE id = ANY($1)")
-                .bind(routine_ids)
-                .fetch_all(&*self.pool)
-                .await
-                .map_err(|e| anyhow!("load routine provider choices: {e}"))?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, provider, model)| (id, ProviderChoice { provider, model }))
-            .collect())
-    }
-
-    /// Whether the claim pinned "no second turn after a submitted one"; a run claimed before the
-    /// pin existed keeps its retries.
-    pub async fn run_forbids_retry_after_start(&self, run_id: &str) -> Result<bool> {
-        let forbidden: Option<bool> = sqlx::query_scalar(
-            "SELECT COALESCE(run_spec ->> 'retry_after_start' = 'false', FALSE)
-             FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("read routine run {run_id} retry policy: {e}"))?;
-        Ok(forbidden.unwrap_or(false))
-    }
 }
-
+#[cfg(test)]
 fn apply_run_spec(routine: &mut RoutineRecord, spec: &Value) {
     let text = |key: &str| spec.get(key).and_then(Value::as_str).map(str::to_string);
     routine.agent_id = text("agent_id");

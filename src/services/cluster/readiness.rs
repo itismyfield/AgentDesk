@@ -294,10 +294,26 @@ pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) 
 /// Rolling upgrades keep legacy nodes on their existing contract. A modern
 /// node advertises the protocol even while its first probe is still pending.
 pub(crate) fn evaluate_declared(node: &Value, provider: &str, profile: &str) -> ReadinessReport {
+    placement_readiness(node, provider, profile, false)
+}
+pub(crate) fn placement_readiness(
+    node: &Value,
+    provider: &str,
+    profile: &str,
+    required: bool,
+) -> ReadinessReport {
     if node
         .pointer("/capabilities/execution_readiness_version")
         .is_none()
     {
+        if required {
+            return evaluate(
+                node,
+                provider,
+                profile,
+                chrono::Utc::now().timestamp_millis(),
+            );
+        }
         return ReadinessReport {
             eligible: true,
             reasons: Vec::new(),

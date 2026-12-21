@@ -35,12 +35,24 @@ pub type IntakeTurnFuture<'a> = Pin<
             + 'a,
     >,
 >;
-/// Runs one claimed request as a Discord turn.
-pub type ExecuteIntakeTurn<S> = for<'a> fn(
+pub struct WorkerTurn {
+    pub request: IntakeRequest,
+    #[cfg(unix)]
+    pub proof: super::BeforeEffects,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<WorkerTurn> for IntakeRequest {
+    fn from(turn: WorkerTurn) -> Self {
+        turn.request
+    }
+}
+
+pub type ExecuteIntakeTurn<S, T> = for<'a> fn(
     &'a Arc<serenity::http::Http>,
     &'a Arc<S>,
     &'a str,
-    IntakeRequest,
+    T,
     PendingUploads,
 ) -> IntakeTurnFuture<'a>;
 pub type ResolveRuntimeFuture<'a, S> =
@@ -49,19 +61,19 @@ pub type ResolveRuntimeFuture<'a, S> =
 pub(crate) type ResolveRuntime<S> = for<'a> fn(&'a S, ChannelId) -> ResolveRuntimeFuture<'a, S>;
 
 /// Router decisions the worker needs; the Discord runtime hands them in when it starts the loop.
-pub struct IntakeTurnPort<S> {
+pub struct IntakeTurnPort<S, T = IntakeRequest> {
     pub checkpoint_waits: CheckpointWaits,
-    pub execute: ExecuteIntakeTurn<S>,
+    pub execute: ExecuteIntakeTurn<S, T>,
     pub resolve_runtime: ResolveRuntime<S>,
 }
 
 // Function pointers copy whatever the host is, so the host needs neither `Clone` nor `Copy`.
-impl<S> Clone for IntakeTurnPort<S> {
+impl<S, T> Clone for IntakeTurnPort<S, T> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<S> Copy for IntakeTurnPort<S> {}
+impl<S, T> Copy for IntakeTurnPort<S, T> {}
 
 #[cfg(test)]
 #[path = "host_tests.rs"]

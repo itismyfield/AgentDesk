@@ -1,11 +1,11 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Error, Result, anyhow};
 mod automation_inventory;
-mod definition_reads;
+
 mod definition_writes;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, RunPlacement, hook_token_hash};
-mod metrics;
+
 mod observation_values;
 mod observations;
 mod pause_resume;
@@ -13,12 +13,9 @@ mod records;
 mod recovery;
 mod retirement;
 mod run_discord_log;
-mod run_heartbeats;
+
 mod run_history;
-mod scheduled_claim;
-mod stale_run_recovery;
-mod terminal_outcomes;
-mod thread_choices;
+
 use chrono::{DateTime, Utc};
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
@@ -572,8 +569,9 @@ fn checkpoint_size_error(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub enum NextDueAtUpdate {
+    #[default]
     Preserve,
     Set(DateTime<Utc>),
     Clear,
@@ -596,6 +594,7 @@ impl NextDueAtUpdate {
     }
 }
 
+#[derive(Default)]
 struct CloseRun<'a> {
     run_status: &'a str,
     action: Option<&'a str>,
@@ -608,6 +607,698 @@ struct CloseRun<'a> {
     /// Written to `routines.pause_reason` when `pause_routine` is true.
     /// `None` is safe (leaves the column unchanged) for non-pause close paths.
     pause_reason: Option<&'a str>,
+}
+
+impl RoutineStore {
+    pub async fn list_routines(
+        &self,
+        agent_id: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Vec<RoutineRecord>> {
+        sqlx::query_as(
+            r#"
+            SELECT id, agent_id, script_ref, name, status, execution_strategy,
+                   schedule, next_due_at, last_run_at, last_result, checkpoint,
+                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                   created_at, updated_at
+            FROM routines
+            WHERE ($1::text IS NULL OR agent_id = $1)
+              AND ($2::text IS NULL OR status = $2)
+            ORDER BY created_at DESC, id ASC
+            "#,
+        )
+        .bind(agent_id)
+        .bind(status)
+        .fetch_all(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("list routines: {e}"))
+    }
+
+    pub async fn get_routine(&self, routine_id: &str) -> Result<Option<RoutineRecord>> {
+        sqlx::query_as(
+            r#"
+            SELECT id, agent_id, script_ref, name, status, execution_strategy,
+                   schedule, next_due_at, last_run_at, last_result, checkpoint,
+                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                   created_at, updated_at
+            FROM routines
+            WHERE id = $1
+            "#,
+        )
+        .bind(routine_id)
+        .fetch_optional(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("get routine {routine_id}: {e}"))
+    }
+}
+
+impl RoutineStore {
+    pub async fn metrics(
+        &self,
+        agent_id: Option<&str>,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<RoutineMetrics> {
+        let routine_row = sqlx::query(
+            r#"
+            SELECT
+                COUNT(*)::BIGINT AS routines_total,
+                COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
+                COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
+                COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
+            FROM routines
+            WHERE ($1::text IS NULL OR agent_id = $1)
+            "#,
+        )
+        .bind(agent_id)
+        .fetch_one(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("load routine metrics: routines: {e}"))?;
+
+        let run_row = sqlx::query(
+            r#"
+            SELECT
+                COUNT(rr.id)::BIGINT AS runs_total,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
+                COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
+                COUNT(rr.id) FILTER (
+                    WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
+                )::BIGINT AS runs_error,
+                AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
+                    FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
+            FROM routine_runs rr
+            JOIN routines r ON r.id = rr.routine_id
+            WHERE ($1::text IS NULL OR r.agent_id = $1)
+              AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
+            "#,
+        )
+        .bind(agent_id)
+        .bind(since)
+        .fetch_one(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("load routine metrics: runs: {e}"))?;
+
+        Ok(RoutineMetrics {
+            routines_total: get_i64(&routine_row, "routines_total")?,
+            routines_enabled: get_i64(&routine_row, "routines_enabled")?,
+            routines_paused: get_i64(&routine_row, "routines_paused")?,
+            routines_detached: get_i64(&routine_row, "routines_detached")?,
+            runs_total: get_i64(&run_row, "runs_total")?,
+            runs_running: get_i64(&run_row, "runs_running")?,
+            runs_succeeded: get_i64(&run_row, "runs_succeeded")?,
+            runs_failed: get_i64(&run_row, "runs_failed")?,
+            runs_skipped: get_i64(&run_row, "runs_skipped")?,
+            runs_paused: get_i64(&run_row, "runs_paused")?,
+            runs_interrupted: get_i64(&run_row, "runs_interrupted")?,
+            runs_error: get_i64(&run_row, "runs_error")?,
+            avg_latency_ms: run_row
+                .try_get("avg_latency_ms")
+                .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
+        })
+    }
+}
+
+fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
+    row.try_get(column)
+        .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
+}
+
+impl RoutineStore {
+    /// Extend the lease for a running routine run.
+    ///
+    /// Executors must call this periodically while JS execution is active.
+    /// Boot recovery only interrupts rows whose lease has expired.
+    pub async fn heartbeat_run(&self, run_id: &str) -> Result<bool> {
+        self.extend_run_lease(run_id, false).await
+    }
+
+    pub(in crate::services::routines) async fn claim_agent_input(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        self.extend_run_lease(run_id, true).await
+    }
+
+    async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE routine_runs
+            SET lease_expires_at = NOW() + ($2::bigint * INTERVAL '1 second'),
+                updated_at = NOW(),
+                action = CASE WHEN $3 THEN 'agent' ELSE action END
+            WHERE id = $1
+              AND status = 'running'
+              AND lease_expires_at > NOW()
+              AND (NOT $3 OR action IS NULL)
+              AND EXISTS (
+                  SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
+                  AND r.in_flight_run_id = routine_runs.id
+                  AND (NOT $3 OR r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+              )
+            "#,
+        )
+        .bind(run_id)
+        .bind(RUN_LEASE_SECS)
+        .bind(claim_input)
+        .execute(&*self.pool)
+        .await
+        .map_err(|e| {
+            Error::msg(["heartbeat routine run ", run_id, ": ", &e.to_string()].concat())
+        })?;
+
+        Ok(result.rows_affected() == 1)
+    }
+}
+
+impl RoutineStore {
+    /// Boot recovery: mark expired-lease `running` runs as `interrupted`, clear
+    /// `in_flight_run_id` on their parent routines. Called once at worker
+    /// startup before the tick loop begins. Running rows without an expired
+    /// lease are left alone so a second server instance cannot interrupt work
+    /// that another instance is actively executing.
+    ///
+    /// Returns the expired-lease runs that were recovered.
+    pub async fn recover_stale_running_runs(&self) -> Result<Vec<RecoveredRoutineRun>> {
+        let mut tx = self.pool.begin().await?;
+
+        // Close expired leases. The UPDATE re-checks status and lease expiry
+        // under the row lock so a concurrently finished run is not clobbered.
+        let recovered: Vec<RecoveredRoutineRun> = sqlx::query_as(
+            r#"
+            WITH expired AS (
+                SELECT id
+                FROM routine_runs
+                WHERE status = 'running'
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at < NOW()
+                FOR UPDATE SKIP LOCKED
+            ),
+            closed AS (
+                UPDATE routine_runs AS rr
+                SET status = 'interrupted',
+                    finished_at = NOW(),
+                    updated_at = NOW(),
+                    lease_expires_at = NULL,
+                    error = 'interrupted by expired routine lease'
+                FROM expired
+                WHERE rr.id = expired.id
+                  AND rr.status = 'running'
+                  AND rr.lease_expires_at IS NOT NULL
+                  AND rr.lease_expires_at < NOW()
+                RETURNING rr.id, rr.routine_id, rr.run_spec
+            )
+            SELECT closed.id AS run_id,
+                   r.id AS routine_id,
+                   CASE WHEN closed.run_spec IS NULL THEN r.agent_id
+                        ELSE closed.run_spec ->> 'agent_id' END AS agent_id,
+                   COALESCE(r.script_ref, '') AS script_ref,
+                   r.name,
+                   CASE WHEN closed.run_spec IS NULL THEN r.discord_thread_id
+                        ELSE closed.run_spec ->> 'discord_thread_id' END AS discord_thread_id
+            FROM closed
+            JOIN routines r ON r.id = closed.routine_id
+            "#,
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| {
+            let prefix = "recover: close expired routine leases: ";
+            Error::msg(prefix.to_owned() + &error.to_string())
+        })?;
+
+        if recovered.is_empty() {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+
+        let recovered_routine_ids: Vec<&str> = recovered
+            .iter()
+            .map(|run| run.routine_id.as_str())
+            .collect();
+        let recovered_run_ids: Vec<&str> =
+            recovered.iter().map(|run| run.run_id.as_str()).collect();
+
+        // Release only locks that still point at the interrupted run.
+        sqlx::query(
+            r#"
+            UPDATE routines AS r
+            SET in_flight_run_id = NULL,
+                updated_at = NOW()
+            FROM UNNEST($1::text[], $2::text[]) AS recovered(routine_id, run_id)
+            WHERE r.id = recovered.routine_id
+              AND r.in_flight_run_id = recovered.run_id
+            "#,
+        )
+        .bind(&recovered_routine_ids)
+        .bind(&recovered_run_ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            Error::msg("recover: clear in_flight_run_id: ".to_owned() + &error.to_string())
+        })?;
+
+        tx.commit().await?;
+        Ok(recovered)
+    }
+}
+
+type PlacementCandidate = (String, Option<String>, Option<String>);
+type DueRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+impl RoutineStore {
+    /// Claim due routines in a short transaction.
+    ///
+    /// This only creates `routine_runs` rows and marks parent routines
+    /// in-flight. JS execution and finish/fail handling must happen after this
+    /// transaction commits.
+    pub async fn claim_due_runs(&self, limit: u32) -> Result<Vec<ClaimedRoutineRun>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        self.seed_due_schedules().await?;
+        self.claim_placed_due_runs(limit, async |_| Ok(true)).await
+    }
+
+    pub async fn seed_due_schedules(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::seed_scheduled_due_times(&mut tx, &self.default_timezone).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn claim_placed_due_runs<Fut: std::future::Future<Output = Result<bool>>>(
+        &self,
+        limit: u32,
+        mut is_local: impl FnMut(PlacementCandidate) -> Fut,
+    ) -> Result<Vec<ClaimedRoutineRun>> {
+        let (mut ids, mut agents, mut modes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut cursor: Option<(DateTime<Utc>, DateTime<Utc>, String)> = None;
+        while ids.len() < limit as usize {
+            let page: Vec<DueRow> = sqlx::query_as(
+                "SELECT id, agent_id, execution_mode, next_due_at, created_at FROM routines WHERE status = 'enabled'
+                 AND next_due_at <= NOW() AND in_flight_run_id IS NULL
+                 AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                 AND ($1::timestamptz IS NULL OR (next_due_at, created_at, id) > ($1, $2, $3))
+                 ORDER BY next_due_at, created_at, id LIMIT 64",
+            )
+            .bind(cursor.as_ref().map(|(due, _, _)| *due))
+            .bind(cursor.as_ref().map(|(_, created, _)| *created))
+            .bind(cursor.as_ref().map(|(_, _, id)| id.as_str()))
+            .fetch_all(self.pool())
+            .await?;
+            let size = page.len();
+            for (id, agent, mode, due, created) in page {
+                cursor = Some((due, created, id.clone()));
+                if is_local((id.clone(), agent.clone(), mode.clone())).await? {
+                    ids.push(id);
+                    agents.push(agent);
+                    modes.push(mode);
+                    if ids.len() >= limit as usize {
+                        break;
+                    }
+                }
+            }
+            if size < 64 {
+                break;
+            }
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.pool.begin().await?;
+        let candidates: Vec<RoutineClaimCandidate> = sqlx::query_as(
+            r#"
+            SELECT id, agent_id, fallback_agent_id, max_retries,
+                   COALESCE(script_ref, '') AS script_ref, name,
+                   execution_strategy, checkpoint, discord_thread_id, timeout_secs
+            FROM routines
+            WHERE status = 'enabled'
+              AND next_due_at IS NOT NULL
+              AND next_due_at <= NOW()
+              AND in_flight_run_id IS NULL
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
+              AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS placed(rid, agent, mode)
+                          WHERE rid = routines.id AND agent IS NOT DISTINCT FROM routines.agent_id
+                            AND mode IS NOT DISTINCT FROM routines.execution_mode)
+            ORDER BY next_due_at ASC, created_at ASC, id ASC
+            LIMIT $1
+            FOR UPDATE SKIP LOCKED
+            "#,
+        )
+        .bind(i64::from(limit))
+        .bind(ids)
+        .bind(agents)
+        .bind(modes)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| anyhow!("claim due routines: select candidates: {e}"))?;
+
+        let mut claimed = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
+        }
+        tx.commit().await?;
+        Ok(claimed)
+    }
+
+    async fn seed_scheduled_due_times(
+        tx: &mut Transaction<'_, Postgres>,
+        default_timezone: &str,
+    ) -> Result<()> {
+        let scheduled: Vec<(String, String)> = sqlx::query_as(
+            r#"
+            SELECT id, schedule
+            FROM routines
+            WHERE status = 'enabled'
+              AND schedule IS NOT NULL
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
+              AND next_due_at IS NULL
+              AND in_flight_run_id IS NULL
+            FOR UPDATE SKIP LOCKED
+            "#,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| anyhow!("seed routine schedules: select routines: {e}"))?;
+
+        for (routine_id, schedule) in scheduled {
+            let next_due_at =
+                match Self::next_due_from_schedule_tx(tx, &schedule, default_timezone).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(
+                            routine_id,
+                            schedule,
+                            error = %error,
+                            "routine has invalid schedule; next_due_at not seeded"
+                        );
+                        continue;
+                    }
+                };
+            sqlx::query(
+                r#"
+                UPDATE routines
+                SET next_due_at = $2,
+                    updated_at = NOW()
+                WHERE id = $1
+                  AND status = 'enabled'
+                  AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                  AND next_due_at IS NULL
+                  AND in_flight_run_id IS NULL
+                "#,
+            )
+            .bind(&routine_id)
+            .bind(next_due_at)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| anyhow!("seed routine {routine_id} next_due_at: {e}"))?;
+        }
+
+        Ok(())
+    }
+}
+
+impl RoutineStore {
+    pub async fn update_choice_discord_thread_id(
+        &self,
+        routine_id: &str,
+        thread_id: &str,
+        agent_id: &str,
+        choice: &ProviderChoice,
+    ) -> Result<bool> {
+        let thread = thread_id.trim();
+        if thread.is_empty() {
+            return Err(anyhow!("discord_thread_id must not be empty"));
+        }
+        let found: Option<i32> = sqlx::query_scalar(
+            "WITH routine AS (
+                UPDATE routines SET discord_thread_id = $2, updated_at = NOW()
+                WHERE id = $1 AND status <> 'detached'
+                  AND agent_id IS NOT DISTINCT FROM $3::text
+                  AND provider IS NOT DISTINCT FROM $4::text
+                RETURNING in_flight_run_id
+             ), pinned AS (
+                UPDATE routine_runs rr
+                SET run_spec = jsonb_set(rr.run_spec, '{discord_thread_id}', to_jsonb($2::text))
+                FROM routine WHERE rr.id = routine.in_flight_run_id
+                  AND rr.status = 'running' AND rr.run_spec IS NOT NULL
+                  AND rr.run_spec ->> 'agent_id' IS NOT DISTINCT FROM $3::text
+                  AND rr.run_spec ->> 'provider' IS NOT DISTINCT FROM $4::text
+             ) SELECT 1 FROM routine",
+        )
+        .bind(routine_id)
+        .bind(thread)
+        .bind(agent_id)
+        .bind(&choice.provider)
+        .fetch_optional(&*self.pool)
+        .await
+        .map_err(|error| anyhow!("save routine {routine_id} provider thread: {error}"))?;
+        Ok(found.is_some())
+    }
+}
+
+impl RoutineStore {
+    pub async fn finish_run(
+        &self,
+        run_id: &str,
+        result_json: Option<Value>,
+        checkpoint: Option<Value>,
+        last_result: Option<&str>,
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "succeeded",
+                action: Some("complete"),
+                result_json,
+                checkpoint,
+                last_result,
+                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn skip_run(
+        &self,
+        run_id: &str,
+        result_json: Option<Value>,
+        checkpoint: Option<Value>,
+        last_result: Option<&str>,
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "skipped",
+                action: Some("skip"),
+                result_json,
+                checkpoint,
+                last_result,
+                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn pause_after_run(
+        &self,
+        run_id: &str,
+        result_json: Option<Value>,
+        checkpoint: Option<Value>,
+        last_result: Option<&str>,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "paused",
+                action: Some("pause"),
+                result_json,
+                checkpoint,
+                last_result,
+                next_due_at: NextDueAtUpdate::Clear,
+                pause_routine: true,
+                pause_reason: Some(PAUSE_REASON_MANUAL),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn fail_run(
+        &self,
+        run_id: &str,
+        error: &str,
+        result_json: Option<Value>,
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "failed",
+                result_json,
+                error: Some(error),
+                last_result: Some(error),
+                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn fail_run_and_pause_routine(
+        &self,
+        run_id: &str,
+        error: &str,
+        result_json: Option<Value>,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "failed",
+                result_json,
+                error: Some(error),
+                last_result: Some(error),
+                next_due_at: NextDueAtUpdate::Clear,
+                pause_routine: true,
+                pause_reason: Some(PAUSE_REASON_FAILURE),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(in crate::services::routines) fn validate_agent_input_checkpoint(
+        &self,
+        checkpoint: Option<&Value>,
+    ) -> Result<()> {
+        use crate::services::routines::action::checkpoint;
+        let checkpoint = checkpoint
+            .cloned()
+            .map(checkpoint::after_confirmed_delivery);
+        let evidence = serde_json::json!({"completion_evidence": "input_enqueued"});
+        let (settled, _) = checkpoint::settled_checkpoint(checkpoint, Some(&evidence));
+        if let Some(settled) = settled
+            && let Some(error) = checkpoint_size_error(&settled, self.max_checkpoint_bytes)?
+        {
+            anyhow::bail!(error);
+        }
+        Ok(())
+    }
+
+    pub(in crate::services::routines) async fn enqueue_agent_input(
+        &self,
+        run_id: &str,
+        input: crate::services::message_outbox::OutboxMessage<'_>,
+        result: Value,
+        checkpoint: Option<Value>,
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<CloseOutcome> {
+        self.close_run_guarded(
+            run_id,
+            CloseRun {
+                run_status: "succeeded",
+                action: Some("agent"),
+                result_json: Some(result),
+                checkpoint: checkpoint
+                    .map(crate::services::routines::action::checkpoint::after_confirmed_delivery),
+                last_result: Some("input_enqueued"),
+                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
+                ..Default::default()
+            },
+            Some(input),
+            false,
+        )
+        .await
+    }
+
+    pub(in crate::services::routines) async fn expire_run_if_due(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .close_run_guarded(
+                run_id,
+                CloseRun {
+                    run_status: "skipped",
+                    action: Some("skip"),
+                    next_due_at: NextDueAtUpdate::Clear,
+                    pause_routine: true,
+                    ..Default::default()
+                },
+                None,
+                true,
+            )
+            .await?
+            == CloseOutcome::Expired)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn complete_agent_run(
+        &self,
+        run_id: &str,
+        result_json: Option<Value>,
+        checkpoint: Option<Value>,
+        last_result: Option<&str>,
+        next_due_at: NextDueAtUpdate,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "succeeded",
+                action: Some("agent"),
+                result_json,
+                checkpoint,
+                last_result,
+                next_due_at,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn fail_agent_run(
+        &self,
+        run_id: &str,
+        error: &str,
+        result_json: Option<Value>,
+        pause: bool,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "failed",
+                action: Some("agent"),
+                result_json,
+                error: Some(error),
+                last_result: Some(error),
+                next_due_at: if pause {
+                    NextDueAtUpdate::Clear
+                } else {
+                    NextDueAtUpdate::Preserve
+                },
+                pause_routine: pause,
+                pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
+                checkpoint: None,
+            },
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
