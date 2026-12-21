@@ -72,6 +72,10 @@ pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
+pub use adk_engine::services::routines;
+pub(crate) use adk_engine::services::running_binary;
+pub use adk_engine::services::session_activity;
+pub use adk_engine::services::session_resume;
 pub use adk_runtime::services::platform;
 pub use adk_runtime::services::process;
 pub(crate) use adk_runtime::services::process_boot;
@@ -84,13 +88,6 @@ pub use adk_runtime::services::provider_hosting;
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
 pub use adk_runtime::services::provider_usage;
-// The ROOT restart-report tests share this scheduler probe.
-#[cfg(test)]
-pub(crate) use adk_engine::services::recovery_defer;
-pub use adk_engine::services::routines;
-pub(crate) use adk_engine::services::running_binary;
-pub use adk_engine::services::session_activity;
-pub use adk_engine::services::session_resume;
 pub(crate) mod skills_manifest_audit;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]

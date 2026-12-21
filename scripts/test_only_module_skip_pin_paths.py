@@ -40,8 +40,6 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/services/discord/health/recovery/self_watchdog/tests/mod.rs",
         "src/services/hang_forensics/tests/mod.rs",
         "src/services/discord/inflight/save_store/coordinate_replay.rs",
-        "src/services/recovery_defer.rs",
-        "src/services/recovery_defer/cursor.rs",
         "src/services/discord/health/turn_deliver/inject/test_hook.rs",
         "src/services/discord/health/test_support.rs",
     }

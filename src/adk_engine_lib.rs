@@ -157,9 +157,6 @@ pub mod services {
     pub mod provider_error_transcript;
     pub mod provider_exec;
     pub mod queue;
-    // Root restart-report tests read its invocation counter.
-    #[cfg(any(test, feature = "test-support"))]
-    pub mod recovery_defer;
     pub mod routines;
     pub mod running_binary;
     pub mod runtime_registry;

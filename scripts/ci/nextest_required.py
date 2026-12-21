@@ -48,7 +48,7 @@ CONTEXTS = {
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
     "Dashboard (Node 22)": (*RUST_PHASES, (("dashboard",), ("dashboard",))),
     "Fast targeted tests (ubuntu-latest)": (*RUST_PHASES, (("pg15_owner_proof",), ("rust_tests",))),
-    "relay-authority-contract": (*RUST_PHASES, (("relay_authority_mutations",), ("!rust_tests_skip",))),
+    "relay-authority-contract": (*RUST_PHASES, (("relay_authority_mutations",), ("relay_authority_mutations",))),
     "Library test sweep (ubuntu-latest)": RUST_PHASES,
     "Fast check cross OS required context (ubuntu-latest)": (
         *RUST_PHASES, (("check_fast_cross_os", "check_fast_cross_os_targets"), ("cross_os_rust",))),
