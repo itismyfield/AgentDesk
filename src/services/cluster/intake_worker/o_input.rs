@@ -104,3 +104,7 @@ pub(super) async fn hold_off_o_gateway(
     );
     Ok(true)
 }
+
+#[cfg(all(test, unix))]
+#[path = "o_input_tests.rs"]
+mod tests;
