@@ -145,9 +145,9 @@ pub fn v2_held_sources(
     token_hash: &str,
     channel: ChannelId,
 ) -> V2HeldSources {
-    let read = super::pending_queue_file_path(provider, token_hash, channel)
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|content| compat::inspect(&content).ok());
+    let read = read_channel_queue(provider, token_hash, channel)
+        .ok()
+        .flatten();
     let Some(SnapshotRead::ReadOnlyV2(snapshot)) = read else {
         return V2HeldSources::default();
     };
@@ -193,12 +193,7 @@ fn read_channel_queue(
 ) -> Result<Option<SnapshotRead>, String> {
     let path = super::pending_queue_file_path(provider, token_hash, channel)
         .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
-    };
-    compat::inspect(&content).map(Some)
+    super::queue_store::read(&path)
 }
 
 #[cfg(unix)]
@@ -296,11 +291,9 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
             Some(id) => id,
             None => continue,
         };
-        let items = match fs::read_to_string(&path)
-            .map_err(|error| format!("read {}: {error}", path.display()))
-            .and_then(|content| compat::inspect(&content))
-        {
-            Ok(items) => items,
+        let items = match super::queue_store::read(&path) {
+            Ok(Some(items)) => items,
+            Ok(None) => continue,
             Err(error) => {
                 recovery
                     .quarantined

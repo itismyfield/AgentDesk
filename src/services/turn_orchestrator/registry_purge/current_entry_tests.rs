@@ -23,12 +23,6 @@ fn assert_registered(
             .is_some_and(|current| current.same_actor(expected))
     );
     assert!(
-        registry
-            .recovery_done
-            .get(&channel)
-            .is_some_and(|signal| Arc::ptr_eq(signal.value(), expected.recovery_done()))
-    );
-    assert!(
         ChannelMailboxRegistry::global_recovery_done(channel)
             .is_some_and(|signal| Arc::ptr_eq(&signal, expected.recovery_done()))
     );

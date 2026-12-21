@@ -8,9 +8,8 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxState, GLOBAL_CHANNEL_MAILBOXES,
-    GLOBAL_RECOVERY_DONE_SIGNALS, RecoveryDoneSignal, claim_observation, remint_fence,
-    spawn_channel_mailbox,
+    ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxState, RecoveryDoneSignal,
+    claim_observation, remint_fence, spawn_channel_mailbox,
 };
 
 impl ChannelMailboxState {
@@ -44,31 +43,15 @@ impl ChannelMailboxRegistry {
             dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 let signal = Arc::new(RecoveryDoneSignal::new());
-                let handle =
-                    spawn_channel_mailbox(channel_id, self.fence_cell(channel_id), signal.clone());
-                // Publish the signal before the handle, so a purge that can see
-                // the handle can also unlink its signal. Never displace another
-                // actor's global mirror: a recovery kickoff publishes its own.
-                self.recovery_done.insert(channel_id, signal.clone());
-                GLOBAL_RECOVERY_DONE_SIGNALS
-                    .entry(channel_id)
-                    .or_insert(signal);
-                GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle.clone());
+                let handle = spawn_channel_mailbox(channel_id, self.fence_cell(channel_id), signal);
                 entry.insert(handle.clone());
                 handle
             }
         }
     }
 
-    /// #2443 — the recovery-done signal of the channel's live actor
-    /// incarnation, creating the actor if none is registered, mirrored into
-    /// `GLOBAL_RECOVERY_DONE_SIGNALS` as a recovery kickoff would. Test-only:
-    /// production follow-up marks [`ChannelMailboxHandle::recovery_done`] of
-    /// the handle that sent the request, never the signal re-resolved by channel.
     #[cfg(any(test, feature = "test-support"))]
     pub fn recovery_done(&self, channel_id: ChannelId) -> Arc<RecoveryDoneSignal> {
-        let signal = self.handle(channel_id).recovery_done.clone();
-        GLOBAL_RECOVERY_DONE_SIGNALS.insert(channel_id, signal.clone());
-        signal
+        self.handle(channel_id).recovery_done
     }
 }

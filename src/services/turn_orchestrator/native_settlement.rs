@@ -1,9 +1,7 @@
 #[cfg(unix)]
 pub mod boot;
 mod control;
-mod delivery;
-pub use delivery::{Delivery, DeliveryEvent};
-mod effects;
+mod effects_and_delivery;
 mod evidence;
 mod phase;
 mod retention;
@@ -23,9 +21,9 @@ pub use control::{
 pub use control::{
     ControlFence, NativeControlEvent, NativeControlKind, NativeControlPermit, NativeControlResult,
 };
-pub use effects::{
-    EffectCapture, EffectClaim, EffectConfirmation, EffectDebt, EffectEvent, EffectReason,
-    EffectStep,
+pub use effects_and_delivery::{
+    Delivery, DeliveryEvent, EffectCapture, EffectClaim, EffectConfirmation, EffectDebt,
+    EffectEvent, EffectReason, EffectStep,
 };
 pub use phase::{
     AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash,
@@ -172,7 +170,7 @@ struct State {
     )]
     effects: BTreeMap<AttemptId, EffectDebt>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    deliveries: BTreeMap<u64, delivery::PendingDelivery>,
+    deliveries: BTreeMap<u64, effects_and_delivery::PendingDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear: Option<ClearProgress>,
     #[serde(default, skip_serializing_if = "NativeControls::is_empty")]

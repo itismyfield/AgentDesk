@@ -126,7 +126,6 @@ impl SnapshotMeta {
 }
 
 pub mod compat;
-mod snapshot;
 pub mod v2;
 #[cfg(unix)]
 pub use v2::actor::proves_not_sent;
@@ -153,8 +152,9 @@ pub use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub mod v2_types;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
-pub(super) use snapshot::parse_snapshot;
-pub use snapshot::snapshot_json;
+#[cfg(all(test, unix))]
+pub(super) use super::queue_store::parse_snapshot;
+pub use super::queue_store::snapshot_json;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
@@ -162,21 +162,22 @@ fn read_snapshot_meta(
     path: &Path,
     writer: Option<&ProviderKind>,
 ) -> Result<Option<SnapshotMeta>, String> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(queue_unread(format!("read {}: {error}", path.display()))),
-    };
-    if writer.is_some_and(|provider| compat::ownerless_v2(provider, &content).is_some()) {
-        return Ok(None);
+    match super::queue_store::read(path).map_err(queue_unread)? {
+        None => Ok(None),
+        Some(compat::SnapshotRead::Legacy(_, meta)) => {
+            Ok(meta.map(|m| *m).filter(SnapshotMeta::is_set))
+        }
+        Some(compat::SnapshotRead::ReadOnlyV2(snapshot))
+            if writer
+                .is_some_and(|provider| compat::ownerless_v2_writable(provider, &snapshot)) =>
+        {
+            Ok(None)
+        }
+        Some(_) => Err(queue_unread(format!(
+            "{} is a read-only V2 queue",
+            path.display()
+        ))),
     }
-    if let Ok(compat::SnapshotRead::ReadOnlyV2(_)) = compat::inspect(&content) {
-        let held = format!("{} is a read-only V2 queue", path.display());
-        return Err(queue_unread(held));
-    }
-    let (_, meta) = parse_snapshot(&content)
-        .map_err(|e| queue_unread(format!("parse {}: {e}", path.display())))?;
-    Ok(meta.filter(SnapshotMeta::is_set))
 }
 
 /// Whether an actorless force purge must keep this namespace's files: its queue file holds a head
@@ -439,7 +440,11 @@ fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
     payload(a).is_some_and(|value| Some(value) == payload(b))
 }
 
-fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
+pub(super) fn is_head(
+    head: &PersistedHeadInjection,
+    item: &Intervention,
+    channel_id: ChannelId,
+) -> bool {
     QueueIdentity::of(item) == head.identity
         && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, LazyLock, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -46,6 +46,7 @@ mod pending_queue_persistence;
 pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
+mod queue_store;
 pub mod queued_head;
 mod recovery_kickoff;
 #[cfg(test)]
@@ -161,7 +162,7 @@ pub enum TakeHeadCondition {
     Observed(Option<QueueIdentity>),
 }
 pub use recovery_kickoff::RecoveryKickoffResult;
-use recovery_kickoff::{kickoff_refusal, reset_activation_signals};
+use recovery_kickoff::kickoff_refusal;
 pub use reply_results::{
     HasPendingSoftQueueResult, QueuePersistenceFailure, RestartDrainAllResult, RestartDrainResult,
     TryStartTurnResult,
@@ -487,9 +488,6 @@ pub struct RequeueInterventionResult {
 /// answered — including "no active turn" — was never observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxUnreachable;
-
-static GLOBAL_CHANNEL_MAILBOXES: LazyLock<dashmap::DashMap<ChannelId, ChannelMailboxHandle>> =
-    LazyLock::new(dashmap::DashMap::new);
 
 #[derive(Clone)]
 pub struct ChannelMailboxHandle {
@@ -935,58 +933,48 @@ impl ChannelMailboxHandle {
     }
 }
 
-static GLOBAL_RECOVERY_DONE_SIGNALS: LazyLock<
-    dashmap::DashMap<ChannelId, Arc<RecoveryDoneSignal>>,
-> = LazyLock::new(dashmap::DashMap::new);
+type Mailboxes = dashmap::DashMap<ChannelId, ChannelMailboxHandle>;
+static REGISTRIES: std::sync::RwLock<Vec<std::sync::Weak<Mailboxes>>> =
+    std::sync::RwLock::new(Vec::new());
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ChannelMailboxRegistry {
-    handles: Arc<dashmap::DashMap<ChannelId, ChannelMailboxHandle>>,
-    /// #2443 — per-channel "recovery finished" signals consumed by
-    /// `watchers/lifecycle.rs` to graduate the 60s `recovery_started_at < 60s`
-    /// skip heuristic. Stored in a separate map (rather than fields on the
-    /// mailbox actor state) so both the recovery_engine producer and the
-    /// watchers/lifecycle consumer can take a clone without round-tripping
-    /// through the actor's message channel.
-    recovery_done: Arc<dashmap::DashMap<ChannelId, Arc<RecoveryDoneSignal>>>,
-    /// #2424 — per-channel generic "turn finished" signals consumed by
-    /// deferred monitor auto-turn. Stored beside `recovery_done` so callers
-    /// can clone the signal without actor round-trips.
-    turn_finished: Arc<dashmap::DashMap<ChannelId, Arc<TurnFinishedSignal>>>,
-    /// #5951 — one re-mint fence per channel, never removed (`remint_fence.rs`).
+    handles: Arc<Mailboxes>,
     remint_fences: Arc<dashmap::DashMap<ChannelId, remint_fence::FenceCell>>,
+}
+
+impl Default for ChannelMailboxRegistry {
+    fn default() -> Self {
+        let handles = Arc::new(Mailboxes::new());
+        let mut registries = REGISTRIES
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registries.retain(|registry| registry.strong_count() != 0);
+        registries.push(Arc::downgrade(&handles));
+        Self {
+            handles,
+            remint_fences: Arc::default(),
+        }
+    }
 }
 
 impl ChannelMailboxRegistry {
     pub fn global_handle(channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
-        GLOBAL_CHANNEL_MAILBOXES
-            .get(&channel_id)
-            .map(|entry| entry.value().clone())
+        REGISTRIES
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .filter_map(std::sync::Weak::upgrade)
+            .find_map(|handles| handles.get(&channel_id).map(|entry| entry.value().clone()))
     }
 
-    /// #2443 — globally resolvable variant. Returns `None` only when no
-    /// `recovery_done()` call has happened yet for this channel; callers
-    /// that need a signal regardless should use the per-instance accessor.
     pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
-        GLOBAL_RECOVERY_DONE_SIGNALS
-            .get(&channel_id)
-            .map(|entry| entry.value().clone())
+        Self::global_handle(channel_id).map(|handle| handle.recovery_done)
     }
 
     pub fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
-        if let Some(existing) = self.turn_finished.get(&channel_id) {
-            return existing.clone();
-        }
-        let signal = turn_finished_signal(channel_id);
-        let resolved = match self.turn_finished.entry(channel_id) {
-            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                entry.insert(signal.clone());
-                signal
-            }
-        };
-        GLOBAL_TURN_FINISHED_SIGNALS.insert(channel_id, resolved.clone());
-        resolved
+        turn_finished_signal(channel_id)
     }
 
     pub async fn restart_drain_all(
@@ -1760,9 +1748,8 @@ fn input_mailbox_step(
                 let _ = reply.send(refusal);
                 return state;
             }
-            // #5951 — the watcher resolves the signal by channel: publish the recovering actor's own.
-            GLOBAL_RECOVERY_DONE_SIGNALS.insert(channel_id, own_recovery_done.clone());
-            reset_activation_signals(channel_id);
+            own_recovery_done.reset();
+            reset_turn_finished_signal(channel_id);
             let activated_turn = state.cancel_token.is_none();
             state.active_turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
             state

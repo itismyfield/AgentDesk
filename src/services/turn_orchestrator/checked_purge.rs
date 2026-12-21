@@ -134,7 +134,7 @@ mod herdr {
         PendingQueueItem, load_channel_pending_dispatch_marker_checked, pending_queue_file_path,
         pending_queue_item_from_intervention, remove_channel_pending_dispatch_marker,
     };
-    use super::super::queued_head::{SnapshotMeta, meta_value, parse_snapshot, record_write};
+    use super::super::queued_head::{SnapshotMeta, meta_value, record_write};
     use super::*;
 
     /// The queue and dispatch reservation a cancel read from the actor before asking to purge it.
@@ -580,11 +580,7 @@ mod herdr {
         let (provider, token) = (&persistence.provider, &persistence.token_hash);
         let path = pending_queue_file_path(provider, token, channel_id)
             .ok_or_else(|| format!("pending queue root unavailable for channel {channel_id}"))?;
-        match std::fs::read_to_string(&path) {
-            Ok(content) => parse_snapshot(&content),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((Vec::new(), None)),
-            Err(error) => Err(format!("read {}: {error}", path.display())),
-        }
+        super::super::queue_store::legacy(&path)
     }
 
     /// After a save error, whether the file holds the drained queue (`true`), still the previous

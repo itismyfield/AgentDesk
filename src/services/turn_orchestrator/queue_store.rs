@@ -1,7 +1,10 @@
-//! Queue codecs keep legacy consumers separate from V2 inspection.
-use super::*;
+use super::pending_queue_persistence::PendingQueueItem;
+use super::queued_head::{
+    QueueIdentity, SnapshotMeta, SourceIdentity, compat::SnapshotRead, is_head,
+};
+use super::{ChannelId, Instant};
+use std::path::Path;
 
-/// The V1 snapshot: queue items with the head reservation and the submitted sources.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ChannelQueueSnapshotV1 {
     version: u32,
@@ -10,7 +13,6 @@ struct ChannelQueueSnapshotV1 {
     meta: SnapshotMeta,
 }
 
-/// The legacy array while `meta` is unset, the V1 object otherwise.
 pub fn snapshot_json(
     items: Vec<PendingQueueItem>,
     meta: Option<&SnapshotMeta>,
@@ -25,13 +27,45 @@ pub fn snapshot_json(
     })
 }
 
-/// A legacy array, or a version-1 object; any other object is an error, never an empty queue.
+pub(super) fn read(path: &Path) -> Result<Option<SnapshotRead>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => inspect(&raw)
+            .map(Some)
+            .map_err(|error| format!("parse {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+pub(super) fn legacy(path: &Path) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
+    match read(path)? {
+        None => Ok((Vec::new(), None)),
+        Some(SnapshotRead::Legacy(items, meta)) => Ok((items, meta.map(|m| *m))),
+        Some(_) => Err(format!("{} is a read-only V2 queue", path.display())),
+    }
+}
+
+#[cfg(all(test, unix))]
 pub(crate) fn parse_snapshot(
     content: &str,
 ) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
-    if !content.trim_start().starts_with('{') {
-        let items = serde_json::from_str(content).map_err(|e| e.to_string())?;
-        return Ok((items, None));
+    match inspect(content)? {
+        SnapshotRead::Legacy(items, meta) => Ok((items, meta.map(|m| *m))),
+        SnapshotRead::ReadOnlyV2(_) => Err("read-only V2 queue".into()),
+    }
+}
+
+pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
+    let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
+    if value.is_array() {
+        return serde_json::from_value(value)
+            .map(|items| SnapshotRead::Legacy(items, None))
+            .map_err(|e| e.to_string());
+    }
+    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
+        return serde_json::from_value(value)
+            .map(SnapshotRead::ReadOnlyV2)
+            .map_err(|e| e.to_string());
     }
     let snapshot: ChannelQueueSnapshotV1 =
         serde_json::from_str(content).map_err(|e| e.to_string())?;
@@ -82,7 +116,7 @@ pub(crate) fn parse_snapshot(
             return Err("reserved snapshot source identity differs from its original".into());
         }
         let channel = first.channel_id.ok_or("reserved snapshot has no channel")?;
-        let item = super::super::pending_queue_persistence::pending_queue_item_to_intervention(
+        let item = super::pending_queue_persistence::pending_queue_item_to_intervention(
             first.clone(),
             std::time::SystemTime::now(),
             Instant::now(),
@@ -91,5 +125,8 @@ pub(crate) fn parse_snapshot(
             return Err("reserved snapshot payload differs from its original".into());
         }
     }
-    Ok((snapshot.items, Some(snapshot.meta)))
+    Ok(SnapshotRead::Legacy(
+        snapshot.items,
+        Some(Box::new(snapshot.meta)),
+    ))
 }

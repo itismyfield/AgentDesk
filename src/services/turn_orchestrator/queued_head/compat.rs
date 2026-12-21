@@ -94,15 +94,7 @@ impl SnapshotV2 {
     }
 }
 
-pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
-    let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
-    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
-        let snapshot = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        return Ok(SnapshotRead::ReadOnlyV2(Box::new(snapshot)));
-    }
-    let (items, meta) = parse_snapshot(content)?;
-    Ok(SnapshotRead::Legacy(items, meta.map(Box::new)))
-}
+pub use super::super::queue_store::inspect;
 
 pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
     !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(provider)
@@ -112,35 +104,6 @@ pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) ->
     ownerless(provider) && v2.head_injection.is_none()
 }
 
-pub(crate) fn ownerless_v2(provider: &ProviderKind, content: &str) -> Option<SnapshotV2> {
-    match inspect(content) {
-        Ok(SnapshotRead::ReadOnlyV2(v2)) if ownerless_v2_writable(provider, &v2) => Some(*v2),
-        _ => None,
-    }
-}
-
-/// The legacy save's guard: a missing file or a legacy one saves, but a file it cannot read is
-/// kept, so the save never replaces a snapshot nobody read.
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {
-    match std::fs::read(path) {
-        Ok(content) => refuse_non_legacy(path, &String::from_utf8_lossy(&content)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "read {}: {error}; legacy save refused and the original file kept",
-            path.display()
-        )),
-    }
-}
-
-fn refuse_non_legacy(path: &Path, content: &str) -> Result<(), String> {
-    if content.trim_start().starts_with('{')
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
-        && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
-    {
-        return Err(format!(
-            "read-only queue snapshot {}: legacy mutation refused; preserve the original file and use a V2-capable recovery binary for manual inspection",
-            path.display()
-        ));
-    }
-    Ok(())
+    super::super::queue_store::legacy(path).map(drop)
 }

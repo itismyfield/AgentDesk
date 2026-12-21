@@ -8,9 +8,8 @@ use tokio::sync::OwnedRwLockWriteGuard;
 pub use super::closed_verdict::MailboxRefusal;
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxRegistry, ChannelMailboxState,
-    EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_CHANNEL_MAILBOXES,
-    GLOBAL_RECOVERY_DONE_SIGNALS, GLOBAL_TURN_FINISHED_SIGNALS, RecoveryKickoffResult,
-    RequeueInterventionResult, TryStartTurnResult, TurnFinishedSignal,
+    EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_TURN_FINISHED_SIGNALS,
+    RecoveryKickoffResult, RequeueInterventionResult, TryStartTurnResult, TurnFinishedSignal,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
@@ -173,11 +172,6 @@ impl ChannelMailboxHandle {
 pub enum MailboxPurgeOutcome {
     /// No registry entry existed for the channel — nothing to unlink.
     NoEntry,
-    /// Entry existed, the actor-serialized `CloseIfIdle` verdict confirmed
-    /// idle (tombstoning the actor against post-verdict starts), and the
-    /// instance maps were unlinked. Global mirrors are unlinked only when
-    /// they still point at the exact objects this instance verified idle
-    /// (#3297 finding 5) — a mismatching mirror is skipped with a WARN.
     Removed,
     /// Live-work evidence appeared on the actor's `CloseIfIdle` verdict —
     /// refused, and the actor is left un-tombstoned.
@@ -217,8 +211,7 @@ impl ChannelMailboxRegistry {
         handle: &ChannelMailboxHandle,
     ) -> MailboxPurgeOutcome {
         let exclusion = self.fence_cell(channel_id).purge.write_owned().await;
-        let turn_finished = self
-            .turn_finished
+        let turn_finished = GLOBAL_TURN_FINISHED_SIGNALS
             .get(&channel_id)
             .map(|signal| signal.clone());
         let result = handle
@@ -257,25 +250,6 @@ impl ChannelMailboxRegistry {
             return MailboxPurgeOutcome::RefusedLiveWork(refusal);
         }
         super::claim_observation::note_purge(channel_id);
-        self.recovery_done.remove_if(&channel_id, |_, signal| {
-            Arc::ptr_eq(signal, handle.recovery_done())
-        });
-        if let Some(signal) = turn_finished {
-            self.turn_finished
-                .remove_if(&channel_id, |_, current| Arc::ptr_eq(current, signal));
-        }
-        let global_handle_removed = GLOBAL_CHANNEL_MAILBOXES
-            .remove_if(&channel_id, |_, mirrored| mirrored.same_actor(handle))
-            .is_some();
-        if !global_handle_removed && GLOBAL_CHANNEL_MAILBOXES.contains_key(&channel_id) {
-            tracing::warn!(
-                channel = channel_id.get(),
-                "global mailbox mirror points at a different actor — mirror unlink skipped"
-            );
-        }
-        GLOBAL_RECOVERY_DONE_SIGNALS.remove_if(&channel_id, |_, mirrored| {
-            Arc::ptr_eq(mirrored, handle.recovery_done())
-        });
         if let Some(signal) = turn_finished {
             GLOBAL_TURN_FINISHED_SIGNALS
                 .remove_if(&channel_id, |_, mirrored| Arc::ptr_eq(mirrored, signal));
@@ -287,7 +261,6 @@ impl ChannelMailboxRegistry {
         entry.remove();
         tracing::warn!(
             channel = channel_id.get(),
-            global_handle_removed,
             "idle mailbox registry entry purged (in-memory unlink only)"
         );
         MailboxPurgeOutcome::Removed
@@ -316,8 +289,7 @@ mod tests {
 
     use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::super::{
-        ChannelMailboxRegistry, GLOBAL_CHANNEL_MAILBOXES, Intervention, InterventionMode,
-        QueuePersistenceContext,
+        ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
     };
     use super::MailboxPurgeOutcome;
     use crate::services::provider::{CancelToken, ProviderKind};
@@ -411,7 +383,6 @@ mod tests {
             "a freshly minted actor must accept work after the purge"
         );
         let _ = fresh_handle.hard_stop().await;
-        GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
     }
 
     #[test]
@@ -449,7 +420,6 @@ mod tests {
             assert!(stale_handle.snapshot().await.intervention_queue.is_empty());
 
             let _ = fresh_handle.purge_queue(persistence, false).await;
-            GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
         });
     }
 }

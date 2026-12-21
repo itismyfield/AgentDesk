@@ -5,7 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::queued_head::{SnapshotMeta, parse_snapshot};
+use super::queue_store;
+use super::queued_head::SnapshotMeta;
 use super::source_generation::PendingQueueSourceGeneration;
 use super::{
     ChannelMailboxState, Intervention, InterventionMode, QueuePersistenceContext,
@@ -421,14 +422,9 @@ pub(super) fn pending_queue_item_from_intervention(
 /// Lets a metadata-free test write replace only a missing file or a legacy array.
 #[cfg(any(test, feature = "test-support"))]
 fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
-    match fs::read_to_string(path) {
-        Ok(content) if !matches!(parse_snapshot(&content), Ok((_, None))) => {
-            Err(format!("refusing to overwrite {}", path.display()))
-        }
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("read {}: {error}", path.display()))
-        }
-        _ => Ok(()),
+    match queue_store::legacy(path)? {
+        (_, None) => Ok(()),
+        _ => Err(format!("refusing to overwrite {}", path.display())),
     }
 }
 
