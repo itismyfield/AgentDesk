@@ -306,13 +306,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         json!(format!("http://{endpoint}"));
                 }
             }
-            if name == "clear" {
-                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+            if name == "idle-first-http-retained" {
+                config["runtime"]["herdr_terminate_enabled"] = json!(false);
             }
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
-            if name == "agy-clear" {
+            if matches!(name, "clear" | "agy-clear") {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
             if name == "upgrade-thread" {
@@ -807,8 +807,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn idle_first_http_input() {
+            Self::http_after_expiry("idle-first-http-retained", true).await;
+            Self::http_after_expiry("idle-first-http", false).await;
+        }
+
+        async fn http_after_expiry(name: &str, retained: bool) {
             let mut t = Self::start(
-                "idle-first-http",
+                name,
                 json!({
                     "warm9884": {"answer":"warm-done9884"},
                     "idle-http9884": {"answer":"idle-done9884"}
@@ -821,13 +826,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.summaries() == 1 && !t.inflight_path().exists()
             })
             .await;
+            t.expect_idle_queue_hold(false).await;
             t.restart_with(executable()).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
             let (id, cwd, session): (i64, String, String) = sqlx::query_as(
                 "SELECT id, cwd, claude_session_id FROM sessions
                  WHERE identity_kind = 'discord_channel' AND provider = 'claude' AND channel_id = $1
-                 AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
+                 AND status = 'idle' AND hosted_execution->>'state' = 'bound' AND cwd IS NOT NULL AND claude_session_id IS NOT NULL",
             )
             .bind(t.channel.to_string())
             .fetch_one(&pool)
@@ -892,9 +898,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["warm9884", "idle-http9884"]);
             let inputs = t.receipts("inputs");
             assert_eq!(inputs.len(), 2);
-            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
             assert_eq!(inputs[0]["session_id"], session);
-            assert_eq!(inputs[1]["session_id"], session);
+            assert!(
+                inputs[1]["session_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+            if retained {
+                assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
+                assert_eq!(inputs[1]["session_id"], session);
+            } else {
+                assert_ne!(inputs[0]["pid"], inputs[1]["pid"]);
+                assert_ne!(inputs[1]["session_id"], session);
+            }
             pool.close().await;
         }
 
