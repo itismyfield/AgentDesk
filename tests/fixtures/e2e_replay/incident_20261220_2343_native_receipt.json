@@ -38,18 +38,8 @@
    "at_ms": 0
   },
   {
-   "create": {
-    "record": {
-     "type": "attachment",
-     "attachment": {
-      "type": "hook_success",
-      "hookName": "SessionStart:startup",
-      "hookEvent": "SessionStart",
-      "exitCode": 0
-     }
-    }
-   },
-   "at_ms": 596
+   "create": {},
+   "at_ms": 604
   }
  ],
  "steps": {

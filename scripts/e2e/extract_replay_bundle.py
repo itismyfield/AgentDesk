@@ -106,7 +106,8 @@ def binding_rows(path, channel, since, until):
     observed = [[next(iter(row["new"])), row["cause"], (row.get("evidence") or {}).get("hook_event")] for row in rows]
     hooks = sorted({(instant(row.get("published_at") or row["evidence"]["received_at"]), HOOKS[event])
                     for row in rows if (event := (row.get("evidence") or {}).get("hook_event")) in HOOKS})
-    return observed, hooks
+    appeared = [instant(row["committed_at"]) for row in rows if "resolved" in row["new"]]
+    return observed, hooks, appeared
 
 
 def discord_inputs(path, channel, since, until):
@@ -122,7 +123,7 @@ def discord_inputs(path, channel, since, until):
 
 def bundle(args):
     since, until = instant(args.since), instant(args.until)
-    observed, hooks = binding_rows(args.binding_events, args.channel, since, until)
+    observed, hooks, appeared = binding_rows(args.binding_events, args.channel, since, until)
     transcript = [row for row in lines(args.transcript) if "timestamp" in row
                   and since <= instant(row["timestamp"]) <= until]
     prompts = [instant(row["timestamp"]) for row in transcript if prompt_row(row)]
@@ -135,13 +136,11 @@ def bundle(args):
     opening = [(moment, {"hook": name, "detached": True}) for moment, name in hooks if moment < first_turn]
     early = [row for row in transcript if instant(row["timestamp"]) < first_turn]
     texts = iter(range(1, 1 << 30))
-    if early:
-        opening.append((instant(early[0]["timestamp"]),
-                        {"create": {"record": redact(early[0], lambda _: f"note{next(texts)}-{args.tag}")}}))
-        opening += [(instant(row["timestamp"]), {"record": redact(row, lambda _: f"note{next(texts)}-{args.tag}")})
-                    for row in early[1:]]
-    else:
-        opening.insert(0, (opening[0][0] if opening else first_turn, "create"))
+    created = [moment for moment in appeared if moment < first_turn] or [instant(row["timestamp"]) for row in early]
+    opening.append((created[0] if created else min((moment for moment, _ in opening), default=first_turn),
+                    {"create": {}}))
+    opening += [(instant(row["timestamp"]), {"record": redact(row, lambda _: f"note{next(texts)}-{args.tag}")})
+                for row in early]
     startup = paced(opening, min((moment for moment, _ in opening), default=first_turn))
     steps, schedule, stops = {}, [], []
     for index, began in enumerate(prompts):

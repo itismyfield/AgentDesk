@@ -279,7 +279,7 @@ def detached(name, fields):
     thread.start()
     return thread, failures
 
-def create(first):
+def create():
     if PROVIDER == "codex":
         append(source, {"timestamp": stamp(), "type": "session_meta", "payload": {
             "id": session, "session_id": session, "timestamp": stamp(), "cwd": os.getcwd(), "originator": "codex-tui",
@@ -288,8 +288,6 @@ def create(first):
     with open(source, "ab") as f:
         f.flush()
         os.fsync(f.fileno())
-    if first is not None:
-        append(source, dict(first, sessionId=session, timestamp=stamp()))
 
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
@@ -448,7 +446,7 @@ def run(events):
             select.select([], [], [], remaining)
         turn, answer = state["turn"], state["answer"]
         if kind == "create":
-            create((event.get("create") or {}).get("record"))
+            create()
         elif kind == "hook":
             fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
             if event.get("detached"):

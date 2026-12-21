@@ -587,7 +587,7 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
 사건은 `at_ms`(그 목록 시작 뒤 누적 밀리초)를 가질 수 있고 기록된 순서대로 실행된다.
-`create`(transcript 생성, `record`가 있으면 첫 줄), `hook`(`detached`면 기다리지 않고 목록 끝에서 결과 확인),
+`create`(transcript 파일 생성), `hook`(`detached`면 기다리지 않고 목록 끝에서 결과 확인),
 `user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
 `mark`, `move`, `withhold`, `ready`, `background`, `hold_tool`(agy)이 있다. 여러 표식이 한 입력에 합쳐지면
 첫 표식의 사건 목록과 각 답을 줄바꿈으로 이은 답을 쓴다. T14 격리 시험의 `control.json`도 같은 사건 목록으로 바뀌어 실행된다.
@@ -604,6 +604,7 @@ python3 scripts/e2e/extract_replay_bundle.py --channel <채널 ID> \
 
 추출기는 구간 안 훅 발행 시각(`published_at`)과 transcript 줄 시각으로 사건 순서를 정한다.
 첫 사용자 입력 전 사건은 `startup`이고 각 사용자 입력부터 다음 입력 전까지가 한 단계다.
+transcript 생성 시각은 startup 구간 `resolved` 행의 기록 시각이고, 그런 행이 없으면 첫 transcript 줄 시각이다.
 Discord 입력은 dcserver 로그에서 그 채널 `msg_id`의 snowflake 생성 시각으로 잡는다.
 2초 넘는 간격은 2초로 줄인다. 기록에 Stop 훅이 없으면 마지막 줄 뒤에 `synthesized`로 넣는다.
 입력 본문은 `in<n>-<tag>`, 마지막 답은 `out<n>-<tag>`, 나머지 글은 `note<n>-<tag>` 표식으로 바꾼다.

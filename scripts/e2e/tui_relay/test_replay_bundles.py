@@ -66,9 +66,6 @@ def incident_sources(directory: Path) -> list[str]:
                 "timestamp": moment}
 
     transcript = [
-        {"type": "attachment", "sessionId": "sess-a", "timestamp": "2026-12-20T14:45:20.390000Z",
-         "attachment": {"type": "hook_success", "hookName": "SessionStart:startup", "hookEvent": "SessionStart",
-                        "stdout": "", "exitCode": 0}},
         message("2026-12-20T14:46:53.150000Z", "user", PLANTED_TEXT),
         message("2026-12-20T14:49:55.900000Z", "assistant", "relay ok; token=" + PLANTED_TOKEN, "end_turn"),
         system("2026-12-20T14:49:56.200000Z", "stop_hook_summary"),
