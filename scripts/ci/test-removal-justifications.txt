@@ -20,10 +20,6 @@
 adk-base utils::github_links::tests::normalize_optional_github_issue_url_builds_from_repo_and_number | removed | #9307: 호출자가 없는 normalize_optional_github_issue_url 조합 함수를 지웠다. 저장소·번호 정규화는 남은 github_links 시험이 확인한다.
 adk-discord services::discord::formatting::restart_marker::tests::rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations | removed | [platform=windows] The test calls the Unix-only tmux_restart_handoff module, which causes E0433 when compiling adk-discord lib tests for Windows. The test remains enabled on Linux and macOS (Refs #8705).
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
-adk-engine github::sync::campaign_nodes::tests::all_open_announcements_closed_by_github_skips_git_scan | removed | #9307: 운영 호출자가 없는 이슈 발표 완료 대조 경로를 지워 검사할 동작이 없다.
-adk-engine github::sync::campaign_nodes::tests::completes_closed_and_mainline_announcements_without_querying_non_announced_commits | removed | #9307: 운영 호출자가 없는 이슈 발표 완료 대조 경로를 지워 검사할 동작이 없다.
-adk-engine github::sync::campaign_nodes::tests::single_issue_complete_issue_announcement_pg_still_works | removed | #9307: 운영 호출자가 없는 이슈 발표 완료 대조 경로를 지워 검사할 동작이 없다.
-adk-engine github::sync::campaign_nodes::tests::zero_open_announcements_skips_git_scan_and_runs_single_select | removed | #9307: 운영 호출자가 없는 이슈 발표 완료 대조 경로를 지워 검사할 동작이 없다.
 adk-engine services::agents::serialization::tests::agent_leaf_response_shapes_are_stable | removed | #9307: 직렬화 전용 모듈을 지웠고 응답 형태는 services::agents::query::tests::dispatched_session_service_maps_happy_row가 전체 JSON으로 확인한다.
 adk-engine services::agents::serialization::tests::dispatched_session_response_shape_keeps_dashboard_aliases | removed | #9307: 직렬화 전용 모듈을 지웠고 응답 형태는 services::agents::query::tests::dispatched_session_service_maps_happy_row가 전체 JSON으로 확인한다.
 adk-engine services::api_friction::issue_body::tests::issue_body_evidence_query_cap_stays_stable | removed | #9307: 소스 문자열과 증거 조회 상한 상수를 고정하던 단언이다. 이슈 본문 형식은 issues::tests가 확인한다.

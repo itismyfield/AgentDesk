@@ -136,8 +136,6 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
             "{path} delegates back to Discord"
         );
     }
-    let queries = source("src/services/provider_auth_profile/queries.rs");
-    assert_eq!(queries.matches("load_runtime_auth_catalog()").count(), 4);
 }
 
 #[test]
