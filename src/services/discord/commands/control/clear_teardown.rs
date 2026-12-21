@@ -336,7 +336,7 @@ pub(super) async fn end_herdr(
     }
     let row = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) if expected_child.is_none_or(|expected| *expected == row) => row,
-        HostedLookup::Missing if parent.is_none() => {
+        HostedLookup::Missing if expected_child.is_none() => {
             if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
                 report.fail("agy_delivery_clear", &error);
                 return unconfirmed(report);
@@ -389,9 +389,8 @@ pub(super) async fn end_herdr(
         }
         _ => return unconfirmed(report),
     };
-    if let Some(parent) = parent {
-        if let Err(reason) =
-            root_replaced::check_child_clear(&shared.token_hash, pool, &row, parent).await
+    if parent.is_some() {
+        if let Err(reason) = root_replaced::check_child_clear(&shared.token_hash, pool, &row).await
         {
             tracing::warn!(session_key = key, %reason, "child end unconfirmed");
             return unconfirmed(report);

@@ -963,7 +963,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Err("the endpoint's server changed".into());
         }
         let shell = residue::CreateResidue {
-            parent_pane_id: residue.parent_pane_id.clone(),
+            child_tab: residue.child_tab,
             pane_id: residue.pane_id.clone(),
             label: residue.label.clone(),
             token: residue.token.clone(),

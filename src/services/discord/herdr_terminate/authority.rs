@@ -66,8 +66,8 @@ pub(in crate::services::discord) async fn guard_child_close(
     };
     let owner = &record.owner;
     let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
-    if let Some(parent) = adk_runtime::services::session_host::thread_host::herdr_parent(channel)? {
-        check_child_clear(&owner.discord_token_hash, pool, row, parent).await?;
+    if adk_runtime::services::session_host::thread_host::herdr_parent(channel)?.is_some() {
+        check_child_clear(&owner.discord_token_hash, pool, row).await?;
     }
     Ok(())
 }
@@ -76,9 +76,7 @@ pub async fn check_child_clear(
     token_hash: &str,
     pool: &PgPool,
     row: &HostedObservation,
-    parent: u64,
 ) -> Result<(), String> {
-    use crate::services::herdr_launch::{HerdrLaunchEndpoint, parent_execution};
     let HostedRecord::Known(record) = &row.record else {
         return Err("child execution unknown".into());
     };
@@ -98,25 +96,10 @@ pub async fn check_child_clear(
     if record.state == HostedState::Retired {
         return Ok(());
     }
-    let at = record.location.as_ref().ok_or("missing child pane")?;
-    let endpoint = HerdrLaunchEndpoint {
-        execution_node: at.execution_node.clone(),
-        config_key: at.endpoint_config_key.clone(),
-        socket_addr: at.socket_addr.clone(),
-        herdr_session: at.named_session.clone(),
-    };
-    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
-    if owner.as_ref().is_some_and(|owner| {
-        owner.execution_nonce == record.execution_nonce
-            || owner.owner.logical_key == record.owner.logical_key
-    }) {
-        return Err("child execution aliases parent".into());
-    }
-    let pane = owner.and_then(|owner| owner.location).map(|at| at.pane_id);
     let target = herdr_endpoints()
         .target(record)
         .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close(pane.as_deref()))
+    tokio::task::spawn_blocking(move || target.check_child_close())
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await
