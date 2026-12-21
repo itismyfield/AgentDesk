@@ -1328,7 +1328,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py ce75fde5c42d93bb105de557954a024c294317b83261b87452b7b7a3e1f2ee5d
-          pin scripts/check-ci-runner-hardening.sh 160af207007873bb2b008233829802257b5a53c07c9ef91f63209b1cefeb41d4
+          pin scripts/check-ci-runner-hardening.sh c53296ed2907adb4c743ad777e346a1326e0dd73399f4caaad1f56a2ca63d505
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1608,11 +1608,13 @@ jobs:
     env:
       # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Start runner memory sampler
         continue-on-error: true
@@ -1650,13 +1652,6 @@ jobs:
       - name: just fmt-check
         run: just fmt-check
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version-file: ".nvmrc"
-          package-manager-cache: false
-
-
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
       - name: Ensure swap for clippy
         uses: ./.github/actions/ensure-swap
@@ -1686,13 +1681,11 @@ jobs:
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: just lint
         shell: bash
-        env:
-          CLIPPY_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1
 
       - name: End runner memory step
         if: always()
