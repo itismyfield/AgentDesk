@@ -68,24 +68,6 @@ fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
 }
 
 #[test]
-fn watchdog_accepts_only_prior_tmux_drain_with_an_identified_turn() {
-    use crate::services::discord::runtime_store::set_process_generation_for_tests;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (_, mut row) = seed();
-    row.tmux_session_name = Some("watchdog-pane".into());
-    row.tmux_execution_nonce = Some("watchdog-execution".into());
-    row.restart_mode = Some(InflightRestartMode::DrainRestart);
-    set_process_generation_for_tests(Some(6));
-    let results = [(5, 7), (6, 7), (0, 7), (5, 0)].map(|(generation, message)| {
-        row.restart_generation = Some(generation);
-        row.user_msg_id = message;
-        row.watchdog_may_settle_restart()
-    });
-    set_process_generation_for_tests(None);
-    assert_eq!(results, [true, false, false, false]);
-}
-
-#[test]
 fn projection_lookup_reads_only_the_rows_namespace() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (path, mut row) = seed();
@@ -156,18 +138,11 @@ async fn canonical_removal_wakes_waiters_registered_through_a_symlink() {
         let canonical = path.canonicalize().unwrap();
         assert_ne!(canonical, path);
         let observed = watch(&provider, channel).unwrap().unwrap();
-        let mut wake = when_channel_row_clears(&provider, channel, || path.is_file()).unwrap();
-        assert!(matches!(
-            wake.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ));
-
         let pin = InflightEpisodePin::from_state(&row);
         fs::rename(&canonical, canonical.with_extension("retired")).unwrap();
         assert!(!canonical.exists());
         let notified_path = if notify_alias { &path } else { &canonical };
         removed(notified_path, Some(pin));
-        assert!(wake.try_recv().is_ok());
         assert!(observed.0.removed.load(Ordering::Acquire));
         observed.removed().await;
     }

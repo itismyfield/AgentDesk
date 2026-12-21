@@ -11,7 +11,6 @@
 //! explicit-root seams keep `pub(super)` for the parent's test re-imports.
 
 pub mod identity;
-pub(in crate::services::discord) use identity::operator_disposition_remove_pinned;
 mod reconcile_gate;
 mod snapshot;
 pub use identity::clear_inflight_state_for_captured_episode;
@@ -755,72 +754,6 @@ pub(super) fn clear_inflight_state_if_matches_identity_after_delivery_in_root(
         }
     };
     (outcome, mirrored_delivery)
-}
-
-// #3034: root-parameterized variant exercised directly by the unit tests
-// (the prod wrapper was removed; tests drive a tempdir root). Test-only seam.
-#[allow(dead_code)]
-pub(super) fn clear_inflight_state_if_matches_tmux_response_in_root(
-    root: &std::path::Path,
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_session_name: &str,
-    response: &str,
-) -> GuardedClearOutcome {
-    let tmux_session_name = tmux_session_name.trim();
-    let response = response.trim();
-    if tmux_session_name.is_empty() || response.is_empty() {
-        return GuardedClearOutcome::UserMsgMismatch;
-    }
-
-    let path = inflight_state_path(root, provider, channel_id);
-    let Ok(_lock) = lock_inflight_state_path(&path) else {
-        return GuardedClearOutcome::IoError;
-    };
-    let Ok(data) = fs::read_to_string(&path) else {
-        return GuardedClearOutcome::Missing;
-    };
-    if super::raw_before_start_receipt(&data) {
-        return GuardedClearOutcome::IoError;
-    }
-    let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
-        return GuardedClearOutcome::Missing;
-    };
-    if state.restart_mode.is_some() {
-        return GuardedClearOutcome::PlannedRestartSkipped;
-    }
-    if state.rebind_origin {
-        return GuardedClearOutcome::RebindOriginSkipped;
-    }
-    if state.tmux_session_name.as_deref().map(str::trim) != Some(tmux_session_name) {
-        return GuardedClearOutcome::UserMsgMismatch;
-    }
-    if state.full_response.trim() != response {
-        return GuardedClearOutcome::UserMsgMismatch;
-    }
-
-    log_inflight_remove(
-        provider,
-        channel_id,
-        state.user_msg_id,
-        "clear_inflight_state_if_matches_tmux_response",
-        &path,
-    );
-    match crate::services::discord::inflight::row_removed::unlink(&path, || fs::remove_file(&path))
-    {
-        Ok(()) => GuardedClearOutcome::Cleared,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => GuardedClearOutcome::Missing,
-        Err(error) => {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id,
-                tmux_session_name,
-                error = %error,
-                "inflight tmux-response guarded clear remove_file failed; treating as IoError so sweeper retries"
-            );
-            GuardedClearOutcome::IoError
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

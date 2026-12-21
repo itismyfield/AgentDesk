@@ -46,13 +46,6 @@ pub(super) fn record_turn_bridge_terminal_replace_cleanup(
     );
 }
 
-// #3034: pure terminal-delivery commit predicate pinned by the unit tests; the
-// live path matches the outcome inline. Test contract.
-#[allow(dead_code)]
-fn replace_outcome_commits_terminal_delivery(outcome: &ReplaceLongMessageOutcome) -> bool {
-    matches!(outcome, ReplaceLongMessageOutcome::EditedOriginal)
-}
-
 pub(super) fn terminal_delivery_should_send_new_chunks(
     can_deliver_directly: bool,
     formatted_response: &str,
@@ -817,8 +810,8 @@ mod tests {
         bridge_epilogue_clears_inflight, bridge_epilogue_marks_watcher_delivered,
         bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
         empty_sink_preserves_retry, mirror_frozen_prefix_ids,
-        record_stopped_turn_terminal_replace_delivery, replace_outcome_commits_terminal_delivery,
-        send_ordered_long_terminal_chunks, terminal_delivery_should_send_new_chunks,
+        record_stopped_turn_terminal_replace_delivery, send_ordered_long_terminal_chunks,
+        terminal_delivery_should_send_new_chunks, turn_bridge_replace_outcome_committed,
     };
     use crate::services::discord::formatting;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
@@ -1059,16 +1052,21 @@ mod tests {
         assert!(!bridge_epilogue_marks_watcher_delivered(false, true));
     }
 
-    /// #3089 A1 r3 pin — terminal_delivery does NOT commit a fallback-after-
-    /// edit-failure. The commit predicate matches `EditedOriginal` only
-    /// (`replace_outcome_commits_terminal_delivery`, this file `:42`), and the
-    /// live path records the cleanup failure and returns `committed = false`
-    /// (this file `:143`). This characterization pins that non-commit branch
-    /// BEFORE A5 cuts turn_bridge over to the unified controller: the controller
-    /// must pass `FallbackCommitPolicy::NoCommitOnFallback` for this owner to
-    /// preserve the behavior pinned here (sink/standby pass `CommitOnFallback`).
-    /// If the predicate ever started committing the fallback variant, this test
-    /// fails and the A5 cutover would be caught.
+    fn replace_committed(outcome: ReplaceLongMessageOutcome) -> bool {
+        turn_bridge_replace_outcome_committed(
+            &make_shared_data_for_tests(),
+            &ProviderKind::Claude,
+            ChannelId::new(1),
+            MessageId::new(2),
+            None,
+            Ok(outcome),
+            None,
+            None,
+            None,
+            "terminal_delivery_test",
+        )
+    }
+
     #[test]
     fn sent_fallback_after_edit_failure_does_not_commit_terminal_delivery() {
         let outcome = ReplaceLongMessageOutcome::SentFallbackAfterEditFailure {
@@ -1076,12 +1074,8 @@ mod tests {
             replacement_anchor: None,
         };
 
-        // The commit predicate: a fallback-after-edit-failure is NOT a commit.
-        assert!(!replace_outcome_commits_terminal_delivery(&outcome));
-        // Contrast: an actual edit IS a commit (the only committing variant).
-        assert!(replace_outcome_commits_terminal_delivery(
-            &ReplaceLongMessageOutcome::EditedOriginal
-        ));
+        assert!(!replace_committed(outcome));
+        assert!(replace_committed(ReplaceLongMessageOutcome::EditedOriginal));
     }
 
     #[test]
@@ -1095,7 +1089,7 @@ mod tests {
             error: "HTTP 500".to_string(),
         };
 
-        assert!(!replace_outcome_commits_terminal_delivery(&outcome));
+        assert!(!replace_committed(outcome));
     }
 
     #[test]
