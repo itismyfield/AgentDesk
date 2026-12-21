@@ -26,14 +26,39 @@ required_shell_suites=(
 for required_suite in "${required_shell_suites[@]}"; do
   [ -f "$required_suite" ] || { echo "✗ required shell suite missing: $required_suite" >&2; SHELL_TESTS_FAILED=1; }
 done
+shell_test_dir="$(mktemp -d)"
+mkfifo "$shell_test_dir/done"
+exec 9<>"$shell_test_dir/done"
+shell_test_running=0
+shell_test_idx=0
+reap_shell_test() {
+  local idx=""
+  IFS= read -r idx <&9
+  shell_test_running=$((shell_test_running - 1))
+  echo "--- $(cat "$shell_test_dir/$idx.name")"
+  cat "$shell_test_dir/$idx.log"
+  [ "$(cat "$shell_test_dir/$idx.rc")" -eq 0 ] || SHELL_TESTS_FAILED=1
+}
 for shell_test in tests/*.sh; do
   [ -f "$shell_test" ] || continue
   case "$shell_test" in
     tests/test_doc_path_refs.sh|tests/test_prompt_api_routes.sh) continue ;;
   esac
-  echo "--- $shell_test"
-  bash "$shell_test" || SHELL_TESTS_FAILED=1
+  while [ "$shell_test_running" -ge 4 ]; do reap_shell_test; done
+  shell_test_idx=$((shell_test_idx + 1))
+  printf '%s' "$shell_test" > "$shell_test_dir/$shell_test_idx.name"
+  (
+    rc=0
+    bash "$shell_test" >"$shell_test_dir/$shell_test_idx.log" 2>&1 9>&- || rc=$?
+    printf '%s' "$rc" > "$shell_test_dir/$shell_test_idx.rc"
+    printf '%s\n' "$shell_test_idx" >&9
+  ) &
+  shell_test_running=$((shell_test_running + 1))
 done
+while [ "$shell_test_running" -gt 0 ]; do reap_shell_test; done
+exec 9>&-
+wait
+rm -rf "$shell_test_dir"
 if [ "$SHELL_TESTS_FAILED" -ne 0 ]; then
   echo "one or more tests/*.sh suites failed" >&2
   exit 1

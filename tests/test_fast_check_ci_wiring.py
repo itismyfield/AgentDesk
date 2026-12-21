@@ -73,13 +73,20 @@ PR_SCRIPTS_RUNNER = (
     "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
     "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}"
 )
-PR_SCRIPT_TOOLS_SETUP = (
-    "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
-    'then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then '
-    'sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; '
-    '(sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && '
-    'sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi'
-)
+def _pr_script_tool_setup(tool: str) -> str:
+    return (
+        f"if ! command -v {tool} >/dev/null; "
+        'then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then '
+        'sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; '
+        '(sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && '
+        f'sudo apt-get install "${{sources[@]}}" -y {tool}; fi'
+    )
+
+
+PR_SCRIPT_TOOLS_SETUP = {
+    "scripts_guards": _pr_script_tool_setup("shellcheck"),
+    "scripts_contracts": _pr_script_tool_setup("zsh"),
+}
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
 RUNNER_MEMORY_OBSERVER_NAMES = {
@@ -293,7 +300,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     step["run"] for step in jobs[job_id]["steps"]
                     if step.get("name") == "Install shellcheck"
                 ]
-                self.assertEqual(commands, [PR_SCRIPT_TOOLS_SETUP])
+                expected = [PR_SCRIPT_TOOLS_SETUP[job_id]] if job_id in PR_SCRIPT_TOOLS_SETUP else []
+                self.assertEqual(commands, expected)
 
     def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
         pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1374,16 +1382,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 1,
             ),
             "previous GITHUB_ENV write": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Install script-test Python deps\n"
+                "        run: python3 -m pip install --disable-pip-version-check pyyaml\n",
+                "      - name: Install script-test Python deps\n"
                 "        run: echo \"PYTHON=/bin/true\" >> \"$GITHUB_ENV\"\n",
                 1,
             ),
             "previous GITHUB_PATH write": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Install script-test Python deps\n"
+                "        run: python3 -m pip install --disable-pip-version-check pyyaml\n",
+                "      - name: Install script-test Python deps\n"
                 "        run: echo \"/tmp/injected\" >> \"$GITHUB_PATH\"\n",
                 1,
             ),
@@ -1437,7 +1445,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [10]",
+                    "protected step inventory changed; expected index [9]",
                     result.stderr,
                 )
 
@@ -1761,11 +1769,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 1,
             ),
             "GITHUB_ENV prose without redirection": workflow.replace(
-                "      - name: Install shellcheck\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
-                "      - name: Install shellcheck\n"
+                "      - name: Install script-test Python deps\n"
+                "        run: python3 -m pip install --disable-pip-version-check pyyaml\n",
+                "      - name: Install script-test Python deps\n"
                 "        # This prose mentions GITHUB_ENV but performs no write.\n"
-                f"        run: {PR_SCRIPT_TOOLS_SETUP}\n",
+                "        run: python3 -m pip install --disable-pip-version-check pyyaml\n",
                 1,
             ),
             "aggregate timeout": workflow.replace(

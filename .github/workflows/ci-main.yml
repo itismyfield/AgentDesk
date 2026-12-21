@@ -800,9 +800,6 @@ jobs:
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
-
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -885,7 +882,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: sudo apt-get install -y shellcheck
 
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
@@ -926,9 +923,6 @@ jobs:
 
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
 
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
@@ -1012,7 +1006,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
+        run: sudo apt-get install -y zsh
 
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
@@ -1074,9 +1068,6 @@ jobs:
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
-
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
         env:
@@ -1125,9 +1116,6 @@ jobs:
 
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck zsh
 
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
