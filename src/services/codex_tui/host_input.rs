@@ -3,16 +3,16 @@ use std::time::Duration;
 
 use super::input::{PROMPT_READY_CANCELLED_ERROR, TuiInputAction};
 pub(crate) use crate::services::claude_tui::host_input::InputTarget;
+pub(crate) use crate::services::claude_tui::host_input::{
+    InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
+};
+use crate::services::claude_tui::host_input::{
+    PASTE_STEP, PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute,
+};
 use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{AuthorizedHostTarget, HostKey, SubmitPayload, TmuxHost};
-pub(crate) use crate::services::tui_input::plan::{
-    InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
-};
-use crate::services::tui_input::plan::{
-    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, execute,
-};
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -57,7 +57,7 @@ impl PlanAction for TuiInputAction {
     fn step(&self) -> (Step<'_>, &'static str) {
         match self {
             Self::Literal(text) => (Step::Literal(text), "literal"),
-            Self::PasteBuffer(text) => (Step::Paste(text), "paste-buffer"),
+            Self::PasteBuffer(text) => (Step::Paste(text), PASTE_STEP),
             Self::Enter => (Step::Key(HostKey::Enter), "enter"),
             Self::Escape => (Step::Key(HostKey::Escape), "escape"),
         }

@@ -20,10 +20,9 @@ pub mod test_support;
 pub mod tests;
 mod wait;
 mod watched;
-pub use crate::services::tui_input::plan::{Unproven, WaitCause};
 #[cfg(unix)]
 pub use watched::running_turn;
-pub use watched::{Expiry, WINDOW, watched};
+pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;

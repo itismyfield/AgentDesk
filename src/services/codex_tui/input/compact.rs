@@ -1,8 +1,8 @@
-use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
-use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
-use crate::services::tui_input::plan::{
+use crate::services::claude_tui::host_input::{
     InputRun, PROMPT_INPUT_BEFORE_ENTER_SETTLE, Protocol, StopCause, execute,
 };
+use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
+use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 
 use super::{TuiInputAction, composer_content::Composer, strip_ansi_escape_sequences};
 

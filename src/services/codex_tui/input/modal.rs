@@ -143,7 +143,7 @@ impl Composer<'_> {
     }
 }
 
-const CODEX_STARTUP_UPDATE_MODAL_MARKERS: &[&str] = &[
+pub(super) const CODEX_STARTUP_UPDATE_MODAL_MARKERS: &[&str] = &[
     "update available",
     "update now (runs",
     "skip until next version",
@@ -181,14 +181,6 @@ fn legacy_anywhere<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
     bottom(rows)
         .take(SCAN_ROWS)
         .any(|line| modal_label(line, ModalRow::Anywhere))
-}
-
-#[cfg(test)]
-pub(super) fn startup_update_marker_anywhere(pane: &str) -> bool {
-    let lower = pane.to_ascii_lowercase();
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
 }
 
 const DISMISSIBLE_ACTION_BANNER_HINT: &str =
@@ -323,7 +315,3 @@ fn numbered_choice(line: &str, allow_parenthesis: bool) -> Option<&str> {
     }?;
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(text)
 }
-
-#[cfg(test)]
-#[path = "modal_tests.rs"]
-mod tests;

@@ -100,8 +100,6 @@ pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-#[cfg(test)]
-pub(crate) use submission::prompt_readiness_from_ansi_pane;
 use submission::{SnapshotKind, snapshot_with_pane};
 pub use submission::{
     owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
@@ -876,7 +874,9 @@ fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> b
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && snapshot.composer_marker_detected
-        && !modal::startup_update_marker_anywhere(&snapshot.pane_tail)
+        && !modal::CODEX_STARTUP_UPDATE_MODAL_MARKERS
+            .iter()
+            .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
 }
 
 /// Submit one Discord follow-up to an already-live Codex composer.
@@ -1209,7 +1209,7 @@ mod tests {
     mod startup_update_tests;
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
-        prompt_readiness_from_ansi_pane(pane).0
+        submission::prompt_readiness_from_ansi_pane(pane).0
     }
 
     #[test]
@@ -1445,7 +1445,7 @@ The documentation example ends with:
     #[test]
     fn current_codex_idle_pane_accepts_dim_text() {
         let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-        let (marker, _) = prompt_readiness_from_ansi_pane(pane);
+        let (marker, _) = submission::prompt_readiness_from_ansi_pane(pane);
 
         assert!(marker);
         assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));

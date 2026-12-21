@@ -2,10 +2,30 @@
 use super::evidence::{self, Stamp};
 use super::source::Source;
 use super::{clear, ledger, observe};
-use crate::services::tui_input::plan::{Unproven, WaitCause};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    Retained,
+    Refused,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitCause {
+    NoSource,
+    Observed,
+    SourceMoved,
+    StampRace,
+    Running,
+    Fenced,
+    Pending,
+    Compact,
+    Modal,
+    OwnTurn,
+}
 
 /// One re-evaluation window, and how many a single wait may open.
 pub const WINDOW: Duration = Duration::from_secs(2);
