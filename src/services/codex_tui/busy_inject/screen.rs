@@ -1,5 +1,5 @@
 use crate::services::codex_tui::input::{
-    composer_content::Composer, modal::ModalJudge, strip_ansi_escape_sequences,
+    composer_content::Composer, strip_ansi_escape_sequences,
 };
 
 /// Headers Codex puts over inputs it holds until the running turn ends.
@@ -30,10 +30,9 @@ pub(in crate::services::codex_tui) fn queued(capture: &str) -> bool {
 
 pub fn read(capture: &str) -> Screen {
     let plain: Vec<_> = capture.lines().map(strip_ansi_escape_sequences).collect();
-    let rows: Vec<_> = plain.iter().map(String::as_str).collect();
     Screen {
-        modal: ModalJudge::new(&rows).display(),
-        queued: rows.iter().any(|row| queue_row(row)),
+        modal: Composer::from_rows(plain.iter().map(String::as_str).collect()).display(),
+        queued: plain.iter().any(|row| queue_row(row)),
     }
 }
 

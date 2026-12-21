@@ -11,14 +11,14 @@ fn historical_prose_is_broad_display_evidence_not_delivery_evidence() {
         "",
         STATUS,
     ];
-    let judge = ModalJudge::new(&rows);
+    let judge = Composer::from_rows(rows.into());
     assert!(judge.display());
     assert!(!judge.ready_header());
     assert!(!judge.guarded(Some(2)));
     assert!(!judge.owned_overlay(true));
 
     let rows = ["Approval required", "› 1. Allow", "  2. Deny", STATUS];
-    let judge = ModalJudge::new(&rows);
+    let judge = Composer::from_rows(rows.into());
     assert!(judge.display());
     assert!(judge.ready_header());
     assert!(judge.guarded(Some(1)));
@@ -28,16 +28,15 @@ fn historical_prose_is_broad_display_evidence_not_delivery_evidence() {
 fn broad_scan_stops_after_fourteen_nonempty_rows() {
     for (filler, expected) in [(13, true), (14, false)] {
         let pane = format!("Sign in\n{}", "\nbody\n".repeat(filler));
-        let rows: Vec<_> = pane.lines().collect();
         assert_eq!(pane_shows_codex_interactive_modal(&pane), expected);
-        assert_eq!(ModalJudge::new(&rows).display(), expected);
+        assert_eq!(Composer::parse(&pane).display(), expected);
     }
 }
 
 #[test]
 fn overlay_variants_do_not_change_display_or_completion_scopes() {
     let rows = ["› /compact", "", "› /compact", STATUS];
-    let completion = ModalJudge::new(&rows);
+    let completion = Composer::from_rows(rows.into());
     assert!(completion.owned_overlay(true));
     assert!(!completion.owned_overlay(false));
     assert!(!completion.display());
@@ -46,7 +45,7 @@ fn overlay_variants_do_not_change_display_or_completion_scopes() {
         "enter select · esc back",
         "  ← for agents · ? for shortcuts",
     ];
-    let footer = ModalJudge::new(&rows);
+    let footer = Composer::from_rows(rows.into());
     assert!(footer.display());
     assert!(footer.owned_overlay(true));
     assert!(footer.owned_overlay(false));
@@ -57,7 +56,7 @@ fn overlay_variants_do_not_change_display_or_completion_scopes() {
         "› draft",
         STATUS,
     ];
-    let banner = ModalJudge::new(&rows);
+    let banner = Composer::from_rows(rows.into());
     assert!(banner.dismissible_banner());
     assert!(banner.action_banner_above(2));
     assert!(!banner.display());

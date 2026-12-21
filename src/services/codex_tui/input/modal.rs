@@ -1,31 +1,23 @@
+use super::composer_content::Composer;
 use super::composer_status::{
     Footer, SCAN_ROWS, action_status, composer_footer, last_prompt,
     line_is_codex_compact_prompt_marker, modal_header_status, recent, without_agent_shortcut,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
-pub(in crate::services::codex_tui) struct ModalJudge<'rows, 'text> {
-    rows: &'rows [&'text str],
-}
-
-impl<'rows, 'text> ModalJudge<'rows, 'text> {
-    pub(in crate::services::codex_tui) fn new(rows: &'rows [&'text str]) -> Self {
-        Self { rows }
+impl Composer<'_> {
+    pub(super) fn ready_header_in(recent: &[&str]) -> bool {
+        recent.iter().take(3).any(|line| modal_header_status(line))
+            && recent.iter().position(|line| line.starts_with('›'))
+                .and_then(|prompt| recent.get(prompt + 1))
+                .is_some_and(|line| modal_label(line, ModalRow::Header))
     }
 
-    pub(in crate::services::codex_tui) fn ready_header(&self) -> bool {
-        let recent: Vec<_> = recent(self.rows).take(6).collect();
-        if !recent.iter().take(3).any(|line| modal_header_status(line)) {
-            return false;
-        }
-        recent
-            .iter()
-            .position(|line| line.starts_with('›'))
-            .and_then(|prompt| recent.get(prompt + 1))
-            .is_some_and(|line| modal_label(line, ModalRow::Header))
+    pub(super) fn ready_header(&self) -> bool {
+        Self::ready_header_in(&recent(&self.rows).take(6).collect::<Vec<_>>())
     }
 
-    pub(in crate::services::codex_tui) fn action_banner_above(&self, at: usize) -> bool {
+    pub(super) fn action_banner_above(&self, at: usize) -> bool {
         self.rows[..at]
             .iter()
             .rev()
@@ -41,7 +33,7 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
     }
 
     fn action_hint(&self, hints: &[&str]) -> bool {
-        let recent: Vec<_> = recent(self.rows).take(4).collect();
+        let recent: Vec<_> = recent(&self.rows).take(4).collect();
         let [status, composer, hint, ..] = recent[..] else {
             return false;
         };
@@ -61,7 +53,7 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
             })
     }
 
-    pub(in crate::services::codex_tui) fn dismissible_banner(&self) -> bool {
+    pub(super) fn dismissible_banner(&self) -> bool {
         self.action_hint(&[DISMISSIBLE_ACTION_BANNER_HINT])
     }
 
@@ -71,7 +63,7 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
     }
 
     fn completion_popup(&self) -> bool {
-        let Some(composer) = last_prompt(self.rows) else {
+        let Some(composer) = last_prompt(&self.rows) else {
             return false;
         };
         self.rows[..composer]
@@ -89,13 +81,13 @@ impl<'rows, 'text> ModalJudge<'rows, 'text> {
         self.footer_overlay() || legacy_anywhere(self.rows.iter().copied())
     }
 
-    pub(in crate::services::codex_tui) fn owned_overlay(&self, include_completion: bool) -> bool {
+    pub(super) fn owned_overlay(&self, include_completion: bool) -> bool {
         self.action_hint(BLOCKING_ACTION_HINTS)
             || self.footer_overlay()
             || (include_completion && self.completion_popup())
     }
 
-    pub(in crate::services::codex_tui) fn guarded(&self, composer: Option<usize>) -> bool {
+    pub(super) fn guarded(&self, composer: Option<usize>) -> bool {
         let lines: Vec<_> = self.rows.iter().map(|line| line.trim()).collect();
         let boundary = match composer {
             Some(start) if selected_choice(lines[start]) => {

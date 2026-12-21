@@ -1,22 +1,19 @@
 use super::composer_status::{
     Footer, composer_footer, last_prompt, line_is_codex_compact_prompt_marker, recent,
 };
-use super::modal::ModalJudge;
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
 pub(crate) struct Composer<'a> {
-    rows: Vec<&'a str>,
+    pub(super) rows: Vec<&'a str>,
 }
 
 impl<'a> Composer<'a> {
     pub(crate) fn parse(plain: &'a str) -> Self {
-        Self {
-            rows: plain.lines().collect(),
-        }
+        Self::from_rows(plain.lines().collect())
     }
 
-    pub(super) fn modal(&self) -> ModalJudge<'_, 'a> {
-        ModalJudge::new(&self.rows)
+    pub(in crate::services::codex_tui) fn from_rows(rows: Vec<&'a str>) -> Self {
+        Self { rows }
     }
 
     fn start(&self) -> Option<usize> {
@@ -42,7 +39,7 @@ impl<'a> Composer<'a> {
             .get(prompt + 1..body_end)?
             .iter()
             .all(|line| line.trim().is_empty() || line.starts_with("  "))
-            && !(footer == Footer::Short && self.modal().action_banner_above(top)))
+            && !(footer == Footer::Short && self.action_banner_above(top)))
         .then_some(top)
     }
 
@@ -56,7 +53,7 @@ impl<'a> Composer<'a> {
 
     pub(super) fn submission_state(&self) -> Submission {
         let start = self.start();
-        let modal = self.modal().guarded(start);
+        let modal = self.guarded(start);
         Submission {
             ready: start.is_some() && !modal && !self.outside_active(start),
             modal,
@@ -72,7 +69,7 @@ impl<'a> Composer<'a> {
         let border = tail.iter().position(|line| edge(line));
         !tail.is_empty()
             && !tail.iter().any(|line| active_row(line))
-            && !self.modal().ready_header()
+            && !Self::ready_header_in(&tail)
             && (border
                 .zip(footer)
                 .is_some_and(|(edge, footer)| (footer..=footer + 3).contains(&edge))
@@ -80,16 +77,15 @@ impl<'a> Composer<'a> {
     }
 
     pub(in crate::services::codex_tui) fn owned_modal(&self) -> bool {
-        self.modal().guarded(self.start()) || self.modal().owned_overlay(true)
+        self.guarded(self.start()) || self.owned_overlay(true)
     }
 
     #[cfg(unix)]
     pub(super) fn compact_ready(&self, entered: bool) -> bool {
-        let modal = self.modal();
-        !modal.owned_overlay(!entered)
-            && !modal.ready_header()
+        !self.owned_overlay(!entered)
+            && !self.ready_header()
             && self.submission_state().ready
-            && !modal.dismissible_banner()
+            && !self.dismissible_banner()
     }
 }
 
@@ -149,8 +145,7 @@ pub fn boxed_composer_evidence(capture: &str) -> BoxedComposerEvidence {
             && top.starts_with('╭') && top.ends_with('╮'));
     let start = pane.start();
     let active = active(&pane.rows).is_some() || pane.outside_active(start);
-    let judge = pane.modal();
-    let modal = judge.guarded(start) || judge.ready_header() || judge.owned_overlay(true);
+    let modal = pane.guarded(start) || pane.ready_header() || pane.owned_overlay(true);
     BoxedComposerEvidence {
         boxed,
         active,
@@ -170,7 +165,7 @@ pub(crate) fn submission(plain: &str) -> Submission {
 
 pub fn submission_modal_in_pane(plain: &str) -> bool {
     let pane = Composer::parse(plain);
-    pane.modal().guarded(pane.start())
+    pane.guarded(pane.start())
 }
 
 pub fn submission_busy_in_pane(plain: &str) -> bool {

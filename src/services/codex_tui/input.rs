@@ -902,7 +902,6 @@ pub(crate) fn admit_codex_prompt_under_lock(
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
         && Composer::parse(&final_snapshot.pane_tail)
-            .modal()
             .dismissible_banner()
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
@@ -910,7 +909,6 @@ pub(crate) fn admit_codex_prompt_under_lock(
     }
     if !snapshot_allows_guarded_submission(&final_snapshot)
         || Composer::parse(&final_snapshot.pane_tail)
-            .modal()
             .dismissible_banner()
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
