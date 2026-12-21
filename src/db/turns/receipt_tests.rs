@@ -357,7 +357,7 @@ async fn store_completed_receipt(pool: &PgPool, turn: &str, stored_origins: &[St
 #[tokio::test]
 async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
     let (db, pool) = database("turn_receipt_legacy_clear").await;
-    let turn = "discord:7340:1584036105693565130";
+    let turn = "discord:7340:24";
     store_completed_receipt(&pool, turn, &[]).await;
     let before = stored(&pool, "turns", turn).await;
     let ids = origins(&["G-clear"]);
@@ -373,7 +373,7 @@ async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
 #[tokio::test]
 async fn native_cancel_still_conflicts_with_a_completed_row_that_consumed_origins_pg() {
     let (db, pool) = database("turn_receipt_native_conflict").await;
-    let turn = "discord:7340:1584036105693565131";
+    let turn = "discord:7340:25";
     store_completed_receipt(&pool, turn, &origins(&["origin-1"])).await;
     let mut cancel = receipt(turn, &[], TerminalOutcome::Cancelled, now_us());
     cancel.started_at = Some("2026-12-21T01:00:00Z");
