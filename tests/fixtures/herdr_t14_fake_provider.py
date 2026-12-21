@@ -282,10 +282,12 @@ def hook(event, extra):
         response.read()
     append(CASE / "hook-receipts.jsonl", {"event": event, "url": url, "payload": payload, "status": 202})
 
-def detached(name, fields):
+def detached(name, fields, delay_ms):
     failures = []
     def deliver():
         try:
+            if delay_ms:
+                time.sleep(delay_ms / 1000)
             hook(name, fields)
         except BaseException as error:
             failures.append(error)
@@ -464,7 +466,7 @@ def run(events):
         elif kind == "hook":
             fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
             if event.get("detached"):
-                detached_hooks.append(detached(event["hook"], fields))
+                detached_hooks.append(detached(event["hook"], fields, event.get("delay_ms", 0)))
             else:
                 hook(event["hook"], fields)
         elif kind == "user":

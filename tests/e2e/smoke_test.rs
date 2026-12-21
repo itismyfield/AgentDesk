@@ -1975,12 +1975,24 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_replay_incident_20261220_native_receipt_settles_pg() {
+        replay_native_receipt("incident9969", 0).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_replay_delayed_session_start_pg() {
+        replay_native_receipt("delayed9969", 1000).await;
+    }
+
+    async fn replay_native_receipt(name: &str, delay_ms: u64) {
         await_within(
             async {
                 let bundle = include_str!(
                     "../fixtures/e2e_replay/incident_20261220_2343_native_receipt.json"
                 );
-                let (t, inputs) = Scenario::replay_bundle("claude", "incident9969", bundle).await;
+                let mut playback: Value = serde_json::from_str(bundle).unwrap();
+                playback["startup"][0]["delay_ms"] = json!(delay_ms);
+                let (t, inputs) =
+                    Scenario::replay_bundle("claude", name, &playback.to_string()).await;
                 t.visible("out1-9969").await;
                 t.assert_observed_binding(bundle);
                 t.completed(&inputs[0]).await;
