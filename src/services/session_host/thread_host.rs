@@ -45,6 +45,18 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
+    let PolicyHost::Herdr {
+        endpoint,
+        via_parent: Some(_),
+    } = parent_policy(channel)
+    else {
+        return None;
+    };
+    crate::config::session_hosts::boot::local_node().filter(|node| *node == endpoint.execution_node)
+}
+
 pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
         PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
