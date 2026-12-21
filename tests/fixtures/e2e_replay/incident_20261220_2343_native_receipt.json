@@ -1,0 +1,179 @@
+{
+ "schema": "agentdesk.e2e_replay.v1",
+ "source": {
+  "provider": "claude",
+  "cli_version": "unrecorded",
+  "incident": "12-20 23:43 KST restart, first turn pinned on native receipt source differs",
+  "window": [
+   "2026-12-20T14:43:00Z",
+   "2026-12-20T14:55:00Z"
+  ]
+ },
+ "observed_binding": [
+  [
+   "pending",
+   "startup",
+   null
+  ],
+  [
+   "resolved",
+   "startup",
+   null
+  ],
+  [
+   "source",
+   "startup",
+   "session_start"
+  ],
+  [
+   "source",
+   "same_session_verified",
+   "user_prompt_submit"
+  ]
+ ],
+ "startup": [
+  {
+   "hook": "SessionStart",
+   "detached": true,
+   "at_ms": 0
+  },
+  {
+   "create": {
+    "record": {
+     "type": "attachment",
+     "attachment": {
+      "type": "hook_success",
+      "hookName": "SessionStart:startup",
+      "hookEvent": "SessionStart",
+      "exitCode": 0
+     }
+    }
+   },
+   "at_ms": 596
+  }
+ ],
+ "steps": {
+  "in1-9969": {
+   "answer": "out1-9969",
+   "events": [
+    "user",
+    {
+     "hook": "UserPromptSubmit",
+     "at_ms": 57
+    },
+    {
+     "record": {
+      "type": "assistant",
+      "uuid": "b06cb0b8-de14-585c-86cc-8bcd097c598c",
+      "message": {
+       "role": "assistant",
+       "content": [
+        {
+         "type": "text",
+         "text": "out1-9969"
+        }
+       ],
+       "id": "msg_e9dcb87016ac54e5b5fc7cb7bcc68158",
+       "type": "message",
+       "stop_reason": "end_turn"
+      },
+      "apiBlockIndex": 0,
+      "isSidechain": false
+     },
+     "at_ms": 2057
+    },
+    {
+     "record": {
+      "type": "system",
+      "subtype": "stop_hook_summary",
+      "hookCount": 1,
+      "hasOutput": true
+     },
+     "at_ms": 2357
+    },
+    {
+     "record": {
+      "type": "system",
+      "subtype": "turn_duration",
+      "hookCount": 1,
+      "hasOutput": true
+     },
+     "at_ms": 2367
+    },
+    {
+     "hook": "Stop",
+     "synthesized": true,
+     "at_ms": 2367
+    },
+    "ready"
+   ]
+  },
+  "in2-9969": {
+   "answer": "out2-9969",
+   "events": [
+    "user",
+    {
+     "hook": "UserPromptSubmit",
+     "synthesized": true,
+     "at_ms": 0
+    },
+    {
+     "record": {
+      "type": "assistant",
+      "uuid": "e7eb1022-a788-58aa-84aa-580cace447e7",
+      "message": {
+       "role": "assistant",
+       "content": [
+        {
+         "type": "text",
+         "text": "out2-9969"
+        }
+       ],
+       "id": "msg_1d3c2d7a043b5343b51e18428a932b0b",
+       "type": "message",
+       "stop_reason": "end_turn"
+      },
+      "apiBlockIndex": 0,
+      "isSidechain": false
+     },
+     "at_ms": 2000
+    },
+    {
+     "record": {
+      "type": "system",
+      "subtype": "stop_hook_summary",
+      "hookCount": 1,
+      "hasOutput": true
+     },
+     "at_ms": 2200
+    },
+    {
+     "record": {
+      "type": "system",
+      "subtype": "turn_duration",
+      "hookCount": 1,
+      "hasOutput": true
+     },
+     "at_ms": 2210
+    },
+    {
+     "hook": "Stop",
+     "synthesized": true,
+     "at_ms": 2210
+    },
+    "ready"
+   ]
+  }
+ },
+ "inputs": [
+  {
+   "at_ms": 0,
+   "message": "in1-9969"
+  },
+  {
+   "after_text": "out1-9969",
+   "at_ms": 2000,
+   "message": "in2-9969"
+  }
+ ]
+}

@@ -1,0 +1,77 @@
+{
+ "schema": "agentdesk.e2e_replay.v1",
+ "source": {
+  "provider": "claude",
+  "cli_version": "2.1.316",
+  "origin": "tests/fixtures/hook_payload/claude-2.1.316.transcript-prefix.jsonl",
+  "note": "synthetic duplicate-delivery excerpt; intervals are fixture values"
+ },
+ "startup": [
+  "create",
+  {
+   "hook": "SessionStart"
+  }
+ ],
+ "steps": {
+  "excerpt9379": {
+   "answer": "replayed9379",
+   "events": [
+    "user",
+    {
+     "hook": "UserPromptSubmit"
+    },
+    {
+     "at_ms": 0,
+     "record": {
+      "type": "assistant",
+      "apiBlockIndex": 0,
+      "isSidechain": false,
+      "uuid": "012ed3fa-e5c8-43ea-aa31-84c7e50c06ac",
+      "message": {
+       "id": "msg_011CgasFt1HBBW7Hq7kdndDP",
+       "role": "assistant",
+       "type": "message",
+       "content": [
+        {
+         "text": "replayed9379",
+         "type": "text"
+        }
+       ],
+       "stop_reason": "end_turn"
+      }
+     }
+    },
+    {
+     "at_ms": 80,
+     "record": {
+      "type": "system",
+      "subtype": "stop_hook_summary",
+      "hookCount": 1,
+      "hasOutput": true
+     }
+    },
+    {
+     "at_ms": 110,
+     "record": {
+      "type": "system",
+      "subtype": "turn_duration"
+     }
+    },
+    {
+     "hook": "Stop"
+    },
+    "ready"
+   ]
+  }
+ },
+ "inputs": [
+  {
+   "at_ms": 0,
+   "message": "excerpt9379"
+  },
+  {
+   "at_ms": 90,
+   "redeliver": 0
+  }
+ ]
+}
