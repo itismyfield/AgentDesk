@@ -1,9 +1,8 @@
 //! Explicit clear changes the V2 owner's durable snapshot and memory in the same actor turn.
-use super::super::{ClearMarker, NativeQueueClear};
+use super::super::{ClearMarker, NativeQueueClear, OriginalGroup};
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::native_settlement::OriginalGroup;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::{ActivePolicy, refused},
