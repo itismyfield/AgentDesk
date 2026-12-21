@@ -1345,7 +1345,7 @@ mod fake_discord {
                 let mut t = Scenario::start(
                     "midpost-restart",
                     json!({
-                        "warm9997":{"answer":"first-body9997","idle_init":true},
+                        "warm9997":{"answer":"first-body9997","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
                         "next9997":{"answer":"next-body9997"}
                     }),
                 )
