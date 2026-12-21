@@ -482,13 +482,15 @@ pub fn build_system_prompt_with_manifest(
     if profile == DispatchProfile::Full {
         let role_id = role_binding.map(|binding| binding.role_id.as_str());
         let reason = role_id.map(|id| format!("agent_id={id}"));
-        if let Some(section) = render_secretary_delegation(channel_id, role_id) {
-            section.append_to(
-                &mut system_prompt_owned,
-                &mut prompt_manifest_layers,
-                "secretary_delegation",
-                reason,
-            );
+        if let Some(secretary) = render_secretary_delegation(channel_id, role_id) {
+            if let Some(section) = secretary {
+                section.append_to(
+                    &mut system_prompt_owned,
+                    &mut prompt_manifest_layers,
+                    "secretary_delegation",
+                    reason,
+                );
+            }
         } else if let Some(directory) = role_binding
             .filter(|binding| binding.peer_agents_enabled)
             .and_then(|binding| binding.peer_directory(inspection))

@@ -441,7 +441,7 @@ pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
 pub(in crate::services::discord) fn render_secretary_delegation(
     channel_id: ChannelId,
     current_role_id: Option<&str>,
-) -> Option<Rendered> {
+) -> Option<Option<Rendered>> {
     let config = crate::config::snapshot()?;
     if !config
         .discord
@@ -468,7 +468,7 @@ pub(in crate::services::discord) fn render_secretary_delegation(
                 ]
             }),
         );
-    render_section(PromptSection::SecretaryDelegation, &values)
+    Some(render_section(PromptSection::SecretaryDelegation, &values))
 }
 
 struct PeerDirectoryVm {
