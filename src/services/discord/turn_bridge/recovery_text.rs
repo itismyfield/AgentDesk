@@ -3,7 +3,7 @@ use std::sync::Arc;
 #[path = "recovery_text/replay.rs"]
 pub mod replay;
 
-use crate::services::discord::{SharedData, prompt_builder::RESTORE_END};
+use crate::services::discord::{SharedData, restore_context::RESTORE_END};
 use crate::services::observability::recovery_audit::{
     RecoveryAuditDraft, RecoveryAuditRecord, insert_recovery_audit_record,
     mark_recovery_audit_consumed,

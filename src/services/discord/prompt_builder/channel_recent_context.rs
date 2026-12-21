@@ -1,11 +1,12 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::{DispatchProfile, RESTORE_END};
+use super::DispatchProfile;
 use crate::db::session_transcripts::{
     ChannelTranscriptPair, PreviousProviderSession, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context,
 };
+use crate::services::discord::restore_context::RESTORE_END;
 
 pub(crate) const DEFAULT_RECENT_PAIRS: u64 = 3;
 pub(crate) const RECENT_PAIR_MESSAGE_MAX_CHARS: usize = 1_000;

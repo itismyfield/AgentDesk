@@ -1,5 +1,5 @@
 use super::super::*;
-use prompt_builder::RESTORE_END;
+use adk_discord::services::discord::restore_context::RESTORE_END;
 
 pub(in crate::services::discord) mod retry_prompt_context;
 
