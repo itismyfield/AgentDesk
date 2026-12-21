@@ -39,50 +39,49 @@ def read_json(path):
         raise InstanceError("invalid JSON declaration file") from None
 
 
-class _OrgLoader(yaml.SafeLoader):
+class _DeclarationLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), 'anchor', None) is not None:
-            raise yaml.YAMLError('org anchors and aliases are not allowed')
+            raise yaml.YAMLError('YAML anchors and aliases are not allowed')
         return super().compose_node(parent, index)
 
     def construct_mapping(self, node, deep=False):
         keys = set()
         for key_node, _ in node.value:
             if key_node.tag != 'tag:yaml.org,2002:str':
-                raise yaml.YAMLError('org keys must be strings without merges')
+                raise yaml.YAMLError('YAML keys must be strings without merges')
             key = self.construct_object(key_node, deep=deep)
             if key in keys:
-                raise yaml.YAMLError('duplicate org key')
+                raise yaml.YAMLError('duplicate YAML key')
             keys.add(key)
         return super().construct_mapping(node, deep=deep)
 
     def construct_yaml_bool(self, node):
         if not re.fullmatch(r'true|True|TRUE|false|False|FALSE', node.value):
-            raise yaml.YAMLError('unsupported org boolean')
+            raise yaml.YAMLError('unsupported YAML boolean')
         return node.value.lower() == 'true'
 
 
-# Keep this dialect local to org; Native uses YAML 1.2 boolean spellings.
-_OrgLoader.yaml_implicit_resolvers = {
+_DeclarationLoader.yaml_implicit_resolvers = {
     key: [(tag, pattern) for tag, pattern in rules if tag != 'tag:yaml.org,2002:bool']
     for key, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
-_OrgLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
-_OrgLoader.add_constructor('tag:yaml.org,2002:bool', _OrgLoader.construct_yaml_bool)
+_DeclarationLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
+_DeclarationLoader.add_constructor('tag:yaml.org,2002:bool', _DeclarationLoader.construct_yaml_bool)
 
 
-def read_org(path):
+def read_yaml(path):
     try:
         text = read_regular_text(path)
         try:
             value = json.loads(text, object_pairs_hook=_unique_object)
         except json.JSONDecodeError:
-            value = yaml.load(text, Loader=_OrgLoader)
+            value = yaml.load(text, Loader=_DeclarationLoader)
         if type(value) is not dict:
-            raise InstanceError('org declaration must be a mapping')
+            raise InstanceError('YAML declaration must be a mapping')
         return value
     except (OSError, ValueError, yaml.YAMLError):
-        raise InstanceError('invalid org declaration file') from None
+        raise InstanceError('invalid YAML declaration file') from None
 
 
 def _unique_object(pairs):
@@ -323,6 +322,43 @@ def resource_spec(value, environment):
     return dict(value), tmux
 
 
+def _saved_config(config):
+    del config["mcp_servers"], config["review_mcp_allowlist"], config["review"]
+    config["decision_gate"] = {"enabled": True, "features": {"api": {"enabled": True, "deadline_ms": 5000}}}
+    config["discord"]["guild_id"] = None
+    for agent in config["agents"]:
+        del agent["auth_profile"], agent["peer_keywords"]
+        agent.update(avatar_emoji=None, name_ko=None)
+        for channel in agent["channels"].values():
+            del channel["auth_profile"]
+    for provider in config["providers"].values():
+        del provider["transcript_homes"]
+    cluster = config["cluster"]
+    del cluster["labels"], cluster["nodes"], cluster["runtime_profile"]
+    if cluster["execution_slots"] is None:
+        del cluster["execution_slots"]
+    cluster.update(heartbeat_interval_secs=10, lease_ttl_secs=30, gateway_yield_grace_secs=90,
+                   gateway_lease_idle_expiry_secs=300,
+                   gateway_handback_breaker=dict(enabled=True, max_empty=2, suppress_secs=1800, window_secs=600))
+    routing = cluster["intake_routing"]
+    if routing["mode"] == "observe":
+        del routing["mode"]
+    del routing["input_fallback_pair_instance_ids"], routing["input_fallback_pilot_channel_ids"]
+    routing.update(forward_pre_claim_timeout_secs=12, max_attempts_per_message=5,
+                   retry_authorization_secs=300, stale_claim_recovery_secs=60)
+    del config["github"]["repo_dirs"], config["routines"]["additional_dirs"], config["tui_o"]["writer"]["dormant_channels"]
+    config["github"]["sync_interval_minutes"] = 5
+    config["routines"].update(default_timezone="Asia/Seoul", failure_pause_auto_resume_secs=0,
+                              max_checkpoint_bytes=262144, max_consecutive_failures=3, max_due_per_tick=10,
+                              stale_paused_alert_secs=0, stale_paused_alert_ttl_secs=86400,
+                              startup_grace_secs=120, tick_interval_secs=30)
+    config["tui_o"].update(alert_channel_id=None, tool_cards={"enabled": True})
+    herdr = config["session_hosts"]["herdr"]
+    if not herdr["channels"]:
+        del herdr["channels"]
+    return config
+
+
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
@@ -343,11 +379,11 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
         if not teardown:
             if "codex_login" in manifest:
                 _check_codex_runtime(manifest["codex_login"])
-            config = read_json(root / "config/agentdesk.yaml")
+            config = read_yaml(root / "config/agentdesk.yaml")
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
-            if not same_json(config, declared):
+            if not same_json(config, declared) and not same_json(config, _saved_config(declared)):
                 raise InstanceError("explicit config differs from its declaration")
-            if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
+            if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                            manifest.get("agy_login"))):
                 raise InstanceError("org catalog differs from its declaration")
         if require_credentials:
