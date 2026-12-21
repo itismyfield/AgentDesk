@@ -66,9 +66,6 @@ adk-runtime db::relay_dead_letter::tests::deferred_rows_do_not_starve_a_never_tr
 adk-runtime logging::rotation_tests::trace_context_extracts_turn_correlation_fields_from_payload | removed | #9307: 운영 호출자가 없는 payload trace context 추출 함수를 지웠다.
 adk-runtime logging::rotation_tests::trace_context_prefers_numeric_canonical_channel_id_key | removed | #9307: 운영 호출자가 없는 payload trace context 추출 함수를 지웠다.
 adk-runtime logging::tests::trace_context_span_records_turn_correlation_fields | removed | #9307: 운영 호출자가 없는 trace context span 생성기를 지웠다.
-adk-runtime receipt::tests::benchmark_scan_large_claude_and_codex_fixture | removed | #9307: 단언은 functional_equivalence_claude_and_codex_receipt_and_analytics와 겹치고 나머지는 시간 출력이다.
-adk-runtime receipt::tests::benchmark_warm_refresh_and_single_pass_prewarm | removed | #9307: 한 번만 파싱한다는 단언은 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 지키고 나머지는 옛 구현과의 시간 비교다.
-adk-runtime receipt::tests::cached_and_batch_scans_match_uncached_reference_for_claude_and_codex | removed | #9307: 시험용 옛 계산을 지우고 cached_and_batch_scans_match_known_totals_for_claude_and_codex가 고정 기대값으로 같은 결과를 확인한다.
 adk-runtime runtime_layout::config_merge::retirement_tests::org_yaml_rewrite_keeps_symlink_and_mode | removed | #9307: 폐기한 역할 문서 경로를 org.yaml에 다시 쓰던 이전 코드를 지웠다.
 adk-runtime runtime_layout::config_merge::retirement_tests::org_yaml_write_failure_preserves_original_without_leaving_a_temp_file | removed | #9307: 폐기한 역할 문서 경로를 org.yaml에 다시 쓰던 이전 코드를 지웠다.
 adk-runtime runtime_layout::skill_refresh::tests::read_lock_pid_rejects_malformed_tokens | removed | #9307: 직접 만든 PID 잠금 파일을 표준 파일 잠금으로 바꿔 PID 해석과 소유권 비교가 없어졌다.
