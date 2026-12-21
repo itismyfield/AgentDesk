@@ -1477,6 +1477,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 };
                 store.retain_native_custody(&mailbox, &id).await.unwrap();
                 if n >= 2 {
+                    let proof = (n == 2).then(|| {
+                        let mut ticket = json!(store.native_ticket(&id).unwrap());
+                        ticket["source"] = json!({
+                            "target":target, "provider":"codex", "session_id":"prior9054",
+                            "transcript":path.join("prior9054.jsonl"), "file":[1,2], "offset":0
+                        });
+                        json!({"evidence":{"namespace":namespace,"ticket":ticket,
+                            "range":[0,1],"disposition":"withdrawn_not_executed"},
+                            "transcript_digest":null})
+                    });
                     store
                         .publish_effect(
                             id,
@@ -1493,7 +1503,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             }),
                             EffectCapture {
                                 row: None,
-                                proof: None,
+                                proof,
                                 joined: vec![],
                                 origins: vec![],
                                 confirmed_at: chrono::Utc::now(),

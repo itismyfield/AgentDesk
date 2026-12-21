@@ -391,7 +391,7 @@ mod work_dispatch {
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..4 {
+        for variant in 0..7 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 4).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 7).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -465,12 +465,17 @@ mod work_dispatch {
         let _hosted = readiness.claim_for_test(channel);
         let logical = "AgentDesk-claude-restarted-clear";
         let locator = channel_key(&shared, logical);
+        let idle_primary = channel == T2_CHANNEL + 4;
         let _switches = rig
             .bind(
                 &fixture.pool,
                 &shared.token_hash,
                 &locator,
-                herdr::HostedState::Bound,
+                if idle_primary {
+                    herdr::HostedState::Retired
+                } else {
+                    herdr::HostedState::Bound
+                },
             )
             .await;
         let pane = rig
@@ -501,15 +506,15 @@ mod work_dispatch {
             offset: 0,
             binding_watermark: None,
         };
-        use crate::services::turn_orchestrator::native_settlement::{
-            AttemptPhase, Command, Disposition, EffectCapture, EffectReason, Outcome,
-        };
+        use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
+        let committed = matches!(channel - T2_CHANNEL, 3 | 6);
         let mut prior = source.clone();
         prior.target["execution_nonce"] = json!("previous-execution");
+        let recent = (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22;
         let (old, old_key) = r3_reserve_at(
             &shared,
             channel,
-            (channel + 3, "already submitted", None),
+            (recent, "already submitted", None),
             "previous-held",
             &prior,
             false,
@@ -517,8 +522,13 @@ mod work_dispatch {
         )
         .await;
         r3_keyed(&shared, channel, &old, &old_key).await;
-        let committed = channel == T2_CHANNEL + 3;
         if committed {
+            use crate::services::discord::turn_finalizer::native_effects::{
+                capture_evidence, port_for_tests,
+            };
+            use crate::services::tui_o::{
+                shadow::ShadowProvider, writer::binding::ChannelBindingLog,
+            };
             let owner = shared
                 .restart
                 .native_channel_owners
@@ -527,26 +537,83 @@ mod work_dispatch {
                 .channel(channel)
                 .await
                 .unwrap();
-            owner
-                .lock()
-                .await
-                .publish_effect(
-                    old.clone(),
-                    Command::CommitOutcome(Outcome {
-                        disposition: Disposition::Withdrawn,
-                        range: Some([0, 1]),
-                    }),
-                    EffectCapture {
-                        row: None,
-                        proof: None,
-                        joined: vec![],
-                        origins: vec![],
-                        confirmed_at: chrono::Utc::now(),
-                        reason: EffectReason::Outcome,
-                    },
-                )
+            let mut state = owner.lock().await;
+            let mut ticket = state.native_ticket(&old).unwrap();
+            ticket.source = Some(prior);
+            let evidence = serde_json::from_value(json!({
+                "namespace": old.namespace, "ticket": ticket, "range":[0,1],
+                "disposition":"withdrawn_not_executed"
+            }))
+            .unwrap();
+            let (command, capture) = capture_evidence(
+                state.settlement().attempt(&old).unwrap(),
+                &old,
+                &evidence,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            state
+                .publish_effect(old.clone(), command, capture)
                 .await
                 .unwrap();
+            drop(state);
+            if channel == T2_CHANNEL + 6 {
+                let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
+                port_for_tests(channel, shared.clone(), bindings)
+                    .inner
+                    .retry()
+                    .await;
+                let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+                    .fetch_one(&fixture.pool)
+                    .await
+                    .unwrap();
+                assert_eq!(notices, 0);
+                assert!(matches!(
+                    owner.lock().await.settlement().attempt(&old).unwrap().phase,
+                    AttemptPhase::Retired {
+                        disposition: Disposition::Withdrawn,
+                        ..
+                    }
+                ));
+                assert!(rig.writes().is_empty());
+                return;
+            }
+        }
+        let clear_idle = || async {
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let report = await_within(
+                clear_channel_session_state(
+                    &http,
+                    &shared,
+                    &ProviderKind::Claude,
+                    ChannelId::new(channel),
+                    "/clear",
+                ),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            assert!(report.confirmed(), "{report:?}");
+            assert!(rig.writes().is_empty());
+            assert_ne!(
+                persisted_holds_input(&ProviderKind::Claude, &shared.token_hash)
+                    .unwrap()
+                    .get(&channel),
+                Some(&Some(true))
+            );
+        };
+        if channel == T2_CHANNEL + 5 {
+            let deleted = sqlx::query("DELETE FROM sessions WHERE session_key = $1")
+                .bind(&locator)
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+            assert_eq!(deleted.rows_affected(), 1);
+            clear_idle().await;
+            return;
         }
         let message = channel + 1;
         let mut input = inflight::InflightTurnState::new(
@@ -581,6 +648,10 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
+        if idle_primary {
+            clear_idle().await;
+            return;
+        }
         let refused: crate::services::turn_orchestrator::PendingQueueItem =
             serde_json::from_value(json!({
                 "author_id": 7, "message_id": message + 1, "channel_id": channel,
