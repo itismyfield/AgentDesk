@@ -327,19 +327,16 @@ fn matching_residue_owns_anchor(
         .is_some_and(|residue| residue.matches_observed_owner(snapshot))
 }
 
-/// Backlog the queued-only lane still watches: nonzero while a first ready input stands, or its
-/// state could not be read, on a channel whose gate is open.
-async fn queued_lane_backlog_units(
+fn queued_lane_backlog_units(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> usize {
-    let reach = queued_reach(None, shared, provider, channel_id, snapshot).await;
-    if reach.rearms() {
-        snapshot.intervention_queue.len().max(1)
-    } else {
+    if queued_reach(shared, provider, channel_id, snapshot) == QueuedReach::NoCandidate {
         0
+    } else {
+        snapshot.intervention_queue.len()
     }
 }
 
@@ -368,11 +365,7 @@ pub async fn arm_event_backstop_after_no_start_if_queue_nonempty(
     let mut backlog_units =
         idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
     if backlog_units == 0 {
-        // Box the queued eligibility check so intake and restore futures stay small.
-        backlog_units = Box::pin(queued_lane_backlog_units(
-            shared, provider, channel_id, &snapshot,
-        ))
-        .await;
+        backlog_units = queued_lane_backlog_units(shared, provider, channel_id, &snapshot);
     }
     if backlog_units == 0 {
         return false;
@@ -501,7 +494,7 @@ async fn run_single_slow_idle_queue_backstop(
         idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
     if backlog_units == 0 || idle_queue_snapshot_blocked_by_live_turn(&snapshot) {
         // No idle start is due. The queued-only lane may still paste; it never reclaims an anchor.
-        match queued_reach(None, shared.as_ref(), provider, channel_id, &snapshot).await {
+        match queued_reach(shared, provider, channel_id, &snapshot) {
             QueuedReach::Ready => {
                 if timed_out {
                     let queue_len = snapshot.intervention_queue.len();
@@ -519,7 +512,7 @@ async fn run_single_slow_idle_queue_backstop(
                     .await;
             }
             QueuedReach::Wait => {}
-            QueuedReach::Closed | QueuedReach::NoCandidate => return None,
+            QueuedReach::NoCandidate => return None,
         }
     } else {
         if timed_out {
@@ -555,7 +548,7 @@ async fn run_single_slow_idle_queue_backstop(
         idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
     if backlog_units == 0 || idle_queue_snapshot_blocked_by_live_turn(&snapshot) {
         // Whatever the paste left behind is judged afresh, not by what it reported.
-        backlog_units = queued_lane_backlog_units(shared, provider, channel_id, &snapshot).await;
+        backlog_units = queued_lane_backlog_units(shared, provider, channel_id, &snapshot);
         if backlog_units == 0 {
             return None;
         }

@@ -72,23 +72,21 @@ async fn kickoff_queue_channel_inner(
     let pool = shared.pg_pool.as_ref();
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
-    let thread_parent = match session_runtime::validate_rest_channel_routing_with_parent(
+    let thread_parent = match session_runtime::validate_queued_channel_routing(
         deps.http,
         provider,
         &settings_snapshot,
         channel_id,
-        None,
     )
     .await
     {
-        Ok(parent) => parent,
-        Err(reason) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ⚠ KICKOFF-GUARD: preserving queued item(s) for channel {} (reason={})",
-                channel_id,
-                reason
-            );
+        Ok(Ok(parent)) => parent,
+        Ok(Err(reason)) => {
+            tracing::info!(%channel_id, %reason, "queue routing policy held input");
+            return IdleQueueKickoffChannelOutcome::default();
+        }
+        Err(error) => {
+            tracing::warn!(%channel_id, %error, "queue route unavailable, preserving input");
             return IdleQueueKickoffChannelOutcome::default();
         }
     };
@@ -343,7 +341,7 @@ pub async fn kickoff_idle_queues_with_deps(
         }
         use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
         let reason = "full_reconcile_queued_head";
-        match queued_reach(Some(deps.http), shared, provider, channel_id, &snapshot).await {
+        match queued_reach(shared, provider, channel_id, &snapshot) {
             QueuedReach::Ready => {
                 channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
             }
@@ -353,7 +351,7 @@ pub async fn kickoff_idle_queues_with_deps(
                 )
                 .await;
             }
-            QueuedReach::Closed | QueuedReach::NoCandidate => {}
+            QueuedReach::NoCandidate => {}
         }
     }
 
