@@ -3,6 +3,9 @@
 //! Spawns a real AgentDesk server on a random port, runs the full API lifecycle,
 //! and verifies responses. No Discord integration required.
 
+#[cfg(target_os = "linux")]
+use adk_runtime::config;
+
 mod smoke_test;
 
 #[path = "../../src/config/runtime_root_guard/test_process.rs"]
@@ -1424,7 +1427,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 },
             };
             let path = self.root.path();
-            let _root = adk_runtime::config::set_agentdesk_root_for_test(path);
+            let _root = crate::config::set_agentdesk_root_for_test(path);
             let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
             let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
             let mut store = root.open(self.channel).unwrap();
