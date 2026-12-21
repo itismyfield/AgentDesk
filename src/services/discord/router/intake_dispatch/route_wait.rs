@@ -161,8 +161,8 @@ mod tests {
                         .mailbox(at)
                         .take_next_soft(queue_persistence_context(&runtime, &provider, at))
                         .await;
-                    tx.send(took.intervention.map(|item| item.message_id))
-                        .unwrap();
+                    let taken = took.intervention.map(|item| item.message_id);
+                    tx.send((taken, took.dispatch_lease)).unwrap();
                     Some(IdleQueueKickoffChannelOutcome::default())
                 })
             }));
@@ -199,12 +199,11 @@ mod tests {
                 .await
                 .expect("settle worker route")
         );
-        assert_eq!(
-            timeout(WAIT, wakes.recv())
-                .await
-                .expect("release reaches queue drain hook"),
-            Some(Some(input))
-        );
+        let (taken, _dispatch) = timeout(WAIT, wakes.recv())
+            .await
+            .expect("release reaches queue drain hook")
+            .expect("the drain hook stays installed");
+        assert_eq!(taken, Some(input));
         assert!(
             shared
                 .mailbox(channel)
