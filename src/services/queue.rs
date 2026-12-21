@@ -500,8 +500,6 @@ impl QueueService {
     }
 }
 
-/// The response to a non-forced cancel of a live Herdr turn: the holder's answer, never a
-/// completion; `None` leaves every other turn, and any forced cancel, to the existing cancel.
 async fn herdr_live_turn_stop<R: QueueCancelPort>(
     force: bool,
     health_registry: Option<&Arc<R>>,
@@ -514,7 +512,6 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
     let (registry, provider) = (health_registry?, target.provider.as_ref()?);
     let channel = target.channel_id?.get();
     let mut answer = registry.run_herdr_cancel(provider, channel).await?;
-    // Only an admitted intent shows the token still held the mailbox; nothing else was observed.
     let stopping = matches!(
         answer["intent"].as_str(),
         Some("recorded" | "already_recorded")

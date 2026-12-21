@@ -11,8 +11,6 @@ mod key_promotion_pg_tests;
 
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
-/// The row's hosted execution is retired and the row is not active; null-safe, so a row without
-/// a hosted record never matches.
 macro_rules! retired_inactive_row {
     () => {
         "((hosted_execution->>'state') IS NOT DISTINCT FROM 'retired'
@@ -21,8 +19,6 @@ macro_rules! retired_inactive_row {
 }
 pub(crate) use retired_inactive_row;
 
-/// `WHERE` predicate over the locked hook-update row, reading `$2` (incoming status) and `$17`
-/// (turn-start nonce).
 macro_rules! retired_revival_fence {
     () => {
         concat!(

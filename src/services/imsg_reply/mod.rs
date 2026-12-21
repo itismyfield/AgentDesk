@@ -40,7 +40,6 @@ fn committed(result: Result<bool, sqlx::Error>, step: &str) -> bool {
 const CONTRACT_OPEN: &str = "[iMessage reply contract v1]";
 const CONTRACT_CLOSE: &str = "[/iMessage reply contract]";
 
-/// Single-quotes `value` for a POSIX shell, so the GUID stays one literal argument.
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
@@ -60,8 +59,6 @@ fn render_contract(origin_id: &str) -> String {
     .join("\n")
 }
 
-/// The contract ahead of `text`, added only when the server-rendered block for this GUID is not
-/// already there; a person's own `--origin` text never stands in for it.
 fn prepend_contract(origin_id: &str, text: &str) -> String {
     let contract = render_contract(origin_id);
     if text.starts_with(&format!("{contract}\n")) {

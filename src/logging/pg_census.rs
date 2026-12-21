@@ -334,17 +334,15 @@ impl Visit for PathField {
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 
-/// SQLx sends `begin()`'s BEGIN without a query event, so `transaction_keyword` sees COMMIT,
-/// ROLLBACK and explicitly executed transaction statements.
 #[derive(Default)]
-pub(super) struct SqlxEventFields {
+struct SqlxEventFields {
     statement: Option<u64>,
     summary: Option<u64>,
-    pub(super) transaction_keyword: bool,
+    transaction_keyword: bool,
     rows_affected: u64,
     rows_returned: u64,
     elapsed_us: u64,
-    pub(super) acquire_wait_us: Option<u64>,
+    acquire_wait_us: Option<u64>,
 }
 
 impl Visit for SqlxEventFields {
@@ -446,7 +444,7 @@ where
             trace = trace.or_else(|| extensions.get::<intake_timing::TraceRef>().cloned());
         }
         if let Some(trace) = trace {
-            trace.count_sqlx(query, &fields);
+            trace.count_sqlx(query, fields.transaction_keyword, fields.acquire_wait_us);
         }
         let path = path.unwrap_or_else(|| self.inner.unscoped.clone());
         let mut counts = self.counts();

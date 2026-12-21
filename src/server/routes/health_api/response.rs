@@ -130,7 +130,6 @@ async fn assemble(
     });
     let mut status = health::HealthStatus::Healthy;
     let mut degraded_reasons = Vec::new();
-    // Recovery axis only: live degradation is reported by `status` and `degraded_reasons`.
     let mut fully_recovered = server_up;
     let mut role = None;
     if let Some((registry, (snapshot, wire, late))) = snapshot {
@@ -227,11 +226,8 @@ async fn assemble(
             configured_runner,
             node_role_expected_reasons,
         );
-        // Credential-free dispatch-gate counters, detail body only: `public_health_json` does
-        // not allowlist this key.
         json["rate_limit_dispatch_gate"] = dispatch_gate_json(kv.as_ref());
     } else {
-        // `ok` tracks full health: a degraded warm pool keeps the server HTTP-ready but is not "ok".
         json["ok"] = serde_json::json!(status == health::HealthStatus::Healthy);
     }
 
@@ -274,10 +270,10 @@ fn dispatch_gate_json(kv: Option<&health_diagnostics::HealthKvMeta>) -> serde_js
         crate::services::provider_usage::policy::diagnostics_with_overrides(
             enabled_override,
             danger_override,
+            crate::services::provider_usage::snapshots::providers_tracked(),
         ),
     )
     .unwrap_or_else(|_| serde_json::json!({}));
-    // A cut or failed kv read leaves the overrides unknown, so no fallback is shown as effective.
     if let (None, Some(gate)) = (kv, gate.as_object_mut()) {
         for field in [
             "enabled",

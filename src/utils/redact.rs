@@ -45,8 +45,6 @@ const CURL_COOKIE_OPTION_PATTERN: &str =
 const SHELL_WORD_FRAGMENT_PATTERN: &str = r#"(?:\\(?:\r?\n[ \t]*|[^\r\n])|[^ \t\r\n;&|()<>'"$\\]|'[^']*'|"(?:\\(?:\r?\n|[^\r\n])|[^"\\])*"|\$'(?:\\(?:\r?\n|[^\r\n])|[^'\\])*')"#;
 
 const COOKIE_NAME_PATTERN: &str = r"(?i:set-cookie|cookie)[ \t]*:[ \t]*";
-// Bash ANSI-C `$'…'` strings allow backslash escapes, including an escaped
-// quote; ordinary single quotes have no escape semantics.
 const QUOTED_SHELL_VALUES: [(&str, &str); 3] = [
     (r"\$'", r"(?:\\(?:\r?\n|[^\r\n])|[^'\\])*('?)"),
     ("'", "[^']*('?)"),
@@ -75,9 +73,6 @@ fn shell_argument_rules(
     ]
 }
 
-// curl accepts attached/clustered -H arguments and curl/wget share the long
-// --header spelling. An unquoted command argument ends at an unescaped shell
-// boundary, unlike COOKIE_HEADER_RE, which extends to end-of-line and may obs-fold.
 static COOKIE_HEADER_ARGUMENT_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     shell_argument_rules(
         &format!("(?:{HEADER_OPTION_PATTERN})?"),

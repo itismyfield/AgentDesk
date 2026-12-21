@@ -225,12 +225,10 @@ pub fn update_strategy_for(provider: &str) -> Option<&'static ProviderCliUpdateS
         .find(|s| s.provider == provider)
 }
 
-/// `~/.adk/{env}/config/provider-cli-registry.json`
 fn registry_path(root: &Path) -> PathBuf {
     root.join("config").join("provider-cli-registry.json")
 }
 
-/// `~/.adk/{env}/state/provider-cli-migration-{provider}.json`
 fn migration_state_path(root: &Path, provider: &str) -> PathBuf {
     root.join("state").join(format!(
         "provider-cli-migration-{}.json",
@@ -238,17 +236,14 @@ fn migration_state_path(root: &Path, provider: &str) -> PathBuf {
     ))
 }
 
-/// `~/.adk/{env}/runtime/provider-cli-launch/{session_key}.json`
 pub fn launch_artifacts_dir(root: &Path) -> PathBuf {
     root.join("runtime").join("provider-cli-launch")
 }
 
-/// `~/.adk/{env}/runtime/provider-cli-launch/{session_key}.json`
 fn launch_artifact_path(root: &Path, session_key: &str) -> PathBuf {
     launch_artifacts_dir(root).join(format!("{}.json", session_key_file_stem(session_key)))
 }
 
-/// `~/.adk/{env}/runtime/provider-cli-smoke/{provider}-{channel}.json`
 fn smoke_result_path(root: &Path, provider: &str, channel: &str) -> PathBuf {
     root.join("runtime")
         .join("provider-cli-smoke")
@@ -354,8 +349,6 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, I
     }
 }
 
-// ── Registry ─────────────────────────────────────────────────────────────────
-
 pub fn load_registry(root: &Path) -> Result<Option<ProviderCliRegistry>, IoError> {
     read_json(&registry_path(root))
 }
@@ -363,8 +356,6 @@ pub fn load_registry(root: &Path) -> Result<Option<ProviderCliRegistry>, IoError
 pub fn save_registry(root: &Path, registry: &ProviderCliRegistry) -> Result<(), IoError> {
     write_json(&registry_path(root), registry)
 }
-
-// ── Migration state ───────────────────────────────────────────────────────────
 
 pub fn load_migration_state(
     root: &Path,
@@ -376,8 +367,6 @@ pub fn load_migration_state(
 pub fn save_migration_state(root: &Path, state: &ProviderCliMigrationState) -> Result<(), IoError> {
     write_json(&migration_state_path(root, &state.provider), state)
 }
-
-// ── Launch artifact ───────────────────────────────────────────────────────────
 
 pub fn save_launch_artifact(root: &Path, artifact: &LaunchArtifact) -> Result<(), IoError> {
     let key = artifact.session_key.as_deref().unwrap_or("default");
@@ -447,8 +436,6 @@ fn launch_artifact_provider_hint(content: &str) -> Option<String> {
 }
 
 fn launch_artifact_provider_hint_from_malformed_json(content: &str) -> Option<String> {
-    // `provider` is the first serialized field for launch artifacts, so partially written
-    // artifacts usually still expose enough context to scope parse failures to one provider.
     let (_, after_key) = content.split_once("\"provider\"")?;
     let (_, after_colon) = after_key.split_once(':')?;
     let start = after_colon.find('"')?;
@@ -470,8 +457,6 @@ fn launch_artifact_provider_hint_from_malformed_json(content: &str) -> Option<St
     None
 }
 
-// ── Smoke result ──────────────────────────────────────────────────────────────
-
 pub fn save_smoke_result(root: &Path, result: &SmokeResult) -> Result<(), IoError> {
     write_json(
         &smoke_result_path(root, &result.provider, &result.channel),
@@ -487,8 +472,6 @@ pub fn load_smoke_result(
     read_json(&smoke_result_path(root, provider, channel))
 }
 
-/// Paths currently referenced by any active migration channel; these must
-/// never be deleted by a cleanup pass.
 #[derive(Debug, Default)]
 pub struct RetentionSet {
     protected: Vec<PathBuf>,
@@ -510,7 +493,6 @@ impl RetentionSet {
     }
 }
 
-/// Build a retention set from a registry and migration state.
 pub fn build_retention_set(
     registry: &ProviderCliRegistry,
     migration_states: &[ProviderCliMigrationState],
@@ -552,8 +534,6 @@ pub fn build_retention_set(
     set
 }
 
-/// Dry-run: list paths under `scan_dir` that are NOT in the retention set.
-/// Does not delete anything.
 pub fn cleanup_dry_run(scan_dir: &Path, set: &RetentionSet) -> std::io::Result<Vec<PathBuf>> {
     let mut candidates = Vec::new();
     let entries = match std::fs::read_dir(scan_dir) {

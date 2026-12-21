@@ -83,7 +83,6 @@ pub async fn audit_logs_pg(
         query.push(" AND a.actor = ").push_bind(actor);
     }
     if session_logs {
-        // Keep the counts and limited page on the same database snapshot.
         query.push(
             ")
              SELECT page.*, daily.daily_counts
@@ -111,7 +110,6 @@ pub async fn audit_logs_pg(
 
     let mut rows = query.build().fetch_all(pool).await?;
     if session_logs {
-        // The LEFT JOIN provides a row even when the page is empty.
         let counts: sqlx::types::Json<Vec<AuditLogDailyCount>> = rows[0].try_get("daily_counts")?;
         response.daily_counts = Some(counts.0);
         if rows[0].try_get::<Option<i64>, _>("id")?.is_none() {

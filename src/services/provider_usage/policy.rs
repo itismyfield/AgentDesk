@@ -29,6 +29,7 @@ pub struct DispatchGateDiagnostics {
 pub fn diagnostics_with_overrides(
     enabled_override: Option<bool>,
     danger_override: Option<u64>,
+    providers_tracked: usize,
 ) -> DispatchGateDiagnostics {
     let enabled = live_setting(&settings::DISPATCH_GATE_ENABLED, enabled_override);
     let danger = live_setting(&settings::DISPATCH_GATE_DANGER_PCT, danger_override);
@@ -40,7 +41,7 @@ pub fn diagnostics_with_overrides(
         evaluations: 0,
         deferrals: 0,
         bypasses: 0,
-        providers_tracked: super::snapshots::providers_tracked(),
+        providers_tracked,
     }
 }
 

@@ -41,8 +41,6 @@ fn version_check(provider: &str, binary: &str, canonical_path: &str) -> SmokeChe
 
 /// Run smoke checks against `binary_path` for `provider`/`channel`.
 ///
-/// The `version` check requires the binary to be executable. Every other check needs an
-/// authenticated live session, so it is reported as `Skipped` instead of spending one.
 pub fn run_smoke(
     provider: &str,
     channel: &str,

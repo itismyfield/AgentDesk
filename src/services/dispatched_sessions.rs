@@ -108,16 +108,6 @@ pub struct DeleteSessionQuery {
 
 type Reply = (StatusCode, Json<serde_json::Value>);
 
-fn database_error(error: impl std::fmt::Display) -> AppError {
-    AppError::internal(error.to_string()).with_code(ErrorCode::Database)
-}
-
-fn pg_pool<R>(state: &AppState<R>) -> AppResult<&sqlx::PgPool> {
-    state
-        .pg_pool_ref()
-        .ok_or_else(|| database_error("postgres pool unavailable"))
-}
-
 fn error_reply(status: StatusCode, error: impl Serialize) -> Reply {
     (status, Json(json!({"error": error})))
 }
@@ -155,8 +145,6 @@ async fn resolve_forwarded_session(
     }
 }
 
-/// The current primary key of the row an operator-supplied session key names. A key the row
-/// kept as an alias resolves to its primary; a key naming no row is returned as asked.
 pub async fn current_session_key_pg(
     pool: &sqlx::PgPool,
     session_key: &str,
@@ -173,10 +161,10 @@ pub async fn current_session_key_pg(
 pub async fn cleanup_sessions<R>(
     State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let deleted = hosted_cleanup::cleanup_disconnected_sessions_pg(pool)
         .await
-        .map_err(database_error)?;
+        .map_err(AppError::database)?;
     Ok((
         StatusCode::OK,
         Json(json!({"ok": true, "deleted": deleted})),
@@ -187,7 +175,7 @@ pub async fn cleanup_sessions<R>(
 pub async fn gc_thread_sessions<R>(
     State(state): State<AppState<R>>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let children = crate::services::tui_o::writer::host::ChildStores;
     let deleted = hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg(pool, &children).await;
     Ok((
@@ -201,10 +189,10 @@ pub async fn delete_session<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let result = hosted_cleanup::delete_session_by_key_pg(pool, &params.session_key)
         .await
-        .map_err(database_error)?;
+        .map_err(AppError::database)?;
     if let Some(session_id) = result.session_id {
         crate::eventbus::emit_event(
             &state.broadcast_tx,
@@ -224,7 +212,7 @@ pub async fn get_claude_session_id<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let provider = params.provider.as_deref().filter(|s| !s.is_empty());
     let no_selector = || {
         let body =
@@ -234,7 +222,7 @@ pub async fn get_claude_session_id<R>(
     let loaded =
         dispatched_sessions_db::load_provider_session_ids_pg(pool, &params.session_key, provider)
             .await
-            .map_err(database_error)?;
+            .map_err(AppError::database)?;
     let Some(ids) = loaded else {
         return no_selector();
     };
@@ -243,7 +231,7 @@ pub async fn get_claude_session_id<R>(
         &ids.resolved_session_key,
     )
     .await
-    .map_err(database_error)?;
+    .map_err(AppError::database)?;
     if fenced.is_some()
         || crate::services::tui_o::cutover::requires_fresh_session(
             ids.channel_id.as_deref(),
@@ -278,10 +266,10 @@ pub async fn clear_stale_session_id<R>(
     else {
         return Err(AppError::bad_request("session_id required"));
     };
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let cleared = dispatched_sessions_db::clear_stale_session_id_pg(pool, sid)
         .await
-        .map_err(database_error)?;
+        .map_err(AppError::database)?;
     Ok((StatusCode::OK, Json(json!({"cleared": cleared}))))
 }
 
@@ -291,7 +279,7 @@ pub async fn update_dispatched_session<R>(
     Path(id): Path<i64>,
     Json(body): Json<UpdateDispatchedSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     if body.status.is_none()
         && body.active_dispatch_id.is_none()
         && body.model.is_none()
@@ -320,7 +308,7 @@ pub async fn update_dispatched_session<R>(
         },
     )
     .await
-    .map_err(database_error)?;
+    .map_err(AppError::database)?;
     if updated == 0 {
         return Err(AppError::not_found("session not found"));
     }

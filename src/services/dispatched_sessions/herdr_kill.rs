@@ -1,13 +1,10 @@
-use axum::Json;
-use axum::http::StatusCode;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::termination::Prepared;
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
+use crate::db::dispatched_sessions::termination::ForceKillHosted;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::QueueCancelPort;
 use crate::services::provider::ProviderKind;
@@ -18,20 +15,37 @@ use crate::services::turn_cancel_finalizer::{
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, cleanup_policy_observability_surface};
 use crate::services::turn_orchestrator::{Expected, Released, RetiredExclusion};
 
-const HERDR_TERMINATE: &str = "herdr-terminate";
+pub(super) const HERDR_TERMINATE: &str = "herdr-terminate";
+
+pub(super) struct HerdrKill<'a> {
+    pub(super) hosted: Option<&'a ForceKillHosted>,
+    pub(super) requested_key: &'a str,
+    pub(super) provider: Option<&'a ProviderKind>,
+    pub(super) channel_id: Option<&'a str>,
+    pub(super) dispatch_id: Option<&'a str>,
+    pub(super) pool: &'a PgPool,
+}
+
+pub(super) struct HerdrKillOutcome {
+    pub(super) result: &'static str,
+    pub(super) detail: String,
+    pub(super) error: Option<(bool, String)>,
+    pub(super) inflight_cleared: bool,
+    pub(super) queued_remaining: Option<usize>,
+}
 
 pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry + 'static>(
     state: &AppState<R>,
-    prepared: &Prepared<'_>,
+    request: HerdrKill<'_>,
     reason: &str,
-) -> Option<(StatusCode, Json<Value>)> {
-    let hosted = prepared.hosted.as_ref()?;
+) -> Option<HerdrKillOutcome> {
+    let hosted = request.hosted?;
     let record = herdr_execution(hosted.hosted.as_ref(), &hosted.identity)?;
     let provider = ProviderKind::from_str(&record.owner.provider)?;
-    let named = prepared.provider.as_ref();
+    let named = request.provider;
     // Only a request that named the row's own primary reaches the terminate service.
-    let chosen = hosted.session_key == prepared.requested_key
-        && (prepared.runtime_channel_id.as_deref()).is_none_or(|c| c == record.owner.channel_id)
+    let chosen = hosted.session_key == request.requested_key
+        && (request.channel_id).is_none_or(|c| c == record.owner.channel_id)
         && named.is_none_or(|named| named == &provider);
     if !chosen {
         return None;
@@ -39,11 +53,11 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
     let registry = state.health_registry.as_deref()?;
     #[cfg(any(test, feature = "test-support"))]
     super::herdr_probe_tests::run_before_selection_probe().await;
-    let (key, dispatch) = (prepared.requested_key, prepared.active_dispatch_id.clone());
+    let dispatch = request.dispatch_id.map(str::to_string);
     let input = KillInput {
         state: state.clone(),
-        pool: prepared.pool.clone(),
-        session_key: key.to_string(),
+        pool: request.pool.clone(),
+        session_key: request.requested_key.to_string(),
         reason: reason.to_string(),
     };
     let expected = Expected {
@@ -52,54 +66,31 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
         captured_dispatch: true,
     };
     let bound = (hosted.session_key.clone(), record.execution_nonce, expected);
-    let pool = prepared.pool.clone();
-    let (outcome, effects) = registry
+    let pool = request.pool.clone();
+    let ((result, detail), effects) = registry
         .terminate_for_http(pool, bound, reason, {
             move |exclusion| herdr_force_kill_effects(exclusion, input).boxed()
         })
         .await;
-    Some(answer(key, outcome, effects))
-}
-
-/// Only a retire whose effects all applied is success; a run or effect that cannot say what it
-/// left is a server error, and every other refusal changed nothing.
-fn answer<R>(
-    session_key: &str,
-    (name, detail): (&'static str, String),
-    effects: Option<HerdrKillEffects<R>>,
-) -> (StatusCode, Json<Value>) {
-    let termination = super::termination::ForceKillTermination {
-        result: name,
+    let error = match (&effects, result) {
+        (None, "indeterminate") => Some((true, format!("herdr terminate {result}: {detail}"))),
+        (None, _) => Some((false, format!("herdr terminate {result}: {detail}"))),
+        (Some(effects), _) => effects.failed.as_ref().map(|step| {
+            (
+                true,
+                format!("herdr terminate retired the execution; {step}"),
+            )
+        }),
+    };
+    Some(HerdrKillOutcome {
+        result,
         detail,
-    };
-    let refused = |status: StatusCode, error: String| {
-        let body = json!({"error": error, "session_key": session_key, "termination": termination});
-        (status, Json(body))
-    };
-    let Some(effects) = effects else {
-        let status = match name {
-            "indeterminate" => StatusCode::INTERNAL_SERVER_ERROR,
-            _ => StatusCode::CONFLICT,
-        };
-        return refused(
-            status,
-            format!("herdr terminate {name}: {}", termination.detail),
-        );
-    };
-    if let Some(step) = effects.failed {
-        let error = format!("herdr terminate retired the execution; {step}");
-        return refused(StatusCode::INTERNAL_SERVER_ERROR, error);
-    }
-    let body = json!(super::termination::ForceKillResponse {
-        ok: true,
-        tmux_killed: false,
-        inflight_cleared: effects.inflight_cleared,
-        lifecycle_path: HERDR_TERMINATE,
-        queued_remaining: effects.queued_remaining,
-        queue_preserved: Some(true),
-        termination: Some(termination),
-    });
-    (StatusCode::OK, Json(body))
+        error,
+        inflight_cleared: effects
+            .as_ref()
+            .is_some_and(|effects| effects.inflight_cleared),
+        queued_remaining: effects.and_then(|effects| effects.queued_remaining),
+    })
 }
 
 struct KillInput<R> {

@@ -33,7 +33,6 @@ pub async fn probe_server_up(pg_pool: Option<&PgPool>) -> bool {
         .is_ok()
 }
 
-/// `None` when the read failed, so an unknown override is not mistaken for an absent one.
 pub async fn load_health_kv_meta(pg_pool: Option<&PgPool>) -> Option<HealthKvMeta> {
     let Some(probed) = ProbedPool::wrap(pg_pool) else {
         return Some(HealthKvMeta::default());
@@ -105,7 +104,6 @@ pub async fn is_recent_cluster_worker(
 
 const HEALTH_KV_QUERY: &str = "SELECT key, value FROM kv_meta WHERE key = ANY($1)";
 
-/// The latest row per channel, in the single-channel lookup's order.
 const MAILBOX_SESSIONS_QUERY: &str = "SELECT DISTINCT ON (thread_channel_id)
             thread_channel_id, agent_id, provider, status, active_dispatch_id
        FROM sessions
@@ -115,10 +113,8 @@ const MAILBOX_SESSIONS_QUERY: &str = "SELECT DISTINCT ON (thread_channel_id)
 const CONFIG_AUDIT_KEY: &str = "config_audit_report";
 const RUNTIME_CONFIG_KEY: &str = "runtime-config";
 
-/// Per-channel session lookups; `Err` is a failed measurement, `Ok(None)` a channel with no row.
 pub type SessionLookups = HashMap<u64, Result<Option<ChannelSessionState>, String>>;
 
-/// The kv_meta values health reads; a missing, NULL or unparsable value is `None`.
 #[derive(Debug, Default)]
 pub struct HealthKvMeta {
     pub config_audit: Option<serde_json::Value>,
@@ -126,7 +122,6 @@ pub struct HealthKvMeta {
 }
 
 impl HealthKvMeta {
-    /// The dispatch-gate enabled and danger overrides persisted in `runtime-config`.
     pub fn dispatch_gate_overrides(&self) -> (Option<bool>, Option<u64>) {
         let (enabled, danger, _stale) =
             crate::services::provider_usage::policy::persisted_runtime_overrides(
@@ -243,8 +238,6 @@ pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &Ma
     .await;
 }
 
-/// A query error fails every channel; a row that fails to decode fails only its channel, or
-/// every channel without a decoded row when its channel column itself is unreadable.
 fn map_session_rows<R>(
     channels: &[u64],
     rows: Result<Vec<R>, String>,
@@ -311,8 +304,6 @@ fn decode_session<R>(
     })
 }
 
-/// Writes each row's session fields or its `session_lookup_error`; `cause` names why a failed
-/// lookup failed when the caller knows it.
 async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, String>>>(
     json: &mut serde_json::Value,
     cause: Option<&'static str>,
@@ -332,7 +323,6 @@ async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, Stri
             continue;
         };
         let result = lookup(channel_id).await;
-        // Keep legacy fields compatible; this additive field distinguishes failed measurement.
         mailbox["session_lookup_error"] = match &result {
             Ok(_) => serde_json::Value::Null,
             Err(error) => {

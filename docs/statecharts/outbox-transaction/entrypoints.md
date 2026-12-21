@@ -26,7 +26,7 @@
 |`INSERT INTO message_outbox`(대소문자 무시, Rust 파일)|12|8|4|
 |`OutboxMessage\s*\{`|79|30|49|
 
-주 검색 184행에는 선언 27행이 포함된다. 추가 검색 37행에는 선언 3행이 포함된다. source validation wrapper의 `src/services/message_outbox.rs:56`는 추가 검색에만 든다. `message_outbox_redrive_audit`·`message_outbox_circuit_authority` INSERT는 message_outbox 행이 아니므로 위 INSERT 집계에 포함하지 않는다. source 목록/코드 주석은 호출로 세지 않는다. 별칭 전수 검색에서 발견한 production outbox enqueue alias는 custody :10 하나이며 실제 호출 `src/services/discord/inflight/removal/custody_notice.rs:105`를 추가했다.
+주 검색 184행에는 선언 27행이 포함된다. 추가 검색 37행에는 선언 3행이 포함된다. source validation wrapper의 `src/services/message_outbox.rs:57`는 추가 검색에만 든다. `message_outbox_redrive_audit`·`message_outbox_circuit_authority` INSERT는 message_outbox 행이 아니므로 위 INSERT 집계에 포함하지 않는다. source 목록/코드 주석은 호출로 세지 않는다. 별칭 전수 검색에서 발견한 production outbox enqueue alias는 custody :10 하나이며 실제 호출 `src/services/discord/inflight/removal/custody_notice.rs:105`를 추가했다.
 
 원시 로그: `/home/adk/adk/lane-runs/i7353/logs/design-s41314-1/`의 `i7353-d1314-calls.txt`, `extra-calls.git-grep.txt`, `i7353-d1314-inserts.txt`, `dto.git-grep.txt`, `inventory-annotated.json`. 정규식/범위는 `commands.md`에 고정한다.
 
@@ -36,14 +36,14 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 
 |INSERT 좌표 / 경로|tx 시작/소유|V / D / C 시점과 결과|입력 출처|
 |---|---|---|---|
-|`src/services/message_outbox.rs:280` persistent/origin-on-tx|외부 tx 또는 pool wrapper :235|V :267(tx 안); pool은 :234에서도 V. D :278(tx 안); C :305, 새 행일 때만. 충돌은 기존 id/메타데이터 유지|상위 producer DTO/artifact|
-|`src/services/message_outbox.rs:378` exact/origin|:376|V :363→cancel :365→D :369(pool acquire, tx 전)→begin :376→INSERT→새 행 C :405→commit :408|headless 및 generic exact DTO, exact key·원문 session/nonce|
-|`src/services/message_outbox.rs:561` TTL-on-tx|외부 tx 또는 :472|pool V :430→duplicate :434→cancel :460→begin; core V :543→expired-key UPDATE :557→D :559→INSERT→새 행 C :592→commit :482|generic DTO/TTL/attachment/origin|
+|`src/services/message_outbox.rs:247` persistent/origin-on-tx|외부 tx 또는 pool wrapper :235|V :267(tx 안); pool은 :234에서도 V. D :278(tx 안); C :305, 새 행일 때만. 충돌은 기존 id/메타데이터 유지|상위 producer DTO/artifact|
+|`src/services/message_outbox.rs:345` exact/origin|:376|V :363→cancel :365→D :369(pool acquire, tx 전)→begin :376→INSERT→새 행 C :405→commit :408|headless 및 generic exact DTO, exact key·원문 session/nonce|
+|`src/services/message_outbox.rs:520` TTL-on-tx|외부 tx 또는 :472|pool V :430→duplicate :434→cancel :460→begin; core V :543→expired-key UPDATE :557→D :559→INSERT→새 행 C :592→commit :482|generic DTO/TTL/attachment/origin|
 |`src/db/message_outbox/notice.rs`의 `insert_plain` plain/completion|외부 tx; 아래 완료 폐쇄 포함|`enqueue_plain_on_tx`에서 V→D(`session_notice::designation`)→INSERT→완료 표식 저장; 모두 같은 tx. 완료 경로: `enqueue_session_notice_pg_on_tx`(explicit_completion=true) → `enqueue_plain_on_tx` → `insert_plain`|일반 plain producer / 자동큐 system 완료|
 |`src/services/message_outbox.rs`의 `enqueue_lifecycle_notification_pg` (TTL-on-tx INSERT 공유)|`enqueue_outbox_pg_with_ttl_origin`|reason/session을 `OutboxMessage` DTO로 정규화한 뒤 전달한다. 이후 V→중복조회(tx 전)→begin→V→만료 키 해제→D(정규화된 DTO, tx 안)→INSERT→commit. D 입력은 정규화 뒤의 reason/session이고, 정규화는 tx 전에 한 번 끝난다|lifecycle 고정 source|
 |`src/db/replay_disposition/hold_notice/outbox.rs:25` replay hold|`src/db/replay_disposition/write/hold_notice.rs:21` 또는 `:128`|V `src/db/replay_disposition/hold_notice/outbox.rs:17` tx 안([`outbox::source` L141](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/domain/outbound/outbox/source.rs#L141)); session 정규화 호출 `src/db/replay_disposition/hold_notice/outbox.rs:22`→`src/domain/outbound/outbox/identity.rs:45`; 동적 known-agent/D/C 없음. 영구 dedupe와 payload 동일성 조건 `src/db/replay_disposition/hold_notice/outbox.rs:31` 유지|replay lifecycle 상수 DTO, routing bot/session|
 
-직접 source 검증 호출: `src/services/message_outbox.rs` **:234, :267, :363, :430, :543, :640, :804, :840, :881**, replay `src/db/replay_disposition/hold_notice/outbox.rs:17`(정적 허용 검사), redrive `src/services/message_outbox_recovery.rs:67`. 마지막은 새 INSERT 없이 row 상태를 바꾸는 운영자 명령이다. validate_outbox_source 본체는 `src/services/message_outbox.rs:55`→`src/services/message_outbox/source_registry.rs:75`/`:81`이며 direct-send gate `send_gate.rs:447`도 아래에 분리했다. 정적 표·허용 판단의 정본은 [`outbox::source` L57,135](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/domain/outbound/outbox/source.rs#L57-L135)이다.
+직접 source 검증 호출: `src/services/message_outbox.rs` **:234, :267, :363, :430, :543, :640, :804, :840, :881**, replay `src/db/replay_disposition/hold_notice/outbox.rs:17`(정적 허용 검사), redrive `src/services/message_outbox_recovery.rs:67`. 마지막은 새 INSERT 없이 row 상태를 바꾸는 운영자 명령이다. validate_outbox_source 본체는 `src/services/message_outbox.rs:56`→`src/services/message_outbox/source_registry.rs:75`/`:81`이며 direct-send gate `send_gate.rs:447`도 아래에 분리했다. 정적 표·허용 판단의 정본은 [`outbox::source` L57,135](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/domain/outbound/outbox/source.rs#L57-L135)이다.
 
 ## Production 호출 행 전체
 
@@ -82,42 +82,41 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/discord/turn_bridge/headless_delivery/durable_outbox.rs:221` (`enqueue_headless_outbox_with_origin`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|에이전트 terminal 본문; 상위 headless_turn DTO·artifact/nonce|
 |`src/services/discord/turn_bridge/headless_delivery/durable_outbox.rs:232` (`enqueue_headless_outbox_with_origin`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|에이전트 terminal 본문; 상위 headless_turn DTO·artifact/nonce|
 |`src/services/dispatch_watchdog.rs:180` (`enqueue_stuck_alert`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|dispatch watchdog 시스템; dispatch_watchdog|
-|`src/services/message_outbox.rs:56` (`validate_outbox_source`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:57` (`validate_outbox_source`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/message_outbox.rs` (`enqueue_lifecycle_notification_best_effort_async`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:193` (`enqueue_outbox_pg_returning_id`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:201` (`enqueue_outbox_pg_returning_id_with_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:219` (`enqueue_outbox_pg_returning_id_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:234` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe`)|pool tx 시작 message_outbox.rs:235|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:236` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe`)|`src/services/message_outbox.rs:235`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:250` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx`)|`src/services/message_outbox.rs:247`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:258` (`enqueue_outbox_pg_with_attachment_on_tx`)|`src/services/message_outbox.rs:254`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:267` (`enqueue_outbox_with_origin_on_tx`)|`src/services/message_outbox.rs:262`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:324` (`enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:341` (`enqueue_outbox_pg_with_exact_dedupe_and_attachment`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:363` (`enqueue_outbox_pg_with_exact_origin`)|관측 후 tx 시작 message_outbox.rs:376|V·D tx 전; C 새 INSERT 뒤 tx 안|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:418` (`enqueue_outbox_pg_returning_outcome_with_ttl_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:430` (`enqueue_outbox_pg_with_ttl_origin`)|pool tx 시작 message_outbox.rs:472|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:473` (`enqueue_outbox_pg_with_ttl_origin`)|`src/services/message_outbox.rs:472`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:505` (`enqueue_outbox_pg_returning_id_with_ttl_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:522` (`enqueue_outbox_pg_on_tx_with_ttl`)|`src/services/message_outbox.rs:518`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:531` (`enqueue_outbox_pg_on_tx_with_ttl_and_attachment`)|`src/services/message_outbox.rs:526`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:543` (`enqueue_outbox_pg_on_tx_with_ttl_origin`)|`src/services/message_outbox.rs:536`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:618` (`enqueue_outbox_pg_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:631` (`stage_outbox_pg_with_ttl`)|pool tx 시작 message_outbox.rs:655|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:640` (`stage_outbox_pg_with_ttl_and_attachment`)|pool tx 시작 message_outbox.rs:655|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:792` (`enqueue_outbox_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:804` (`enqueue_outbox_best_effort`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:806` (`enqueue_outbox_best_effort`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:823` (`enqueue_outbox_pg_on_tx`)|`src/services/message_outbox.rs:820`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:831` (`enqueue_outbox_pg_on_tx_with_attachment`)|`src/services/message_outbox.rs:827`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:840` (`enqueue_plain_on_tx`)|`src/services/message_outbox.rs:835`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox.rs:881` (`enqueue_lifecycle_notification_pg`)|pool tx 시작 message_outbox.rs:905|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox/session_notice.rs:167` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:836` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox/plain.rs:10` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
+|`src/services/message_outbox.rs:167` (`enqueue_outbox_pg_returning_id`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:175` (`enqueue_outbox_pg_returning_id_with_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:193` (`enqueue_outbox_pg_returning_id_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:201` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe`)|pool tx 시작 message_outbox.rs:235|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:203` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe`)|`src/services/message_outbox.rs:202`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:217` (`enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx`)|`src/services/message_outbox.rs:214`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:225` (`enqueue_outbox_pg_with_attachment_on_tx`)|`src/services/message_outbox.rs:221`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:234` (`enqueue_outbox_with_origin_on_tx`)|`src/services/message_outbox.rs:229`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:291` (`enqueue_outbox_pg_returning_outcome_with_exact_dedupe_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:308` (`enqueue_outbox_pg_with_exact_dedupe_and_attachment`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:330` (`enqueue_outbox_pg_with_exact_origin`)|관측 후 tx 시작 message_outbox.rs:376|V·D tx 전; C 새 INSERT 뒤 tx 안|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:385` (`enqueue_outbox_pg_returning_outcome_with_ttl_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:391` (`enqueue_outbox_pg_with_ttl_origin`)|pool tx 시작 message_outbox.rs:472|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:432` (`enqueue_outbox_pg_with_ttl_origin`)|`src/services/message_outbox.rs:431`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:464` (`enqueue_outbox_pg_returning_id_with_ttl_and_cancel`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:481` (`enqueue_outbox_pg_on_tx_with_ttl`)|`src/services/message_outbox.rs:477`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:490` (`enqueue_outbox_pg_on_tx_with_ttl_and_attachment`)|`src/services/message_outbox.rs:485`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:502` (`enqueue_outbox_pg_on_tx_with_ttl_origin`)|`src/services/message_outbox.rs:495`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:577` (`enqueue_outbox_pg_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:590` (`stage_outbox_pg_with_ttl`)|pool tx 시작 message_outbox.rs:655|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:599` (`stage_outbox_pg_with_ttl_and_attachment`)|pool tx 시작 message_outbox.rs:655|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:746` (`enqueue_outbox_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:761` (`enqueue_outbox_best_effort`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:763` (`enqueue_outbox_best_effort`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:780` (`enqueue_outbox_pg_on_tx`)|`src/services/message_outbox.rs:777`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:788` (`enqueue_outbox_pg_on_tx_with_attachment`)|`src/services/message_outbox.rs:784`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:797` (`enqueue_plain_on_tx`)|`src/services/message_outbox.rs:792`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:838` (`enqueue_lifecycle_notification_pg`)|pool tx 시작 message_outbox.rs:905|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox/session_notice.rs:167` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:793` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox.rs` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
 |`src/services/message_outbox_recovery.rs:67` (`redrive_failed_rows`)|`src/services/message_outbox_recovery.rs:61`|tx 안 :61→:67; INSERT 없음|운영자 redrive 명령; 기존 DB row source를 tx 안에서 다시 검증|
 |`src/services/observability/turn_lifecycle.rs:410` (`emit_turn_lifecycle`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TurnEvent lifecycle 시스템; lifecycle_notifier|
 |`src/services/routines/discord_log.rs:731` (`log_to_target`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
 |`src/services/routines/discord_log.rs:764` (`log_to_target_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
-|`src/services/slo/mod.rs:392` (`enqueue_alert_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|SLO 시스템 경보; slo_alerter|
 |`src/services/tui_o/alarm.rs:359` (`notify`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TUI O alarm 시스템; tui_o_alarm|
 
 ## DTO 생성 30행
@@ -148,10 +147,9 @@ raw `Option<&str>`와 원문 source/reason/session을 보유하는 값 생성이
 |`src/services/turn_orchestrator/followup/preparation_notice.rs:34` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|follow-up 준비 시스템; system|
 |`src/services/discord/turn_bridge/headless_delivery.rs:535` (`enqueue_headless_turn_row`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|에이전트 terminal 본문; source=headless_turn, producer bot/session|
 |`src/services/dispatch_watchdog.rs:182` (`enqueue_stuck_alert`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|dispatch watchdog 시스템; dispatch_watchdog|
-|`src/services/message_outbox.rs:909` (`enqueue_lifecycle_notification_pg`)|`src/services/message_outbox.rs:905`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
+|`src/services/message_outbox.rs:866` (`enqueue_lifecycle_notification_pg`)|`src/services/message_outbox.rs:862`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/routines/discord_log.rs:733` (`log_to_target`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
 |`src/services/routines/discord_log.rs:766` (`log_to_target_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
-|`src/services/slo/mod.rs:394` (`enqueue_alert_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|SLO 시스템 경보; slo_alerter|
 |`src/services/tui_o/alarm.rs:361` (`notify`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TUI O alarm 시스템; tui_o_alarm|
 
 ## 완료 호출 폐쇄 (DB caller를 서비스로 옮길 때 필요한 범위)
@@ -296,8 +294,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/db/status_check_migration_tests.rs:148`|i7353-d1314-calls.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:150`|dto.git-grep.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|i7353-d1314-calls.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:732`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:734`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:717`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:719`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/outbox_worker.rs:133`|i7353-d1314-calls.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
@@ -399,32 +397,32 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/maintenance/jobs/db_retention.rs:639`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs:515`|i7353-d1314-calls.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs:517`|dto.git-grep.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:966`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1000`|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1020`|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1031`|dto.git-grep.txt|`scheduled_message_for_slot`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1062`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1064`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1067`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1070`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1079`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1081`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1082`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1083`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1086`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|src/services/message_outbox.rs:1085|
-|`src/services/message_outbox.rs:1124`|dto.git-grep.txt|`enqueue_acceptance_matches_worker_loopback_source_gate_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1136`|i7353-d1314-calls.txt|`enqueue_acceptance_matches_worker_loopback_source_gate_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1157`|i7353-d1314-calls.txt|`fixed_lifecycle_enqueue_uses_registered_source_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1182`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1198`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1214`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1230`|dto.git-grep.txt|`staged_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1251`|i7353-d1314-calls.txt|`gc_prunes_only_expired_held_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1258`|i7353-d1314-calls.txt|`gc_prunes_only_expired_held_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1300`|i7353-d1314-calls.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1302`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1313`|i7353-d1314-calls.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:1315`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:923`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:957`|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:977`|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:988`|dto.git-grep.txt|`scheduled_message_for_slot`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1019`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1021`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1024`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1027`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1036`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1038`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1039`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1040`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:1043`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|src/services/message_outbox.rs:1042|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`enqueue_acceptance_matches_worker_loopback_source_gate_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`enqueue_acceptance_matches_worker_loopback_source_gate_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`fixed_lifecycle_enqueue_uses_registered_source_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`persistent_dedupe_returns_old_row_and_distinct_slot_inserts_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`staged_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`gc_prunes_only_expired_held_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`gc_prunes_only_expired_held_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`gc_preserves_persistent_dedupe_sentinels_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |[`message_outbox::body_census_tests` L21](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L21)|dto.git-grep.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|[`message_outbox::body_census_tests` L20](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L20)|
 |[`message_outbox::body_census_tests` L29](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L29)|i7353-d1314-calls.txt|`failed_census_savepoint_fails_the_enqueue_instead_of_committing_a_lost_row_pg`|[`message_outbox::body_census_tests` L20](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox/body_census_tests.rs#L20)|
 |`src/services/message_outbox_circuit_authority_tests.rs`|i7353-d1314-inserts.txt|`processing_circuit_row`|fixture가 SQL로 직접 적재; fixture 자체 관측 없음|

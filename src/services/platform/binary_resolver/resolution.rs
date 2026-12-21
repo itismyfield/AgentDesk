@@ -66,8 +66,6 @@ pub(crate) fn finalize_fallback_resolution(
     )
 }
 
-/// Launch candidates in preference order, never empty: an unresolved provider is one entry
-/// carrying its failure kind.
 pub(super) fn resolve_provider_binary_set(provider: &str) -> Vec<BinaryResolution> {
     if !crate::config::test_instance::environment::provider_resolution_allowed(provider)
         .unwrap_or(false)

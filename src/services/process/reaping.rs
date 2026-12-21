@@ -27,6 +27,59 @@ pub(crate) fn wait_for_group_exit(
     Ok(())
 }
 
+fn read_pipe<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut bytes));
+        let _ = tx.send(read.map(|_| bytes));
+    });
+    rx
+}
+
+pub fn output_within(
+    mut child: Child,
+    timeout: Duration,
+    label: &str,
+    kill: impl FnOnce(&mut Child),
+) -> io::Result<Output> {
+    let deadline = std::time::Instant::now() + timeout;
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    drop(child.stdin.take());
+    let stdout = read_pipe(child.stdout.take());
+    let stderr = read_pipe(child.stderr.take());
+    let collected = (|| {
+        let stdout = stdout.recv_timeout(remaining()).ok()?;
+        let stderr = stderr.recv_timeout(remaining()).ok()?;
+        loop {
+            match child.try_wait() {
+                Ok(None) if remaining().is_zero() => return None,
+                Ok(None) => std::thread::sleep(POLL.min(remaining())),
+                exited => return Some((stdout, stderr, exited)),
+            }
+        }
+    })();
+    let Some((stdout, stderr, exited)) = collected else {
+        kill(&mut child);
+        let _ = child.wait();
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{label} timed out after {}s", timeout.as_secs()),
+        ));
+    };
+    let collect = || -> io::Result<Output> {
+        let status = exited?.ok_or(io::ErrorKind::WouldBlock)?;
+        Ok(Output {
+            status,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    };
+    collect().map_err(|error| io::Error::other(format!("Failed to read output: {error}")))
+}
+
 type Pending = Arc<PendingQueue>;
 const POLL: Duration = Duration::from_millis(20);
 

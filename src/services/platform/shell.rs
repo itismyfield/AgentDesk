@@ -1,5 +1,3 @@
-//! The host's short name.
-
 #[cfg(any(not(unix), test))]
 use std::process::Command;
 use std::sync::OnceLock;

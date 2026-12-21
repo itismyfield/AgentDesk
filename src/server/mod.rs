@@ -13,7 +13,9 @@ mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 pub(crate) mod outbox_worker;
 use outbox_worker::message_outbox_loop;
-use outbox_worker::settle::{self, MessageOutboxFailureAction, message_outbox_failure_action};
+use outbox_worker::settle::{
+    self, MessageOutboxFailureAction, PendingMessageOutboxRow, message_outbox_failure_action,
+};
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
@@ -363,23 +365,6 @@ async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
 
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
-}
-
-/// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
-#[derive(Clone, Debug)]
-struct PendingMessageOutboxRow {
-    id: i64,
-    target: String,
-    content: String,
-    bot: String,
-    source: String,
-    reason_code: Option<String>,
-    session_key: Option<String>,
-    retry_count: i64,
-    attachment:
-        Result<Option<Arc<crate::services::message_outbox::StoredOutboxAttachment>>, &'static str>,
-    claim_owner: String,
-    claimed_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[cfg(test)]

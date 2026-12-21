@@ -1044,7 +1044,7 @@ mod tests {
     #[test]
     fn cli_init_config_persists_canonical_provider_ids() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let labels = cli_init_provider_labels();
+        let labels = ProviderKind::cli_init_labels();
 
         for index in 0..labels.len() {
             let root = temp_dir.path().join(index.to_string());

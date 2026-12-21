@@ -259,13 +259,6 @@ fn build_agent_dispatched_sessions(
     dedup_dispatched_sessions(resolved)
 }
 
-/// Issue #1241: dedupe dispatched-session rows by `(channel_id, agent_id)`.
-///
-/// The previous key was `(channel_id, provider)`; that let two rows for the
-/// same agent in the same Discord channel survive whenever a stale alt-provider
-/// session lingered. Using `(channel_id, agent_id)` collapses each agent to one
-/// canonical row per channel even when a legacy session row carries a different
-/// provider snapshot.
 pub fn dedup_dispatched_sessions(
     resolved: Vec<DispatchedSessionView>,
 ) -> Vec<DispatchedSessionView> {
@@ -313,9 +306,6 @@ pub fn dedup_dispatched_sessions(
         .collect()
 }
 
-/// Build Discord web and deep-link URLs for a channel. Returns `(None, None)`
-/// when either channel id or guild id is missing so callers can render a plain
-/// text fallback.
 pub fn build_channel_deeplinks(
     channel_id: Option<&str>,
     guild_id: Option<&str>,
@@ -446,7 +436,7 @@ mod tests {
                 "agent_id": "project-agentdesk",
                 "provider": "codex",
                 "status": "awaiting_bg",
-                "active_dispatch_id": "dispatch-1",
+                "active_dispatch_id": null,
                 "model": "gpt-5.3-codex",
                 "tokens": 42,
                 "cwd": "/work/repo",

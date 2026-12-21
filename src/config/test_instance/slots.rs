@@ -1,6 +1,3 @@
-//! A `test_slot` login keeps its credentials in `~/.adk/dev/<provider>-login/slot-N`,
-//! for hosts without a Keychain; the operating `~/.claude` is never bound or read.
-
 use std::path::{Path, PathBuf};
 
 pub(crate) const MODE: &str = "test_slot";
@@ -9,7 +6,6 @@ pub(crate) fn directory(home: &Path, provider: &str, slot: u64) -> PathBuf {
     home.join(format!(".adk/dev/{provider}-login/slot-{slot}"))
 }
 
-/// Inspects metadata only; the credential bytes are never opened.
 #[cfg(unix)]
 pub(crate) fn claude_logged_in(config_dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;

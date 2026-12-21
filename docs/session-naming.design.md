@@ -294,11 +294,11 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/watchers/lifecycle/restore.rs:45` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:79` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:128` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
-| `src/services/dispatched_sessions.rs:568` | provider별 native 출력 근거 경로 선택 | S/B/M |
-| 현재 `src/services/dispatched_sessions/termination/session.rs:76` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
+| `src/services/dispatched_sessions.rs:556` | provider별 native 출력 근거 경로 선택 | S/B/M |
+| 현재 `src/services/dispatched_sessions/termination.rs` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
 | `src/services/dispatched_sessions/idle_candidates.rs`의 `cleanup_with_context` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/dispatched_sessions/idle_candidates.rs`의 `record_idle_cleanup_preserved` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
-| `src/services/message_outbox/identity.rs` | DM 이름인지 확인하여 delivery bot provider 선택 | S/B/M |
+| `src/domain/outbound/outbox/identity.rs` | DM 이름인지 확인하여 delivery bot provider 선택 | S/B/M |
 | `src/services/message_outbox/session_notice.rs`의 `locator_hint` | provider/channel/namespace 검증하여 session notice bot fallback 선택 | S/B/M |
 | `src/services/provider/cancel_token_cleanup/authority.rs:100` | published provider와 이름 provider 불일치 경고; 권한은 아님 | B/M |
 | `src/services/provider/cancel_token_cleanup/executor.rs:327` | channel을 추출하여 unified-thread cleanup 억제 여부 조회 | T/S/M |
@@ -343,7 +343,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/watchers/lifecycle/restore.rs:787` | 복구 watcher의 dispatch channel에서 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/dispatched_sessions/hook.rs:13` | hook 명시 thread 누락 시 session_info 이름/key에서 thread 보충 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/dispatched_sessions/hook.rs:16` | hook 명시 thread 누락 시 session_info 이름/key에서 thread 보충 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/dispatched_sessions/listing.rs:95` | dashboard/API listing의 thread ID fallback 표시 | T/S/I/B, 옛 이름만 legacy fallback |
+| `src/services/dispatched_sessions/listing.rs:100` | dashboard/API listing의 thread ID fallback 표시 | T/S/I/B, 옛 이름만 legacy fallback |
 
 `src/services/routines/session_control.rs:595`는 위 regex의 SQL bind(별도 판독 아님). `src/services/discord/tmux_lifecycle.rs:77,81`과 activity_heartbeat.rs:10,15는 각각 hint/이름 fallback 두 호출이다.
 `src/dispatch/dispatch_channel.rs:48,56,61`은 현재 unified-thread active=false, name-active=false, kill signal=[]이다. parser라는 주석만 남고 실제 판독은 하지 않는다. 이번에 기능을 되살리지 않는다.
@@ -399,8 +399,8 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | `src/domain/session_identity.rs:25`, `:32`, `:82`, `:88`; `src/services/discord/session_identity.rs:3` | legacy `host:<actual_name>` 및 namespaced `provider/hash/host:<actual_name>`의 tail; legacy 역직렬화 | 옛 primary를 남기면 parser는 죽은 이름을 정확히 읽음 | parser 문법은 이미 양쪽 이름을 읽지만, 그 안전성은 S2 primary 승격 불변식에 달림. wire 문법은 유지하고 actual_name을 불투명 locator로 취급. 새 이름에서 provider·thread 역추정 금지 |
 | `src/services/discord/adk_session.rs:59`, `:84`, `:135`, `:150`, `:155` | 채널 basis→build_tmux_session_name→namespaced/legacy key 후보 2개 | generator를 먼저 바꾸면 follow-up에서 기존 행과 다른 key 생성 | canonical `(provider, token_hash, channel_id)`로 기존 actual key를 먼저 찾고 그 실제 이름을 반환. absence를 확인한 새 생성에만 새 이름. 후보 2개는 **동일 actual name의 key wire 2종**이며 old/new name 지원과 다름 |
 | `src/services/discord/host_key_derivation.rs`, `:117`, `:141` | canonical row의 실제 session_key→name; 다중 행/실패 Conflict/Unknown | 생성한 이름으로 덮으면 host·live locator 상실 | 이미 존재하는 canonical row resolver를 재사용. live old는 그대로, 자연 재생성 후 A로 갱신된 primary key/name을 이후 launch/reattach/stop까지 보존 |
-| `src/db/dispatched_sessions/canonical_identity.rs:33`, `:265`, `:287`, `:297`, `:320`, `:396`, `:469`, `:492`, `:825` | canonical identity `(kind, provider, discord_token_hash, channel_id)`, exact primary·alias 및 ID pin | exact direct SQL만 쓰는 소비자는 alias를 못 봄; name collision을 동일 채널로 잘못 합칠 위험 | main에 identity/alias 해법 이미 있음. exact→alias→canonical 증거가 **한 sessions.id**로 수렴할 때만 사용. divergence/foreign owner는 fail closed. 기존 live 행 primary key/name 변경·무조건 alias 새 생성 금지. 자연 재생성 등록 때 S2에서 primary=new / old alias=same row / outcome=new를 같은 transaction으로 승격 |
-| `src/db/dispatched_sessions/canonical_identity.rs:549` | 서로 다른 host:tmux는 서로 다른 terminal로 분류 | 이름만 rename해도 다른 terminal 승격으로 읽을 수 있음 | old/new 이름을 canonical identity만 같다고 살아 있는 한 terminal로 합치지 않는다. 신규 실행은 새 nonce로 새 lifetime, 옛 실행은 기존 lifetime 유지 |
+| `src/db/dispatched_sessions/canonical_identity.rs:29`, `:265`, `:287`, `:297`, `:320`, `:396`, `:469`, `:492`, `:825` | canonical identity `(kind, provider, discord_token_hash, channel_id)`, exact primary·alias 및 ID pin | exact direct SQL만 쓰는 소비자는 alias를 못 봄; name collision을 동일 채널로 잘못 합칠 위험 | main에 identity/alias 해법 이미 있음. exact→alias→canonical 증거가 **한 sessions.id**로 수렴할 때만 사용. divergence/foreign owner는 fail closed. 기존 live 행 primary key/name 변경·무조건 alias 새 생성 금지. 자연 재생성 등록 때 S2에서 primary=new / old alias=same row / outcome=new를 같은 transaction으로 승격 |
+| `src/db/dispatched_sessions/canonical_identity.rs:545` | 서로 다른 host:tmux는 서로 다른 terminal로 분류 | 이름만 rename해도 다른 terminal 승격으로 읽을 수 있음 | old/new 이름을 canonical identity만 같다고 살아 있는 한 terminal로 합치지 않는다. 신규 실행은 새 nonce로 새 lifetime, 옛 실행은 기존 lifetime 유지 |
 | `src/services/discord/idle_relay_drift.rs:601`; `recovery_engine/manual_rebind_output_path.rs:289`; `recovery_engine/manual_rebind_override.rs:222`; `session_runtime/restore_cwd.rs:163`, `:200`, `:261`; `tmux_lifecycle.rs:88`; `watchers/lifecycle/activity.rs:61`, `:142`; `watchers/lifecycle/restore.rs:299`; `watchers/lifecycle/restore_core.rs:27`; `watchers/lifecycle/restore_support.rs:58` (모두 `src/services/discord/` 기준) | build_session_key_candidates 소비자 전수(비시험 호출 12곳) | 생성한 새 이름으로 candidate를 만들면 old row/CWD/override/protection 미조회 | shared resolver로 찾은 실제 name/key를 전달. 각 seam에 old live + new preferred가 다른 fixture. 배열 후보만 4개로 늘리는 방식은 다른 terminal을 alias로 오인하므로 피함 |
 | `src/services/discord/tmux_lifecycle.rs:65`, `:72`, `:76`, `:101`, `:147` | active dispatch 보호: 실제 key 2개 및 legacy `-tID` 파싱, sessions.thread_channel_id와 namespace LIKE | 새 `<agent>-ID`를 옛 parse로 보면 dispatch 보호 누락; suffix를 넓히면 일반 채널 오인 | thread_id는 sessions.thread_channel_id/inflight.thread_id/명시 descriptor에서 받음. key는 resolved actual; legacy 이름 파서는 legacy prefix에만 적용. 보호 범위·status·기존 SQL 권한 확대 금지 |
 | `src/services/discord/inflight/store.rs:90`, `:117`; `model.rs:122`, `:133`, `:135`, `:137`, `:203`, `:204`, `:205`, `:206`, `:225`, `:233` | 파일은 `<root>/<provider>/<channel_id>.json`, lock은 `.json.lock` — **이름 불포함**. 내용에 actual name/key/output/FIFO/host_locator/session-record-id/nonce | 이름을 바꿔 payload만 고치면 파일명은 같아도 active execution의 경로·authority 다름 | 파일 레이아웃 변경 불필요. old JSON은 그대로 역직렬화, old actual name과 pinned output/FIFO를 계속 사용. 신규 lifetime만 새 name 기록. 저장경로/lock migration 추가 금지 |
@@ -469,7 +469,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 |---|---|---|---|
 | K01 | `domain/session_identity.rs:88` | legacy/namespaced key의 마지막 `:` 꼬리를 tmux name으로 추출 | **자동(A)**. 문법 parser는 유지. 새 primary tail이 현재 물리 이름이므로 opaque tail로 해석해도 맞음. |
 | K02 | `services/stale_turn_reconciler/host_repair.rs:71` | 정책이 받은 key의 tmux name으로 host target/evidence를 만듦 | 일반 policy SELECT primary는 **자동(A)**. explicit alias 입력 경계는 **S3**에서 기존 locator resolver 결과 primary로 정규화한 뒤 probe/kill. |
-| K03 | `server/routes/agents_crud.rs:1032` | dashboard listing의 row/session key→name→restart gate local tmux 판정 | **자동(A)**. S9에서 출력 primary가 신형이고 실제 중지로 신형 세션이 사라지는 회귀를 추가. |
+| K03 | `server/routes/agents_crud.rs` | dashboard listing의 row/session key→name→restart gate local tmux 판정 | **자동(A)**. S9에서 출력 primary가 신형이고 실제 중지로 신형 세션이 사라지는 회귀를 추가. |
 | K04 | `server/routes/dispatched_sessions.rs:195` | stale-turn reconcile 후 요청 key 꼬리로 mailbox foreground release | 현재 listing primary 요청은 **자동(A)**. **S3**에서 old-alias 요청을 reconcile이 선택한 current primary로 변환한 뒤 release, 이름을 raw 요청에서 다시 만들지 않음. |
 | K05 | `services/agents/turn.rs:414` | `extract_tmux_name` facade: turn/event 표시·조회에 key tail 제공 | **자동(A)**. 신규 current primary는 새 이름. 역사 event key는 원문 보존, current로 일괄 rewrite하지 않음. |
 | K06 | `services/auto_queue/runtime.rs:124,565` | provider fallback과 thread row의 name을 얻어 slot reset host guard 검사 | current row name은 **자동(A)**. provider 역파싱 제거는 기존 **S3**, structured provider 우선. |
@@ -477,11 +477,11 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K08 | `services/discord/admin_host_guard.rs:112,183` | explicit key→approved name, managed reset에서 channel 이름 재생성 우선 후 key fallback | **S2/S8b1**: 저장 current row/actual locator 우선으로 lookup 순서 수정. explicit old alias는 current primary를 resolve. pure tail parser 자체는 유지. |
 | K09 | `services/discord/health/recovery.rs:265` | health recovery에서 생성한 이름 없을 때 저장 key의 name 사용 | stored primary 부분은 **자동(A)**. 생성명 우선 문제는 기존 **S8b1**에서 row 우선 전환. |
 | K10 | `services/discord/host_defer_gate.rs:107,132` | canonical row에서 derive한 key/name으로 hold/defer/recovery 판단 | **자동(A)**. query가 반환하는 primary가 신형이며 row ambiguity/Unknown 정책은 그대로. |
-| K11 | `services/discord/host_key_derivation.rs,111,117,164` | canonical row resolver가 돌려준 primary를 그대로 반환하고 name 추출 | **자동(A)**. r1 effective descriptor 대체기계를 삭제해도 `primary tail=current physical name` 불변식으로 정합. |
+| K11 | `services/discord/host_key_derivation.rs` | canonical row resolver가 돌려준 primary를 그대로 반환하고 name 추출 | **자동(A)**. r1 effective descriptor 대체기계를 삭제해도 `primary tail=current physical name` 불변식으로 정합. |
 | K12 | `services/discord/session_identity.rs:3` | central `SessionIdentity`/tail helper의 re-export | **자동(A)**. re-export 유지, 실행 효과/별도 parse 없음. |
 | K13 | `services/discord/tmux_reaper/host_guard.rs` (removed; former lines 89) | owned key가 구조적으로 parse되는지 확인한 뒤 keyed teardown guard | current stored primary는 **자동(A)**. old execution pin은 current 이름으로 느슨하게 alias 합치지 않고 기존 nonce/host guard 유지(S5 계약). |
 | K14 | `services/dispatched_sessions.rs:10` | 자식 `force_kill` 등에서 사용하는 central tail helper parent import | **자동(A)** / parent 배선 유지. 실제 old-alias 입력 적응은 K15/K19에서 수행. |
-| K15 | 현재 `services/dispatched_sessions/termination/session.rs:76` | HTTP/CLI raw 요청 key를 DB load 전에 parse해 kill 물리 이름으로 보관 | 새 listing primary는 **자동(A)**. **S3**에서 alias load가 찾은 current primary로 물리 name 결정 후 Prepared 생성. raw old tail로 kill하지 않음. provider도 row/marker에서 읽음. |
+| K15 | 현재 `services/dispatched_sessions/termination.rs` | HTTP/CLI raw 요청 key를 DB load 전에 parse해 kill 물리 이름으로 보관 | 새 listing primary는 **자동(A)**. **S3**에서 alias load가 찾은 current primary로 물리 name 결정 후 Prepared 생성. raw old tail로 kill하지 않음. provider도 row/marker에서 읽음. |
 | K16 | `services/dispatched_sessions/hosted_cleanup/thread_gc.rs:15` | GC row.session_key의 name 하나에 owner marker와 session_presence 보호 probe | **자동(A)**. 새 primary→새 실제 name probe. old 이름 부재가 새 live session 부재로 오인되지 않는 회귀 시험. |
 | K17 | `services/dispatched_sessions/listing.rs:236` | API listing의 key→tmux_session_name 표시 helper | **자동(A)**. primary가 새 name을 표시. S9는 단순 “동일 key 전달” 대신 실제 stop 효과 단언. |
 | K18 | `services/dispatched_sessions/output.rs:163` | row id로 읽은 primary→capture/output name 및 host guard | **자동(A)**. row primary에서 새 name을 얻음. 과거 explicit transcript pin은 별도 원문 보존. |
@@ -567,7 +567,7 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 | `dashboard/src/components/agent-manager/discord-routing.ts:105-123` | key의 첫 colon 뒤에서 `AgentDesk-`와 provider prefix를 제거하여 채널 이름 복원. plain `host:adk-cc`는 `null`, `host:claude-sales`는 `sales`로 오인 가능. | API의 channel/thread/name 필드를 우선. legacy key parser는 fallback에만 남기고 신형 이름에서 provider를 추론하지 않는다. |
 | 같은 파일 `:185-188`, `:192-201` | fallback 순서 parser→session.name→session_key; canonical channel/thread 필드는 이미 링크 타깃에 우선. | fallback 순서를 metadata name→legacy parser→opaque locator로. 공급자명으로 시작하는 새 채널 회귀 시험. |
 | `dashboard/src/components/agent-manager/discord-routing.test.ts:72,79,95,113,127` | legacy 이름 fixture 5곳. | 옛 fixture를 지우지 말고 새 한국어 이름/새 thread/dash provider 이름 fixture 추가. |
-| `src/services/agents/serialization.rs:24-44`, `:115-134` | provider/channel/thread IDs와 deeplink를 구조화하여 JSON으로 전달. 이름을 ASCII 변환하지 않는다. | 기존 구조 필드 재사용; 별도 label 필요 시 optional display_name을 추가하고 session_key는 opaque 유지. |
+| `src/services/agents/serialization.rs` | provider/channel/thread IDs와 deeplink를 구조화하여 JSON으로 전달. 이름을 ASCII 변환하지 않는다. | 기존 구조 필드 재사용; 별도 label 필요 시 optional display_name을 추가하고 session_key는 opaque 유지. |
 | `src/services/agents/query.rs:194-200`, `:226-257`, `:280-294` | DB에서 session_key/provider/thread_channel_id를 읽고 직렬화. 이름으로 provider를 복원하지 않음. | 새 이름으로 key 전체를 재작성하지 않고 alias/canonical identity 기존 계약 사용. |
 | `src/server/routes/agents.rs:289-300` | agent_name/provider/session_key/thread_channel_id JSON 제공. | UTF-8 보존 시험(serde round-trip); 운영 API 호출 불필요. |
 | `dashboard/src/components/session-panel/SessionPanelModel.ts:41`, `:47-49` | name 우선. name 없으면 `Session ${key.slice(0,8)}`로 축약, full에는 key. | 실제 name/label 제공; React 문자열 그대로 표시. emoji supplementary char 포함 byte/UTF-16 절단 fixture 검토. |
@@ -585,7 +585,7 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 - `src/services/herdr_launch.rs:347-350`: workspace label은 `logical_key#nonce`. `prepared.rs:37,58`이 create 요청에 전달. `src/services/herdr_launch/unplaced.rs:101-113`는 정확한 logical_key 또는 `logical_key#32hex`만 자기 후보로 읽는다. **표시용 label을 단순 에이전트명으로 바꾸면 orphan/adopt 판정이 깨진다.** 새 display label을 identity marker와 분리하거나 이 naming 이슈에서는 workspace ownership label을 보존해야 한다.
 - `src/services/session_host/herdr/model.rs:238-243,268-293`: label/cwd는 JSON String, pane 제어는 별도 `pane_id`/`workspace_id` 기반. 이 프로토콜에는 pane name이나 rename 요청이 없다. 한글 label 실물 생성은 부모의 격리 herdr에서 검증하며 사용자 herdr는 조작하지 않는다.
 - `src/services/herdr_launch.rs:355-363`: launch command는 절대 cwd/한 줄 non-control 조건. shell line의 Unicode 자체를 거부하지 않음.
-- `src/services/process.rs:596-600`: POSIX `shell_escape`는 단따옴표로 감싸고 내부 `'`를 `'\''`로 치환, Unicode 바이트 보존. `src/services/claude/tui_session_launch/prepared.rs:82`가 script 경로에 적용. 외부 명령은 argv 사용, session-target과 pane-target 문법을 구분하며 pane-target에는 `=name:`를 사용. r2 정확 target 실측은 부록 D.
+- `src/services/process.rs:594-598`: POSIX `shell_escape`는 단따옴표로 감싸고 내부 `'`를 `'\''`로 치환, Unicode 바이트 보존. `src/services/claude/tui_session_launch/prepared.rs:82`가 script 경로에 적용. 외부 명령은 argv 사용, session-target과 pane-target 문법을 구분하며 pane-target에는 `=name:`를 사용. r2 정확 target 실측은 부록 D.
 - `dashboard/src/components/settings/SettingsProvidersModel.ts:57-58`의 attach 문자열은 quoting이 없지만 **provider login 전용 `adk-login-*` 이름**이다. worker naming 변경에 확대하지 않으며 일반 사용자 이름 shell 문자열에 재사용하지 않는다.
 
 ## 외부 스킬 이름만 검색한 목록
@@ -971,7 +971,7 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 ```
 
 - 대소문자·Unicode·옛 이름 바이트는 layout 단계에서 정규화하지 않는다. digest에는 길이 구분 또는 NUL domain separation을 사용한다. runtime root와 host의 기존 실제 값이 입력이며 plaintext host/name은 v2 basename에서 빠진다.
-- `src/domain/provider/naming.rs:15-49`의 일반 출력은 `10 + provider.len() + 1 + <=44 byte`; 지원 provider 최대는 `antigravity` 11byte(`src/domain/provider.rs:31-40`), 따라서 정상 최대 **66byte**. Claude 61, Codex60, Gemini61, OpenCode63, Qwen/Grok59다. 과거 `-dev` suffix를 읽는 경우 70byte는 회귀 fixture 경계다. **66/70은 분류 cap이 아니다.**
+- `src/domain/provider/naming.rs:15-49`의 일반 출력은 `10 + provider.len() + 1 + <=44 byte`; 지원 provider 최대는 `antigravity` 11byte(`src/domain/provider.rs:29-38`), 따라서 정상 최대 **66byte**. Claude 61, Codex60, Gemini61, OpenCode63, Qwen/Grok59다. 과거 `-dev` suffix를 읽는 경우 70byte는 회귀 fixture 경계다. **66/70은 분류 cap이 아니다.**
 - `naming.rs:28-37`은 `-t` 뒤 숫자의 길이를 u64로 제한하지 않고 suffix 전체를 보존한다. 예를 들어 `-t`+60 ASCII 숫자는 tail62byte이므로 Antigravity 이름84byte가 된다. `ProviderKind::Unsupported(String)`도 임의 길이 id를 반환한다(:40). 이 이름을 짧은 v2 class로 재분류하면 live `.owner`/FIFO/JSONL을 잃는다.
 - 현재 suffix 함수는 빈 문자열(`naming.rs:10`)이다. 지원 provider·정상 u64 thread 입력의 최대66과 역사적 suffix fixture를 보존하되, 앞으로 class 규칙을 바꿀 때 기존 class 자체를 줄이지 않는다.
 - v2 basename은 ASCII **71byte**다. 현재 확인한 최장 확장자는 `codex-tui-launch-options.sha256` 31byte(`codex_tui/session.rs:11`), 합계103byte로 NAME_MAX255 이하. 구현 시험은 전체 알려진 확장자 집합을 순회해 255 이하를 단언한다. legacy의 기존 HOSTNAME/긴 이름 문제까지 고쳤다고 주장하지 않는다.

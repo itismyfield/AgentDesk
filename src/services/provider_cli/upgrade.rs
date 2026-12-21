@@ -505,7 +505,6 @@ pub fn migration_state_rank(state: &MigrationState) -> Option<u8> {
     })
 }
 
-/// The order is one step at a time; rollback and failure are reachable from every live state.
 fn is_valid_transition(from: &MigrationState, to: &MigrationState) -> bool {
     use MigrationState::*;
     match (from, to) {

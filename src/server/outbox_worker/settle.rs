@@ -1,6 +1,22 @@
 use sqlx::PgPool;
 
-use crate::server::PendingMessageOutboxRow;
+#[derive(Clone, Debug)]
+pub(in crate::server) struct PendingMessageOutboxRow {
+    pub(in crate::server) id: i64,
+    pub(in crate::server) target: String,
+    pub(in crate::server) content: String,
+    pub(in crate::server) bot: String,
+    pub(in crate::server) source: String,
+    pub(in crate::server) reason_code: Option<String>,
+    pub(in crate::server) session_key: Option<String>,
+    pub(in crate::server) retry_count: i64,
+    pub(in crate::server) attachment: Result<
+        Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
+        &'static str,
+    >,
+    pub(in crate::server) claim_owner: String,
+    pub(in crate::server) claimed_at: chrono::DateTime<chrono::Utc>,
+}
 
 const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
 
@@ -26,8 +42,6 @@ pub(in crate::server) fn message_outbox_failure_action(
     }
 }
 
-/// Settles a claimed row under its lease: `None` records the send, `Some` a failure.
-/// Returns whether this claimant still held the lease.
 pub(in crate::server) async fn settle_outbox_lease_pg(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
@@ -90,8 +104,6 @@ pub(in crate::server) async fn release_session(
     row: &PendingMessageOutboxRow,
     error_text: &str,
 ) {
-    // Only terminal turn deliveries whose session still points at this row
-    // may release the session.
     if !is_terminal_turn_delivery_outbox_source(&row.source) {
         return;
     }

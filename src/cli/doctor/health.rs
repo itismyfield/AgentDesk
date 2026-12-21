@@ -1,8 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::contract::Severity;
-use super::startup::LATEST_STARTUP_DOCTOR_ENDPOINT;
+use super::contract::{LATEST_STARTUP_DOCTOR_ENDPOINT, Severity};
 use crate::domain::fix_safety::FixSafety;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,8 +112,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             format!("provider {provider} reconcile is still in progress"),
             "wait for reconcile completion before dispatching new work".to_string(),
         ),
-        // #5449: the reconcile outlived its boot-relative threshold, so waiting is no longer
-        // the next step; the doctor diagnoses this state and does not act on it.
         ["provider", provider, "reconcile_stalled"] => reason(
             PROVIDER,
             Error,
@@ -124,7 +121,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
                 "inspect {provider} recovery/reconcile progress in dcserver logs; deploys stay blocked until it completes"
             ),
         ),
-        // Standby is an expected cluster state, so the severity matches the catch-all (#5449).
         ["provider", provider, "gateway_standby"] => reason(
             PROVIDER,
             Warning,

@@ -154,7 +154,6 @@ fn skill_deployment_plan(
         };
     };
     let providers = normalize_provider_list(&entry.providers);
-    // An explicitly retired target must not fall back to every other provider.
     let retired_target = entry
         .providers
         .iter()
@@ -486,8 +485,6 @@ fn refresh_lock_path(root: &Path, skill_name: &str) -> PathBuf {
         .join(format!("{skill_name}.lock"))
 }
 
-/// Re-copies the source skill into a staging dir under `.skill-refresh` and renames it into
-/// place while holding a per-skill OS file lock; a refresh that finds the lock held skips.
 fn refresh_managed_skill_dir(
     root: &Path,
     skill_name: &str,
@@ -673,8 +670,6 @@ pub fn copy_skill_dir_resolving_symlinks(src: &Path, dest: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Maps each regular file under `path` (symlinks resolved, dangling links and junk entries
-/// skipped) from its relative path to the file it resolves to.
 fn collect_skill_files(
     path: &Path,
     relative: &Path,
@@ -807,8 +802,6 @@ mod skill_cache_freshness_tests {
         assert_eq!(mtime(&skill_md), pinned, "unchanged source must not churn");
     }
 
-    /// #4256 concurrency safety: a leftover staging dir must not corrupt a later refresh, and a
-    /// refresh lock held through another open handle makes the refresh skip until released.
     #[test]
     fn refresh_is_concurrency_safe_lock_and_staging() {
         let temp = tempfile::tempdir().unwrap();

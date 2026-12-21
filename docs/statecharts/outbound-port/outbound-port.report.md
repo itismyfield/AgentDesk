@@ -26,8 +26,8 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
 | 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
 | 공통 종료 경로 | `src/server/routes/domains/runtime.rs:84` → `src/server/routes/dispatched_sessions.rs:136` |
-| HTTP JSON, 기존 HTTP 전달 | `src/services/dispatched_sessions.rs:418` → `dispatched_sessions/termination/session.rs:43,68` → `src/services/session_forwarding.rs:309` 또는 `src/services/dispatched_sessions/herdr_kill.rs:21`과 기존 legacy 경로 |
-| CLI 로컬 및 서명 전달 | `src/cli/run.rs:219` → `src/cli/client/transport.rs:137`. 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination/session.rs:34`에서 합류한다. |
+| HTTP JSON, 기존 HTTP 전달 | `src/services/dispatched_sessions.rs:406` → `dispatched_sessions/termination.rs` → `src/services/session_forwarding.rs:309` 또는 `src/services/dispatched_sessions/herdr_kill.rs:18`과 기존 legacy 경로 |
+| CLI 로컬 및 서명 전달 | `src/cli/run.rs:219` → `src/cli/client/transport.rs:137`. 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination.rs`에서 합류한다. |
 
 ### 전이와 코드 좌표
 
@@ -43,8 +43,8 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | SendFail, SendAmbiguous, Release | `delivery.rs:571,660`, `transport.rs:150,214`. HTTP 응답 유실과 생성 실패는 호출자가 구별하지 못할 수 있다. |
 | Retry | `delivery.rs:48,571`. 일시 실패를 받은 호출자의 다음 진입이다. |
 | ManualReserve | `manual_delivery.rs:376,406`, `transport.rs:116`. 계획 지문을 한 행에 고정한다. |
-| ManualPost | `manual_delivery.rs,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
-| ManualReceipt | `manual_delivery.rs,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
+| ManualPost | `manual_delivery.rs`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
+| ManualReceipt | `manual_delivery.rs`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
 | ManualRelease | `transport.rs:150,214`. 진행 수와 계획을 남기고 점유만 해제한다. |
 | ManualRetry | `manual_delivery.rs:408`, `transport.rs:116,235`. 불일치는 409로 끝나며 `manual_delivery/resolved.rs:119`의 성공 기록에 도달하지 않는다. |
 | Entry | `src/services/cluster/node_registry.rs:130`, `node_registry/registration.rs:30`, `force_kill.rs:48,63,216`. 부팅 키와 실제 loopback을 확인한다. HTTP는 별도 진입이다. |
@@ -52,7 +52,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | Verify | `force_kill.rs:160,178,235,259`. 두 등록, 기존 인증, 요청 범위와 서명을 검증한다. 모델의 valid는 이 검사의 합성 결과다. |
 | Consume, Replay | `force_kill.rs:265,273,274`. 만료 시각 전까지 ID를 보관하고 재사용을 거절한다. |
 | Replace | `src/db/dispatched_sessions/termination.rs:54,190`, `src/services/turn_lifecycle.rs:212`, `src/services/discord/health/recovery/stop_judgement.rs:116,129`. 선택, 행 잠금, 실행 직전의 교체를 거절한다. |
-| Apply | `src/services/dispatched_sessions/termination/session.rs:177,222,255`, `src/db/dispatched_sessions/termination.rs:220,278`. 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
+| Apply | `src/services/dispatched_sessions/termination.rs`, `src/db/dispatched_sessions/termination.rs:220,278`. 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
 
 ### 검증 기록
 
@@ -112,7 +112,7 @@ send가 어느 deduper를 쓰는지를 본다. `Entry`: caller가 공유 deduper
 |---|---|---|
 | routine edit 결과 | ok / transient(→Err) / permanent·missing(→replacement send) / skip(→Err) | `src/services/routines/discord_log.rs:574-622` |
 | routine send | window 0(예약 없음), 결과 → Ok/Err | `discord_log.rs:572,626-650` |
-| 이슈 공지 send | review_notification(예약), Skip → Err | `src/services/issue_announcements.rs:393-420` |
+| 이슈 공지 send | review_notification(예약), Skip → Err | `src/services/issue_announcements.rs` |
 | dispatch 요약 send | review_notification(예약), Duplicate·Skip → Ok(()) | `src/services/dispatches/outbox_route.rs:491-515` |
 | 관측 | 매 raw HTTP 시도 begin/result 기록 뒤 반환 | [`outbound::raw_output` L136,153,190-200](https://github.com/itismyfield/AgentDesk/blob/ae9e46fdfe114591d20bce6abec816c0467f15d4/src/services/discord/outbound/raw_output.rs#L136-L200) |
 

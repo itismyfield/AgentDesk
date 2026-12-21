@@ -1956,7 +1956,7 @@ need not match ordinary LoC churn.
   `src/services/dispatched_sessions.rs` (giant review surface; #4091 r2 adds the two-sample
   growth-evidence selector cross-check wiring, claude_tui transcript-mtime
   runtime-activity anchors, and the flip-back window guard; #4913 GO-A1 keeps
-  hook identity validation in `src/services/dispatched_sessions/canonical_identity.rs`
+  hook identity validation in `src/db/dispatched_sessions/canonical_identity.rs`
   and limits the giant root to optional wire fields plus thin typed routing; the
   follow-up adds only conflict-category observation and resolved-primary selector
   propagation, while PostgreSQL identity authority stays under `src/db/`), and

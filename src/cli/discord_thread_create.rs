@@ -1190,7 +1190,6 @@ mod tests {
         };
         let name = name.to_string_lossy();
         // Keep the runtime alive until after the guard drops. This mirrors the
-        // one-shot CLI.
         let runtime = std::env::var_os("ADK_THREAD_LOCK_USE_ASYNC")
             .map(|_| tokio::runtime::Runtime::new().expect("child Tokio runtime"));
         let lock = match runtime.as_ref() {

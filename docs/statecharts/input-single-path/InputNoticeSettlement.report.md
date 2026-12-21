@@ -44,7 +44,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | DM start | `src/server/routes/agents.rs:695`, `:788` | excluded from channel echo; delegated to HTTP tests |
 | Start status domain | `src/services/turn_orchestrator/headless_start.rs:37` | accepted, started, consumed are abstracted as Ok |
 | Deliver, origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:212`, `:223` | only winner executes and enqueues; replay has no enqueue |
-| Deliver, origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:208`; `agents_turn_deliver/legacy_origin.rs:18`, `:23`, `:26`, `:35` | preflight, existing replay, race replay, winner |
+| Deliver, origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:208`; `agents_turn_deliver/origin_admission.rs` | preflight, existing replay, race replay, winner |
 | Deliver, no origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:227` | accepted request enqueues; per-request identity delegated to tests |
 | Deliver, no origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:148` | existing 400 remains a rejection |
 | Handoff | `src/server/routes/agents.rs` `agent_handoff`, `settle_delegation_route` | same accepted-start abstraction; resolved channel delegated to tests |

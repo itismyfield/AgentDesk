@@ -1,6 +1,7 @@
 pub mod memento;
 mod memento_throttle;
 pub mod memento_writer_guard;
+mod runtime_state;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -10,14 +11,19 @@ use serde_json::Value;
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::services::provider::ProviderKind;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use memento::load_session_anchor_prompt;
 pub use memento::{
-    ExternalMemoryBackendState, MementoBackend, MementoRememberRequest, SessionAnchorRequest,
-    backend_is_active, backend_state, load_session_anchor_snapshot, refresh_backend_health,
+    MementoBackend, MementoRememberRequest, SessionAnchorRequest, load_session_anchor_snapshot,
     resolve_memento_agent_id, resolve_memento_workspace, sanitize_memento_workspace_segment,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use memento::{load_session_anchor_prompt, with_memento_test_endpoint};
 pub use memento_throttle::{memento_call_metrics_snapshot, note_memento_tool_feedback_trigger};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use runtime_state::with_memento_test_endpoint;
+pub use runtime_state::{
+    ExternalMemoryBackendState, backend_is_active, backend_state, refresh_backend_health,
+};
 
 pub const UNBOUND_MEMORY_ROLE_ID: &str = "__unbound_role__";
 

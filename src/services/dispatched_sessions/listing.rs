@@ -1,12 +1,17 @@
-use super::{
-    AppResult, AppState, Json, Query, State, StatusCode, database_error, dispatched_sessions_db,
-    pg_pool,
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
 };
+
+use crate::app_state::AppState;
+use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::{DispatchedSessionSnapshot, SessionListingMode};
 use crate::db::session_agent_resolution::{
     normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::error::{AppError, AppResult};
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::dashboard_response::SessionOwnerResponse;
 use serde::{Deserialize, Serialize};
@@ -80,10 +85,10 @@ pub async fn list_dispatched_sessions<R>(
         (_, Some("1")) => SessionListingMode::IncludeMerged,
         _ => SessionListingMode::Dispatched,
     };
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     let mut sessions = list_dispatched_sessions_with_mode_pg(pool, mode)
         .await
-        .map_err(database_error)?;
+        .map_err(AppError::database)?;
     let worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
         state.config.cluster.lease_ttl_secs.max(1),

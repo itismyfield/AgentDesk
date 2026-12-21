@@ -1,6 +1,4 @@
-use super::policy::{DEFAULT_DANGER_PCT, live_setting, stale_sec};
-use super::pressure::{ProviderPressureSnapshot, account_key, pressure_snapshot_from_payloads};
-use crate::services::settings;
+use super::pressure::{ProviderPressureSnapshot, pressure_snapshot_from_payloads};
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
 
@@ -8,7 +6,7 @@ type PressureMap = HashMap<String, ProviderPressureSnapshot>;
 
 static PROVIDER_PRESSURE: LazyLock<RwLock<PressureMap>> = LazyLock::new(RwLock::default);
 
-fn with_pressure<R>(read: impl FnOnce(&PressureMap) -> R) -> R {
+pub(super) fn with_pressure<R>(read: impl FnOnce(&PressureMap) -> R) -> R {
     read(
         &PROVIDER_PRESSURE
             .read()
@@ -22,7 +20,7 @@ pub(super) fn set_provider_pressure_snapshot(snapshot: PressureMap) {
         .unwrap_or_else(PoisonError::into_inner) = snapshot;
 }
 
-pub(super) fn providers_tracked() -> usize {
+pub fn providers_tracked() -> usize {
     with_pressure(HashMap::len)
 }
 
@@ -37,23 +35,6 @@ pub fn is_deferring_snapshot(
 ) -> bool {
     danger_pct.is_none_or(|danger_pct| {
         snapshot.is_some_and(|snapshot| snapshot.defers(danger_pct, i64::MAX, now))
-    })
-}
-
-pub(crate) fn profile_deferred(
-    provider: &crate::services::provider::ProviderKind,
-    profile: &str,
-) -> bool {
-    let danger = if live_setting(&settings::DISPATCH_GATE_ENABLED, None).value {
-        live_setting(&settings::DISPATCH_GATE_DANGER_PCT, None).value
-    } else {
-        DEFAULT_DANGER_PCT
-    };
-    with_pressure(|map| {
-        map.get(&account_key(provider.as_str(), profile))
-            .is_some_and(|snapshot| {
-                snapshot.defers(danger, stale_sec(), chrono::Utc::now().timestamp())
-            })
     })
 }
 

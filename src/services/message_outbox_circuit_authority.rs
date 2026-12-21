@@ -23,7 +23,6 @@ pub enum DeliveryFenceOutcome {
 /// instant before the worker performs the Discord HTTP send (#4615 S3b — the
 /// worker delivery fence that activates S3a's dormant authority columns).
 ///
-/// The fence is lease-guarded: every mutation requires the row to still be
 /// `processing` under the caller's `claim_owner` + `claimed_at`, so a worker
 /// whose lease was stolen (stale-claim reclaimed by another owner) neither
 /// fences nor stamps the row.

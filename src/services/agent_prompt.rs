@@ -8,10 +8,6 @@ fn agent_channel_for_provider<'a>(
     agent: &'a crate::config::AgentDef,
     provider: Option<&str>,
 ) -> Option<&'a crate::config::AgentChannel> {
-    // Prefer the requested provider, then the registry's stable provider order.
-    // Unknown keys remain in config for forward-compatible rolling deployments.
-    // They are considered only after every currently supported provider binding.
-    // BTreeMap ordering keeps that final forward-compatible fallback deterministic.
     let provider = provider
         .map(str::trim)
         .filter(|value| !value.is_empty())

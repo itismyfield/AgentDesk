@@ -490,8 +490,6 @@ fn push_claude_oauth_usage_bucket(
         .get("resets_at")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    // Also report used/limit, but keep the precise `utilization` so the dispatch gate
-    // cannot round 99.5% into a false 100% saturation.
     let limit = 100i64;
     let used = utilization.floor().clamp(0.0, 100.0) as i64;
     let reset_ts = chrono::DateTime::parse_from_rfc3339(resets_at)
@@ -594,7 +592,6 @@ fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
     buckets
 }
 
-/// Fetch OpenAI rate limits from the headers of the read-only models endpoint.
 async fn fetch_openai_rate_limits(api_key: &str) -> anyhow::Result<Buckets> {
     fetch_openai_rate_limits_from("https://api.openai.com", api_key).await
 }
@@ -641,8 +638,6 @@ fn parse_header_i64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<
     headers.get(name)?.to_str().ok()?.parse().ok()
 }
 
-/// Parse a rate-limit reset header into unix epoch seconds. Accepts RFC3339 (Anthropic) and
-/// relative durations such as `6m0s` (OpenAI).
 fn parse_header_reset(headers: &reqwest::header::HeaderMap, name: &str) -> i64 {
     headers
         .get(name)

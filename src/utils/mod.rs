@@ -1,10 +1,9 @@
 pub mod api;
+pub fn clamp_api_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(50).clamp(1, 2_000)
+}
+
 pub mod auth {
-    /// Compare bearer/admin tokens without short-circuiting on the first mismatch.
-    ///
-    /// The loop always consumes exactly the expected token length. A caller-controlled
-    /// token therefore cannot increase comparison work, while equal-prefix and
-    /// same-length probes still avoid an early byte-mismatch exit.
     pub fn constant_time_token_eq(expected: &str, supplied: &str) -> bool {
         let expected = expected.as_bytes();
         let supplied = supplied.as_bytes();
@@ -57,7 +56,6 @@ pub use adk_base::utils::home_path;
 pub mod http_status {
     use axum::http::StatusCode;
 
-    /// Maps the health server's status line back to a `StatusCode`; unknown lines become 500.
     pub fn parse_health_status_code(status: &str) -> StatusCode {
         match status {
             "200 OK" => StatusCode::OK,

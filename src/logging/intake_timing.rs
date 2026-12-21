@@ -16,7 +16,6 @@ use tracing_subscriber::layer::{Context, Filter, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use super::intake_stage::DISCORD_EPOCH_MS;
-use super::pg_census::SqlxEventFields;
 
 pub(crate) const TARGET: &str = "agentdesk::intake_timing";
 /// Carries the sample number of the caller's trace over a loopback API request.
@@ -224,26 +223,24 @@ pub(crate) struct IntakeTimingLayer {
     open: Arc<Open>,
 }
 
-/// The trace a span carries; the census layer counts the SQLx events emitted under it.
 #[derive(Clone)]
 pub(super) struct TraceRef(Arc<Trace>);
 
 impl TraceRef {
-    pub(super) fn count_sqlx(&self, query: bool, fields: &SqlxEventFields) {
+    pub(super) fn count_sqlx(&self, query: bool, tx_control: bool, acquire_wait_us: Option<u64>) {
         let trace = &self.0;
         if query {
             trace.db_ops.fetch_add(1, Ordering::AcqRel);
-            if fields.transaction_keyword {
+            if tx_control {
                 trace.tx_controls.fetch_add(1, Ordering::AcqRel);
             }
-        } else if let Some(us) = fields.acquire_wait_us {
+        } else if let Some(us) = acquire_wait_us {
             trace.acquires.fetch_add(1, Ordering::AcqRel);
             trace.acquire_us.fetch_add(us, Ordering::AcqRel);
         }
     }
 }
 
-/// Passes only trace spans.
 pub(crate) struct InTrace;
 
 pub(crate) fn layer<S>() -> Filtered<IntakeTimingLayer, InTrace, S>

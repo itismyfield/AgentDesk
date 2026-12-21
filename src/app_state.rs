@@ -41,6 +41,11 @@ impl<R> AppState<R> {
         self.pg_pool.as_ref()
     }
 
+    pub fn database_pool(&self) -> AppResult<&sqlx::PgPool> {
+        self.pg_pool_ref()
+            .ok_or_else(|| AppError::database("postgres pool unavailable"))
+    }
+
     pub fn require_pg_pool(&self) -> AppResult<&sqlx::PgPool> {
         self.pg_pool_ref().ok_or_else(|| {
             AppError::new(

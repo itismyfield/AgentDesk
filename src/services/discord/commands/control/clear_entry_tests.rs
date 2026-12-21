@@ -943,7 +943,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     }
     row_lock_tx.rollback().await.unwrap();
 
-    // A locked PG audit table must not block /clear queue discard.
     let lock_contended_channel = ChannelId::new(1_479_671_304_758_000_000);
     let lock_contended_name = format!("adk-clear-spoollock-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), lock_contended_channel, &lock_contended_name).await;

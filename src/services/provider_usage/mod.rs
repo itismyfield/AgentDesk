@@ -1,3 +1,4 @@
+pub mod auth_profiles;
 pub mod policy;
 pub mod pressure;
 pub mod snapshots;
@@ -197,7 +198,7 @@ mod tests {
     #[test]
     fn diagnostics_report_the_layer_of_each_setting() {
         let _gate = live_gate(false, None, 600);
-        let fallback = diagnostics_with_overrides(None, None);
+        let fallback = diagnostics_with_overrides(None, None, 0);
         assert_eq!(
             (fallback.enabled, fallback.enabled_source),
             (false, SettingSource::Yaml)
@@ -206,7 +207,7 @@ mod tests {
             (fallback.danger_pct, fallback.danger_pct_source),
             (DEFAULT_DANGER_PCT, SettingSource::Default)
         );
-        let persisted = diagnostics_with_overrides(Some(true), Some(80));
+        let persisted = diagnostics_with_overrides(Some(true), Some(80), 0);
         assert_eq!(
             (persisted.enabled, persisted.enabled_source),
             (true, SettingSource::KvOverride)

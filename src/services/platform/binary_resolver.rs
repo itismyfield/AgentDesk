@@ -7,13 +7,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::runtime_layout::expand_user_path;
 use crate::services::claude_command::ClaudeSeal;
-use crate::services::process::output_within;
+use crate::services::process::reaping::output_within;
 
 pub(crate) mod resolution;
 mod runtime_path;
@@ -469,8 +469,6 @@ fn probe_single_provider_resolution(resolution: BinaryResolution) -> BinaryVersi
     }
 }
 
-/// Every executable the environment offers for `provider`, best first; a lone unresolved entry
-/// when there is none.
 fn scan_provider_binaries(provider: &str) -> Vec<BinaryResolution> {
     let requested_binary = normalize_name(provider);
     let override_var = override_var_name(&requested_binary);
@@ -707,6 +705,10 @@ pub fn apply_binary_resolution(command: &mut Command, resolution: &BinaryResolut
     }
 }
 
+fn kill_child(child: &mut Child) {
+    let _ = child.kill();
+}
+
 pub fn probe_resolved_binary_version(
     binary_path: impl AsRef<OsStr>,
     resolution: &BinaryResolution,
@@ -755,7 +757,7 @@ pub fn probe_resolved_binary_version(
         }
         Err(_) => return (None, Some("version_probe_spawn_failed".to_string())),
     };
-    let failure = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe") {
+    let failure = match output_within(child, VERSION_PROBE_TIMEOUT, "version probe", kill_child) {
         Ok(output) if output.status.success() => {
             let stdout = &output.stdout[..output.stdout.len().min(VERSION_PROBE_MAX_OUTPUT_BYTES)];
             let stdout = String::from_utf8_lossy(stdout).trim().to_string();
@@ -964,7 +966,8 @@ fn resolve_login_shell_path_uncached() -> Option<OsString> {
         let Ok(child) = command.spawn() else {
             continue;
         };
-        let Ok(output) = output_within(child, LOGIN_SHELL_TIMEOUT, "login shell") else {
+        let Ok(output) = output_within(child, LOGIN_SHELL_TIMEOUT, "login shell", kill_child)
+        else {
             continue;
         };
         if !output.status.success() {
@@ -1019,7 +1022,6 @@ fn os_value_is_empty(value: &OsStr) -> bool {
     value.to_string_lossy().trim().is_empty()
 }
 
-/// Drops blank and repeated entries, keeping the first spelling and the order.
 fn unique_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut seen = BTreeSet::new();
     let mut paths: Vec<_> = paths.into_iter().collect();
@@ -1037,7 +1039,6 @@ fn join_paths_lossy(paths: Vec<PathBuf>) -> Option<OsString> {
     std::env::join_paths(paths).ok()
 }
 
-/// The registry-selected binary for this launch: the agent's own channel, else the current one.
 fn registry_resolution(
     ctx: &crate::services::provider_cli::ProviderExecutionContext,
 ) -> Option<BinaryResolution> {

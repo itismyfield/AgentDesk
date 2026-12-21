@@ -1,7 +1,6 @@
 //! Cross-process lock for idempotent Discord thread creation.
 //!
 //! Unix uses a protected per-euid directory plus `flock`; after acquiring the
-//! lock it pins the pathname back to the opened device/inode.
 
 use std::fs;
 #[cfg(unix)]

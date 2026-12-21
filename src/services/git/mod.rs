@@ -1,5 +1,3 @@
-//! Git repository, commit, and worktree helpers.
-
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -36,14 +34,10 @@ fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
     git_stdout_trimmed(repo_dir, &["rev-parse", "--verify", git_ref]).is_some()
 }
 
-/// Get the current HEAD commit hash from a git repo directory.
-///
-/// Returns `None` if git is unavailable or the directory is not a repo.
 pub fn git_head_commit(repo_dir: &str) -> Option<String> {
     git_stdout_trimmed(repo_dir, &["rev-parse", "HEAD"])
 }
 
-/// Branch that `refs/remotes/origin/HEAD` points at (e.g. `develop`), if its tracking ref exists.
 pub fn origin_default_branch(repo_dir: &str) -> Option<String> {
     let target = GitCommand::new()
         .repo(repo_dir)
@@ -60,7 +54,6 @@ pub fn origin_default_branch(repo_dir: &str) -> Option<String> {
         .then(|| branch.to_string())
 }
 
-/// Remote-tracking ref of origin's default branch, falling back to `origin/main`, then local `main`.
 fn upstream_base_ref(repo_dir: &str) -> String {
     if let Some(branch) = origin_default_branch(repo_dir) {
         return format!("origin/{branch}");
@@ -72,8 +65,6 @@ fn upstream_base_ref(repo_dir: &str) -> String {
     }
 }
 
-/// Collect issue numbers referenced by commit subjects on the branch named by origin/HEAD
-/// (local, then its origin tracking ref), falling back to `main`, then `master`.
 pub fn git_mainline_issue_numbers(repo_dir: &str) -> Result<Vec<i64>, String> {
     static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
     let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));

@@ -1,4 +1,3 @@
-//! Database models for the agent management views.
 //! HTTP response shaping and runtime identity resolution belong to callers.
 
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -89,7 +88,6 @@ fn non_blank(value: Option<String>) -> Option<String> {
 }
 
 impl AgentChannelColumns {
-    // New columns (_cc, _cdx) are authoritative; legacy (_id, _alt) are mirrors.
     pub fn mirrored(
         id: Option<String>,
         alt: Option<String>,

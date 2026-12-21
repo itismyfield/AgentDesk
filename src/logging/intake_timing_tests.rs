@@ -33,7 +33,6 @@ impl Lines {
     }
 }
 
-/// The dcserver stack: an INFO fmt layer beside the intake timing and census layers (or without them).
 pub(crate) fn dispatch(lines: &Lines, timing: bool) -> tracing::Dispatch {
     crate::logging::test_capture::pin_callsite_interest();
     let fmt = tracing_subscriber::fmt::layer()

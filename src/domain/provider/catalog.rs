@@ -158,7 +158,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
     },
 ];
 
-/// Public, non-secret projection of the canonical provider registry.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProviderCatalogEntry {
     pub id: String,

@@ -139,9 +139,7 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
 package "Support Services" as SupportPkg #Ivory {
     package "Memory  (services/memory/)" as MemPkg {
         [mod.rs\n(backend dispatch)] as MemMod
-        [local.rs] as MemLocal
         [memento.rs] as MemMemento
-        [runtime_state.rs] as MemRTState
     }
 
     package "Platform  (services/platform/)" as PlatPkg {
@@ -216,7 +214,6 @@ GhSync --> DbMod
 ' --- Memory backends ---
 PromptBuilder --> SharedMem
 MemLife --> MemMod
-MemMod --> MemLocal
 MemMod --> MemMemento
 
 ' --- Recovery ---

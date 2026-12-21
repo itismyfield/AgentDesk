@@ -4,6 +4,8 @@ use std::{fmt, sync::Arc};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
 
+mod diagnostics;
+pub use diagnostics::OutboxEnqueueError;
 pub mod routine_incident;
 mod session_notice;
 pub mod source_registry;
@@ -23,7 +25,6 @@ pub use crate::domain::outbound::outbox::OutboxMessage;
 pub mod mentions {
     use poise::serenity_prelude::CreateAllowedMentions;
 
-    /// User pings stay on; `@everyone`, `@here` and role mentions never ping.
     pub fn relay_allowed_mentions() -> CreateAllowedMentions {
         CreateAllowedMentions::new()
             .all_users(true)
@@ -39,7 +40,7 @@ pub mod mentions {
     }
 }
 
-pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy)]
 pub struct OutboxAttachment<'a> {
@@ -128,33 +129,6 @@ fn encoded_output_origin(
         .map_err(|error| OutboxEnqueueError::Database(sqlx::Error::Encode(Box::new(error))))
 }
 
-#[derive(Debug)]
-pub enum OutboxEnqueueError {
-    SourceNotAllowed { source: String },
-    Database(sqlx::Error),
-}
-
-impl fmt::Display for OutboxEnqueueError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SourceNotAllowed { source } => write!(
-                formatter,
-                "message_outbox source `{source}` is not registered for LoopbackInternal"
-            ),
-            Self::Database(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for OutboxEnqueueError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::SourceNotAllowed { .. } => None,
-            Self::Database(error) => Some(error),
-        }
-    }
-}
-
 impl From<sqlx::Error> for OutboxEnqueueError {
     fn from(error: sqlx::Error) -> Self {
         Self::Database(error)
@@ -221,14 +195,7 @@ pub async fn enqueue_lifecycle_notification_before(
         enqueue.await
     };
     result.unwrap_or_else(|error| {
-        let session_key = normalized_session_key(target, session_key);
-        tracing::warn!(
-            backend = "postgres",
-            target,
-            reason_code,
-            session_key = session_key.as_deref(),
-            "failed to enqueue lifecycle notification: {error}"
-        );
+        diagnostics::enqueue_failed(target, None, session_key, Some(reason_code), &error);
         false
     })
 }
@@ -421,14 +388,6 @@ pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
     .await
 }
 
-/// Exact-identity enqueue for durable handoffs.
-///
-/// `dedupe_key` is supplied by the owning domain rather than derived from
-/// rendered content. The 0096 partial unique index makes every
-/// non-failed/non-cancelled row active; the no-op conflict update returns that
-/// row's id. Terminal rows no longer participate, so a genuine retry inserts a
-/// fresh id. The INSERT writes `producer_turn_nonce` once; an exact dedupe hit
-/// keeps the first row's value.
 pub async fn enqueue_outbox_pg_with_exact_origin(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -655,8 +614,6 @@ pub async fn enqueue_outbox_pg_with_ttl(
 
 /// Prune terminal outbox history and expired worker-invisible staging rows.
 ///
-/// Bounding them here prevents permanent housekeeping leaks without activating
-/// or otherwise exposing stale alerts.
 pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
     let held = sqlx::query(
         "DELETE FROM message_outbox
@@ -707,15 +664,12 @@ pub async fn enqueue_outbox_best_effort(
         return Ok(false);
     };
     enqueue_outbox_pg(pool, message).await.inspect_err(|error| {
-        let session_key = normalized_session_key(message.target, message.session_key);
-        tracing::warn!(
-            backend = "postgres",
-            target = message.target,
-            bot = message.bot,
-            source = message.source,
-            reason_code = normalized_reason_code(message.reason_code),
-            session_key = session_key.as_deref(),
-            "failed to enqueue outbox message: {error}"
+        diagnostics::enqueue_failed(
+            message.target,
+            Some((message.bot, message.source)),
+            message.session_key,
+            message.reason_code,
+            error,
         );
     })
 }
@@ -796,7 +750,10 @@ pub async fn enqueue_lifecycle_notification_pg(
         None,
     )
     .await?;
-    Ok(matches!(outcome, OutboxEnqueueOutcome::Enqueued { .. }))
+    let OutboxEnqueueOutcome::Enqueued { .. } = outcome else {
+        return Ok(false);
+    };
+    Ok(true)
 }
 
 #[cfg(test)]

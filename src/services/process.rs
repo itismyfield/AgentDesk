@@ -102,7 +102,6 @@ pub fn configure_child_process_group(command: &mut Command) {
     }
 }
 
-/// Whether any process, zombies and other users' included, currently owns `pid`.
 pub fn process_is_alive(pid: u32) -> bool {
     if pid == 0 || i32::try_from(pid).is_err() {
         return false;
@@ -163,7 +162,6 @@ impl ProcessIdentity {
         }
     }
 
-    /// Compares every recorded value that can still be read; `None` when none can.
     fn compare(&self, pid: u32) -> Option<bool> {
         let same = |saved: Option<u128>, read: fn(u32) -> Option<u128>| {
             saved.and_then(|saved| read(pid).map(|current| current == saved))

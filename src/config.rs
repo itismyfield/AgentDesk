@@ -463,7 +463,6 @@ mod runtime_hook_registry_config_tests {
     }
 
     // #5071 T3-A0: an operator who never writes the key must land on `Legacy`,
-    // which consults no nonce for a deny and records no observation.
     #[test]
     fn execution_identity_mode_defaults_legacy_and_round_trips() {
         let default = RuntimeSettingsConfig::default();
@@ -544,8 +543,6 @@ mod runtime_hook_registry_config_tests {
         }
     }
 
-    // #5071 T4-B6: an operator who never writes the key lands on `Structural`,
-    // where the composed relay verdict is published but decides no polarity.
     #[test]
     fn relay_verdict_source_defaults_structural_and_round_trips() {
         let default = RuntimeSettingsConfig::default();

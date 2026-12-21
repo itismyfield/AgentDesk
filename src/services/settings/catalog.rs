@@ -20,12 +20,10 @@ pub(super) struct ConfigKey {
 }
 
 impl ConfigKey {
-    /// The listening port is reported here but only `agentdesk.yaml` may change it.
     pub(super) fn editable(&self) -> bool {
         self.key != "server_port"
     }
 
-    /// The value in force without a stored override, and the layer it comes from.
     pub(super) fn baseline(&self, config: &Config) -> Option<(String, &'static str)> {
         if let Some(value) = (self.yaml)(config) {
             let source = if self.editable() { "yaml" } else { "config" };

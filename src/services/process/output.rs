@@ -251,8 +251,6 @@ pub fn wait_with_output_timeout(
     output_within(child, timeout, label).map_err(|error| error.to_string())
 }
 
-/// Runs `command` in its own process group and kills the group on timeout, which is reported as
-/// [`io::ErrorKind::TimedOut`].
 pub fn status_within(mut command: Command, timeout: Duration) -> io::Result<ExitStatus> {
     super::configure_child_process_group(&mut command);
     let mut child = command.spawn()?;
@@ -272,30 +270,6 @@ pub fn status_within(mut command: Command, timeout: Duration) -> io::Result<Exit
     }
 }
 
-/// Kills the child's process tree on timeout and reports it as [`io::ErrorKind::TimedOut`].
 pub fn output_within(child: Child, timeout: Duration, label: &str) -> io::Result<Output> {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            let _ = waiter.join();
-            result.map_err(|error| io::Error::other(format!("Failed to read output: {error}")))
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            super::kill_pid_tree(pid);
-            if rx.recv_timeout(Duration::from_secs(2)).is_ok() {
-                let _ = waiter.join();
-            }
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{label} timed out after {}s", timeout.as_secs()),
-            ))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
-            "{label} output waiter disconnected"
-        ))),
-    }
+    super::reaping::output_within(child, timeout, label, super::kill_child_tree)
 }

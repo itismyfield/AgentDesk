@@ -51,7 +51,7 @@ fn fallback_profile_available(
     id: &str,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> bool {
-    !crate::services::provider_usage::snapshots::profile_deferred(provider, id)
+    !crate::services::provider_usage::auth_profiles::profile_deferred(provider, id)
         && crate::services::provider_auth_profile::resolve(
             provider.clone(),
             Some(id),

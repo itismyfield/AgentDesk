@@ -27,6 +27,52 @@ pub(super) struct ForceKillTermination {
     pub(super) detail: String,
 }
 
+#[cfg(unix)]
+async fn herdr_reply<R: CancelRegistry + 'static>(
+    state: &AppState<R>,
+    prepared: &Prepared<'_>,
+    reason: &str,
+) -> Option<Reply> {
+    use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
+    let request = HerdrKill {
+        hosted: prepared.hosted.as_ref(),
+        requested_key: prepared.requested_key,
+        provider: prepared.provider.as_ref(),
+        channel_id: prepared.runtime_channel_id.as_deref(),
+        dispatch_id: prepared.active_dispatch_id.as_deref(),
+        pool: prepared.pool,
+    };
+    let outcome = herdr_force_kill(state, request, reason).await?;
+    let termination = ForceKillTermination {
+        result: outcome.result,
+        detail: outcome.detail,
+    };
+    let key = prepared.requested_key;
+    let (status, body) = match outcome.error {
+        Some((server_fault, error)) => (
+            if server_fault {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::CONFLICT
+            },
+            json!({"error": error, "session_key": key, "termination": termination}),
+        ),
+        None => (
+            StatusCode::OK,
+            json!(ForceKillResponse {
+                ok: true,
+                tmux_killed: false,
+                inflight_cleared: outcome.inflight_cleared,
+                lifecycle_path: HERDR_TERMINATE,
+                queued_remaining: outcome.queued_remaining,
+                queue_preserved: Some(true),
+                termination: Some(termination),
+            }),
+        ),
+    };
+    Some((status, Json(body)))
+}
+
 /// What the session read and the forward fence settled for a force-kill run on this node.
 pub(super) struct Prepared<'a> {
     /// The row's current primary key; the tmux name and every write follow it.
@@ -69,7 +115,7 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
         Err(reply) => return reply,
     };
     #[cfg(unix)]
-    if let Some(reply) = super::herdr_kill::herdr_force_kill(state, &prepared, reason).await {
+    if let Some(reply) = herdr_reply(state, &prepared, reason).await {
         return reply;
     }
     legacy_force_kill(state, prepared, reason).await

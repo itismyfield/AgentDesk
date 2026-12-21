@@ -9,7 +9,6 @@ use serde_json::Value;
 mod agy_cell;
 pub mod environment;
 pub mod lifecycle;
-mod logins;
 mod slots;
 
 const MARKER: &str = "AGENTDESK_TEST_MANIFEST";
