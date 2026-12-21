@@ -98,7 +98,7 @@ struct Lane {
 
 struct Request {
     drive: Arc<Drive>,
-    wake: bool,
+    pass: Option<Pass>,
     arm: bool,
     changed: bool,
 }
@@ -142,6 +142,26 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     request(drive, false);
 }
 
+pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
+    let lane = lane(channel);
+    let mut slot = lane.request();
+    let Some(active) = slot
+        .as_mut()
+        .filter(|r| r.drive.mailbox.same_actor(mailbox))
+    else {
+        return false;
+    };
+    if mailbox.is_closed() || mailbox.recovery_done().is_retired() {
+        return false;
+    }
+    active.pass = active.pass.max(Some(Pass::Follower));
+    active.changed = true;
+    lane.changed.notify_one();
+    drop(slot);
+    crate::services::tui_o::store::wake_writer(channel);
+    true
+}
+
 fn request(drive: Arc<Drive>, wake: bool) {
     let lane = lane(drive.channel);
     let mut slot = lane.request();
@@ -158,14 +178,16 @@ fn request(drive: Arc<Drive>, wake: bool) {
         } else if wake && !lane.passing.load(Ordering::Relaxed) {
             active.drive = drive;
         }
-        active.wake |= wake;
+        if wake {
+            active.pass = Some(Pass::Wake);
+        }
         active.arm |= !wake;
         active.changed = true;
         lane.changed.notify_one();
     } else {
         *slot = Some(Request {
             drive,
-            wake,
+            pass: wake.then_some(Pass::Wake),
             arm: !wake,
             changed: true,
         });
@@ -200,6 +222,7 @@ const WARN_AFTER: Duration = Duration::from_secs(120);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
     Recheck,
+    Follower,
     Due,
     Wake,
 }
@@ -287,12 +310,12 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 request.changed = false;
                 (
                     request.drive.clone(),
-                    std::mem::take(&mut request.wake),
+                    request.pass.take(),
                     std::mem::take(&mut request.arm),
                 )
             })
         };
-        let Some((latest, wake, arm)) = request else {
+        let Some((latest, requested, arm)) = request else {
             super::held_watch::discard(&drive, super::held_watch::Verdict::End);
             if let Some(work) = pass {
                 work.await;
@@ -303,11 +326,11 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             drive = latest;
         }
         armed_during_pass |= arm;
-        if wake {
+        if requested == Some(Pass::Wake) {
             recheck.step = 0;
             recheck.at = None;
-            next_pass = Some(Pass::Wake);
         }
+        next_pass = next_pass.max(requested);
 
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
@@ -346,11 +369,16 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         if pass.is_none()
             && let Some(kind) = next_pass.take()
         {
-            recheck.at = None;
             let covered = state
                 .as_ref()
                 .is_some_and(|state| super::held_watch::covers(&drive, state.source));
-            if kind != Pass::Recheck || !(covered || custody_retry) {
+            let allowed = match kind {
+                Pass::Follower => !covered,
+                Pass::Recheck => !covered && !custody_retry,
+                Pass::Due | Pass::Wake => true,
+            };
+            if allowed {
+                recheck.at = None;
                 lane.passing.store(true, Ordering::Relaxed);
                 pass = Some(Box::pin(run_pass(drive.clone(), kind)));
             }
