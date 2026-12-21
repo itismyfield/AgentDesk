@@ -1308,20 +1308,20 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) async fn start_with(
             kind: &'static str,
             name: &str,
-            mut control: Value,
+            control: Value,
             binary: PathBuf,
         ) -> Self {
-            Self::start_configured(kind, name, script, binary, None).await
+            Self::start_configured(kind, name, control, binary, None).await
         }
 
         pub(crate) async fn start_agy_translation(
-            script: Value,
+            steps: Value,
             endpoint: std::net::SocketAddr,
         ) -> Self {
             Self::start_configured(
                 "antigravity",
                 "agy-thinking-translate",
-                script,
+                json!({"steps":steps}),
                 executable(),
                 Some(endpoint),
             )
@@ -1331,7 +1331,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         async fn start_configured(
             kind: &'static str,
             name: &str,
-            script: Value,
+            mut control: Value,
             binary: PathBuf,
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
