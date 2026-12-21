@@ -1,0 +1,4 @@
+agy-acp/AgyThinkingTranslateBefore.cfg	AgyThinkingTranslate	NoEnglishRevert	-
+agy-acp/AgyThinkingTranslateFixed.cfg	AgyThinkingTranslate	-	-
+agy-acp/AgyThinkingTranslateMutantLate.cfg	AgyThinkingTranslate	NoDamageOnLateArrival	-
+agy-acp/AgyThinkingTranslateMutantWait.cfg	AgyThinkingTranslate	-	TurnFinishesWithoutTranslation

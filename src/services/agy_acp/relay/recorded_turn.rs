@@ -50,6 +50,15 @@ pub trait RecordedObserver: Send {
     fn heartbeat(&mut self) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
+
+    fn background_ready(&mut self) -> impl Future<Output = ()> + Send {
+        pending()
+    }
+
+    fn flush_background(&mut self) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn may_recover(&self) -> bool {
         false
     }
@@ -390,7 +399,8 @@ async fn drive(
                                     last_heartbeat = Instant::now();
                                     advanced = false;
                                 }
-                            }
+                            },
+                            _ = observer.background_ready() => observer.flush_background().await?,
                         }
                     }
                 }) else {
