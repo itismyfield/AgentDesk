@@ -113,9 +113,10 @@ impl<'a> AdmissionFence<'a> {
             {
                 return Err("poll owner source changed".into());
             }
-            (tui_prompt_dedupe::owner_channel_for_tmux_session(&self.logical) == Some(self.channel.get()))
-                .then_some(())
-                .ok_or_else(|| "source belongs to another channel or has no owner".into())
+            (tui_prompt_dedupe::owner_channel_for_tmux_session(&self.logical)
+                == Some(self.channel.get()))
+            .then_some(())
+            .ok_or_else(|| "source belongs to another channel or has no owner".into())
         })
     }
 

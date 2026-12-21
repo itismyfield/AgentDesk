@@ -10,7 +10,9 @@ pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
     }
     match read_host_kind_marker(tmux_name) {
         HostKindMarker::Absent => None,
-        _ => Some(format!("unexpected host marker for provider-auth login session {tmux_name}")),
+        _ => Some(format!(
+            "unexpected host marker for provider-auth login session {tmux_name}"
+        )),
     }
 }
 
@@ -22,9 +24,7 @@ pub fn terminate_enabled() -> bool {
 
 /// Only an explicit local tmux/process marker permits a historical liveness probe.
 pub fn historical_execution_liveness(name: &str) -> Option<HostLiveness> {
-    let HostKindMarker::Known(kind @ HostKind::Process) =
-        read_host_kind_marker(name)
-    else {
+    let HostKindMarker::Known(kind @ HostKind::Process) = read_host_kind_marker(name) else {
         return None;
     };
     Some(host_for(kind).liveness(HostSessionRef { kind, name }))

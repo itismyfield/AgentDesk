@@ -2,9 +2,9 @@ use crate::services::discord::turn_presence::activity::observation_hook_test_sup
     ReadTrace, ReadyPane,
 };
 use crate::services::discord::turn_presence::activity::tests::{
-    BindingRoot, CHANNEL, Overtaken, Probe, SESSION, bound, claude,
-    codex, codex_probe, compact_fixture, end, event, installed, prompt, publish, record,
-    settled_reason, strict_reading, summary, write,
+    BindingRoot, CHANNEL, Overtaken, Probe, SESSION, bound, claude, codex, codex_probe,
+    compact_fixture, end, event, installed, prompt, publish, record, settled_reason,
+    strict_reading, summary, write,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
@@ -724,13 +724,16 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
         };
         PreparedIncarnation::create(context.clone()).unwrap();
         let path = provider_root.join(format!("rollout-{id}.jsonl"));
-        write(&path, &[
-            json!({"type":"session_meta","timestamp":context.created_at.to_rfc3339(),
+        write(
+            &path,
+            &[
+                json!({"type":"session_meta","timestamp":context.created_at.to_rfc3339(),
                     "payload":{"id":id,"timestamp":context.created_at.to_rfc3339(),
                         "cwd":rig.root.path(),"source":"cli","originator":"codex-tui"}}),
-            codex("task_started", "owned"),
-            codex("task_complete", "owned"),
-        ]);
+                codex("task_started", "owned"),
+                codex("task_complete", "owned"),
+            ],
+        );
         (context, path)
     };
     let old_id = "019e660d-4859-7522-9cee-8ba7c4e7c743";
@@ -744,7 +747,8 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
             first_prompt_digest: None,
         },
     };
-    let old = p5::codex::commit_claim(&previous, &claim, p5::codex::Decision::Pending, || Ok(())).unwrap();
+    let old = p5::codex::commit_claim(&previous, &claim, p5::codex::Decision::Pending, || Ok(()))
+        .unwrap();
     assert_eq!(old.pending.len(), 1);
     let old_seq = old.pending[0].seq;
     if !unfinished {
@@ -753,14 +757,16 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
             &claim,
             p5::codex::Decision::Rejected("terminated_previous_incarnation".into()),
             || Ok(()),
-        ).unwrap();
+        )
+        .unwrap();
     }
     let id = "019e660d-4859-7522-9cee-8ba7c4e7c744";
     let (next, native) = prepare(id);
     let marker = marker_path(&name, "spawn_nonce");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(marker, &next.execution_nonce).unwrap();
-    rig.admit_transcript_execution(&provider, &name, &next.execution_nonce).await;
+    rig.admit_transcript_execution(&provider, &name, &next.execution_nonce)
+        .await;
     dedupe::set_codex_delivery_permission_for_tests(
         &next,
         dedupe::CodexDeliveryPermissionForTests::Allowed,
@@ -770,7 +776,8 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
     assert!(current.pending.is_empty() && !current.conflicted);
     assert_eq!(current.verified.unwrap().source.session_id, id);
     let events = ChannelBindingLog::new(channel, ShadowProvider::Codex)
-        .binding_events_since(channel, 0).unwrap();
+        .binding_events_since(channel, 0)
+        .unwrap();
     assert_eq!(
         events.iter().any(|event| matches!(&event.record,
             BindingRecord::Rejected { closes: Some(closed), .. } if *closed == old_seq)),
@@ -779,16 +786,30 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
     let available = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
     assert_eq!(
         settled_reason(&rig.shared, &provider, channel).await,
-        if unfinished { "binding_pending" } else { "closed" },
+        if unfinished {
+            "binding_pending"
+        } else {
+            "closed"
+        },
     );
     let item = crate::services::discord::health::test_support::queued(channel + 1);
-    let context = crate::services::discord::queue_persistence_context(&rig.shared, &provider, rig.channel);
-    rig.shared.mailbox(rig.channel).replace_queue(vec![item], context).await;
+    let context =
+        crate::services::discord::queue_persistence_context(&rig.shared, &provider, rig.channel);
+    rig.shared
+        .mailbox(rig.channel)
+        .replace_queue(vec![item], context)
+        .await;
     let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
-        &rig.shared, &provider, rig.channel
-    ).await;
+        &rig.shared,
+        &provider,
+        rig.channel,
+    )
+    .await;
     assert_eq!(
-        taken.intervention.as_ref().map(|item| item.message_id.get()),
+        taken
+            .intervention
+            .as_ref()
+            .map(|item| item.message_id.get()),
         (!unfinished).then_some(channel + 1),
     );
     assert_eq!(taken.dispatch_lease.is_some(), !unfinished);
@@ -981,7 +1002,11 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     let path = root.path().join("parent.jsonl");
     write(&path, &[prompt("a")]);
     crate::services::discord::turn_presence::activity::tests::log_turn_source(
-        &provider, channel, "outside-parent", "archived", &path,
+        &provider,
+        channel,
+        "outside-parent",
+        "archived",
+        &path,
     );
     let _starts = start_without_gateway(channel);
     let request = HumanInputRequest {

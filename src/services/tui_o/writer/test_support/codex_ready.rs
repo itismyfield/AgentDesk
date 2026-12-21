@@ -125,7 +125,10 @@ where
 
 pub async fn with_blocked_codex<T, F, Fut>(run: F) -> T
 where
-    F: FnOnce(Arc<crate::services::tui_o::writer::host::Readiness>, tokio::sync::mpsc::UnboundedReceiver<()>) -> Fut,
+    F: FnOnce(
+        Arc<crate::services::tui_o::writer::host::Readiness>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
     let harness = Harness::build_channel(7, |_| Vec::new());
@@ -139,12 +142,20 @@ where
         stopped.clone(),
     );
     let ready = Arc::new(crate::services::tui_o::writer::host::Readiness::default());
-    let _hosted = ready.host_port_for_test(7, &harness.gate, port.with_provider(ShadowProvider::Codex), (resumed, stopped));
+    let _hosted = ready.host_port_for_test(
+        7,
+        &harness.gate,
+        port.with_provider(ShadowProvider::Codex),
+        (resumed, stopped),
+    );
     let (queued, waiting) = tokio::sync::mpsc::unbounded_channel();
     let blocked = tokio::spawn(async move {
         let mut held = Vec::new();
         while let Some(envelope) = receiver.wait_for_test().await {
-            assert!(matches!(&envelope.operation, crate::services::tui_o::writer::transition_port::Operation::Inspect(_)));
+            assert!(matches!(
+                &envelope.operation,
+                crate::services::tui_o::writer::transition_port::Operation::Inspect(_)
+            ));
             held.push(envelope);
             if queued.send(()).is_err() {
                 return;

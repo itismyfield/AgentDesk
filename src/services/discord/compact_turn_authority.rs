@@ -1,8 +1,6 @@
 //! Live turn-authority identity used by Claude compact steering.
 
-use super::inflight::{
-    InflightTurnState, TurnSource, load_inflight_state_read_only_result,
-};
+use super::inflight::{InflightTurnState, TurnSource, load_inflight_state_read_only_result};
 use crate::services::claude_compact_trigger::CompactTurnIdentity;
 use crate::services::provider::ProviderKind;
 
@@ -54,24 +52,31 @@ impl ManagedCompactTurnIdentity {
         state: &InflightTurnState,
         shared: &super::SharedData,
     ) -> Option<Self> {
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind,
+        };
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
         };
-        use crate::db::dispatched_session_canonical_identity::{CanonicalSessionIdentity, SessionIdentityKind};
 
         let mut identity = Self::capture(state)?;
         let pool = shared.pg_pool.as_ref()?;
         let row_id = state.hosted_record_id?;
         let nonce = state.hosted_execution_nonce.as_deref()?;
         let channel = state.channel_id.to_string();
-        let HostedLookup::Found(row) = load_hosted_execution_pg(pool, HostedLookupKey::Canonical {
-            provider: "claude",
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &channel,
+        let HostedLookup::Found(row) = load_hosted_execution_pg(
+            pool,
+            HostedLookupKey::Canonical {
+                provider: "claude",
+                identity: CanonicalSessionIdentity {
+                    kind: SessionIdentityKind::DiscordChannel,
+                    discord_token_hash: &shared.token_hash,
+                    channel_id: &channel,
+                },
             },
-        }).await else {
+        )
+        .await
+        else {
             return None;
         };
         if row.session_id() != row_id {
@@ -86,7 +91,10 @@ impl ManagedCompactTurnIdentity {
         {
             return None;
         }
-        identity.target = Some((row_id, crate::services::session_host::herdr_endpoints().target(&record)?));
+        identity.target = Some((
+            row_id,
+            crate::services::session_host::herdr_endpoints().target(&record)?,
+        ));
         Some(identity)
     }
 

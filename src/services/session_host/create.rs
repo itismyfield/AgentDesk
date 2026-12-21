@@ -117,7 +117,6 @@ impl CreateOutcome {
     pub(crate) fn into_herdr(self) -> HerdrCreateOutcome {
         match self.evidence {
             Evidence::Herdr(reply) => reply,
-
         }
     }
 }
@@ -280,7 +279,8 @@ mod tests {
                 "{reply:?}"
             );
 
-            let other = host_for(HostKind::Process).create(HostCreate::herdr(&host, &request, &permit));
+            let other =
+                host_for(HostKind::Process).create(HostCreate::herdr(&host, &request, &permit));
             assert_eq!(other.creation, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert_eq!(
                 other.into_herdr(),

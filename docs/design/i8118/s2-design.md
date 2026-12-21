@@ -345,7 +345,7 @@ Q8. C행 13곳은 각각 어떻게 처리하는가?
 | E20 | S4 | Codex absence 분류는 유지. 실제 생성 gate와 분류 predicate를 분리한다. discord/codex_absence.rs:28–48 |
 | E32 | 남김 | thread: Some이면 own-boot 분기를 건너뛴다. src/server/routes/agents_turn_deliver/origin_admission.rs:17–26 |
 | E34 | 바꿈 | 공통 consent endpoint를 확인된 부모 정책으로 해석. user-default·local 조건 유지. herdr_consent.rs:31–42 |
-| E35 | 바꿈, 공통 함수 소비 | 자식 checkpoint도 실제 custody 수용을 기다린다. intake_dispatch.rs,895–901 |
+| E35 | 바꿈, 공통 함수 소비 | 자식 checkpoint도 실제 custody 수용을 기다린다. intake_dispatch.rs |
 | E36 | 남김 | legacy 즉시 주입을 보수적으로 제외해도 기존 owner/큐로 진행한다. 기존 tmux의 eventual drain 회귀 시험을 둔다. busy_inject.rs:84–110 |
 | E47 | 바꿈, 공통 함수 소비 | child clear가 지운 정확한 source/generation만 동의 정산. clear_report.rs:136–170 |
 | E56 | 바꿈, 공통 함수 소비 | 부모 endpoint의 server-replaced 증거를 자식 nonce에 적용. root_replaced/preclaim.rs:22–55 |
@@ -832,7 +832,7 @@ liveness cfg의 정상 운영 전제에는 local·허용 endpoint, 부모 배치
 | U6 출력 실측 | 실제 10턴 자리표시·답장·중복·푸터·census 수치는 측정하지 않았다. | DoD 3·4 배포 수용 레그로 남김 |
 
 
-I21의 일반 handoff/recovery는 등록된 agent binding/catalog에서 대상을 고르므로 동적 새 스레드를 발견하는 별도 입구로 확대하지 않는다. 명시 binding된 thread가 있다면 기존 canonical 경로가 공통 판정을 소비한다(discord/agent_handoff.rs:544–586, agent_recovery/durable/operations.rs:51–55).
+I21의 일반 handoff/recovery는 등록된 agent binding/catalog에서 대상을 고르므로 동적 새 스레드를 발견하는 별도 입구로 확대하지 않는다. 명시 binding된 thread가 있다면 기존 canonical 경로가 공통 판정을 소비한다(discord/agent_handoff.rs:544–586, agent_recovery/durable.rs).
 
 위 [U]는 구현·배포 증거로 닫을 항목이다. FreshAfterKill의 의미, S3 제외, 배치 방식, 복구·해제 책임, 범위와 분할에 남은 제품 결정은 없다.
 

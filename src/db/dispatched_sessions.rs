@@ -1,12 +1,10 @@
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
-mod operator_release;
 pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
-pub use operator_release::idle_released_turn_pg;
 
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
@@ -60,26 +58,21 @@ pub async fn load_session_channel_id_pg(
     let Some(resolved_key) = resolved_key else {
         return Ok(None);
     };
-    let row = sqlx::query("SELECT channel_id, instance_id FROM sessions WHERE session_key = $1")
-        .bind(&resolved_key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            format!(
-                "load session channel_id {session_key}: {}",
-                crate::utils::redact::redact_known_secrets(&error.to_string())
-            )
-        })?;
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT channel_id, instance_id FROM sessions WHERE session_key = $1")
+            .bind(&resolved_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| {
+                format!(
+                    "load session channel_id {session_key}: {}",
+                    crate::utils::redact::redact_known_secrets(&error.to_string())
+                )
+            })?;
 
-    let Some(row) = row else {
+    let Some((channel_id, instance_id)) = row else {
         return Ok(None);
     };
-    let channel_id: Option<String> = row
-        .try_get("channel_id")
-        .map_err(|error| format!("decode channel_id for {session_key}: {error}"))?;
-    let instance_id: Option<String> = row
-        .try_get("instance_id")
-        .map_err(|error| format!("decode instance_id for {session_key}: {error}"))?;
     let Some(channel_id) = channel_id
         .as_deref()
         .map(str::trim)
@@ -114,7 +107,7 @@ pub async fn load_session_rebind_context_pg(
     let Some(resolved_session_key) = resolved_session_key else {
         return Ok(None);
     };
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>, Option<String>)>(
         "SELECT id, active_dispatch_id, cwd, claude_session_id
          FROM sessions
          WHERE session_key = $1",
@@ -129,30 +122,15 @@ pub async fn load_session_rebind_context_pg(
         )
     })?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let session_id: i64 = row
-        .try_get("id")
-        .map_err(|error| format!("decode session id: {error}"))?;
-    let active_dispatch_id: Option<String> = row
-        .try_get("active_dispatch_id")
-        .map_err(|error| format!("decode active_dispatch_id for {session_key}: {error}"))?;
-    let cwd: Option<String> = row
-        .try_get("cwd")
-        .map_err(|error| format!("decode cwd for {session_key}: {error}"))?;
-    let claude_session_id: Option<String> = row
-        .try_get("claude_session_id")
-        .map_err(|error| format!("decode claude_session_id for {session_key}: {error}"))?;
-
-    Ok(Some(SessionRebindContext {
-        resolved_session_key,
-        session_id,
-        active_dispatch_id,
-        cwd,
-        claude_session_id,
-    }))
+    Ok(row.map(
+        |(session_id, active_dispatch_id, cwd, claude_session_id)| SessionRebindContext {
+            resolved_session_key,
+            session_id,
+            active_dispatch_id,
+            cwd,
+            claude_session_id,
+        },
+    ))
 }
 
 /// #4790 `/resume` auto-select guard: every provider session id that is
@@ -377,8 +355,7 @@ pub mod selector_cleanup_tests {
     mod session_authority_pg_tests {
         use super::super::{
             clear_stale_session_id_pg, load_provider_session_ids_pg,
-            mark_raw_provider_transcript_growth_if_observed_pg,
-            reset_provider_session_pg,
+            mark_raw_provider_transcript_growth_if_observed_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
@@ -728,15 +705,33 @@ pub mod selector_cleanup_tests {
             pool.close().await;
             pg_db.drop().await;
         }
-
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionEventRow {
+    id: i64,
+    session_key: Option<String>,
+    instance_id: Option<String>,
+    agent_id: Option<String>,
+    provider: Option<String>,
+    status: Option<String>,
+    active_dispatch_id: Option<String>,
+    model: Option<String>,
+    tokens: i64,
+    cwd: Option<String>,
+    last_heartbeat: Option<chrono::DateTime<chrono::Utc>>,
+    session_info: Option<String>,
+    sprite_number: Option<i64>,
+    avatar_emoji: Option<String>,
+    thread_channel_id: Option<String>,
 }
 
 pub async fn load_session_event_payload_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, SessionEventRow>(
         "SELECT
             s.id,
             s.session_key,
@@ -762,40 +757,42 @@ pub async fn load_session_event_payload_pg(
     .await
     .map_err(|error| format!("load postgres session event payload for {session_key}: {error}"))?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    Ok(row.map(|row| {
+        json!({
+            "id": row.id.to_string(),
+            "session_key": row.session_key,
+            "instance_id": row.instance_id,
+            "name": row.session_key,
+            "linked_agent_id": row.agent_id,
+            "provider": row.provider,
+            "status": row.status,
+            "active_dispatch_id": row.active_dispatch_id,
+            "model": row.model,
+            "tokens": row.tokens,
+            "cwd": row.cwd,
+            "last_seen_at": row.last_heartbeat.map(|value| value.to_rfc3339()),
+            "session_info": row.session_info,
+            "sprite_number": row.sprite_number,
+            "avatar_emoji": row.avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            "thread_channel_id": row.thread_channel_id,
+            "connected_at": null,
+        })
+    }))
+}
 
-    let id: i64 = row
-        .try_get("id")
-        .map_err(|error| format!("decode postgres session event id for {session_key}: {error}"))?;
-    let session_key_value: Option<String> = row.try_get("session_key").map_err(|error| {
-        format!("decode postgres session_key for session event {session_key}: {error}")
-    })?;
-    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> =
-        row.try_get("last_heartbeat").map_err(|error| {
-            format!("decode postgres last_heartbeat for session event {session_key}: {error}")
-        })?;
-
-    Ok(Some(json!({
-        "id": id.to_string(),
-        "session_key": session_key_value,
-        "instance_id": row.try_get::<Option<String>, _>("instance_id").map_err(|error| format!("decode postgres instance_id for session event {session_key}: {error}"))?,
-        "name": session_key_value,
-        "linked_agent_id": row.try_get::<Option<String>, _>("agent_id").map_err(|error| format!("decode postgres agent_id for session event {session_key}: {error}"))?,
-        "provider": row.try_get::<Option<String>, _>("provider").map_err(|error| format!("decode postgres provider for session event {session_key}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres status for session event {session_key}: {error}"))?,
-        "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").map_err(|error| format!("decode postgres active_dispatch_id for session event {session_key}: {error}"))?,
-        "model": row.try_get::<Option<String>, _>("model").map_err(|error| format!("decode postgres model for session event {session_key}: {error}"))?,
-        "tokens": row.try_get::<i64, _>("tokens").map_err(|error| format!("decode postgres tokens for session event {session_key}: {error}"))?,
-        "cwd": row.try_get::<Option<String>, _>("cwd").map_err(|error| format!("decode postgres cwd for session event {session_key}: {error}"))?,
-        "last_seen_at": last_seen_at.map(|value| value.to_rfc3339()),
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres session_info for session event {session_key}: {error}"))?,
-        "sprite_number": row.try_get::<Option<i64>, _>("sprite_number").map_err(|error| format!("decode postgres sprite_number for session event {session_key}: {error}"))?,
-        "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode postgres avatar_emoji for session event {session_key}: {error}"))?.unwrap_or_else(|| "\u{1F916}".to_string()),
-        "thread_channel_id": row.try_get::<Option<String>, _>("thread_channel_id").map_err(|error| format!("decode postgres thread_channel_id for session event {session_key}: {error}"))?,
-        "connected_at": null,
-    })))
+#[derive(sqlx::FromRow)]
+struct AgentStatusRow {
+    id: String,
+    name: String,
+    name_ko: Option<String>,
+    status: Option<String>,
+    session_info: Option<String>,
+    cli_provider: Option<String>,
+    avatar_emoji: Option<String>,
+    discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
 }
 
 pub async fn load_agent_status_payload_pg(
@@ -803,7 +800,7 @@ pub async fn load_agent_status_payload_pg(
     agent_id: &str,
     session_key: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, AgentStatusRow>(
         "SELECT
             a.id,
             a.name,
@@ -830,31 +827,45 @@ pub async fn load_agent_status_payload_pg(
         format!("load postgres agent status payload for {agent_id}/{session_key}: {error}")
     })?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    Ok(row.map(|row| {
+        json!({
+            "id": row.id,
+            "name": row.name,
+            "name_ko": row.name_ko,
+            "status": row.status,
+            "session_info": row.session_info,
+            "cli_provider": row.cli_provider,
+            "avatar_emoji": row.avatar_emoji,
+            "discord_channel_id": row.discord_channel_id,
+            "discord_channel_alt": row.discord_channel_alt,
+            "discord_channel_cc": row.discord_channel_cc,
+            "discord_channel_cdx": row.discord_channel_cdx,
+            "discord_channel_id_codex": row.discord_channel_cdx,
+        })
+    }))
+}
 
-    Ok(Some(json!({
-        "id": row.try_get::<String, _>("id").map_err(|error| format!("decode postgres agent id for {agent_id}: {error}"))?,
-        "name": row.try_get::<String, _>("name").map_err(|error| format!("decode postgres agent name for {agent_id}: {error}"))?,
-        "name_ko": row.try_get::<Option<String>, _>("name_ko").map_err(|error| format!("decode postgres agent name_ko for {agent_id}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres agent status for {agent_id}: {error}"))?,
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres agent session_info for {agent_id}: {error}"))?,
-        "cli_provider": row.try_get::<Option<String>, _>("cli_provider").map_err(|error| format!("decode postgres cli_provider for {agent_id}: {error}"))?,
-        "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").map_err(|error| format!("decode postgres avatar_emoji for {agent_id}: {error}"))?,
-        "discord_channel_id": row.try_get::<Option<String>, _>("discord_channel_id").map_err(|error| format!("decode postgres discord_channel_id for {agent_id}: {error}"))?,
-        "discord_channel_alt": row.try_get::<Option<String>, _>("discord_channel_alt").map_err(|error| format!("decode postgres discord_channel_alt for {agent_id}: {error}"))?,
-        "discord_channel_cc": row.try_get::<Option<String>, _>("discord_channel_cc").map_err(|error| format!("decode postgres discord_channel_cc for {agent_id}: {error}"))?,
-        "discord_channel_cdx": row.try_get::<Option<String>, _>("discord_channel_cdx").map_err(|error| format!("decode postgres discord_channel_cdx for {agent_id}: {error}"))?,
-        "discord_channel_id_codex": row.try_get::<Option<String>, _>("discord_channel_cdx").map_err(|error| format!("decode postgres discord_channel_id_codex for {agent_id}: {error}"))?,
-    })))
+#[derive(sqlx::FromRow)]
+struct SessionUpdateRow {
+    id: i64,
+    session_key: String,
+    instance_id: Option<String>,
+    agent_id: Option<String>,
+    status: Option<String>,
+    provider: Option<String>,
+    session_info: Option<String>,
+    model: Option<String>,
+    tokens: i64,
+    cwd: Option<String>,
+    active_dispatch_id: Option<String>,
+    last_heartbeat: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn load_session_update_payload_pg(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, SessionUpdateRow>(
         "SELECT
             id,
             session_key,
@@ -876,29 +887,42 @@ pub async fn load_session_update_payload_pg(
     .await
     .map_err(|error| format!("load postgres session update payload for {id}: {error}"))?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    Ok(row.map(|row| {
+        json!({
+            "id": row.id.to_string(),
+            "session_key": row.session_key,
+            "instance_id": row.instance_id,
+            "agent_id": row.agent_id,
+            "status": row.status,
+            "provider": row.provider,
+            "session_info": row.session_info,
+            "model": row.model,
+            "tokens": row.tokens,
+            "cwd": row.cwd,
+            "active_dispatch_id": row.active_dispatch_id,
+            "last_heartbeat": row.last_heartbeat.map(|value| value.to_rfc3339()),
+        })
+    }))
+}
 
-    let last_heartbeat: Option<chrono::DateTime<chrono::Utc>> =
-        row.try_get("last_heartbeat").map_err(|error| {
-            format!("decode postgres last_heartbeat for session update {id}: {error}")
-        })?;
-
-    Ok(Some(json!({
-        "id": row.try_get::<i64, _>("id").map_err(|error| format!("decode postgres session id for update {id}: {error}"))?.to_string(),
-        "session_key": row.try_get::<String, _>("session_key").map_err(|error| format!("decode postgres session_key for update {id}: {error}"))?,
-        "instance_id": row.try_get::<Option<String>, _>("instance_id").map_err(|error| format!("decode postgres instance_id for update {id}: {error}"))?,
-        "agent_id": row.try_get::<Option<String>, _>("agent_id").map_err(|error| format!("decode postgres agent_id for update {id}: {error}"))?,
-        "status": row.try_get::<Option<String>, _>("status").map_err(|error| format!("decode postgres status for update {id}: {error}"))?,
-        "provider": row.try_get::<Option<String>, _>("provider").map_err(|error| format!("decode postgres provider for update {id}: {error}"))?,
-        "session_info": row.try_get::<Option<String>, _>("session_info").map_err(|error| format!("decode postgres session_info for update {id}: {error}"))?,
-        "model": row.try_get::<Option<String>, _>("model").map_err(|error| format!("decode postgres model for update {id}: {error}"))?,
-        "tokens": row.try_get::<i64, _>("tokens").map_err(|error| format!("decode postgres tokens for update {id}: {error}"))?,
-        "cwd": row.try_get::<Option<String>, _>("cwd").map_err(|error| format!("decode postgres cwd for update {id}: {error}"))?,
-        "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").map_err(|error| format!("decode postgres active_dispatch_id for update {id}: {error}"))?,
-        "last_heartbeat": last_heartbeat.map(|value| value.to_rfc3339()),
-    })))
+pub async fn idle_released_turn_pg(
+    pool: &PgPool,
+    session_key: &str,
+    provider: &str,
+    turn_nonce: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions SET status = 'idle'
+         WHERE session_key = $1 AND provider = $2 AND active_turn_nonce = $3
+           AND status IN ('turn_active', 'working')
+           AND COALESCE(BTRIM(active_dispatch_id), '') = ''",
+    )
+    .bind(session_key)
+    .bind(provider)
+    .bind(turn_nonce)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// `None` when the row is absent or the timestamp cannot be decoded.
@@ -981,7 +1005,16 @@ pub async fn load_session_by_id_pg(
     )>,
     String,
 > {
-    let row = sqlx::query(
+    let row = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
         "SELECT session_key, agent_id, provider, status, instance_id
          FROM sessions
          WHERE id = $1",
@@ -990,28 +1023,11 @@ pub async fn load_session_by_id_pg(
     .fetch_optional(pool)
     .await
     .map_err(|error| format!("load postgres session #{id}: {error}"))?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let session_key: Option<String> = row
-        .try_get("session_key")
-        .map_err(|error| format!("decode session_key for #{id}: {error}"))?;
-    let agent_id: Option<String> = row
-        .try_get("agent_id")
-        .map_err(|error| format!("decode agent_id for #{id}: {error}"))?;
-    let provider: Option<String> = row
-        .try_get("provider")
-        .map_err(|error| format!("decode provider for #{id}: {error}"))?;
-    let status: Option<String> = row
-        .try_get("status")
-        .map_err(|error| format!("decode status for #{id}: {error}"))?;
-    let instance_id: Option<String> = row
-        .try_get("instance_id")
-        .map_err(|error| format!("decode instance_id for #{id}: {error}"))?;
-    let Some(session_key) = session_key else {
-        return Ok(None);
-    };
-    Ok(Some((session_key, agent_id, provider, status, instance_id)))
+    Ok(
+        row.and_then(|(session_key, agent_id, provider, status, instance_id)| {
+            Some((session_key?, agent_id, provider, status, instance_id))
+        }),
+    )
 }
 
 pub struct HookSessionUpsert<'a> {

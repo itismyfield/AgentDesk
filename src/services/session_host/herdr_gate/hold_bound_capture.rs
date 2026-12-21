@@ -9,8 +9,8 @@ use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     claude_tui::activity,
     codex_tui::readiness,
-    session_host::HostLiveness,
     provider::ProviderKind,
+    session_host::HostLiveness,
     tui_prompt_dedupe::{TuiRuntimeBinding, binding_context, runtime_binding_for_tmux_session},
     tui_turn_state,
 };

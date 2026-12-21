@@ -169,7 +169,6 @@ fn map_unrelated_logical_names(fixture: &Fixture) {
             "no durable file for {pane}"
         );
     }
-
 }
 
 async fn assert_sweep(fixture: &Fixture, shared: Arc<SharedData>, count: usize, configured: bool) {
@@ -269,10 +268,19 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect_
         std::fs::write(&pending.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let hosted = runtime.block_on(fixture.connect_test_pool_hosted());
         let prepared = runtime
-            .block_on(prepare(&HealthRegistry::new(), hosted.shared.clone(), CHANNEL))
+            .block_on(prepare(
+                &HealthRegistry::new(),
+                hosted.shared.clone(),
+                CHANNEL,
+            ))
             .expect("an older unbound resume is superseded by the current pane marker");
         let observed = fixture.observe(&prepared).unwrap();
-        let host = census::host_inventory(session_host::herdr_endpoints(), Some(PHYSICAL), &prepared.tmux).unwrap();
+        let host = census::host_inventory(
+            session_host::herdr_endpoints(),
+            Some(PHYSICAL),
+            &prepared.tmux,
+        )
+        .unwrap();
         let marker = session_host::session_temp_path(&prepared.tmux, "spawn_nonce");
         for value in [None, Some(old.execution_nonce.as_str()), Some("")] {
             match value {
@@ -280,13 +288,8 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect_
                 Some(value) => std::fs::write(&marker, value).unwrap(),
             }
             assert_eq!(
-                census::read(
-                    &observed.target,
-                    &fixture.context,
-                    &observed.events,
-                    &host
-                )
-                .unwrap_err(),
+                census::read(&observed.target, &fixture.context, &observed.events, &host)
+                    .unwrap_err(),
                 "prepared or unaccounted launch context"
             );
         }
@@ -295,13 +298,7 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect_
         equal.created_at = fixture.context.created_at;
         std::fs::write(&pending.path, serde_json::to_vec(&equal).unwrap()).unwrap();
         assert_eq!(
-            census::read(
-                &observed.target,
-                &fixture.context,
-                &observed.events,
-                &host
-            )
-            .unwrap_err(),
+            census::read(&observed.target, &fixture.context, &observed.events, &host).unwrap_err(),
             "prepared or unaccounted launch context"
         );
         std::fs::write(&pending.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
@@ -312,7 +309,12 @@ fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect_
     });
 }
 
-async fn sweep_with_quiet(fixture: &Fixture, shared: Arc<SharedData>, count: usize, configured: bool) {
+async fn sweep_with_quiet(
+    fixture: &Fixture,
+    shared: Arc<SharedData>,
+    count: usize,
+    configured: bool,
+) {
     let (entered_quiet, mut quiet) = tokio::sync::mpsc::unbounded_channel();
     tokio::join!(
         async {
@@ -336,7 +338,10 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
         runtime.block_on(async {
             let hosted = fixture.connect_test_pool_hosted().await;
             sweep_with_quiet(&fixture, hosted.shared.clone(), 2, true).await;
-            assert!(hosted.rig.sends().is_empty(), "retention never sends terminal input");
+            assert!(
+                hosted.rig.sends().is_empty(),
+                "retention never sends terminal input"
+            );
             hosted.finish().await;
         });
     });
@@ -364,37 +369,70 @@ fn codex_twenty_readers_survive_missing_owner_and_extra_pane_census_pg() {
         for component in ["hosted_execution", "host_inventory"] {
             let fixture = Fixture::new();
             let (sources, _) = backlog(&fixture, old);
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             runtime.block_on(async {
                 let hosted = fixture.connect_test_pool_hosted().await;
                 if component == "hosted_execution" {
-                    dedupe::withhold_herdr_execution(&fixture.context.tmux_session, Some(&fixture.context.execution_nonce));
+                    dedupe::withhold_herdr_execution(
+                        &fixture.context.tmux_session,
+                        Some(&fixture.context.execution_nonce),
+                    );
                 } else {
                     hosted.rig.show_panes(&[PHYSICAL, "w1-2"]);
                 }
                 let registry = HealthRegistry::new();
-                registry.register("codex".into(), hosted.shared.clone()).await;
+                registry
+                    .register("codex".into(), hosted.shared.clone())
+                    .await;
                 let (_, cursors, reading, health) = with_ready_codex_backlog(
-                    sources, fixture.context.tmux_session.clone(), false, WAIT_CAP * 3,
+                    sources,
+                    fixture.context.tmux_session.clone(),
+                    false,
+                    WAIT_CAP * 3,
                     |ready, _| async move {
-                        assert_eq!(test_support::codex_sweep_for_test(&registry, &ready, CHANNEL).await.unwrap_err(), "no Codex Inspect was sent");
+                        assert_eq!(
+                            test_support::codex_sweep_for_test(&registry, &ready, CHANNEL)
+                                .await
+                                .unwrap_err(),
+                            "no Codex Inspect was sent"
+                        );
                         tokio::time::pause();
                         tokio::time::advance(std::time::Duration::from_secs(elapsed)).await;
                         tokio::time::resume();
-                        assert_eq!(test_support::codex_sweep_for_test(&registry, &ready, CHANNEL).await.unwrap_err(), "no Codex Inspect was sent");
-                        assert_eq!(test_support::codex_skips_for_test(), std::collections::BTreeMap::from([
-                            (format!("codex_context_unavailable:{component}"), 1)
-                        ]));
-                    }
-                ).await;
+                        assert_eq!(
+                            test_support::codex_sweep_for_test(&registry, &ready, CHANNEL)
+                                .await
+                                .unwrap_err(),
+                            "no Codex Inspect was sent"
+                        );
+                        assert_eq!(
+                            test_support::codex_skips_for_test(),
+                            std::collections::BTreeMap::from([(
+                                format!("codex_context_unavailable:{component}"),
+                                1
+                            )])
+                        );
+                    },
+                )
+                .await;
                 assert_eq!(reading, Some(1), "component={component}");
                 assert_eq!(
-                    health.current_at(std::time::Instant::now()).contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}")),
+                    health
+                        .current_at(std::time::Instant::now())
+                        .contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}")),
                     old > 3 || elapsed >= 7200,
                     "component={component}, old={old}, elapsed={elapsed}"
                 );
                 assert_eq!(cursors.len(), old + 1);
-                assert!(cursors.iter().all(|cursor| !cursor.retired && cursor.transition_cleanup.is_none()), "component={component}");
+                assert!(
+                    cursors
+                        .iter()
+                        .all(|cursor| !cursor.retired && cursor.transition_cleanup.is_none()),
+                    "component={component}"
+                );
                 assert!(hosted.rig.sends().is_empty());
                 hosted.finish().await;
             });

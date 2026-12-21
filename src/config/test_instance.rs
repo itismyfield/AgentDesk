@@ -7,90 +7,43 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod agy_cell;
-pub(crate) mod claude_slot;
-mod codex_slot;
 pub mod environment;
 pub mod lifecycle;
+mod slots;
 
 const MARKER: &str = "AGENTDESK_TEST_MANIFEST";
 static INSTANCE: OnceLock<Result<TestInstance, String>> = OnceLock::new();
 
 #[derive(Debug)]
 pub struct TestInstance {
-    #[cfg(any(test, feature = "test-support"))]
     pub root: PathBuf,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) root: PathBuf,
     config_path: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
     pub instance_id: String,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) instance_id: String,
     #[cfg(unix)]
     pub(crate) head: String,
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
-    #[cfg(any(test, feature = "test-support"))]
     pub tmux: TestTmuxHost,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) tmux: TestTmuxHost,
-    #[cfg(any(test, feature = "test-support"))]
     pub herdr: HerdrHost,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) herdr: HerdrHost,
     environment: environment::Environment,
 }
 
-mod tmux_host {
-    use super::*;
-
-    #[derive(Debug, Deserialize, PartialEq)]
-    #[serde(deny_unknown_fields)]
-    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
-    pub struct TestTmuxHost {
-        #[cfg(any(test, feature = "test-support"))]
-        pub socket: PathBuf,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) socket: PathBuf,
-        pub(crate) tmpdir: PathBuf,
-        #[cfg(any(test, feature = "test-support"))]
-        pub prefix: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) prefix: String,
-    }
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TestTmuxHost {
+    pub socket: PathBuf,
+    pub(crate) tmpdir: PathBuf,
+    pub prefix: String,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use tmux_host::TestTmuxHost;
-#[cfg(any(test, feature = "test-support"))]
-pub use tmux_host::TestTmuxHost;
-
-mod herdr_host {
-    use super::*;
-
-    #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
-    #[serde(deny_unknown_fields)]
-    pub struct HerdrHost {
-        #[cfg(any(test, feature = "test-support"))]
-        pub socket: PathBuf,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) socket: PathBuf,
-        pub(crate) home: PathBuf,
-        #[cfg(any(test, feature = "test-support"))]
-        pub session: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) session: String,
-        #[cfg(any(test, feature = "test-support"))]
-        pub endpoint_key: String,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) endpoint_key: String,
-    }
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HerdrHost {
+    pub socket: PathBuf,
+    pub(crate) home: PathBuf,
+    pub session: String,
+    pub endpoint_key: String,
 }
-
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use herdr_host::HerdrHost;
-#[cfg(any(test, feature = "test-support"))]
-pub use herdr_host::HerdrHost;
 
 pub fn requested() -> bool {
     INSTANCE.get().is_some() || std::env::var_os(MARKER).is_some()
@@ -146,6 +99,19 @@ fn rejected(check: &'static str) -> String {
     const MESSAGE: &str = "test instance host declaration rejected";
     tracing::warn!(check, "{MESSAGE}");
     MESSAGE.to_owned()
+}
+
+fn require_exact_keys(value: &Value, keys: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn json_path(value: &Value, key: &str, check: &'static str) -> Result<PathBuf, String> {
+    value[key]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| rejected(check))
 }
 
 fn checked_path(path: &Path) -> Result<(), String> {

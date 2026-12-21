@@ -21,9 +21,9 @@ pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
 mod herdr_recovery;
 pub(in crate::services::discord) use clear_report::ClearReport;
+mod managed_reset;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
-mod managed_reset;
 #[cfg(all(test, unix))]
 use managed_reset::VERIFIED_CODEX_RESET_REFUSAL;
 pub(in crate::services::discord) use managed_reset::reset_managed_process_session;
@@ -166,17 +166,24 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         }
         return None;
     }
-    if host_decision_of(shared, provider, channel_id.get()).await.is_herdr() {
+    if host_decision_of(shared, provider, channel_id.get())
+        .await
+        .is_herdr()
+    {
         if defer_herdr_settings(shared, provider, channel_id, fast_mode_channel_id).await
-            && let Err(error) = channel_id.say(http, "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.").await
+            && let Err(error) = channel_id
+                .say(
+                    http,
+                    "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
+                )
+                .await
         {
             tracing::warn!(channel_id = channel_id.get(), %error, "settings notice failed");
         }
         return None;
     }
-    let reset = reset_channel_provider_state(
-        http, shared, provider, channel_id, true, false, start,
-    ).await;
+    let reset =
+        reset_channel_provider_state(http, shared, provider, channel_id, true, false, start).await;
     if reset.report(http, channel_id, SETTINGS_CHANGE).await {
         return Some(reset);
     }

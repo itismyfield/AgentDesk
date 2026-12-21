@@ -20,16 +20,13 @@ pub mod watermark;
 /// `InflightTurnState::last_watcher_relayed_offset`.
 pub struct TmuxRelayCoord {
     relay: RelayState,
-
 }
 
 impl TmuxRelayCoord {
     pub fn new(channel_id: ChannelId) -> Self {
         let relay_slot = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let relay = RelayState::new(channel_id, relay_slot);
-        Self {
-            relay,
-        }
+        Self { relay }
     }
 }
 

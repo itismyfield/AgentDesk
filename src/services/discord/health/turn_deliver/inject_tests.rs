@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use super::HumanInputRequest;
 pub(crate) use super::inject::test_hook as inject_hook;
 use super::inject::{self, InjectMode, test_hook};
-use super::HumanInputRequest;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
@@ -48,8 +48,12 @@ impl HostedPaneRig {
             HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
         };
         use crate::services::herdr_admission::{Admission, force_for_test};
-        use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
-        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
+        use crate::services::session_host::herdr_socket_rig_tests::{
+            HerdrRig, KEY, NODE, PANE, SESSION,
+        };
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
         let peer = HerdrRig::start();
         let root = crate::config::runtime_root().expect("isolated fixture root");
         let owner = HostedOwner {
@@ -81,15 +85,19 @@ impl HostedPaneRig {
         peer.run_provider(&context.path, false);
         let mut expected = peer.expected(&nonce);
         expected.binding_provider = owner.provider.clone();
-        let mut record = HostedExecution::pending(owner.clone(), nonce.clone(), SourceRef {
-            runtime_root: owner.runtime_root.clone(),
-            channel: owner.channel_id.clone(),
-            provider: owner.provider.clone(),
-            logical_key: owner.logical_key.clone(),
-            execution_nonce: nonce.clone(),
-            initial_source: None,
-            baseline_event_seq: None,
-        });
+        let mut record = HostedExecution::pending(
+            owner.clone(),
+            nonce.clone(),
+            SourceRef {
+                runtime_root: owner.runtime_root.clone(),
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: owner.logical_key.clone(),
+                execution_nonce: nonce.clone(),
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+        );
         record.state = HostedState::Bound;
         record.location = Some(HostedLocation {
             host: "herdr".into(),
@@ -100,8 +108,14 @@ impl HostedPaneRig {
             pane_id: PANE.into(),
         });
         record.expected = Some(expected);
-        fs::write(crate::services::session_host::session_temp_path(session, "spawn_nonce"), &nonce).unwrap();
-        let key = crate::services::discord::adk_session::build_namespaced_session_key(token, provider, session);
+        fs::write(
+            crate::services::session_host::session_temp_path(session, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
+        let key = crate::services::discord::adk_session::build_namespaced_session_key(
+            token, provider, session,
+        );
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)",
@@ -115,8 +129,16 @@ impl HostedPaneRig {
         .await
         .unwrap();
         let registry = peer.registry_on_this_thread();
-        let admission = force_for_test(Admission::new(true, Some(root.join("fixture-admission-off"))));
-        Self { _registry: registry, _admission: admission, peer, nonce }
+        let admission = force_for_test(Admission::new(
+            true,
+            Some(root.join("fixture-admission-off")),
+        ));
+        Self {
+            _registry: registry,
+            _admission: admission,
+            peer,
+            nonce,
+        }
     }
 
     pub(crate) fn nonce(&self) -> &str {
@@ -177,8 +199,7 @@ impl InjectPane {
         let program = pane.path("tmux");
         pane.set(
             "tmux",
-            &RETIRED_EXECUTOR
-                .replace("@D@", &pane.dir.path().display().to_string()),
+            &RETIRED_EXECUTOR.replace("@D@", &pane.dir.path().display().to_string()),
         );
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let session = pane.session();
@@ -214,24 +235,40 @@ impl InjectPane {
     }
 
     pub(crate) async fn bind_hosted(&mut self, pool: &sqlx::PgPool, token: &str) {
-        let host = HostedPaneRig::bind(pool, token, &ProviderKind::Claude, self.channel, &self.session()).await;
+        let host = HostedPaneRig::bind(
+            pool,
+            token,
+            &ProviderKind::Claude,
+            self.channel,
+            &self.session(),
+        )
+        .await;
         host.screen(&self.read("cap.before").unwrap());
         let dir = self.dir.path().to_path_buf();
         let mut pasted = String::new();
         host.on_send(move |params| {
             use std::io::Write;
             let append = |path: &Path, value: &str| {
-                let mut file = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
                 writeln!(file, "{value}").unwrap();
             };
             if dir.join("fail_paste").exists() {
                 return;
             }
             if let Some(text) = params["text"].as_str() {
-                pasted = text.strip_prefix("\u{1b}[200~")
-                    .and_then(|text| text.strip_suffix("\u{1b}[201~")).unwrap_or(text).to_string();
+                pasted = text
+                    .strip_prefix("\u{1b}[200~")
+                    .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+                    .unwrap_or(text)
+                    .to_string();
                 fs::write(dir.join("buffer"), &pasted).unwrap();
-                let nonce = pasted.lines().next()
+                let nonce = pasted
+                    .lines()
+                    .next()
                     .and_then(|head| head.split_once("[User: "))
                     .and_then(|(_, head)| head.split_once(']'))
                     .map(|(head, _)| crate::services::tui_input::human_frame::untagged(head).1);
@@ -244,16 +281,23 @@ impl InjectPane {
                 append(&dir.join("keys"), "send-keys");
                 let escaped = |s: &str| {
                     let json = serde_json::to_string(s).unwrap();
-                    json[1..json.len()-1].to_string()
+                    json[1..json.len() - 1].to_string()
                 };
                 let row = fs::read_to_string(dir.join("receipt"))
-                    .map(|row| row.trim().replace("@BODY@", &escaped(&pasted)).replace(
-                        "@HEAD@", &escaped(pasted.lines().next().unwrap_or_default())))
-                    .unwrap_or_else(|_| serde_json::json!({
-                        "type": "queue-operation", "operation": "enqueue",
-                        "content": pasted, "sessionId": Self::SESSION,
-                        "timestamp": "2026-10-06T00:00:00.000Z"
-                    }).to_string());
+                    .map(|row| {
+                        row.trim().replace("@BODY@", &escaped(&pasted)).replace(
+                            "@HEAD@",
+                            &escaped(pasted.lines().next().unwrap_or_default()),
+                        )
+                    })
+                    .unwrap_or_else(|_| {
+                        serde_json::json!({
+                            "type": "queue-operation", "operation": "enqueue",
+                            "content": pasted, "sessionId": Self::SESSION,
+                            "timestamp": "2026-10-06T00:00:00.000Z"
+                        })
+                        .to_string()
+                    });
                 if !row.is_empty() {
                     append(&dir.join(Self::TRANSCRIPT), &row);
                 }
@@ -555,7 +599,6 @@ fn the_switch_opens_only_on_external_or_all() {
     }
 }
 
-
 #[tokio::test(flavor = "current_thread")]
 async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -581,7 +624,6 @@ async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane()
     let refused = inject::InjectAttempt::NotSent("session_unresolved");
     assert_eq!((outcome, pane.tmux_calls()), (refused, 0));
 }
-
 
 impl InjectPane {
     /// A menu above the composer, so the paste is vetoed as `modal` before any key. It replaces

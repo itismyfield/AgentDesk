@@ -3,7 +3,9 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedObservation, HostedState, test_support,
     };
-    use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch};
+    use crate::services::turn_host::{
+        HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch,
+    };
     let plan = |row| {
         TurnHost::Herdr(Box::new(HerdrTurnPlan {
             endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
@@ -16,16 +18,26 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
             bootstrap: false,
         }))
     };
-    let observe = |state| HostedObservation::known_fixture(test_support::record(
-        &test_support::owner("42"), "fixture", state,
-    ));
+    let observe = |state| {
+        HostedObservation::known_fixture(test_support::record(
+            &test_support::owner("42"),
+            "fixture",
+            state,
+        ))
+    };
     let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
     assert!(permits_cold_dispatch(&TurnHost::NonTerminal));
     assert!(permits_cold_dispatch(&plan(None)));
-    assert!(permits_cold_dispatch(&plan(Some(observe(HostedState::Retired)))));
-    assert!(!permits_cold_dispatch(&plan(Some(observe(HostedState::Bound)))));
+    assert!(permits_cold_dispatch(&plan(Some(observe(
+        HostedState::Retired
+    )))));
+    assert!(!permits_cold_dispatch(&plan(Some(observe(
+        HostedState::Bound
+    )))));
     assert!(!permits_cold_dispatch(&plan(Some(unknown))));
-    assert!(!permits_cold_dispatch(&TurnHost::Refused(HerdrRefusal::HostUnconfigured)));
+    assert!(!permits_cold_dispatch(&TurnHost::Refused(
+        HerdrRefusal::HostUnconfigured
+    )));
 }
 
 #[test]
@@ -437,7 +449,9 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         };
         let pane = (logical.as_str(), channel, nonce.as_str());
         let check_foreground = |evidence: &StoredExpiry| {
-            let idle = |foreground: &dyn Fn() -> Option<bool>| recorded_idle(&provider, evidence, pane, foreground);
+            let idle = |foreground: &dyn Fn() -> Option<bool>| {
+                recorded_idle(&provider, evidence, pane, foreground)
+            };
             assert!(idle(&|| Some(true)));
             assert!(!idle(&|| Some(false)));
             assert!(!idle(&|| None));

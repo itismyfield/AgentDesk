@@ -106,10 +106,7 @@ pub(super) fn backend_action_label(event: Option<&LifecycleEventRow>) -> String 
     let Some(event) = event else {
         return "(없음)".to_string();
     };
-    if let Some(value) = json_str(
-        &event.details_json,
-        &["backend_action"],
-    ) {
+    if let Some(value) = json_str(&event.details_json, &["backend_action"]) {
         return value.to_string();
     }
     match event.kind.as_str() {

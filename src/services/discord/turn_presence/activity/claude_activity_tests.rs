@@ -160,7 +160,8 @@ async fn same_tool_hook_is_busy_across_narrow_resize_footer_and_capture_failure(
     };
     let missing_tools = tempfile::tempdir().unwrap();
     let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "PATH", missing_tools.path(),
+        "PATH",
+        missing_tools.path(),
     );
     for _ in 0..4 {
         assert!(ports.claude_busy(&r.session).is_busy());

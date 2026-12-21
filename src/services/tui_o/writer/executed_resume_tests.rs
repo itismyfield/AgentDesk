@@ -1,5 +1,5 @@
-use crate::services::claude_tui::hook_server::observation_ingress::observe_binding_hook;
 use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
+use crate::services::claude_tui::hook_server::observation_ingress::observe_binding_hook;
 use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};

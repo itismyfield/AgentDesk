@@ -14,8 +14,6 @@ pub mod tui_session_launch;
 use tui_session_launch::launch_policy::codex_tui_option_args;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) use tui_session_launch::launch_policy::isolated_herdr_path_for_test;
-#[cfg(unix)]
-pub use tui_session_launch::{successor_hooks_ready, validate_herdr_fresh_argv};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use tui_session_launch::{
     CodexHerdrLaunchable,
@@ -24,6 +22,8 @@ pub use tui_session_launch::{
         resolve_codex_binary_for_test,
     },
 };
+#[cfg(unix)]
+pub use tui_session_launch::{successor_hooks_ready, validate_herdr_fresh_argv};
 
 use crate::services::provider::session_prompt;
 use serde_json::Value;
@@ -641,21 +641,21 @@ pub fn execute_command_streaming(
     compact_token_limit: Option<u64>,
 ) -> Result<(), String> {
     execute_command_streaming_request(CommandStreamingRequest {
-            prompt,
-            session_id,
-            working_dir,
-            sender,
-            system_prompt,
-            allowed_tools,
-            cancel_token,
-            tmux_session_name,
-            report_channel_id,
-            report_provider,
-            model,
-            fast_mode_enabled,
-            effort: None,
-            goals_enabled,
-            compact_token_limit,
+        prompt,
+        session_id,
+        working_dir,
+        sender,
+        system_prompt,
+        allowed_tools,
+        cancel_token,
+        tmux_session_name,
+        report_channel_id,
+        report_provider,
+        model,
+        fast_mode_enabled,
+        effort: None,
+        goals_enabled,
+        compact_token_limit,
     })
 }
 
@@ -1066,7 +1066,6 @@ mod tui_hosting_tests {
         build_codex_tui_args(&options)
     }
 
-
     #[test]
     fn codex_tui_resume_args_include_session_id_before_prompt() {
         let args = base_tui_args(
@@ -1141,7 +1140,6 @@ mod tui_hosting_tests {
             "Usage: codex resume [OPTIONS]\n      --dangerously-bypass-approvals-and-sandbox\n"
         ));
     }
-
 
     #[test]
     fn codex_tui_config_overrides_are_inserted_before_prompt_delimiter() {

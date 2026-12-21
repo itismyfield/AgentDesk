@@ -19,16 +19,15 @@ pub mod judged_stop;
 pub mod judged_stop_test_support;
 mod pid_exit;
 mod process_backend_cancel;
+pub mod process_table;
 #[cfg(unix)]
 pub mod recent_turn_stop;
-pub mod process_table;
 pub mod stop_host;
 
 use process_backend_cancel::{
     hard_stop_unresponsive_process_backend_turn, interrupt_process_backend_turn,
 };
 use stop_host::{StopOutcome, StopTarget};
-
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
@@ -102,7 +101,9 @@ pub async fn stop_active_turn_on(
     reason: &str,
 ) -> StopOutcome {
     let interrupt_outcome = match target {
-        StopTarget::Process => interrupt_process_backend_turn(provider, token.child_pid_value(), reason),
+        StopTarget::Process => {
+            interrupt_process_backend_turn(provider, token.child_pid_value(), reason)
+        }
         _ => stop_host::interrupt_unhosted(target, provider, token, reason).await,
     };
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);

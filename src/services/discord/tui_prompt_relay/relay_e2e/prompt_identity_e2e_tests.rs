@@ -101,18 +101,31 @@ fn observe_hooks(
             let shared = shared.clone();
             let counter = counter.clone();
             Box::pin(async move {
-                use super::super::{relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring, task_notification_prompt};
+                use super::super::{
+                    relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring,
+                    task_notification_prompt,
+                };
                 let _unannounced = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
                 let _unowned = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
-                if let Some(owner) = dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name) {
+                if let Some(owner) =
+                    dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name)
+                {
                     let channel = poise::serenity_prelude::ChannelId::new(owner);
                     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
                     let observation = task_notification_prompt::observe(
-                        &shared, &prompt, channel, decision.injected_class,
+                        &shared,
+                        &prompt,
+                        channel,
+                        decision.injected_class,
                     );
                     synthetic_start_wiring::post_passive_prompt_notice(
-                        &shared, &prompt, channel, &decision, observation,
-                    ).await;
+                        &shared,
+                        &prompt,
+                        channel,
+                        &decision,
+                        observation,
+                    )
+                    .await;
                 }
                 counter.fetch_add(1, Ordering::SeqCst);
             })

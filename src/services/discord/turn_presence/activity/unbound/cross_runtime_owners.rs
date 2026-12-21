@@ -38,11 +38,15 @@ impl OwnerEvidence {
             }
             Err(error) => Err(error),
         };
-        Ok(Self { names: names.to_vec(), routines })
+        Ok(Self {
+            names: names.to_vec(),
+            routines,
+        })
     }
 
     pub fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
-        self.names.iter()
+        self.names
+            .iter()
             .map(|name| (name.clone(), self.foreign_owner(name, target)))
             .collect()
     }
@@ -52,7 +56,9 @@ impl OwnerEvidence {
         if routines.self_claim(name, target) {
             return Some(target);
         }
-        let mut recorded = routines.for_name(name).filter(|proof| !proof.rows.is_empty());
+        let mut recorded = routines
+            .for_name(name)
+            .filter(|proof| !proof.rows.is_empty());
         let receipt = recorded.next()?;
         if recorded.next().is_some() || receipt.invalid() {
             return None;

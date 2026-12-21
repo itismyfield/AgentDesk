@@ -458,7 +458,11 @@ impl Owner {
         let message = head.original.message_id;
         if wait == HeldWait::Readiness {
             use crate::services::claude_tui::input::PreparationHold;
-            next.remember_readiness_hold(head.members(), PreparationHold::IDLE_EVIDENCE_PENDING, now);
+            next.remember_readiness_hold(
+                head.members(),
+                PreparationHold::IDLE_EVIDENCE_PENDING,
+                now,
+            );
         }
         if pre_key_hold
             && head

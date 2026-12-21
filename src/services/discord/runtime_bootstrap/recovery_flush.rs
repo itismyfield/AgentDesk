@@ -50,7 +50,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
 
-
             // Remove retired durable handoffs so stale legacy JSON cannot
             // influence startup.
             purge_legacy_durable_handoffs();

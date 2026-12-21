@@ -93,25 +93,25 @@ pub(super) fn read_rejection(
     {
         return None;
     }
-    Some(
-        legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response(),
-    )
+    Some(non_loopback_rejection())
 }
 
-/// `fully_recovered` tracks startup/recovery completion only; live degradation is
-/// reported by `status` and `degraded_reasons`, so operators can tell the two apart.
-fn compute_fully_recovered(
-    snapshot_fully_recovered: bool,
-    status: health::HealthStatus,
-    degraded_reasons: &[serde_json::Value],
-) -> bool {
-    let _ = (status, degraded_reasons);
-    snapshot_fully_recovered
+fn non_loopback_rejection() -> Response {
+    legacy_health_error(AppError::new(
+        StatusCode::FORBIDDEN,
+        ErrorCode::Policy,
+        "auth_token required for non-loopback host",
+    ))
+    .into_response()
+}
+
+fn standalone_rejection() -> Response {
+    legacy_health_error(AppError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Config,
+        "Discord not available (standalone mode)",
+    ))
+    .into_response()
 }
 
 fn provider_deferred_hooks_backlog_recovered(
@@ -186,11 +186,7 @@ fn startup_status_is_degraded(status: &str) -> bool {
     )
 }
 
-fn startup_doctor_count_reasons(failed_count: u64, warned_count: u64) -> serde_json::Value {
-    serde_json::Value::Array(startup_doctor_count_reason_vec(failed_count, warned_count))
-}
-
-fn startup_doctor_count_reason_vec(failed_count: u64, warned_count: u64) -> Vec<serde_json::Value> {
+fn startup_doctor_count_reasons(failed_count: u64, warned_count: u64) -> Vec<serde_json::Value> {
     let mut reasons = Vec::new();
     if failed_count > 0 {
         reasons.push(serde_json::json!(format!(
@@ -208,7 +204,7 @@ fn startup_doctor_count_reason_vec(failed_count: u64, warned_count: u64) -> Vec<
 }
 
 fn startup_doctor_reasons_from_summary(doctor: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut reasons = startup_doctor_count_reason_vec(
+    let mut reasons = startup_doctor_count_reasons(
         doctor["failed_count"].as_u64().unwrap_or(0),
         doctor["warned_count"].as_u64().unwrap_or(0),
     );
@@ -234,10 +230,6 @@ fn ensure_startup_doctor_state_reason(
     {
         reasons.push(serde_json::json!(reason));
     }
-}
-
-fn delivery_record_rollout_health_json() -> serde_json::Value {
-    outbound::delivery_record_rollout_health_json()
 }
 
 fn skipped_mailbox_repair_response(
@@ -269,26 +261,12 @@ fn discord_control_registry<'a>(
     headers: &HeaderMap,
 ) -> Result<&'a health::HealthRegistry, Box<Response>> {
     if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), headers) {
-        return Err(Box::new(
-            legacy_health_error(AppError::new(
-                StatusCode::FORBIDDEN,
-                ErrorCode::Policy,
-                "auth_token required for non-loopback host",
-            ))
-            .into_response(),
-        ));
+        return Err(Box::new(non_loopback_rejection()));
     }
-
-    state.health_registry.as_deref().ok_or_else(|| {
-        Box::new(
-            legacy_health_error(AppError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ErrorCode::Config,
-                "Discord not available (standalone mode)",
-            ))
-            .into_response(),
-        )
-    })
+    state
+        .health_registry
+        .as_deref()
+        .ok_or_else(|| Box::new(standalone_rejection()))
 }
 
 fn legacy_json_response(status_str: &str, response_body: &str) -> Response {
@@ -378,12 +356,7 @@ pub async fn stale_mailbox_repair_handler(
     body: Bytes,
 ) -> Response {
     if !local_or_configured_control_endpoint_allowed(&state.config, Some(peer_addr)) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
+        return non_loopback_rejection();
     }
 
     let body_str = String::from_utf8_lossy(&body);
@@ -488,10 +461,14 @@ pub async fn stale_mailbox_repair_handler(
         &before_watcher_inflight,
         || {
             if before_watcher_inflight.as_ref().is_some_and(|snapshot| {
-                snapshot.attached || snapshot.tmux_session.is_some()
+                snapshot.attached
+                    || snapshot.tmux_session.is_some()
                     || snapshot.mailbox_active_user_msg_id.is_some()
             }) {
-                return Err(session_repair::unverified_execution(&before, &before_watcher_inflight));
+                return Err(session_repair::unverified_execution(
+                    &before,
+                    &before_watcher_inflight,
+                ));
             }
             Ok(())
         },

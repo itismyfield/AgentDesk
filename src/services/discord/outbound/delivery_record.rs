@@ -76,10 +76,9 @@ pub use content::{
 use content::{recent_delivered_content_matches_at, record_delivered_content_fingerprint_at};
 pub use frontier::{
     EditFailureTranscriptIdentity, authority_blocks_backward_inflight_write,
-    committed_floor_for_resend_dedup,
-    current_generation_mtime_ns, delivered_frontier_end_current_generation,
-    delivered_frontier_exceeding_current_eof, durable_frontier_generation_current,
-    effective_committed_offset, range_already_committed,
+    committed_floor_for_resend_dedup, current_generation_mtime_ns,
+    delivered_frontier_end_current_generation, delivered_frontier_exceeding_current_eof,
+    durable_frontier_generation_current, effective_committed_offset, range_already_committed,
     reanchor_current_generation_frontier, resolved_delivered_frontier_end_current_generation,
 };
 pub(in crate::services::discord::outbound) use frontier::{
@@ -2297,4 +2296,6 @@ mod confirmed_end;
 #[cfg(unix)]
 pub use confirmed_end::{WatcherDeliveryTarget, advance_watcher_confirmed_end};
 #[cfg(unix)]
-pub(in crate::services::discord) use confirmed_end::{advance_watcher_confirmed_end_for_generation, record_watcher_invariant};
+pub(in crate::services::discord) use confirmed_end::{
+    advance_watcher_confirmed_end_for_generation, record_watcher_invariant,
+};

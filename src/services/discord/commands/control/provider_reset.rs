@@ -16,7 +16,16 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         return ManagedReset::Refused(reason.to_owned());
     }
     let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
-    if let Some(reason) = refusal(shared, provider, channel_id, reset_provider_state, false, None).await {
+    if let Some(reason) = refusal(
+        shared,
+        provider,
+        channel_id,
+        reset_provider_state,
+        false,
+        None,
+    )
+    .await
+    {
         return ManagedReset::Refused(reason);
     }
     let expected = start.and_then(|(_, token)| token);
@@ -69,8 +78,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
         let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key
-            && let Err(error) =
-                finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await
+            && let Err(error) = finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await
         {
             tracing::warn!(%error, "session reset write failed");
         }
@@ -78,7 +86,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
 
     ManagedReset::Applied(tmux_name)
 }
-
 
 fn unverified_reset() -> ManagedReset {
     ManagedReset::Refused("활성 턴 소유권이 확인되지 않아 세션을 유지했어요".into())

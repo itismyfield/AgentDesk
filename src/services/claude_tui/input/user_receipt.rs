@@ -96,7 +96,8 @@ impl UserReceipt {
                 else {
                     return Ok(None);
                 };
-                let Some(pane) = ReceiptSourceIdentity::from_binding(&self.session, &current) else {
+                let Some(pane) = ReceiptSourceIdentity::from_binding(&self.session, &current)
+                else {
                     return Ok(None);
                 };
                 if &pane != self.pane.as_ref()
@@ -263,7 +264,12 @@ impl UserReceipt {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn before_fresh_for_test(session: &str, prompt: &str, path: &str, sid: &str) -> Option<Self> {
+    pub fn before_fresh_for_test(
+        session: &str,
+        prompt: &str,
+        path: &str,
+        sid: &str,
+    ) -> Option<Self> {
         Self::before_fresh(session, prompt, path, sid)
     }
 

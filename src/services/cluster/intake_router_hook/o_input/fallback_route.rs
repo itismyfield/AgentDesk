@@ -141,7 +141,8 @@ async fn adopt_local(
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(owner) else {
         return Ok(Adoption::Unadopted);
     };
-    let session_host::HostKindMarker::Known(host) = session_host::read_host_kind_marker(owner) else {
+    let session_host::HostKindMarker::Known(host) = session_host::read_host_kind_marker(owner)
+    else {
         return Ok(Adoption::Unadopted);
     };
     let binding = serde_json::json!({"host":host.as_str(),"endpoint":local,"owner":owner,

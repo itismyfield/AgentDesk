@@ -92,8 +92,7 @@ impl ChannelRelayVerdict {
                     Ok(false)
                 )
             });
-        let owner_unrecorded =
-            locally_idle && !session.attached && session.tmux_session.is_none();
+        let owner_unrecorded = locally_idle && !session.attached && session.tmux_session.is_none();
         let executor_witness = if owner_unrecorded {
             ExecutorWitness::Absent
         } else {

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed db/replay_disposition/write/settle.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
 # #7353 S4-07 설계 r2 — scope 전용 발급 권한을 보존하는 consent 분리
 

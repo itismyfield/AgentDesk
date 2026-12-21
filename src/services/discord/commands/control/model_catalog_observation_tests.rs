@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::discord::{ChannelId, SharedData, make_shared_data_for_tests};
-use crate::services::discord::model_catalog::record_current_claude_model_answer;
-use crate::services::provider::ProviderKind;
 use crate::services::discord::commands::model_ui::build_model_picker_option_specs;
+use crate::services::discord::model_catalog::record_current_claude_model_answer;
 use crate::services::discord::model_catalog::with_test_claude_catalog_sources;
+use crate::services::discord::{ChannelId, SharedData, make_shared_data_for_tests};
+use crate::services::provider::ProviderKind;
 
 const SESSION: &str = "80360000-0000-4000-8000-000000000001";
 const MODEL: &str = "claude-fable-5-2";
@@ -25,11 +25,21 @@ const CHANNEL: u64 = 8_036_001;
 
 fn observe(root: &Path, selector: &str, model: &str, error: bool, session: &str) {
     let shared = make_shared_data_for_tests();
-    shared.overrides.model_overrides.insert(ChannelId::new(CHANNEL), selector.into());
+    shared
+        .overrides
+        .model_overrides
+        .insert(ChannelId::new(CHANNEL), selector.into());
     apply(&shared, root, selector, model, error, session);
 }
 
-fn apply(shared: &SharedData, root: &Path, selector: &str, model: &str, error: bool, session: &str) {
+fn apply(
+    shared: &SharedData,
+    root: &Path,
+    selector: &str,
+    model: &str,
+    error: bool,
+    session: &str,
+) {
     let old = format!(
         "{}\n",
         serde_json::json!({"type":"assistant", "sessionId":SESSION,
@@ -42,13 +52,18 @@ fn apply(shared: &SharedData, root: &Path, selector: &str, model: &str, error: b
     let transcript = root.join("transcript.jsonl");
     std::fs::write(&transcript, format!("{old}{foreign}\n{answer}\n")).unwrap();
     let file = std::fs::File::open(&transcript).unwrap();
-    let witness = (old.len() as u64, file.metadata().unwrap().len(), SourceFileIdentity::from_open_file(&file));
+    let witness = (
+        old.len() as u64,
+        file.metadata().unwrap().len(),
+        SourceFileIdentity::from_open_file(&file),
+    );
     if let Some(answer) = crate::services::claude::herdr_turn::first_model_answer_for_test(
-        &transcript, SESSION, witness,
+        &transcript,
+        SESSION,
+        witness,
     ) {
         record_current_claude_model_answer(shared, ChannelId::new(CHANNEL), selector, &answer);
     }
-
 }
 
 #[tokio::test]
@@ -195,17 +210,40 @@ async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
     }
 }
 
-
 #[test]
 fn model_catalog_new_model_save_refuses_a_predecessors_herdr_observation() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(CHANNEL);
-    shared.overrides.model_overrides.insert(channel, "fable".into());
-    shared.overrides.model_overrides.insert(channel, "opus".into());
+    shared
+        .overrides
+        .model_overrides
+        .insert(channel, "fable".into());
+    shared
+        .overrides
+        .model_overrides
+        .insert(channel, "opus".into());
     apply(&shared, root.path(), "fable", MODEL, false, SESSION);
-    assert!(!root.path().join("runtime/claude_model_observations.json").exists());
-    apply(&shared, root.path(), "opus", "claude-opus-next", false, SESSION);
-    assert_eq!(options().iter().find(|entry| entry.value == "opus").unwrap().label,
-        "Opus · claude-opus-next");
+    assert!(
+        !root
+            .path()
+            .join("runtime/claude_model_observations.json")
+            .exists()
+    );
+    apply(
+        &shared,
+        root.path(),
+        "opus",
+        "claude-opus-next",
+        false,
+        SESSION,
+    );
+    assert_eq!(
+        options()
+            .iter()
+            .find(|entry| entry.value == "opus")
+            .unwrap()
+            .label,
+        "Opus · claude-opus-next"
+    );
 }

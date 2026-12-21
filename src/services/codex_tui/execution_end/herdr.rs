@@ -11,7 +11,9 @@ use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
 use crate::services::{
     session_host::{TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority},
     tui_o::store::codex_end::{self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal},
-    tui_prompt_dedupe::binding_events::{self, BindingCause, BindingEvent, BindingTarget, SourceId, codex::settled},
+    tui_prompt_dedupe::binding_events::{
+        self, BindingCause, BindingEvent, BindingTarget, SourceId, codex::settled,
+    },
 };
 
 /// The pane's settled native source must belong to this execution, even during cursor drain.
@@ -283,8 +285,7 @@ impl Successor {
             ));
         }
         let (binding_seq, bound) =
-            first_source(first, &rows, &self.context.execution_nonce)
-                .map_err(Rejected)?;
+            first_source(first, &rows, &self.context.execution_nonce).map_err(Rejected)?;
         if bound != Some(&self.source) || self.source == end.source {
             return Err(Rejected(
                 "first binding does not identify the fresh source".into(),

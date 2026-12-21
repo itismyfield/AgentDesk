@@ -94,7 +94,7 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 
 | 코드 진입점 | 모델 행동/값 |
 |---|---|
-| `src/services/dispatched_sessions/hook.rs:101,107` → `src/db/dispatched_sessions/canonical_identity.rs:178,191,220` | LateOldNonceHook; nonce CAS 없는 old alias의 UPDATE 거절 |
+| `src/services/dispatched_sessions/hook.rs:101,107` → `src/db/dispatched_sessions/canonical_identity.rs:174,187,216` | LateOldNonceHook; nonce CAS 없는 old alias의 UPDATE 거절 |
 | `src/db/dispatched_sessions/canonical_identity.rs`의 `upsert_hook_session_with_actor_pin_pg` 및 [당시 idle bridge의 actor pin upsert 호출](https://github.com/itismyfield/AgentDesk/blob/f8b9727289b6534dd992efab3379c3b349329894/src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs#L648-L658) (삭제된 호출부) | snapshotNonce/nonceContested; 명시 witness가 없으면 primary 승격 없음 |
 | `src/db/dispatched_sessions/key_promotion.rs:26,79,100` (discovery/locator/validation) | TxDiscover → TxLocatorLocks → TxIdentityLock → TxRows; 비권한 snapshot과 under-lock CAS |
 | `src/db/dispatched_sessions/key_promotion.rs:183` (promote_primary) | PromotePrimary → TxPreserveAlias → TxCommit; 충돌은 TxRollback |

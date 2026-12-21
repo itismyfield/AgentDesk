@@ -99,8 +99,6 @@ pub use adk_runtime::services::stream_json_cli;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 
-#[cfg(test)]
-pub(crate) mod transcript_rotation;
 // Output track: the shadow and the dormant writer store, each behind an off-by-default flag.
 pub mod tui_o {
     pub mod cutover {

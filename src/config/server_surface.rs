@@ -23,10 +23,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub allow_insecure_nonloopback_bind: bool,
     /// Socket-peer source filter for every HTTP route (see `web_surface::peer_filter`).
-    #[serde(default, skip_serializing_if = "PeerFilterMode::is_default")]
+    #[serde(default, skip_serializing_if = "super::agent_channels::is_default")]
     pub peer_filter: PeerFilterMode,
     /// Host/Origin/body-type guard for browser-borne requests (see `web_surface::browser_guard`).
-    #[serde(default, skip_serializing_if = "BrowserGuardMode::is_default")]
+    #[serde(default, skip_serializing_if = "super::agent_channels::is_default")]
     pub browser_guard: BrowserGuardMode,
 }
 
@@ -77,13 +77,6 @@ enum_labels!(
     }
     pub fn as_str(self) -> &'static str
 );
-
-impl BrowserGuardMode {
-    /// Keeps the default out of saved YAML so a later default change still applies.
-    pub(crate) fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
 
 impl std::fmt::Debug for ServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

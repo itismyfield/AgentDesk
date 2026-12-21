@@ -178,7 +178,12 @@ pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
         return false;
     }
     register_rehydrated_under_source_authority(
-        authority, provider, channel_id, binding, Record::Stat, cause,
+        authority,
+        provider,
+        channel_id,
+        binding,
+        Record::Stat,
+        cause,
     )
     .is_some_and(Persisted::published)
 }

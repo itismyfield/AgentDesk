@@ -3,7 +3,9 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{HostLiveness, operation_policy::historical_execution_liveness};
+use crate::services::session_host::{
+    HostLiveness, operation_policy::historical_execution_liveness,
+};
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
 /// Evidence about an execution owner used by the reachability ledger.
@@ -55,16 +57,22 @@ impl SessionEnrichment {
         use std::sync::atomic::Ordering::Acquire;
         #[cfg(unix)]
         let tmux_session = match provider {
-            Some(provider) => crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(shared, provider, channel).await,
+            Some(provider) => {
+                crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+                    shared, provider, channel,
+                )
+                .await
+            }
             None => None,
         };
         #[cfg(not(unix))]
         let tmux_session: Option<String> = None;
         let watcher_output_path = tmux_session.as_deref().and_then(|name| {
-            (crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(name) == Some(channel.get()))
-                .then(|| crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name))
-                .flatten()
-                .map(|binding| binding.output_path)
+            (crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(name)
+                == Some(channel.get()))
+            .then(|| crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name))
+            .flatten()
+            .map(|binding| binding.output_path)
         });
         let bridge_active = !crate::services::tui_o::cutover::owns_output(channel.get())
             && provider.is_some_and(|provider| {

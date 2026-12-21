@@ -155,10 +155,16 @@ impl ChannelStop {
     }
 
     async fn record(&self, decision: &StopCancel) {
-        if matches!(decision, StopCancel::Published(_) | StopCancel::AlreadyStopping(_)) {
+        if matches!(
+            decision,
+            StopCancel::Published(_) | StopCancel::AlreadyStopping(_)
+        ) {
             crate::services::discord::record_turn_stop_tombstone(
-                self.channel, self.tombstone_name.as_deref(), CANCEL_REASON,
-            ).await;
+                self.channel,
+                self.tombstone_name.as_deref(),
+                CANCEL_REASON,
+            )
+            .await;
         }
     }
 

@@ -275,9 +275,7 @@ mod tests {
     }
 }
 
-pub(super) fn resolve_guard_owner_channel(
-    bridge: &TurnBridgeContext,
-) -> ChannelId {
+pub(super) fn resolve_guard_owner_channel(bridge: &TurnBridgeContext) -> ChannelId {
     ChannelId::new(bridge.inflight_state.delivery_record_owner_channel_id())
 }
 

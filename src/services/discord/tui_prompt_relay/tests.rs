@@ -366,7 +366,10 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
     let rendered = format_slash_command_control_note(&logical, "/clear", body);
     assert!(rendered.contains("@everyone @here ‹@&5678› ‹@1234›"));
     relay_observed_prompt(&shared, prompt.clone()).await;
-    assert!(api.take().is_empty(), "an unowned observation cannot announce");
+    assert!(
+        api.take().is_empty(),
+        "an unowned observation cannot announce"
+    );
     synthetic_start_wiring::post_suppressed_injection_note(
         &api.http,
         channel,
@@ -375,18 +378,32 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
         Some("/clear"),
     )
     .await;
-    let writes: Vec<_> = api.take().into_iter().filter(|call| !call.starts_with("GET ")).collect();
+    let writes: Vec<_> = api
+        .take()
+        .into_iter()
+        .filter(|call| !call.starts_with("GET "))
+        .collect();
     let [post] = writes.as_slice() else {
         panic!("expected one approved note POST: {writes:?}");
     };
     let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
-    let posted: serde_json::Value = serde_json::from_str(post.strip_prefix(&prefix).unwrap()).unwrap();
+    let posted: serde_json::Value =
+        serde_json::from_str(post.strip_prefix(&prefix).unwrap()).unwrap();
     assert_eq!(posted["content"], rendered);
-    assert_eq!(posted["allowed_mentions"]["parse"], serde_json::json!(["users"]));
-    assert!(super::super::inflight::load_inflight_state_read_only(
-        &ProviderKind::Claude, channel.get()
-    ).is_none());
-    assert!(super::super::mailbox_snapshot(&shared, channel).await.cancel_token.is_none());
+    assert_eq!(
+        posted["allowed_mentions"]["parse"],
+        serde_json::json!(["users"])
+    );
+    assert!(
+        super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
+            .is_none()
+    );
+    assert!(
+        super::super::mailbox_snapshot(&shared, channel)
+            .await
+            .cancel_token
+            .is_none()
+    );
 }
 
 #[cfg(unix)]
@@ -400,7 +417,10 @@ mod codex_direct_owner_tests;
 fn durable_channel_binding_wins_over_stale_rehydration_mirror() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let name = format!("AgentDesk-claude-owner-binding-{}", uuid::Uuid::new_v4().simple());
+    let name = format!(
+        "AgentDesk-claude-owner-binding-{}",
+        uuid::Uuid::new_v4().simple()
+    );
     crate::services::tui_prompt_dedupe::register_tmux_channel(&name, 456);
     assert_eq!(resolve_known_tmux_channel_id(&shared, &name), Some(456));
 

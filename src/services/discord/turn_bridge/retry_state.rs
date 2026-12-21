@@ -4,8 +4,6 @@
 /// during auto-retry and session recovery.
 use super::super::*;
 use super::recovery_text::release_retry_pending;
-#[cfg(unix)]
-use crate::services::tmux_diagnostics::record_tmux_exit_reason;
 
 /// #2452 H6 graduation: schedule the history-aware auto-retry via the
 /// gateway's `_with_completion` variant, then release the
@@ -122,8 +120,8 @@ pub use delivery_rewind::{
     refresh_delivery_rewind_state,
 };
 pub(super) use delivery_rewind::{
-    bridge_confirmed_response_sent_offset_seed,
-    sync_response_delivery_state, sync_terminal_error_delivery_state_for_bridge_owner,
+    bridge_confirmed_response_sent_offset_seed, sync_response_delivery_state,
+    sync_terminal_error_delivery_state_for_bridge_owner,
 };
 
 /// Whether an auto-retry reset ran; the host guard can keep the session untouched.
@@ -187,7 +185,8 @@ pub(super) async fn reset_session_for_auto_retry(
     reason: &str,
 ) -> RetryReset {
     let provider = shared.settings.read().await.provider.clone();
-    if cancel_token.herdr_interrupt_state().is_some() || cancel_token.tmux_session_name().is_some() {
+    if cancel_token.herdr_interrupt_state().is_some() || cancel_token.tmux_session_name().is_some()
+    {
         return RetryReset::KeptByHostGuard;
     }
 

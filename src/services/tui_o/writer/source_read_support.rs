@@ -90,9 +90,8 @@ impl Fixture {
         )
         .unwrap();
         dedupe::register_tmux_channel(&context.tmux_session, context.channel_id.unwrap());
-        let fake = crate::services::session_host::test_support::FakeTmux::install(
-            &context.tmux_session,
-        );
+        let fake =
+            crate::services::session_host::test_support::FakeTmux::install(&context.tmux_session);
         Self {
             fake,
             context,

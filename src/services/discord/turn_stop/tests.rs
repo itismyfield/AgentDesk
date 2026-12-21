@@ -1,7 +1,5 @@
 use super::*;
 
-
-
 #[cfg(unix)]
 #[test]
 fn issue_3169_process_backend_anonymous_teardown_is_noop() {

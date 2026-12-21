@@ -1,12 +1,8 @@
 //! Agent CRUD handlers + system listing endpoints.
 //! Extracted from mod.rs for #102.
 
-mod agent_read;
 pub(super) mod dashboard_response;
-use agent_read::{list_agents_pg, load_agent_pg};
-use dashboard_response::{
-    AgentListItem, AgentListResponse, SessionListItem, SessionListResponse,
-};
+use dashboard_response::{AgentListItem, AgentListResponse, SessionListItem, SessionListResponse};
 
 use axum::{
     Json,
@@ -15,14 +11,17 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::Row;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, QueryBuilder, Row};
-use std::path::{Path as FsPath, PathBuf};
 
+use super::respond::require_db_pool;
 use super::{AppState, agents_setup};
+use crate::db::agent_read::{AgentChannelColumns, AgentColumnValue, NewAgentRow};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::agent_prompt::{resolve_agent_prompt_path, write_prompt_if_changed};
+use crate::services::agents::query::agent_exists_pg;
 use crate::services::cluster::{node_registry, session_routing};
-use crate::services::git::{GitCommand, GitCommandError};
+use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
 use crate::utils::input_validation::validate_agent_id;
 
@@ -104,39 +103,6 @@ struct AgentManagementFields {
     prompt_content: Option<String>,
 }
 
-fn normalize_channel_field(value: Option<String>) -> Option<String> {
-    value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
-fn merged_channel_values(
-    discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
-) -> (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-) {
-    // New columns (_cc, _cdx) are authoritative; legacy (_id, _alt) are mirrors.
-    // Resolve new columns first (fallback from legacy if absent), then mirror back.
-    let discord_channel_cc = normalize_channel_field(discord_channel_cc)
-        .or_else(|| normalize_channel_field(discord_channel_id));
-    let discord_channel_cdx = normalize_channel_field(discord_channel_cdx)
-        .or_else(|| normalize_channel_field(discord_channel_alt));
-    let discord_channel_id = discord_channel_cc.clone();
-    let discord_channel_alt = discord_channel_cdx.clone();
-    (
-        discord_channel_id,
-        discord_channel_alt,
-        discord_channel_cc,
-        discord_channel_cdx,
-    )
-}
-
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
     let session_status = row
         .try_get::<Option<String>, _>("current_session_status")
@@ -166,76 +132,6 @@ fn clean_optional_text(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn agent_channel_for_provider<'a>(
-    agent: &'a crate::config::AgentDef,
-    provider: Option<&str>,
-) -> Option<&'a crate::config::AgentChannel> {
-    // Prefer the requested provider, then the registry's stable provider order.
-    // Unknown keys remain in config for forward-compatible rolling deployments.
-    // They are considered only after every currently supported provider binding.
-    // BTreeMap ordering keeps that final forward-compatible fallback deterministic.
-    let provider = provider
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(agent.provider.as_str());
-
-    agent
-        .channels
-        .get(provider)
-        .or_else(|| {
-            crate::services::provider::supported_provider_ids()
-                .into_iter()
-                .find_map(|id| agent.channels.get(id))
-        })
-        .or_else(|| agent.channels.first_present().map(|(_, channel)| channel))
-}
-
-fn resolve_configured_path(runtime_root: &FsPath, raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if let Some(expanded) = crate::runtime_layout::expand_user_path(trimmed) {
-        return expanded;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_absolute() {
-        path
-    } else {
-        crate::runtime_layout::config_dir(runtime_root).join(path)
-    }
-}
-
-fn default_prompt_path(runtime_root: &FsPath, agent_id: &str) -> PathBuf {
-    crate::runtime_layout::managed_agents_root(runtime_root)
-        .join(agent_id)
-        .join("IDENTITY.md")
-}
-
-fn git_command_error_detail(error: &GitCommandError) -> String {
-    let stderr = error.stderr_text();
-    if stderr.is_empty() {
-        error.to_string()
-    } else {
-        stderr
-    }
-}
-
-fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) -> Option<PathBuf> {
-    validate_agent_id(agent_id).ok()?;
-    let runtime_root = crate::config::runtime_root()?;
-    let config = crate::services::discord::agentdesk_config::load_agent_setup_config(&runtime_root)
-        .ok()
-        .map(|(config, _, _)| config);
-
-    if let Some(config) = config
-        && let Some(agent) = config.agents.iter().find(|agent| agent.id == agent_id)
-        && let Some(path) = agent_channel_for_provider(agent, provider)
-            .and_then(crate::config::AgentChannel::prompt_file)
-    {
-        return Some(resolve_configured_path(&runtime_root, &path));
-    }
-
-    Some(default_prompt_path(&runtime_root, agent_id))
-}
-
 fn load_agent_management_fields(agent_id: &str, provider: Option<&str>) -> AgentManagementFields {
     let prompt_path = resolve_agent_prompt_path(agent_id, provider);
     let prompt_content = prompt_path
@@ -248,115 +144,63 @@ fn load_agent_management_fields(agent_id: &str, provider: Option<&str>) -> Agent
     }
 }
 
-#[allow(clippy::result_large_err)]
-async fn run_prompt_auto_commit(
-    prompt_path: &FsPath,
-    message: Option<&str>,
-) -> Result<Value, String> {
-    let repo_dir = prompt_path
-        .parent()
-        .ok_or_else(|| format!("prompt path '{}' has no parent", prompt_path.display()))?;
-    let message = message
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("Update agent prompt from dashboard")
-        .to_string();
+async fn list_agents_pg(pool: &sqlx::PgPool) -> Result<Vec<AgentListItem>, String> {
+    let rows = crate::db::agent_read::list_agent_rows(pool).await?;
+    Ok(rows.iter().map(|row| agent_row(row, None)).collect())
+}
 
-    let add_repo = repo_dir.to_path_buf();
-    let add_path = prompt_path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        GitCommand::new()
-            .repo(&add_repo)
-            .arg("--literal-pathspecs")
-            .arg("add")
-            .arg("--")
-            .arg(&add_path)
-            .run_output()
-    })
-    .await
-    .map_err(|error| format!("git add prompt join failed: {error}"))?
-    .map_err(|error| {
-        format!(
-            "git add prompt failed: {}",
-            git_command_error_detail(&error)
-        )
-    })?;
-
-    let commit_repo = repo_dir.to_path_buf();
-    let commit_message = message.clone();
-    let commit_path = prompt_path.to_path_buf();
-    let commit = tokio::task::spawn_blocking(move || {
-        GitCommand::new()
-            .repo(&commit_repo)
-            .arg("--literal-pathspecs")
-            .arg("commit")
-            .arg("-m")
-            .arg(&commit_message)
-            .arg("--only")
-            .arg("--")
-            .arg(&commit_path)
-            .run_output()
-    })
-    .await
-    .map_err(|error| format!("git commit prompt join failed: {error}"))?
-    .map_err(|error| {
-        format!(
-            "git commit prompt failed: {}",
-            git_command_error_detail(&error)
-        )
-    })?;
-
-    Ok(json!({
-        "message": message,
-        "stdout": String::from_utf8_lossy(&commit.stdout).trim(),
+async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> Result<Option<ManagedAgent>, String> {
+    let row = crate::db::agent_read::load_agent_row(pool, id).await?;
+    Ok(row.as_ref().map(|row| {
+        let item = agent_row(row, Some(id));
+        let fields = load_agent_management_fields(id, item.provider.as_deref());
+        ManagedAgent { item, fields }
     }))
 }
 
-async fn write_prompt_if_changed(
-    agent_id: &str,
-    provider: Option<&str>,
-    content: &str,
-    auto_commit: bool,
-    commit_message: Option<&str>,
-) -> Result<Value, String> {
-    let prompt_path = resolve_agent_prompt_path(agent_id, provider)
-        .ok_or_else(|| "AGENTDESK runtime root could not be resolved".to_string())?;
-    write_prompt_at_path_if_changed(&prompt_path, content, auto_commit, commit_message).await
-}
-
-async fn write_prompt_at_path_if_changed(
-    prompt_path: &FsPath,
-    content: &str,
-    auto_commit: bool,
-    commit_message: Option<&str>,
-) -> Result<Value, String> {
-    let existing = std::fs::read_to_string(prompt_path).ok();
-    if existing.as_deref() == Some(content) {
-        return Ok(json!({
-            "changed": false,
-            "path": prompt_path.display().to_string(),
-            "auto_commit": Value::Null,
-        }));
-    }
-    if let Some(parent) = prompt_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("create prompt dir '{}': {error}", parent.display()))?;
-    }
-    std::fs::write(prompt_path, content)
-        .map_err(|error| format!("write prompt '{}': {error}", prompt_path.display()))?;
-    let auto_commit_result = if auto_commit {
-        match run_prompt_auto_commit(prompt_path, commit_message).await {
-            Ok(value) => value,
-            Err(error) => json!({ "error": error }),
-        }
-    } else {
-        Value::Null
+fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
+    let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+    let number = |key: &str| row.try_get::<Option<i64>, _>(key).ok().flatten();
+    let role_id = text("id");
+    let id = role_id.as_deref().unwrap_or_default();
+    let decoded_name = text("name");
+    let name = decoded_name.as_deref().unwrap_or_default();
+    let (identity_id, identity_name) = match request_id {
+        Some(request_id) => (request_id, decoded_name.as_deref()),
+        None => (id, Some(name)),
     };
-    Ok(json!({
-        "changed": true,
-        "path": prompt_path.display().to_string(),
-        "auto_commit": auto_commit_result,
-    }))
+    let provider = text("provider");
+    let status = text("status");
+    let (visual_status, visual_status_emoji, visual_status_code) =
+        visual_status_fields(row, status.as_deref());
+    let discord_channel_cdx = text("discord_channel_cdx");
+    AgentListItem {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        name_ko: text("name_ko"),
+        identity: api_agent_identity(identity_id, provider.as_deref(), identity_name).into(),
+        cli_provider: provider.clone(),
+        provider,
+        avatar_emoji: text("avatar_emoji"),
+        discord_channel_id: text("discord_channel_id"),
+        discord_channel_alt: text("discord_channel_alt"),
+        discord_channel_cc: text("discord_channel_cc"),
+        discord_channel_id_codex: discord_channel_cdx.clone(),
+        discord_channel_cdx,
+        status,
+        visual_status,
+        visual_status_emoji,
+        visual_status_code,
+        stats_tasks_done: number("tasks_done").unwrap_or(0),
+        stats_tokens: number("total_tokens").unwrap_or(0),
+        sprite_number: number("sprite_number"),
+        created_at: text("created_at"),
+        alias: (),
+        role_id,
+        personality: (),
+        current_task_id: text("current_task"),
+        current_thread_channel_id: text("current_thread_channel_id"),
+    }
 }
 
 // ── Handlers ─────────────────────────────────────────────────────
@@ -364,15 +208,8 @@ async fn write_prompt_at_path_if_changed(
 pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        )
-    })?;
-    let agents = list_agents_pg(pool).await;
-    let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let agents = list_agents_pg(pool).await.map_err(AppError::database)?;
     Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
@@ -421,16 +258,10 @@ pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentResponse>)> {
-    let pool = state.pg_pool_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        )
-    })?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
     let agent = load_agent_pg(pool, &id)
         .await
-        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
+        .map_err(AppError::database)?
         .ok_or_else(|| AppError::not_found("agent not found"))?;
     Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
@@ -442,265 +273,173 @@ pub(super) async fn create_agent(
     let mut body = body;
     body.id = body.id.trim().to_string();
     validate_agent_id(&body.id).map_err(AppError::bad_request)?;
-    if let Some(pool) = state.pg_pool_ref() {
-        let (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx) =
-            merged_channel_values(
-                body.discord_channel_id.clone(),
-                body.discord_channel_alt.clone(),
-                body.discord_channel_cc.clone(),
-                body.discord_channel_cdx.clone(),
-            );
-
-        let inserted = sqlx::query(
-            "INSERT INTO agents (
-                id, name, name_ko, provider, avatar_emoji,
-                discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&body.id)
-        .bind(&body.name)
-        .bind(&body.name_ko)
-        .bind(&body.provider)
-        .bind(&body.avatar_emoji)
-        .bind(&discord_channel_id)
-        .bind(&discord_channel_alt)
-        .bind(&discord_channel_cc)
-        .bind(&discord_channel_cdx)
-        .execute(pool)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()).with_code(ErrorCode::Database))?;
-        if inserted.rows_affected() == 0 {
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let row = NewAgentRow {
+        id: &body.id,
+        name: &body.name,
+        name_ko: body.name_ko.as_deref(),
+        provider: body.provider.as_deref(),
+        avatar_emoji: body.avatar_emoji.as_deref(),
+        channels: AgentChannelColumns::mirrored(
+            body.discord_channel_id.clone(),
+            body.discord_channel_alt.clone(),
+            body.discord_channel_cc.clone(),
+            body.discord_channel_cdx.clone(),
+        ),
+    };
+    match crate::db::agent_read::insert_agent_row(pool, &row).await {
+        Err(error) if crate::db::agent_read::is_duplicate_agent(&error) => {
             return Err(
                 AppError::conflict("agent already_exists; use PATCH to update")
                     .with_context("reason", "already_exists")
                     .with_context("id", &body.id),
             );
         }
-
-        return match load_agent_pg(pool, &body.id).await {
-            Ok(Some(agent)) => {
-                // #2050 P1 finding 1 — broadcast agent_created so other dashboards
-                // refresh their agent rosters without a manual reload.
-                crate::eventbus::emit_event(
-                    &state.broadcast_tx,
-                    "agent_created",
-                    json!({ "id": body.id, "agent": agent }),
-                );
-                Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
-            }
-            Ok(None) => Err(
-                AppError::internal("agent insert succeeded but readback failed")
-                    .with_code(ErrorCode::Database),
-            ),
-            Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        };
+        inserted => inserted.map_err(|error| AppError::database(error.to_string()))?,
     }
 
-    Err(AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    match load_agent_pg(pool, &body.id).await {
+        Ok(Some(agent)) => {
+            crate::eventbus::emit_event(
+                &state.broadcast_tx,
+                "agent_created",
+                json!({ "id": body.id, "agent": agent }),
+            );
+            Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
+        }
+        Ok(None) => Err(AppError::database(
+            "agent insert succeeded but readback failed",
+        )),
+        Err(error) => Err(AppError::database(error)),
+    }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) async fn update_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
 ) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        let mut updated_any = false;
-        let channel_patch_requested = body.discord_channel_id.is_some()
-            || body.discord_channel_alt.is_some()
-            || body.discord_channel_cc.is_some()
-            || body.discord_channel_cdx.is_some();
-
-        let existing_channels: Option<(
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )> = if channel_patch_requested {
-            match sqlx::query(
-                "SELECT discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-                 FROM agents
-                 WHERE id = $1",
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let text = |column: &'static str, value: Option<&String>| {
+        value.map(|value| (column, AgentColumnValue::Text(Some(value.clone()))))
+    };
+    let mut columns: Vec<_> = [
+        text("name", body.name.as_ref()),
+        text("name_ko", body.name_ko.as_ref()),
+        text(
+            "provider",
+            body.provider.as_ref().or(body.cli_provider.as_ref()),
+        ),
+        text("avatar_emoji", body.avatar_emoji.as_ref()),
+        body.sprite_number
+            .map(|value| ("sprite_number", AgentColumnValue::Integer(value))),
+        text("status", body.status.as_ref()),
+        text("description", body.description.as_ref()),
+        text(
+            "system_prompt",
+            body.system_prompt.as_ref().or(body.personality.as_ref()),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let channel_patch = [
+        &body.discord_channel_id,
+        &body.discord_channel_alt,
+        &body.discord_channel_cc,
+        &body.discord_channel_cdx,
+    ];
+    if channel_patch.iter().any(|value| value.is_some()) {
+        let existing = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
+            Ok(Some(existing)) => existing,
+            Ok(None) => return Err(AppError::not_found("agent not found")),
+            Err(error) => {
+                return Err(AppError::database(format!("{error}")));
+            }
+        };
+        let channels = AgentChannelColumns::mirrored(
+            body.discord_channel_id
+                .clone()
+                .or(existing.discord_channel_id),
+            body.discord_channel_alt
+                .clone()
+                .or(existing.discord_channel_alt),
+            body.discord_channel_cc
+                .clone()
+                .or(existing.discord_channel_cc),
+            body.discord_channel_cdx
+                .clone()
+                .or(existing.discord_channel_cdx),
+        );
+        columns.extend([
+            ("discord_channel_id", AgentColumnValue::Text(channels.id)),
+            ("discord_channel_alt", AgentColumnValue::Text(channels.alt)),
+            ("discord_channel_cc", AgentColumnValue::Text(channels.cc)),
+            ("discord_channel_cdx", AgentColumnValue::Text(channels.cdx)),
+        ]);
+    }
+    let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
+        let exists = agent_exists_pg(pool, &id)
+            .await
+            .map_err(|error| format!("{error}"));
+        match exists {
+            Ok(false) => return Err(AppError::not_found("agent not found")),
+            Ok(true) => match write_prompt_if_changed(
+                &id,
+                body.provider.as_deref().or(body.cli_provider.as_deref()),
+                prompt_content,
+                body.auto_commit,
+                body.commit_message.as_deref(),
             )
-            .bind(&id)
-            .fetch_optional(pool)
             .await
             {
-                Ok(Some(row)) => Some((
-                    row.try_get("discord_channel_id").ok().flatten(),
-                    row.try_get("discord_channel_alt").ok().flatten(),
-                    row.try_get("discord_channel_cc").ok().flatten(),
-                    row.try_get("discord_channel_cdx").ok().flatten(),
-                )),
-                Ok(None) => return Err(AppError::not_found("agent not found")),
+                Ok(result) => Some(result),
                 Err(error) => {
-                    return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
+                    return Err(AppError::internal(error).with_code(ErrorCode::Config));
                 }
-            }
-        } else {
-            None
-        };
-
-        let mut builder = QueryBuilder::<Postgres>::new("UPDATE agents SET ");
-        let mut separated = builder.separated(", ");
-
-        if let Some(ref name) = body.name {
-            updated_any = true;
-            separated.push("name = ").push_bind_unseparated(name);
-        }
-        if let Some(ref name_ko) = body.name_ko {
-            updated_any = true;
-            separated.push("name_ko = ").push_bind_unseparated(name_ko);
-        }
-        if let Some(ref provider) = body.provider {
-            updated_any = true;
-            separated
-                .push("provider = ")
-                .push_bind_unseparated(provider);
-        }
-        if body.provider.is_none()
-            && let Some(ref provider) = body.cli_provider
-        {
-            updated_any = true;
-            separated
-                .push("provider = ")
-                .push_bind_unseparated(provider);
-        }
-        if let Some(ref avatar_emoji) = body.avatar_emoji {
-            updated_any = true;
-            separated
-                .push("avatar_emoji = ")
-                .push_bind_unseparated(avatar_emoji);
-        }
-        if let Some(sprite_number) = body.sprite_number {
-            updated_any = true;
-            separated
-                .push("sprite_number = ")
-                .push_bind_unseparated(sprite_number);
-        }
-        if let Some(ref status) = body.status {
-            updated_any = true;
-            separated.push("status = ").push_bind_unseparated(status);
-        }
-        if let Some(ref description) = body.description {
-            updated_any = true;
-            separated
-                .push("description = ")
-                .push_bind_unseparated(description);
-        }
-        let system_prompt = body.system_prompt.as_ref().or(body.personality.as_ref());
-        if let Some(system_prompt) = system_prompt {
-            updated_any = true;
-            separated
-                .push("system_prompt = ")
-                .push_bind_unseparated(system_prompt);
-        }
-        if channel_patch_requested {
-            let existing_channels = existing_channels.expect("existing channel lookup");
-            let (discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx) =
-                merged_channel_values(
-                    body.discord_channel_id.clone().or(existing_channels.0),
-                    body.discord_channel_alt.clone().or(existing_channels.1),
-                    body.discord_channel_cc.clone().or(existing_channels.2),
-                    body.discord_channel_cdx.clone().or(existing_channels.3),
-                );
-            updated_any = true;
-            separated
-                .push("discord_channel_id = ")
-                .push_bind_unseparated(discord_channel_id);
-            separated
-                .push("discord_channel_alt = ")
-                .push_bind_unseparated(discord_channel_alt);
-            separated
-                .push("discord_channel_cc = ")
-                .push_bind_unseparated(discord_channel_cc);
-            separated
-                .push("discord_channel_cdx = ")
-                .push_bind_unseparated(discord_channel_cdx);
-        }
-        let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
-            let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = $1")
-                .bind(&id)
-                .fetch_one(pool)
-                .await
-                .map_err(|error| format!("{error}"));
-            match exists {
-                Ok(0) => return Err(AppError::not_found("agent not found")),
-                Ok(_) => match write_prompt_if_changed(
-                    &id,
-                    body.provider.as_deref().or(body.cli_provider.as_deref()),
-                    prompt_content,
-                    body.auto_commit,
-                    body.commit_message.as_deref(),
-                )
-                .await
-                {
-                    Ok(result) => Some(result),
-                    Err(error) => {
-                        return Err(AppError::internal(error).with_code(ErrorCode::Config));
-                    }
-                },
-                Err(error) => {
-                    return Err(AppError::internal(error).with_code(ErrorCode::Database));
-                }
-            }
-        } else {
-            None
-        };
-
-        let auth_profile_requested = body.auth_profile.is_some();
-        if !updated_any && prompt_result.is_none() && !auth_profile_requested {
-            return Err(AppError::bad_request("no fields to update"));
-        }
-
-        if updated_any {
-            separated.push("updated_at = NOW()");
-            builder.push(" WHERE id = ").push_bind(&id);
-
-            match builder.build().execute(pool).await {
-                Ok(result) if result.rows_affected() == 0 => {
-                    return Err(AppError::not_found("agent not found"));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    return Err(
-                        AppError::internal(format!("{error}")).with_code(ErrorCode::Database)
-                    );
-                }
+            },
+            Err(error) => {
+                return Err(AppError::database(error));
             }
         }
+    } else {
+        None
+    };
 
-        if let Some(ref auth_profile) = body.auth_profile {
-            super::provider_auth_profiles::apply_agent_auth_profile_patch(&id, auth_profile)?;
-        }
-
-        return match load_agent_pg(pool, &id).await {
-            Ok(Some(agent)) => Ok((
-                StatusCode::OK,
-                Json(AgentUpdateResponse {
-                    agent,
-                    prompt: prompt_result,
-                }),
-            )),
-            Ok(None) => Err(
-                AppError::internal("agent update succeeded but readback failed")
-                    .with_code(ErrorCode::Database),
-            ),
-            Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        };
+    let updated_any = !columns.is_empty();
+    if !updated_any && prompt_result.is_none() && body.auth_profile.is_none() {
+        return Err(AppError::bad_request("no fields to update"));
     }
 
-    Err(AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    if updated_any {
+        match crate::db::agent_read::update_agent_columns(pool, &id, columns).await {
+            Ok(false) => {
+                return Err(AppError::not_found("agent not found"));
+            }
+            Ok(true) => {}
+            Err(error) => {
+                return Err(AppError::database(format!("{error}")));
+            }
+        }
+    }
+
+    if let Some(ref auth_profile) = body.auth_profile {
+        super::provider_auth_profiles::apply_agent_auth_profile_patch(&id, auth_profile)?;
+    }
+
+    match load_agent_pg(pool, &id).await {
+        Ok(Some(agent)) => Ok((
+            StatusCode::OK,
+            Json(AgentUpdateResponse {
+                agent,
+                prompt: prompt_result,
+            }),
+        )),
+        Ok(None) => Err(AppError::database(
+            "agent update succeeded but readback failed",
+        )),
+        Err(error) => Err(AppError::database(error)),
+    }
 }
 
 fn update_duplicate_config_metadata(
@@ -741,18 +480,11 @@ pub(super) async fn duplicate_agent(
         return Err(AppError::bad_request("channel_id is required"));
     };
 
-    let source = if let Some(pool) = state.pg_pool_ref() {
-        match load_agent_pg(pool, &id).await {
-            Ok(Some(agent)) => agent,
-            Ok(None) => return Err(AppError::not_found("agent not found")),
-            Err(error) => return Err(AppError::internal(error).with_code(ErrorCode::Database)),
-        }
-    } else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let source = match load_agent_pg(pool, &id).await {
+        Ok(Some(agent)) => agent,
+        Ok(None) => return Err(AppError::not_found("agent not found")),
+        Err(error) => return Err(AppError::database(error)),
     };
 
     let provider = clean_optional_text(body.provider.clone())
@@ -796,30 +528,15 @@ pub(super) async fn duplicate_agent(
     let name_ko = clean_optional_text(body.name_ko.clone()).or(source.item.name_ko);
     let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or(source.item.avatar_emoji);
 
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
-    };
-    if let Err(error) = sqlx::query(
-        "UPDATE agents
-            SET name = $2, name_ko = $3, avatar_emoji = $4, updated_at = NOW()
-          WHERE id = $1",
+    crate::db::agent_read::update_duplicate_agent_metadata(
+        pool,
+        &new_agent_id,
+        &name,
+        name_ko.as_deref(),
+        avatar_emoji.as_deref(),
     )
-    .bind(&new_agent_id)
-    .bind(&name)
-    .bind(&name_ko)
-    .bind(&avatar_emoji)
-    .execute(pool)
     .await
-    {
-        return Err(
-            AppError::internal(format!("update duplicate metadata: {error}"))
-                .with_code(ErrorCode::Database),
-        );
-    }
+    .map_err(AppError::database)?;
 
     if let Err(error) = update_duplicate_config_metadata(
         &new_agent_id,
@@ -849,35 +566,16 @@ pub(super) async fn delete_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentDeleteResponse>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        match sqlx::query("DELETE FROM agents WHERE id = $1")
-            .bind(&id)
-            .execute(pool)
-            .await
-        {
-            Ok(result) if result.rows_affected() == 0 => {
-                return Err(AppError::not_found("agent not found"));
-            }
-            Ok(_) => {
-                // #2050 P1 finding 1 — broadcast agent_deleted to other dashboards.
-                crate::eventbus::emit_event(
-                    &state.broadcast_tx,
-                    "agent_deleted",
-                    json!({ "id": id }),
-                );
-                return Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })));
-            }
-            Err(error) => {
-                return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
-            }
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    match crate::db::agent_read::delete_agent_row(pool, &id).await {
+        Ok(false) => Err(AppError::not_found("agent not found")),
+        Ok(true) => {
+            // #2050 P1 finding 1 — broadcast agent_deleted to other dashboards.
+            crate::eventbus::emit_event(&state.broadcast_tx, "agent_deleted", json!({ "id": id }));
+            Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })))
         }
+        Err(error) => Err(AppError::database(format!("{error}"))),
     }
-
-    Err(AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
 }
 
 pub(super) async fn list_sessions(
@@ -890,17 +588,7 @@ pub(super) async fn list_sessions(
             "postgres pool unavailable",
         ));
     };
-    let rows = match sqlx::query(
-        "SELECT id, session_key, instance_id, agent_id, provider, status, active_dispatch_id,
-                model, tokens, cwd, to_char(last_heartbeat, 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
-         FROM sessions
-         WHERE status IN ('connected', 'turn_active', 'awaiting_bg', 'awaiting_user', 'idle', 'working')
-           AND closed_at IS NULL
-         ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    {
+    let rows = match crate::db::agent_read::list_open_session_rows(pool).await {
         Ok(rows) => rows,
         Err(error) => {
             return Err(AppError::new(
@@ -966,154 +654,5 @@ mod config_secret_tests {
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();
         assert_eq!(saved.agents[0].name, "Renamed");
-    }
-}
-
-#[cfg(test)]
-mod prompt_auto_commit_tests {
-    use std::path::Path;
-
-    fn git(repo: &Path, args: &[&str]) -> Vec<u8> {
-        let output = super::GitCommand::new()
-            .repo(repo)
-            .args(args)
-            .run_output()
-            .unwrap();
-        output.stdout
-    }
-
-    fn fixture(prompt: &str, tracked: bool) -> tempfile::TempDir {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path();
-        git(repo, &["init", "-q"]);
-        git(repo, &["config", "user.name", "Prompt test"]);
-        git(
-            repo,
-            &["config", "user.email", "prompt-test@example.invalid"],
-        );
-        git(repo, &["config", "commit.gpgsign", "false"]);
-        git(repo, &["config", "core.hooksPath", ".git/no-hooks"]);
-        std::fs::write(repo.join("unrelated.txt"), "base\n").unwrap();
-        std::fs::write(repo.join("worktree.txt"), "base\n").unwrap();
-        std::fs::write(repo.join("prompta.md"), "base\n").unwrap();
-        if tracked {
-            std::fs::write(repo.join(prompt), "old prompt\n").unwrap();
-        }
-        git(repo, &["add", "."]);
-        git(repo, &["commit", "-qm", "Initial"]);
-        std::fs::write(repo.join("unrelated.txt"), "staged\n").unwrap();
-        std::fs::write(repo.join("prompta.md"), "staged\n").unwrap();
-        git(repo, &["add", "unrelated.txt", "prompta.md"]);
-        std::fs::write(repo.join("unrelated.txt"), "staged plus unstaged\n").unwrap();
-        std::fs::write(repo.join("worktree.txt"), "unstaged\n").unwrap();
-        std::fs::write(repo.join(prompt), "new prompt\n").unwrap();
-        temp
-    }
-
-    fn unrelated_state(repo: &Path) -> Vec<Vec<u8>> {
-        vec![
-            git(
-                repo,
-                &[
-                    "diff",
-                    "--cached",
-                    "--binary",
-                    "--",
-                    "unrelated.txt",
-                    "worktree.txt",
-                    "prompta.md",
-                ],
-            ),
-            git(
-                repo,
-                &[
-                    "diff",
-                    "--binary",
-                    "--",
-                    "unrelated.txt",
-                    "worktree.txt",
-                    "prompta.md",
-                ],
-            ),
-            git(
-                repo,
-                &[
-                    "ls-files",
-                    "--stage",
-                    "--",
-                    "unrelated.txt",
-                    "worktree.txt",
-                    "prompta.md",
-                ],
-            ),
-            std::fs::read(repo.join("unrelated.txt")).unwrap(),
-            std::fs::read(repo.join("worktree.txt")).unwrap(),
-            std::fs::read(repo.join("prompta.md")).unwrap(),
-        ]
-    }
-
-    #[tokio::test]
-    async fn prompt_auto_commit_only_commits_requested_path_and_preserves_other_changes() {
-        for (prompt, tracked) in [
-            ("prompt.md", true),
-            ("-prompt[ab].md", true),
-            ("prompt[ab].md", true),
-            ("new prompt.md", false),
-        ] {
-            let temp = fixture(prompt, tracked);
-            let repo = temp.path();
-            let before = unrelated_state(repo);
-            let result = super::run_prompt_auto_commit(&repo.join(prompt), Some("Prompt only"))
-                .await
-                .unwrap();
-            assert_eq!(result["message"], "Prompt only");
-            assert_eq!(
-                git(
-                    repo,
-                    &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
-                ),
-                format!("{prompt}\n").into_bytes()
-            );
-            assert_eq!(
-                git(repo, &["show", &format!("HEAD:{prompt}")]),
-                b"new prompt\n"
-            );
-            assert_eq!(unrelated_state(repo), before);
-        }
-    }
-
-    #[tokio::test]
-    async fn prompt_auto_commit_failure_preserves_unrelated_index_and_worktree() {
-        let temp = fixture("prompt.md", true);
-        let repo = temp.path();
-        let before = unrelated_state(repo);
-        let head = git(repo, &["rev-parse", "HEAD"]);
-        git(repo, &["config", "commit.gpgsign", "true"]);
-        git(repo, &["config", "gpg.format", "openpgp"]);
-        git(
-            repo,
-            &[
-                "config",
-                "gpg.program",
-                repo.join("missing-signing-program").to_str().unwrap(),
-            ],
-        );
-        let response = super::write_prompt_at_path_if_changed(
-            &repo.join("prompt.md"),
-            "api prompt\n",
-            true,
-            None,
-        )
-        .await
-        .expect("a commit failure is reported in the response, not as an error");
-        assert_eq!(response["changed"], true);
-        let error = response["auto_commit"]["error"].as_str().unwrap();
-        assert!(error.starts_with("git commit prompt failed:"), "{error}");
-        assert_eq!(git(repo, &["rev-parse", "HEAD"]), head);
-        assert_eq!(unrelated_state(repo), before);
-        assert_eq!(
-            std::fs::read(repo.join("prompt.md")).unwrap(),
-            b"api prompt\n"
-        );
     }
 }

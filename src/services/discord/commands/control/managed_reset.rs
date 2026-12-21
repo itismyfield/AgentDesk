@@ -64,8 +64,9 @@ pub(in crate::services::discord) fn reset_managed_process_session(session_name: 
 
 pub(super) fn end_managed_process_session(session_name: &str) -> Result<bool, ()> {
     #[cfg(unix)]
-    let _fence = crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(session_name)
-        .map_err(|_| ())?;
+    let _fence =
+        crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(session_name)
+            .map_err(|_| ())?;
     Ok(end_process(session_name))
 }
 

@@ -87,10 +87,10 @@ async fn assert_repeated_restore(store: &Coordinator, source: &CheckpointEvent) 
             .unwrap()
             .unwrap();
         assert_source(&plan.packet, source);
-        let pending = pending_operation(CHANNEL).await.unwrap().unwrap();
-        let OperationPlan::Restore(plan) = pending.plan else {
-            panic!("expected a pending owner restore");
-        };
+        store.refresh(CHANNEL).await.unwrap();
+        let runtime = lock(&store.runtime);
+        let binding = runtime.binding_for_channel(CHANNEL).unwrap();
+        let plan = build_restore_plan(&binding, &runtime.restore_events(CHANNEL), true, "restart");
         assert_source(&plan.packet, source);
     }
 }

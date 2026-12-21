@@ -6,11 +6,11 @@ use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservati
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
-use crate::services::discord::queue_io::input_owner::{held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]

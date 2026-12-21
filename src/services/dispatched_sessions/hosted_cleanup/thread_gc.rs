@@ -34,9 +34,14 @@ where
     Fut: std::future::Future<Output = SessionPresence>,
 {
     collect(
-        pool, |key| { let result = probe(key); async move { result.await == SessionPresence::Missing } },
+        pool,
+        |key| {
+            let result = probe(key);
+            async move { result.await == SessionPresence::Missing }
+        },
         children,
-    ).await
+    )
+    .await
 }
 
 async fn collect<F, Fut>(pool: &PgPool, witness: F, children: &impl ChildStore) -> Vec<String>
@@ -58,7 +63,8 @@ where
         let Some(key) = row.session_key.clone() else {
             continue;
         };
-        if !super::cleanup_row_deletable(&row) || !idle_cleanup_session_is_unoccupied(pool, &key).await
+        if !super::cleanup_row_deletable(&row)
+            || !idle_cleanup_session_is_unoccupied(pool, &key).await
         {
             continue;
         }

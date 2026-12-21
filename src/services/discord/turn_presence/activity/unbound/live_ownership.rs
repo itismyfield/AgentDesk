@@ -137,9 +137,7 @@ impl OwnerInputs {
     pub(super) fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
         let mut owners = self.evidence.effective_owners(target);
         for (name, owner) in &mut owners {
-            if *owner != Some(target)
-                && self.nonces.get(name).is_some_and(Result::is_err)
-            {
+            if *owner != Some(target) && self.nonces.get(name).is_some_and(Result::is_err) {
                 *owner = None;
             }
         }

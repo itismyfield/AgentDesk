@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
-use crate::services::provider::{CancelToken, LegacyDispatchKind, ProviderKind};
+use crate::services::provider::{CancelToken, ProviderExecutionAdapter, ProviderKind};
 use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
 use crate::services::{claude, codex};
 
@@ -16,6 +16,7 @@ use crate::services::{claude, codex};
 mod owner_input;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
+use crate::services::turn_host::recheck_cold_dispatch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
@@ -27,7 +28,6 @@ pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
-use crate::services::turn_host::recheck_cold_dispatch;
 pub(super) mod replay_scope;
 mod stream_json_turn;
 pub(super) use stream_json_turn::AgyForeground;
@@ -374,13 +374,16 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         }),
         ..turn
     };
-    match turn.provider.legacy_streaming_dispatch_kind() {
-        LegacyDispatchKind::Claude => {
+    match turn.provider.execution_adapter() {
+        Some(ProviderExecutionAdapter::Claude) => {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(result) = claude_legacy_probe(turn.channel_id) {
                 if result.is_ok() {
                     let mut done = CLAUDE_LEGACY_DONE.lock().unwrap();
-                    if done.as_ref().is_some_and(|(channel, _)| *channel == turn.channel_id) {
+                    if done
+                        .as_ref()
+                        .is_some_and(|(channel, _)| *channel == turn.channel_id)
+                    {
                         let (_, result) = done.take().unwrap();
                         let _ = sender.send(StreamMessage::Done {
                             result,
@@ -390,27 +393,27 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 }
                 return result;
             }
-        claude::execute_command_streaming(
-            turn.prompt,
-            turn.session_id,
-            turn.working_dir,
-            sender,
-            turn.system_prompt,
-            Some(turn.allowed_tools),
-            Some(turn.cancel),
-            None,
-            Some(turn.channel_id),
-            Some(turn.provider.clone()),
-            turn.model,
-            turn.native_fast_mode,
-            turn.effort,
-            turn.compact_percent,
-            turn.compact_lower_bound_tokens,
-            turn.dispatch_type,
-        )
-        },
-        LegacyDispatchKind::Codex => codex::execute_command_streaming_request(
-            codex::CommandStreamingRequest {
+            claude::execute_command_streaming(
+                turn.prompt,
+                turn.session_id,
+                turn.working_dir,
+                sender,
+                turn.system_prompt,
+                Some(turn.allowed_tools),
+                Some(turn.cancel),
+                None,
+                Some(turn.channel_id),
+                Some(turn.provider.clone()),
+                turn.model,
+                turn.native_fast_mode,
+                turn.effort,
+                turn.compact_percent,
+                turn.compact_lower_bound_tokens,
+                turn.dispatch_type,
+            )
+        }
+        Some(ProviderExecutionAdapter::Codex) => {
+            codex::execute_command_streaming_request(codex::CommandStreamingRequest {
                 prompt: turn.prompt,
                 session_id: turn.session_id,
                 working_dir: turn.working_dir,
@@ -426,14 +429,14 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 fast_mode_enabled: turn.native_fast_mode,
                 goals_enabled: turn.codex_goals,
                 compact_token_limit: turn.compact_token_limit,
-            },
-        ),
-        LegacyDispatchKind::StreamJsonCli(dialect) => {
+            })
+        }
+        Some(ProviderExecutionAdapter::StreamJsonCli(dialect)) => {
             stream_json_turn::execute(dialect, &turn, sender)
         }
-        LegacyDispatchKind::Unsupported(name) => {
+        None => {
             let _ = sender.send(StreamMessage::Error {
-                message: format!("Provider '{}' is not installed", name),
+                message: format!("Provider '{}' is not installed", turn.provider.as_str()),
                 stdout: String::new(),
                 stderr: String::new(),
                 exit_code: None,
@@ -858,7 +861,6 @@ pub(crate) mod herdr_tests;
 #[cfg(test)]
 #[path = "provider_dispatch_codex_herdr_tests.rs"]
 mod codex_herdr_tests;
-
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod input_result;

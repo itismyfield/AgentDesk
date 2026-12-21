@@ -212,7 +212,10 @@ async fn thread_gc_keeps_unknown_host_and_probe_failure_before_delete_pg() {
     let unbound = "test-host:AgentDesk-claude-unbound";
     let id = seed_row(&pool, unbound).await;
     sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE id = $1")
-        .bind(id).execute(&pool).await.unwrap();
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let before = row_snapshot(&pool, id).await;
     let refused = "test-host:AgentDesk-claude-refused";
     let refused_id = seed_row(&pool, refused).await;
@@ -220,7 +223,8 @@ async fn thread_gc_keeps_unknown_host_and_probe_failure_before_delete_pg() {
     let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |candidate| async move {
         assert_eq!(candidate, refused);
         SessionPresence::ProbeFailed
-    }).await;
+    })
+    .await;
     assert!(deleted.is_empty());
     assert_eq!(row_snapshot(&pool, id).await, before);
     assert_eq!(row_snapshot(&pool, refused_id).await, refused_before);

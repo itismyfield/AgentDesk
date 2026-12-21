@@ -265,11 +265,11 @@
   supervised workers as `leader_only` or `worker_local`, and
   `src/server/worker_registry/registry.rs` applies that scope before startup.
   `policy_tick_loop` already uses a PG advisory lock in
-  `src/server/policy_tick.rs`, and `github_sync_loop` uses one in
+  `src/server/maintenance_tick.rs`, and `github_sync_loop` uses one in
   `src/server/mod.rs` (`github_sync_loop`); leader lease loss still needs per-loop self-fencing
   before every side effect is considered failover-safe.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
-  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/policy_tick.rs`).
+  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/maintenance_tick.rs`).
   This does not change the worker's classification — it stays `leader_only`
   behind the existing PG advisory lock — but it does mean the tick's auto-queue
   cleanup replay performs provider-runtime teardown
@@ -346,12 +346,9 @@ A nonterminal provider runs as a process rather than starting a terminal session
 
 - feature: `multinode / memory_cache`
 - canonical_modules: backend selection is in `src/services/memory/mod.rs`
-  (`build_resolved_memory_backend`); local memory reads are in
-  `src/services/memory/local.rs` (`LocalMemoryBackend`); Memento dedupe/cache
-  state is a process-wide `OnceLock` in `src/services/memory/memento_throttle.rs`
-  (`throttle_state`); recall cache helpers are `cached_recall_response` and
-  `store_recall_response` in the same file. Other process-local telemetry
-  includes observability globals in `src/services/observability/mod.rs`
+  (`build_resolved_memory_backend`); Memento call metrics live in a process-wide
+  hourly bucket map in `src/services/memory/memento_throttle.rs`
+  (`HOUR_BUCKETS`). Other process-local telemetry includes observability globals in `src/services/observability/mod.rs`
   (`OBSERVABILITY_RUNTIME`) and `src/services/observability/metrics.rs`
   (`GLOBAL_COUNTERS`).
 - legacy_modules: none.
@@ -377,7 +374,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Provider executions are node-owned | Herdr reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
-| Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
+| Memory/cache local | `src/services/memory/memento_throttle.rs` (`HOUR_BUCKETS`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
 
@@ -386,7 +383,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 - GitHub issue/body mutation: `src/github/mod.rs` (`comment_issue_with`,
   `create_issue_with_options`), `src/server/routes/github.rs`
   (`create_issue`).
-- Singleton policy ticks and global hook side effects: `src/server/policy_tick.rs`
+- Singleton policy ticks and global hook side effects: `src/server/maintenance_tick.rs`
   (`policy_tick_loop`) and `src/server/mod.rs` (`fire_tick_hook_by_name_with_timeout`).
 - Global cleanup and maintenance jobs registered as supervised workers:
   the leader-only entries of `src/server/worker_registry.rs` (`WORKER_SPECS`).
@@ -433,7 +430,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
   and any unleased outbox delivery.
 - Current anchors: gateway lease keepalive at
   `src/services/discord/runtime_bootstrap/gateway_lease.rs`, policy tick advisory lock in
-  `src/server/policy_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
+  `src/server/maintenance_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
   `src/server/mod.rs` (`github_sync_loop`), server cluster leader lease bootstrap at
   `src/services/cluster/node_registry.rs`, and leader-only worker self-fence in
   `src/server/worker_registry/registry.rs` (`supervise_leader_tokio_worker`).

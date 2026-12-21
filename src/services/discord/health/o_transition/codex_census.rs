@@ -98,7 +98,7 @@ pub(super) fn read(
             Pane { name, state }
         })
         .collect();
-    let bytes = serde_json::to_vec(&(contexts, &host.identity, &host.live))
-        .map_err(|e| e.to_string())?;
+    let bytes =
+        serde_json::to_vec(&(contexts, &host.identity, &host.live)).map_err(|e| e.to_string())?;
     Ok((panes, format!("sha256:{:x}", Sha256::digest(bytes))))
 }

@@ -23,8 +23,11 @@ impl RegistrationRace {
         std::fs::create_dir_all(&cwd).unwrap();
         let transcript = |session| {
             crate::services::claude_tui::transcript_tail::claude_transcript_path(
-                &cwd, session, Some(&home),
-            ).unwrap()
+                &cwd,
+                session,
+                Some(&home),
+            )
+            .unwrap()
         };
         let (a_path, b_path) = (transcript(&a), transcript(&b));
         std::fs::create_dir_all(a_path.parent().unwrap()).unwrap();
@@ -50,9 +53,19 @@ impl RegistrationRace {
         std::fs::write(
             session_host::session_temp_path(&tmux, "spawn_nonce"),
             &context.execution_nonce,
-        ).unwrap();
+        )
+        .unwrap();
         let payload = serde_json::json!({"session_id":b,"source":"clear","transcript_path":b_path});
-        Self { tmux, channel, a, b, a_path, b_path, context, payload }
+        Self {
+            tmux,
+            channel,
+            a,
+            b,
+            a_path,
+            b_path,
+            context,
+            payload,
+        }
     }
 
     fn envelope(&self) -> HookBindingEnvelope {
@@ -65,7 +78,10 @@ impl RegistrationRace {
     fn restore(&self, path: &std::path::Path) {
         dedupe::register_tmux_channel(&self.tmux, self.channel);
         assert!(dedupe::register_rehydrated_tmux_runtime_binding(
-            "claude", &self.tmux, self.channel, claude(path, &self.a),
+            "claude",
+            &self.tmux,
+            self.channel,
+            claude(path, &self.a),
         ));
         dedupe::register_provider_session("claude", &self.a, &self.tmux);
     }
@@ -197,8 +213,14 @@ fn an_old_hook_cannot_rebind_the_transcript_after_the_execution_marker_changes()
     ingress.send_envelope(&uri, &race.payload, Some(&uuid()), Some(&header));
     assert_eq!(events(race.channel).len(), before.len());
     assert_eq!(
-        dedupe::runtime_binding_for_tmux_session(&race.tmux).unwrap().session_id.as_deref(),
+        dedupe::runtime_binding_for_tmux_session(&race.tmux)
+            .unwrap()
+            .session_id
+            .as_deref(),
         Some(race.a.as_str()),
     );
-    assert_eq!(std::fs::read_to_string(marker).unwrap(), successor.execution_nonce);
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        successor.execution_nonce
+    );
 }

@@ -55,7 +55,9 @@ pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
 pub(in crate::services::discord) mod transcript_lines;
-pub use transcript_lines::{WatcherToolState, process_watcher_lines, process_watcher_lines_for_turn};
+pub use transcript_lines::{
+    WatcherToolState, process_watcher_lines, process_watcher_lines_for_turn,
+};
 
 pub use cleanup::SyntheticClaimSnapshot;
 // #3479 r9: completion-signal enum + pure derivation extracted; re-exported so
@@ -2508,15 +2510,6 @@ pub(super) mod tests {
     //     backstop window apply.
     // ===================================================================
 
-
-
-
-
-
-
-
-
-
     /// Window after which the #3277 fast path must have finalized a provably
     /// terminal watcher-owned turn: two interval-spaced probes build the
     /// streak, the pulled-in deadline elapses after `GATE_BACKSTOP`, plus
@@ -2527,10 +2520,4 @@ pub(super) mod tests {
             + RECONCILE_INTERVAL.as_secs() * 3
             + 3,
     );
-
-
-
-
-
-
 }

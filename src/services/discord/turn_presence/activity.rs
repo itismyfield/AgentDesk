@@ -179,7 +179,6 @@ pub struct Stamp {
 }
 
 #[cfg(unix)]
-
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
@@ -1014,7 +1013,9 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::session_host::{HostLiveness, operation_policy::historical_execution_liveness};
+        use crate::services::session_host::{
+            HostLiveness, operation_policy::historical_execution_liveness,
+        };
         historical_execution_liveness(session) != Some(HostLiveness::DeadOrAbsent)
     }
 

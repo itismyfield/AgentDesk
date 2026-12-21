@@ -343,8 +343,7 @@ pub(in crate::services::discord) use effort::{
     update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    herdr_codex, update_channel_fast_mode,
-    update_channel_model_override,
+    herdr_codex, update_channel_fast_mode, update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(

@@ -981,23 +981,22 @@ mod tests {
             std::fs::write(&marker, value.to_string()).unwrap();
             let alternative = root.path().join("other.jsonl");
             before_lock(move || {
-            match change {
-                "nonce" => value["codex_ownership"]["execution_nonce"] = "successor".into(),
-                "proof_seq" => value["codex_ownership"]["proof_seq"] = 8.into(),
-                "path" => {
-                    value["rollout_path"] =
-                        alternative.display().to_string().into()
+                match change {
+                    "nonce" => value["codex_ownership"]["execution_nonce"] = "successor".into(),
+                    "proof_seq" => value["codex_ownership"]["proof_seq"] = 8.into(),
+                    "path" => value["rollout_path"] = alternative.display().to_string().into(),
+                    "session" => value["session_id"] = "successor".into(),
+                    "declared_source" => {
+                        value["codex_ownership"]["ino"] = (metadata.ino() + 1).into()
+                    }
+                    "source" => {
+                        std::fs::rename(&source, source.with_extension("previous")).unwrap();
+                        std::fs::write(&source, "same transcript").unwrap();
+                        assert_ne!(std::fs::metadata(&source).unwrap().ino(), metadata.ino());
+                    }
+                    _ => unreachable!(),
                 }
-                "session" => value["session_id"] = "successor".into(),
-                "declared_source" => value["codex_ownership"]["ino"] = (metadata.ino() + 1).into(),
-                "source" => {
-                    std::fs::rename(&source, source.with_extension("previous")).unwrap();
-                    std::fs::write(&source, "same transcript").unwrap();
-                    assert_ne!(std::fs::metadata(&source).unwrap().ino(), metadata.ino());
-                }
-                _ => unreachable!(),
-            }
-            std::fs::write(&marker, value.to_string()).unwrap();
+                std::fs::write(&marker, value.to_string()).unwrap();
             });
             let error = RuntimeHintFence::acquire(&session).unwrap_err();
             assert!(error.contains("authority changed"), "{change}: {error}");

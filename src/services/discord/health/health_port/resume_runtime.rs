@@ -75,7 +75,6 @@ pub trait ResumeRuntimePort: Send + Sync {
         request: HostedResumeRequest,
         transition: tokio::sync::OwnedMutexGuard<()>,
     ) -> HostedResumeFuture<'_>;
-
 }
 
 pub struct ResumePorts<'a, R> {

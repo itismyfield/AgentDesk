@@ -131,8 +131,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
     )
     .await?;
 
-    if super::config::herdr_codex(effective_provider, runtime_channel_id, host.is_herdr())
-    {
+    if super::config::herdr_codex(effective_provider, runtime_channel_id, host.is_herdr()) {
         let shared_with_parent = runtime_channel_id != channel_id;
         return Ok(build_fast_relaunch_notice(
             effective_provider,

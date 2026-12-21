@@ -39,7 +39,11 @@ fn fresh(session: &str, path: &std::path::Path, prompt: &str, token: &CancelToke
 fn append(path: &std::path::Path, text: &str) {
     use std::io::Write;
     writeln!(
-        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap(),
         "{text}"
     )
     .unwrap();

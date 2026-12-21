@@ -461,7 +461,8 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
             drop(shared);
             drop(_runtime);
             let channel = 69_183_701;
-            let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+            let rig =
+                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
             let limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
             let path = rig.root.path().join("cold.jsonl");
             write(&path, &[prompt("A"), end()]);
@@ -478,13 +479,17 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
             drop(limits);
             drop(rig);
             let channel = 69_183_702;
-            let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+            let rig =
+                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
             let path = rig.root.path().join("full.jsonl");
             write(&path, &[prompt("B"), end()]);
             let size = std::fs::metadata(&path).unwrap().len();
             let _limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
             let _turn = rig.bind_transcript(&provider, &path).await;
-            assert_eq!(settled_reason(&rig.shared, &provider, channel).await, "closed");
+            assert_eq!(
+                settled_reason(&rig.shared, &provider, channel).await,
+                "closed"
+            );
             write(&path, &[end()]);
             assert!(std::fs::metadata(&path).unwrap().len() > size);
             assert_eq!(

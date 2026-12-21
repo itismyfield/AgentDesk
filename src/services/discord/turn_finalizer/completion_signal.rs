@@ -76,9 +76,8 @@ mod tests {
 
         let poll_budget = 256 * 1024;
         let root = tempfile::tempdir().unwrap();
-        let event = |kind: &str, id: &str| {
-            json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}})
-        };
+        let event =
+            |kind: &str, id: &str| json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}});
         let opener = event("task_started", "owned");
         let foreign = event("turn_aborted", "another");
         let own = event("turn_aborted", "owned");
@@ -143,9 +142,15 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let event = |kind: &str, id: &str| {
-            format!("{}\n", json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}}))
+            format!(
+                "{}\n",
+                json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}})
+            )
         };
-        let header = format!("{}\n", json!({"type":"session_meta","payload":{"id":"parent"}}));
+        let header = format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":"parent"}})
+        );
         let opened = header.clone() + &event("task_started", "a");
         for id in ["a", "b"] {
             let path = root.path().join(format!("{id}.jsonl"));
@@ -161,11 +166,15 @@ mod tests {
             )
             .unwrap();
             assert_ne!(reader.poll(256 * 1024).unwrap().state, TurnState::Idle);
-            let replacement = header.clone() + &event("task_started", id) + &event("turn_aborted", id);
+            let replacement =
+                header.clone() + &event("task_started", id) + &event("turn_aborted", id);
             std::fs::write(&path, &replacement).unwrap();
             let after = std::fs::metadata(&path).unwrap();
             assert_eq!(before.ino(), after.ino());
-            assert_eq!(after.len(), (opened.len() + event("turn_aborted", "a").len()) as u64);
+            assert_eq!(
+                after.len(),
+                (opened.len() + event("turn_aborted", "a").len()) as u64
+            );
 
             let result = reader.poll(256 * 1024);
             if id == "a" {
@@ -190,12 +199,17 @@ mod tests {
         ]);
         assert_eq!(
             completion_signal_from_transcript(
-                &ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui), transcript.path(),
+                &ProviderKind::Claude,
+                Some(RuntimeHandoffKind::ClaudeTui),
+                transcript.path(),
             ),
             CompletionSignal::Done
         );
         for (provider, runtime) in [
-            (ProviderKind::Claude, Some(RuntimeHandoffKind::ProcessBackend)),
+            (
+                ProviderKind::Claude,
+                Some(RuntimeHandoffKind::ProcessBackend),
+            ),
             (ProviderKind::Antigravity, None),
         ] {
             assert_eq!(

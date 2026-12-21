@@ -34,17 +34,22 @@ pub async fn runtime_target_holds(
     if token.tmux_session_name().is_some() || token.herdr_interrupt_state().is_some() {
         return false;
     }
-    let Ok(inflight) = super::inflight::legacy_channel_state_result(provider, channel_id.get()) else {
+    let Ok(inflight) = super::inflight::legacy_channel_state_result(provider, channel_id.get())
+    else {
         return false;
     };
     if inflight.as_ref().is_some_and(|row| {
-        row.provider != provider.as_str() || row.channel_id != channel_id.get()
-            || row.tmux_session_name.is_some() || row.turn_nonce.as_deref() != Some(nonce)
+        row.provider != provider.as_str()
+            || row.channel_id != channel_id.get()
+            || row.tmux_session_name.is_some()
+            || row.turn_nonce.as_deref() != Some(nonce)
     }) {
         return false;
     }
     token.captured_child_process().is_some_and(|process| {
-        process.identity.is_some_and(|identity| identity.matches(process.pid))
+        process
+            .identity
+            .is_some_and(|identity| identity.matches(process.pid))
     })
 }
 
@@ -54,11 +59,17 @@ pub async fn nameless_runtime_teardown(
     channel_id: ChannelId,
     caller: &str,
 ) -> Option<Arc<SharedData>> {
-    let shared = registry.shared_for_provider_on_channel(provider, channel_id).await?;
+    let shared = registry
+        .shared_for_provider_on_channel(provider, channel_id)
+        .await?;
     if super::host_defer_gate::nameless_channel_deferred(&shared, provider, channel_id.get()).await
         || !runtime_target_holds(&shared, provider, channel_id, None).await
     {
-        tracing::warn!(caller, channel_id = channel_id.get(), "no verified process turn");
+        tracing::warn!(
+            caller,
+            channel_id = channel_id.get(),
+            "no verified process turn"
+        );
         return None;
     }
     Some(shared)

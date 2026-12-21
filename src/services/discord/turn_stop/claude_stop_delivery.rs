@@ -1,7 +1,7 @@
-use super::interrupt_policy::*;
-use super::CancelToken;
 #[cfg(any(test, feature = "test-support"))]
 use super::Arc;
+use super::CancelToken;
+use super::interrupt_policy::*;
 
 pub(super) use super::claude_stop_identity::ClaudeStopTurnIdentity;
 

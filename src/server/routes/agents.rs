@@ -1,4 +1,4 @@
-use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
+use adk_runtime::services::transcript_view::list_transcripts_pg;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -8,20 +8,19 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AppState, agents_turn_target::start_metadata};
-use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dto::agents::{
-    AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
-};
+use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
+use crate::error::{AppError, AppResult};
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
     load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json,
 };
+use crate::services::agents::serialization::{
+    AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
+    AgentTranscriptsResponse,
+};
 use crate::services::agents::turn::{
-    AgentTurnLookupError, collect_turn_tool_events, find_agent_turn_session_pg,
-    inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
-    parse_local_timestamp_to_unix,
+    collect_turn_tool_events, inflight_recent_output, load_agent_turn_status_pg,
+    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
@@ -95,21 +94,6 @@ pub struct AgentHandoffBody {
     pub parent_turn_id: Option<String>,
 }
 
-fn pg_required_error() -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    )
-}
-
-fn pg_required_response() -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error": "postgres pool unavailable"})),
-    )
-}
-
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
     crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
 }
@@ -147,9 +131,7 @@ pub async fn agent_diag(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
 
     let session = match find_diag_session_pg(pool, &identifier).await {
         Ok(Some(session)) => session,
@@ -157,8 +139,7 @@ pub async fn agent_diag(
             return Err(AppError::not_found("agent/channel session not found"));
         }
         Err(error) => {
-            return Err(AppError::internal(format!("query diag session: {error}"))
-                .with_code(ErrorCode::Database));
+            return Err(AppError::database(format!("query diag session: {error}")));
         }
     };
 
@@ -168,7 +149,9 @@ pub async fn agent_diag(
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
     let inflight = load_inflight_snapshot(
-        session.provider.as_deref(), session.thread_channel_id.as_deref(), &session.session_key,
+        session.provider.as_deref(),
+        session.thread_channel_id.as_deref(),
+        &session.session_key,
     );
     let recent_output = inflight.as_ref().and_then(inflight_recent_output);
     let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
@@ -312,12 +295,12 @@ pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentSkillsResponse>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
         Ok(false) => return Err(AppError::not_found("agent not found")),
         Err(e) => {
-            return Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database));
+            return Err(AppError::database(format!("query: {e}")));
         }
     }
 
@@ -334,7 +317,7 @@ pub async fn agent_skills(
                 }),
             )
         })
-        .map_err(|e| AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
+        .map_err(|e| AppError::database(format!("query: {e}")))
 }
 
 /// GET /api/agents/:id/dispatched-sessions
@@ -342,7 +325,7 @@ pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentDispatchedSessionsResponse>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
     let guild_id = state
         .config
         .onboarding
@@ -353,9 +336,7 @@ pub async fn agent_dispatched_sessions(
             Json(AgentDispatchedSessionsResponse { sessions }),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => {
-            Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
     }
 }
 
@@ -364,15 +345,15 @@ pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
     match load_agent_turn_status_pg(pool, &id).await {
         Ok((mut body, bindings)) => {
             body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
             Ok((StatusCode::OK, Json(body)))
         }
-        Err(AgentTurnLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentTurnLookupError::Query(error)) => {
-            Err(AppError::internal(format!("query: {error}")).with_code(ErrorCode::Database))
+        Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
+        Err(AgentQueryLookupError::Query(error)) => {
+            Err(AppError::database(format!("query: {error}")))
         }
     }
 }
@@ -651,9 +632,7 @@ pub async fn agent_timeline(
     Path(id): Path<String>,
     Query(params): Query<TimelineQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
     match load_agent_timeline_pg_json(pool, &id, limit).await {
@@ -662,9 +641,7 @@ pub async fn agent_timeline(
             Json(json!(AgentTimelineResponse { events })),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => {
-            Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
     }
 }
 
@@ -674,14 +651,12 @@ pub async fn agent_transcripts(
     Path(id): Path<String>,
     Query(params): Query<TranscriptQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_required_error());
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
         Ok(false) => return Err(AppError::not_found("agent not found")),
         Err(e) => {
-            return Err(AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database));
+            return Err(AppError::database(format!("query: {e}")));
         }
     }
 
@@ -693,9 +668,7 @@ pub async fn agent_transcripts(
                 transcripts,
             })),
         )),
-        Err(e) => {
-            Err(AppError::internal(format!("transcripts: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(e) => Err(AppError::database(format!("transcripts: {e}"))),
     }
 }
 
@@ -727,7 +700,7 @@ pub async fn agent_handoff(
             "handoff",
             "pool_unavailable",
         );
-        return pg_required_response();
+        return super::respond::pool_unavailable();
     };
     let Some(registry) = state.health_registry.as_ref() else {
         super::imessage_input_notice::not_echoed(

@@ -186,8 +186,8 @@ use crate::services::discord::turn_completion_events::{
     TurnCompletionEvent, subscribe_turn_completion_events,
 };
 use crate::services::discord::{
-    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, inflight,
-    mailbox_snapshot, router,
+    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, inflight, mailbox_snapshot,
+    router,
 };
 use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::turn_orchestrator as orchestrator;

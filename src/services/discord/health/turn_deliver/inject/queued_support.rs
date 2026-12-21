@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use super::queued_provider::QueuedProvider;
-use super::{HumanInputRequest, Target, binding_key, busy_turn, live_tui_session, observe, row_key};
+use super::{
+    HumanInputRequest, Target, binding_key, busy_turn, live_tui_session, observe, row_key,
+};
 use crate::services::discord::SharedData;
 pub(super) use crate::services::discord::queue_io::human_input::{HEAD_UNKNOWN, RECONCILED};
 
@@ -33,10 +35,16 @@ pub(super) async fn queued_target_matches(
     claim
         && row.as_ref().map(row_key) == target.row
         && binding_key(&target.session) == target.binding
-        && live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
-            .await
-            .is_some_and(|(session, transcript, pane)| {
-                session == target.session && transcript == target.transcript && pane == target.herdr
-            })
+        && live_tui_session(
+            shared,
+            request.channel_id,
+            &request.provider,
+            runtime,
+            row.as_ref(),
+        )
+        .await
+        .is_some_and(|(session, transcript, pane)| {
+            session == target.session && transcript == target.transcript && pane == target.herdr
+        })
         && (!before_effect || busy_turn(runtime, &target.transcript).is_ok())
 }

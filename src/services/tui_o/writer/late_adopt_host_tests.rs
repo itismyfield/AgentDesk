@@ -139,10 +139,15 @@ async fn late_claude_first_output_after_failed_first_session() {
         let _root = crate::config::set_agentdesk_root_for_test(runtime);
         p5::set_test_root(Some(runtime));
         let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
-        let mut predecessor = std::process::Command::new(if before_start { "/usr/bin/true" } else { "/bin/cat" })
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn().unwrap();
+        let mut predecessor = std::process::Command::new(if before_start {
+            "/usr/bin/true"
+        } else {
+            "/bin/cat"
+        })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
         if before_start {
             assert!(predecessor.wait().unwrap().success());
         } else {
@@ -180,7 +185,10 @@ async fn late_claude_first_output_after_failed_first_session() {
             let waiter = std::thread::spawn(move || predecessor.wait());
             assert!(join_within(waiter, WAIT_CAP).unwrap().success());
             tc::cleanup_session_temp_files(logical);
-            assert_eq!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Absent);
+            assert_eq!(
+                observe_spawn_nonce_marker(logical),
+                SpawnNonceMarker::Absent
+            );
         };
         let mut retire = Some(end_predecessor);
         let successor = runtime.join("successor.jsonl");

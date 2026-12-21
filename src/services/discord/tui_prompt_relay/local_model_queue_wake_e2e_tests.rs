@@ -330,7 +330,10 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     let mut local_only_completion_rx = harness.subscribe_completions();
     let command_half = "<command-message>x</command-message>\n<command-name>/model</command-name>";
     let stdout_half = "<local-command-stdout>Set model to Fable 5</local-command-stdout>";
-    for (body, event) in [(command_half, "model-command"), (stdout_half, "model-stdout")] {
+    for (body, event) in [
+        (command_half, "model-command"),
+        (stdout_half, "model-stdout"),
+    ] {
         let prompt = crate::services::tui_prompt_dedupe::ObservedTuiPrompt {
             hosted_source: None,
             provider: "claude".into(),
@@ -338,8 +341,10 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
             prompt: body.into(),
             source_event_id: Some(event.into()),
             observed_at: chrono::Utc::now(),
-            external_input_lease_generation: crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-            ssh_direct_observation_generation: crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+            external_input_lease_generation:
+                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
+            ssh_direct_observation_generation:
+                crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
             hook_prompt_id: None,
             row_prompt_id: None,
             native_turn_id: None,
@@ -385,8 +390,10 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     assert_eq!(harness.prompt_anchor(tmux), None);
     assert!(
         !super::super::inflight::load_inflight_state_read_only(
-            &crate::services::provider::ProviderKind::Claude, channel_id.get(),
-        ).is_some_and(|row| row.turn_source == super::super::inflight::TurnSource::ExternalInput),
+            &crate::services::provider::ProviderKind::Claude,
+            channel_id.get(),
+        )
+        .is_some_and(|row| row.turn_source == super::super::inflight::TurnSource::ExternalInput),
         "local-only halves must not create synthetic inflight ownership"
     );
 

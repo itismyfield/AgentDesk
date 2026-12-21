@@ -1,5 +1,7 @@
 //! Submit the local Claude command using the input adapter for its pinned execution.
-use super::{PromptReadinessKind, TuiInputAction, final_prompt_ready, prompt_readiness_snapshot_from_capture};
+use super::{
+    PromptReadinessKind, TuiInputAction, final_prompt_ready, prompt_readiness_snapshot_from_capture,
+};
 use crate::services::claude_tui::{
     composer_lock,
     host_input::{InputRefusal, InputRun, InputTarget, MutationGate, run_plan},

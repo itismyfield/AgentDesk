@@ -1677,8 +1677,10 @@ mod git_pointer_fallback_tests {
                 42,
                 Some(hosted::wire(&retired)),
             ));
-            let owners =
-                with_sessions(HashSet::new(), vec![(Some(path.display().to_string()), lookup)]);
+            let owners = with_sessions(
+                HashSet::new(),
+                vec![(Some(path.display().to_string()), lookup)],
+            );
             let report = sweep(&path, owners);
             assert_eq!(report.removed_dirs, 1);
             assert!(!path.exists());

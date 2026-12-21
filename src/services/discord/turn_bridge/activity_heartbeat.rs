@@ -3,7 +3,8 @@
 use super::*;
 
 #[cfg(unix)]
-pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(30);
 
 fn active_turn_thread_channel_id(
     adk_session_name: Option<&str>,
@@ -47,9 +48,8 @@ async fn maybe_refresh_active_turn_activity_heartbeat_at(
     last_heartbeat_at: &mut Option<std::time::Instant>,
     now: std::time::Instant,
 ) {
-    if last_heartbeat_at.is_some_and(|last| {
-        now.duration_since(last) < ACTIVITY_HEARTBEAT_INTERVAL
-    }) {
+    if last_heartbeat_at.is_some_and(|last| now.duration_since(last) < ACTIVITY_HEARTBEAT_INTERVAL)
+    {
         return;
     }
 
@@ -303,8 +303,9 @@ pub async fn touch_session_activity(
 mod tests {
     use super::*;
 
-#[cfg(unix)]
-pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+    #[cfg(unix)]
+    pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration =
+        std::time::Duration::from_secs(30);
     use crate::db::test_postgres_db::TestPostgresDb;
     use std::time::Duration;
 

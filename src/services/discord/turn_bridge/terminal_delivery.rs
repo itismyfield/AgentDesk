@@ -845,7 +845,12 @@ mod tests {
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, b"1").unwrap();
         delivery_record::advance_watcher_confirmed_end(
-            &shared, &provider, channel, session, raw.len() as u64, "stopped_raw_test",
+            &shared,
+            &provider,
+            channel,
+            session,
+            raw.len() as u64,
+            "stopped_raw_test",
         );
         record_stopped_turn_terminal_replace_delivery(
             &shared,
@@ -1264,7 +1269,6 @@ mod tests {
             "placeholder cleanup must wait until all chunks commit"
         );
     }
-
 
     // #3041 P1-2: matrix tests for the BRIDGE delivery-lease wiring. These drive
     // `BridgeDeliveryLease::acquire` / `commit_and_advance` against a REAL

@@ -1,6 +1,6 @@
-use super::session_temp_path_read_only;
 #[cfg(test)]
 use super::session_temp_path;
+use super::session_temp_path_read_only;
 use crate::domain::host_observation::HostKind;
 pub use crate::domain::host_observation::HostKindMarker;
 

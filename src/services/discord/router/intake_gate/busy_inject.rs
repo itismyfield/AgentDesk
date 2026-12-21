@@ -9,9 +9,7 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::discord::health::{
-    InjectAttempt, SOURCE_OWNED,
-};
+use crate::services::discord::health::{InjectAttempt, SOURCE_OWNED};
 use crate::services::discord::inject_disposition;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};

@@ -259,7 +259,11 @@ pub fn validate_local(
     let nonce = binding["execution_nonce"]
         .as_str()
         .ok_or(NativeRefFailure::Malformed)?;
-    if binding["host"].as_str().and_then(crate::domain::host_observation::HostKind::from_persisted).is_none() {
+    if binding["host"]
+        .as_str()
+        .and_then(crate::domain::host_observation::HostKind::from_persisted)
+        .is_none()
+    {
         return Err(NativeRefFailure::Malformed);
     }
     if binding_context::observe_spawn_nonce_marker(owner) != SpawnNonceMarker::Known(nonce.into()) {

@@ -3,7 +3,9 @@
 pub mod launch_policy;
 mod project_trust;
 #[cfg(unix)]
-pub use launch_policy::{prepare_codex_herdr_launch, successor_hooks_ready, validate_herdr_fresh_argv};
+pub use launch_policy::{
+    prepare_codex_herdr_launch, successor_hooks_ready, validate_herdr_fresh_argv,
+};
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -269,7 +271,8 @@ mod tests {
         publish_cli("--dangerously-bypass-hook-trust --no-daemon");
         {
             let _hooks_disabled = Guard::set_value_after_shared_test_env_lock(
-                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS", std::ffi::OsStr::new("0"),
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+                std::ffi::OsStr::new("0"),
             );
             assert!(matches!(
                 codex_herdr_launch_admissible(),
@@ -340,7 +343,8 @@ mod tests {
             assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
             let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
             let _mode = Guard::set_value_after_shared_test_env_lock(
-                "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE", std::ffi::OsStr::new("legacy"),
+                "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
+                std::ffi::OsStr::new("legacy"),
             );
             assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
             return;
@@ -350,12 +354,18 @@ mod tests {
             .env("ADK_SOURCE_SNAPSHOT_CHILD", "1")
             .env("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE", "shadow")
             .output().unwrap();
-        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
         assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
 
         struct Restore(Option<CodexSourceMode>);
         impl Drop for Restore {
-            fn drop(&mut self) { SOURCE_MODE_TEST.set(self.0); }
+            fn drop(&mut self) {
+                SOURCE_MODE_TEST.set(self.0);
+            }
         }
         let _mode = Restore(SOURCE_MODE_TEST.get());
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -363,8 +373,11 @@ mod tests {
             crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
         for text in ["typo", "", "SHADOW"] {
             SOURCE_MODE_TEST.set(Some(CodexSourceMode::parse(Some(text))));
-            assert!(matches!(codex_herdr_launch_admissible(),
-                Err(CodexHerdrLaunchRefused::SourceModeInvalid("SourceModeInvalid"))
+            assert!(matches!(
+                codex_herdr_launch_admissible(),
+                Err(CodexHerdrLaunchRefused::SourceModeInvalid(
+                    "SourceModeInvalid"
+                ))
             ));
             assert!(!root.path().join("runtime/binding_contexts").exists());
         }
@@ -378,16 +391,30 @@ mod tests {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
         let prepared = PreparedIncarnation::prepare_pinned(
-            "codex", "test-archived-launch", Some(1), None, false,
-            Some(root.path().join("sessions")), (None, Some("verified".into())),
-        ).unwrap();
-        let archive = root.path().join("runtime/binding_evidence/codex")
+            "codex",
+            "test-archived-launch",
+            Some(1),
+            None,
+            false,
+            Some(root.path().join("sessions")),
+            (None, Some("verified".into())),
+        )
+        .unwrap();
+        let archive = root
+            .path()
+            .join("runtime/binding_evidence/codex")
             .join(format!("{}.json", prepared.context.execution_nonce));
         let canonical_meta = std::fs::metadata(&prepared.path).unwrap();
         let archive_meta = std::fs::metadata(&archive).unwrap();
-        assert_eq!((canonical_meta.dev(), canonical_meta.ino()), (archive_meta.dev(), archive_meta.ino()));
+        assert_eq!(
+            (canonical_meta.dev(), canonical_meta.ino()),
+            (archive_meta.dev(), archive_meta.ino())
+        );
         let bytes = std::fs::read(&archive).unwrap();
-        assert_eq!(serde_json::from_slice::<BindingContext>(&bytes).unwrap(), prepared.context);
+        assert_eq!(
+            serde_json::from_slice::<BindingContext>(&bytes).unwrap(),
+            prepared.context
+        );
         assert!(prepared.context.first_prompt_digest.is_none());
         std::fs::remove_file(&prepared.path).unwrap();
         assert_eq!(std::fs::read(archive).unwrap(), bytes);

@@ -62,23 +62,6 @@ impl SupervisedWorkerRegistry {
         }
     }
 
-    pub(crate) async fn run_boot_only_steps(&self) -> Result<()> {
-        for step in BOOT_ONLY_STEPS {
-            tracing::info!(
-                boot_step = step.name,
-                order = step.order,
-                responsibility = step.responsibility,
-                "running boot-only server step"
-            );
-            match step.id {
-                BootStepId::RefreshMemoryHealth => {
-                    super::super::refresh_memory_health_for_startup().await;
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn start_after_boot_reconcile(&mut self) -> Result<()> {
         self.start_stage(WorkerStartStage::AfterBootReconcile, None)
             .map(|_| ())
@@ -188,7 +171,7 @@ impl SupervisedWorkerRegistry {
                         };
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
                         rt.block_on(async {
-                            let work = super::super::policy_tick::policy_tick_loop(
+                            let work = super::super::maintenance_tick::policy_tick_loop(
                                 Some(tick_pg_pool.clone()),
                                 Some(tick_cluster_runtime.clone()),
                                 Some(shutdown.clone()),
@@ -449,57 +432,24 @@ impl SupervisedWorkerRegistry {
             let _epoch = LeaderOnlyWorkerEpoch::start(spec);
             tokio::select! {
                 _ = poll_leader_epoch(&cluster_runtime, epoch, async { make_future().await }) => {
-                    tracing::warn!(
-                        worker = spec.name,
-                        target = spec.target,
-                        observability_target = spec.target,
-                        kind = spec.kind.as_doc_str(),
-                        stage = spec.start_stage.as_doc_str(),
-                        order = spec.start_order,
-                        restart = spec.restart_policy.as_doc_str(),
-                        shutdown = spec.shutdown_policy.as_doc_str(),
-                        execution_scope = spec.execution_scope.as_doc_str(),
-                        owner = spec.owner,
-                        health = spec.health_owner,
-                        responsibility = spec.responsibility,
-                        notes = spec.notes,
+                    worker_event!(
+                        warn,
+                        spec,
                         "leader-only worker future exited"
                     );
                 }
                 _ = cluster_runtime.wait_until_leader_epoch_ends(epoch) => {
-                    tracing::warn!(
-                        worker = spec.name,
-                        target = spec.target,
-                        observability_target = spec.target,
-                        kind = spec.kind.as_doc_str(),
-                        stage = spec.start_stage.as_doc_str(),
-                        order = spec.start_order,
-                        restart = spec.restart_policy.as_doc_str(),
-                        shutdown = spec.shutdown_policy.as_doc_str(),
-                        execution_scope = spec.execution_scope.as_doc_str(),
-                        owner = spec.owner,
-                        health = spec.health_owner,
-                        responsibility = spec.responsibility,
-                        notes = spec.notes,
+                    worker_event!(
+                        warn,
+                        spec,
                         instance_id = cluster_runtime.instance_id(),
                         "leader-only worker self-fenced after cluster leadership was lost"
                     );
                 }
                 _ = wait_until_shutdown(shutdown.clone()) => {
-                    tracing::info!(
-                        worker = spec.name,
-                        target = spec.target,
-                        observability_target = spec.target,
-                        kind = spec.kind.as_doc_str(),
-                        stage = spec.start_stage.as_doc_str(),
-                        order = spec.start_order,
-                        restart = spec.restart_policy.as_doc_str(),
-                        shutdown = spec.shutdown_policy.as_doc_str(),
-                        execution_scope = spec.execution_scope.as_doc_str(),
-                        owner = spec.owner,
-                        health = spec.health_owner,
-                        responsibility = spec.responsibility,
-                        notes = spec.notes,
+                    worker_event!(
+                        info,
+                        spec,
                         "leader-only worker supervisor shutting down"
                     );
                     break;
@@ -533,41 +483,10 @@ impl SupervisedWorkerRegistry {
     }
 
     pub(super) fn log_start(&self, spec: WorkerSpec) {
-        tracing::info!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
-            "starting supervised worker"
-        );
+        worker_event!(info, spec, "starting supervised worker");
     }
 
     pub(super) fn log_skip(&self, spec: WorkerSpec, reason: &str) {
-        tracing::info!(
-            worker = spec.name,
-            target = spec.target,
-            observability_target = spec.target,
-            kind = spec.kind.as_doc_str(),
-            stage = spec.start_stage.as_doc_str(),
-            order = spec.start_order,
-            restart = spec.restart_policy.as_doc_str(),
-            shutdown = spec.shutdown_policy.as_doc_str(),
-            execution_scope = spec.execution_scope.as_doc_str(),
-            owner = spec.owner,
-            health = spec.health_owner,
-            responsibility = spec.responsibility,
-            notes = spec.notes,
-            reason,
-            "skipping supervised worker"
-        );
+        worker_event!(info, spec, reason, "skipping supervised worker");
     }
 }

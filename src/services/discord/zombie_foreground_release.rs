@@ -449,13 +449,20 @@ mod tests {
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
             let outcome =
-                release_zombie_foreground_turn(&shared, &provider, channel_id, "unmeasured")
-                    .await;
-            assert_eq!(outcome.verdict, Some(ZombieForegroundVerdict::HoldTuiNotIdle));
+                release_zombie_foreground_turn(&shared, &provider, channel_id, "unmeasured").await;
+            assert_eq!(
+                outcome.verdict,
+                Some(ZombieForegroundVerdict::HoldTuiNotIdle)
+            );
             assert!(!outcome.released);
             assert!(!outcome.queue_kickoff_scheduled);
             let snapshot = shared.mailbox(channel_id).snapshot().await;
-            assert!(snapshot.cancel_token.as_ref().is_some_and(|active| Arc::ptr_eq(active, &token)));
+            assert!(
+                snapshot
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &token))
+            );
             assert_eq!(snapshot.intervention_queue.len(), 1);
         }
 
@@ -481,7 +488,10 @@ mod tests {
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
             let mut child = registered_child(&token);
-            assert_eq!(super::super::tui_structurally_idle(&provider, &token), Some(false));
+            assert_eq!(
+                super::super::tui_structurally_idle(&provider, &token),
+                Some(false)
+            );
             let live =
                 release_zombie_foreground_turn(&shared, &provider, channel_id, "test/live").await;
             assert_eq!(live.verdict, Some(ZombieForegroundVerdict::HoldTuiNotIdle));

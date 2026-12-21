@@ -440,7 +440,8 @@ pub async fn run_terminal_outcome_delivery(
         // An empty-response notice or TUI chrome is no answer, so it sends without a claim.
         let answerless =
             o_notice || no_answer(&full_response, response_sent_offset, &delivery_response);
-        let body_claim = (!answerless).then(|| bridge_body_claim(channel_id, &inflight_state, direct));
+        let body_claim =
+            (!answerless).then(|| bridge_body_claim(channel_id, &inflight_state, direct));
         if o_body_cut.is_err() || silent_turn_handled {
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);

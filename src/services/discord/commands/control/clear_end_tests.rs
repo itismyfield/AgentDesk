@@ -117,11 +117,7 @@ impl Managed {
         let key = key(shared, channel, provider, None)
             .await
             .expect("session key");
-        Self {
-            tmux,
-            alive,
-            key,
-        }
+        Self { tmux, alive, key }
     }
 
     fn untouched(&self) -> bool {
@@ -221,10 +217,9 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
             _ => None,
         };
 
-        let reset = reset_channel_provider_state(
-            &http, &shared, &provider, channel, true, false, start,
-        )
-        .await;
+        let reset =
+            reset_channel_provider_state(&http, &shared, &provider, channel, true, false, start)
+                .await;
         let recorded = occupancy(&pool, &managed.key, &dispatch).await;
         let selectors = stored_selectors(&pool, &managed.key).await;
         assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
@@ -236,7 +231,11 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         );
         assert_eq!(
             recorded,
-            ("turn_active".into(), (case != "missing").then_some(dispatch), "dispatched".into()),
+            (
+                "turn_active".into(),
+                (case != "missing").then_some(dispatch),
+                "dispatched".into()
+            ),
             "{case}"
         );
         assert_eq!(selectors.0.as_deref(), Some(OLD_SESSION), "{case}");

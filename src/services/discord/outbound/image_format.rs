@@ -1,4 +1,4 @@
-pub use crate::services::message_outbox::MAX_IMAGE_BYTES;
+pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {

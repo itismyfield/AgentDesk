@@ -137,10 +137,14 @@ pub(super) async fn managed_reset_refusal(
     match host_decision_of(shared, provider, channel_id.get()).await {
         HostDecision::Unconfigured => {}
         HostDecision::Herdr { endpoint_key, .. } => {
-            return Some(format!("Herdr 실행은 등록된 호스트에서만 초기화할 수 있어요({endpoint_key})"));
+            return Some(format!(
+                "Herdr 실행은 등록된 호스트에서만 초기화할 수 있어요({endpoint_key})"
+            ));
         }
         HostDecision::Hold(reason) => {
-            return Some(format!("실행 호스트를 확인하지 못해 초기화하지 않았어요({reason})"));
+            return Some(format!(
+                "실행 호스트를 확인하지 못해 초기화하지 않았어요({reason})"
+            ));
         }
     }
     if super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get()).await {

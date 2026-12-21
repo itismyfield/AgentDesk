@@ -793,20 +793,9 @@ Numbered I17 for the same reason I16 is not I13: `docs/design/4987-relay-reachab
   `terminal_frame_without_owner_or_record` (the loss that left no record
   either). The DLQ row has no redelivery consumer, and NO operator path back
   either — nothing here may be read as promising one, because no such surface
-  exists. Verified at `5f10fd4291`: `relay_dead_letter` exposes `insert`,
-  `prune_expired`, `record_detached`, `record_detached_reporting`,
-  `claim_pending_redeliveries` and `settle_redelivery`. The last two landed as
-  accessors ahead of any consumer and have NO caller outside tests — the only
-  non-test occurrences of either name in the tree are its own definition and one
-  doc comment. So although the module now holds a claiming
-  `SELECT ... FOR UPDATE SKIP LOCKED` and a settling `UPDATE`, nothing at this
-  commit executes either one outside a test.
-  Outside that module `redelivery_state` appears only in the migration that
-  declares the column, `0120_relay_dead_letter_redelivery.sql`, which adds it and
-  indexes it without reading a row back — no CLI, no operator surface anywhere.
-  So a row written and never claimed has nowhere to go, which
-  is what "no redelivery consumer" means here. This records the state of this
-  commit and claims nothing about a later one.
+  exists. `relay_dead_letter` exposes `insert`, `prune_expired`,
+  `record_detached` and `record_detached_reporting`; `redelivery_state` is only
+  written by its column default, and no CLI or operator surface reads a row back.
 - Violation surface: the record is fire-and-forget by construction
   (`relay_dead_letter::record_detached_reporting` never blocks the watcher loop),
   so the invariant is decided by the WRITE, not by the presence of a pool —

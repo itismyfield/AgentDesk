@@ -255,9 +255,9 @@ impl Plan<'_> {
         }
         if claude
             && self.confirmed == 0
-            && self.cancel_token.is_some_and(|token| {
-                !token.native_stop.receipt_sink().writer_first_key()
-            })
+            && self
+                .cancel_token
+                .is_some_and(|token| !token.native_stop.receipt_sink().writer_first_key())
         {
             self.gate.discard();
             return Err(InputRun::Cancelled { confirmed: 0 });
@@ -389,7 +389,6 @@ impl InputTarget {
             TargetHost::Conflict { .. } => Self::Refused(InputRefusal::Conflict),
         }
     }
-
 }
 
 impl MutationGate for HerdrTarget {
@@ -534,9 +533,7 @@ pub enum HostInputOutcome {
     Busy,
     UnknownTranscript,
     Refused(InputRefusal),
-    Indeterminate {
-        confirmed: usize,
-    },
+    Indeterminate { confirmed: usize },
     Cancelled,
 }
 
@@ -642,7 +639,6 @@ mod spy {
             hook(action);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -663,5 +659,4 @@ mod tests {
         assert!(!run(Ok(HostMutation::Indeterminate("reply lost".into()))).unsent());
         assert!(!run(Err(HostError::Timeout)).unsent());
     }
-
 }

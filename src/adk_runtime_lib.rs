@@ -110,7 +110,6 @@ pub mod services {
     pub mod dcserver_singleton;
     pub mod discord_http;
     pub mod disk_monitor;
-    pub mod dispatch_gate;
     pub mod git;
     pub mod herdr_admission;
     pub mod herdr_launch;
@@ -146,7 +145,6 @@ pub mod services {
     pub mod session_identity_metadata;
     pub mod settings;
     pub mod stream_json_cli;
-    pub mod task_completion_v1;
     pub mod terminal_status_formatting;
     #[allow(dead_code)]
     pub mod termination_audit;

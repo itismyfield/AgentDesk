@@ -7,7 +7,7 @@
 
 use std::sync::OnceLock;
 
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Runtime pool, set once at boot by `crate::server::run`, for callers with no
@@ -92,8 +92,8 @@ pub async fn consume_cancel_tombstone(
     let mut tx = pool.begin().await?;
 
     // Row locks keep a concurrent consume (any worker or dcserver) from double-suppressing.
-    let rows = sqlx::query(
-        "SELECT id, tmux_session_name, stop_output_offset
+    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, stop_output_offset
          FROM cancel_tombstones
          WHERE channel_id = $1
            AND recorded_at >= NOW() - ($2::bigint || ' seconds')::interval
@@ -108,10 +108,7 @@ pub async fn consume_cancel_tombstone(
     .await?;
 
     let mut suppress_ids: Vec<i64> = Vec::new();
-    for row in rows {
-        let id: i64 = row.try_get("id")?;
-        let stop_offset: Option<i64> = row.try_get("stop_output_offset")?;
-
+    for (id, stop_offset) in rows {
         if let (Some(stop), Some(current)) = (stop_offset, current_output_offset)
             && current > stop.saturating_add(CANCEL_TEARDOWN_GRACE_BYTES)
         {

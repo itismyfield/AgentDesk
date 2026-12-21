@@ -1,9 +1,7 @@
 //! End the stored incarnation under its local transition, without clear's queue mutations.
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::session_host::{
-    current_tmux_owner_marker, try_with_tmux_source_authority,
-};
+use crate::services::session_host::{current_tmux_owner_marker, try_with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, sync::Arc};
@@ -161,8 +159,7 @@ where
         SpawnNonceMarker::Absent => {
             #[cfg(unix)]
             {
-                return if crate::services::session_backend::process_session_pid(owner).is_none()
-                {
+                return if crate::services::session_backend::process_session_pid(owner).is_none() {
                     archive_completed(shared, row).await
                 } else {
                     Response::IdentityChanged
@@ -288,8 +285,7 @@ async fn normal_end(
         );
         validation?;
         let removed = super::super::managed_reset::end_process(authority.session());
-        if !removed && crate::services::session_backend::process_session_pid(owner).is_none()
-        {
+        if !removed && crate::services::session_backend::process_session_pid(owner).is_none() {
             crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
                 authority,
                 owner,
@@ -352,7 +348,8 @@ async fn inflight_ready(
         return Ok(Some(state));
     }
     let gone = native["host"] == "process"
-        && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap()).is_none();
+        && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
+            .is_none();
     if fenced && disposition == "withheld" && (gone || native_completed(shared, &state)?) {
         return Ok(Some(state));
     }

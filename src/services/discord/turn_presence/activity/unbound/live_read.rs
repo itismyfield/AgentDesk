@@ -90,14 +90,9 @@ async fn collect(
     channel: ChannelId,
     ports: Arc<LivePorts>,
 ) -> Result<(Observed, Box<Snapshot>, Option<HoldLeaf>), String> {
-    let (snapshot, next) =
-        Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
+    let (snapshot, next) = Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
     if !snapshot.same_inputs(&next) {
-        return Ok((
-            observed(Activity::Unknown, "superseded"),
-            snapshot,
-                None,
-        ));
+        return Ok((observed(Activity::Unknown, "superseded"), snapshot, None));
     }
     let (answer, hold) = match snapshot.verdict(shared) {
         Verdict::Absent(_) => (observed(Activity::Idle, "no_session"), None),

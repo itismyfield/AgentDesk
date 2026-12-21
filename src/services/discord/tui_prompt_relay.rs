@@ -242,8 +242,13 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     let task_notification =
         task_notification_prompt::observe(shared, &prompt, channel_id, injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
-        shared, &prompt, channel_id, &relay_prompt_decision, task_notification,
-    ).await;
+        shared,
+        &prompt,
+        channel_id,
+        &relay_prompt_decision,
+        task_notification,
+    )
+    .await;
 }
 
 async fn relay_local_only_control(
@@ -334,36 +339,47 @@ fn owner_channel_for_tmux_session(
     crate::services::session_host::thread_host::execution_for(channel, provider).endpoint()?;
     if matches!(emission_kind, RelayEmissionKind::Poll) {
         let row = super::inflight::load_inflight_state(provider, channel)?;
-        let nonce = row.hosted_execution_nonce.as_deref().filter(|value| !value.is_empty())?;
+        let nonce = row
+            .hosted_execution_nonce
+            .as_deref()
+            .filter(|value| !value.is_empty())?;
         if row.hosted_record_id.is_none()
             || row.turn_source != TurnSource::ExternalInput
             || row.tmux_session_name.as_deref() != Some(tmux_session_name)
         {
             return None;
         }
-        crate::services::session_host::with_tmux_source_authority(tmux_session_name, |authority| {
-            use crate::services::session_host;
-            let marker = session_host::session_temp_path_read_only(tmux_session_name, "spawn_nonce");
-            if dedupe::owner_channel_for_tmux_session(tmux_session_name) != Some(channel)
-                || session_host::execution_closing(nonce)
-                || !std::fs::symlink_metadata(&marker).ok()?.is_file()
-                || std::fs::read_to_string(&marker).ok()?.trim() != nonce
-            {
-                return None;
-            }
-            let binding = dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
-            let session = binding.session_id.as_deref()?;
-            if row.session_id.as_deref() != Some(session)
-                || row.output_path.as_deref() != Some(binding.output_path.as_str())
-            {
-                return None;
-            }
-            let pin = hosted_source::capture(
-                provider.as_str(), tmux_session_name, channel,
-                Path::new(&binding.output_path), Some(session),
-            )?;
-            (pin.execution_nonce == nonce && hosted_source::validate(&pin)).then_some(())
-        })?;
+        crate::services::session_host::with_tmux_source_authority(
+            tmux_session_name,
+            |authority| {
+                use crate::services::session_host;
+                let marker =
+                    session_host::session_temp_path_read_only(tmux_session_name, "spawn_nonce");
+                if dedupe::owner_channel_for_tmux_session(tmux_session_name) != Some(channel)
+                    || session_host::execution_closing(nonce)
+                    || !std::fs::symlink_metadata(&marker).ok()?.is_file()
+                    || std::fs::read_to_string(&marker).ok()?.trim() != nonce
+                {
+                    return None;
+                }
+                let binding =
+                    dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
+                let session = binding.session_id.as_deref()?;
+                if row.session_id.as_deref() != Some(session)
+                    || row.output_path.as_deref() != Some(binding.output_path.as_str())
+                {
+                    return None;
+                }
+                let pin = hosted_source::capture(
+                    provider.as_str(),
+                    tmux_session_name,
+                    channel,
+                    Path::new(&binding.output_path),
+                    Some(session),
+                )?;
+                (pin.execution_nonce == nonce && hosted_source::validate(&pin)).then_some(())
+            },
+        )?;
     }
     Some(ChannelId::new(channel))
 }

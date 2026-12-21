@@ -249,7 +249,10 @@ fn herdr_terminal_body_applies_mirror_superset_and_append_once() {
         std::fs::write(&path, &rollout).unwrap();
         let token = herdr_token(false);
         let (result, frames) = read_rollout(&path, &token, true, |_, _| true);
-        assert!(matches!(result, ReadOutputResult::Completed { .. }), "{case}");
+        assert!(
+            matches!(result, ReadOutputResult::Completed { .. }),
+            "{case}"
+        );
         let (kind, offset, body, _) = terminal_proof(&frames);
         assert_eq!(kind, NativeTerminalKind::Completed, "{case}");
         assert_eq!(offset as usize, rollout.len() - terminal.len(), "{case}");

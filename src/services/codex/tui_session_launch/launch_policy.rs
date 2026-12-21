@@ -268,9 +268,9 @@ pub fn validate_herdr_fresh_argv(
 
 #[cfg(all(test, unix))]
 mod fresh_tests;
-#[cfg(all(test, unix))]
-mod resume_tests;
 #[cfg(test)]
 mod option_contract_tests;
+#[cfg(all(test, unix))]
+mod resume_tests;
 #[cfg(all(test, unix))]
 mod symlink_home_tests;

@@ -106,31 +106,25 @@ pub async fn session_output<R>(
     };
 
     let forward_context = ForwardCallerContext::from(&state);
-    if let Err(response) = session_forwarding::enforce_receiver_fence(
+    match resolve_forwarded_session(
+        &forward_context,
         &headers,
         owner_instance_id.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        return response;
-    }
-    if !session_forwarding::is_forwarded_request(&headers) {
-        match session_forwarding::resolve_forward_target(
-            &forward_context,
-            owner_instance_id.as_deref(),
-            pool,
-        )
-        .await
-        {
-            ForwardResolution::Local => {}
-            ForwardResolution::Forward(target) => {
-                return session_forwarding::forward_session_output(
-                    &forward_context, &target, id, effective_lines,
-                ).await;
-            }
-            ForwardResolution::Unavailable { status, body } => {
-                return (status, Json(body));
-            }
+        pool,
+    )
+    .await
+    {
+        Ok(ForwardResolution::Forward(target)) => {
+            return session_forwarding::forward_session_output(
+                &forward_context,
+                &target,
+                id,
+                effective_lines,
+            )
+            .await;
         }
+        Ok(_) => {}
+        Err(reply) => return reply,
     }
 
     let capture_clock = || {

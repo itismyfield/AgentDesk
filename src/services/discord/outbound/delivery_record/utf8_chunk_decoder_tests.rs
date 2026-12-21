@@ -90,7 +90,10 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
         let new_file = std::fs::File::open(&path).unwrap();
         let new_identity = SourceFileIdentity::from_open_file(&new_file);
         assert_ne!(identity, new_identity);
-        let next = ReadIdentity { source_file: new_identity, ..source };
+        let next = ReadIdentity {
+            source_file: new_identity,
+            ..source
+        };
         let mut decoder = Utf8ChunkDecoder::default();
         decoder.decode_source(&original[..1], 20, source);
         let decoded = decoder.decode_source(&original[1..], 21, next);

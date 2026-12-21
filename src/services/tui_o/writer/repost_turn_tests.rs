@@ -262,10 +262,46 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     let provider = ProviderKind::Claude;
     let key = || async { None };
     assert_eq!(posted, Step::Done);
-    assert!(turn_host::refusal_before_turn(Some(&pool), &provider, CHANNEL, key, true, ExecutionMode::NonTerminal).await.is_none());
-    assert!(matches!(turn_host::for_key(Some(&pool), &provider, CHANNEL, None, true, ExecutionMode::NonTerminal).await, TurnHost::NonTerminal));
-    assert!(matches!(turn_host::refusal_before_turn(Some(&pool), &provider, CHANNEL, key, true, ExecutionMode::Interactive).await, Some(HerdrRefusal::HostUnconfigured)));
-    assert!(matches!(turn_host::for_turn(Some(&pool), &provider, CHANNEL, None).await, TurnHost::Refused(HerdrRefusal::HostUnconfigured)));
+    assert!(
+        turn_host::refusal_before_turn(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            key,
+            true,
+            ExecutionMode::NonTerminal
+        )
+        .await
+        .is_none()
+    );
+    assert!(matches!(
+        turn_host::for_key(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            None,
+            true,
+            ExecutionMode::NonTerminal
+        )
+        .await,
+        TurnHost::NonTerminal
+    ));
+    assert!(matches!(
+        turn_host::refusal_before_turn(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            key,
+            true,
+            ExecutionMode::Interactive
+        )
+        .await,
+        Some(HerdrRefusal::HostUnconfigured)
+    ));
+    assert!(matches!(
+        turn_host::for_turn(Some(&pool), &provider, CHANNEL, None).await,
+        TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+    ));
     assert_eq!(harness.port.posts(), ["ignored-home-row"]);
     assert_eq!(read().await, before, "residual home row is untouched");
     pool.close().await;

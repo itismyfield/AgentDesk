@@ -584,7 +584,15 @@ async fn lost_lease() {
     let channel = ChannelId::new(A);
     let session = &leg.binding.expected_session_name;
     let generation = shared.restart.current_generation;
-    let key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(channel, generation, 0, None, None, Some(0), "watcher");
+    let key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
+        channel,
+        generation,
+        0,
+        None,
+        None,
+        Some(0),
+        "watcher",
+    );
     let watcher = LeaseHolder::Watcher { instance_id: 7 };
     let deadline = lease_now_ms() + 60_000;
     let cell = shared.delivery_lease(channel);

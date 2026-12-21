@@ -8,10 +8,10 @@ use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 
 use super::AppState;
-use super::respond::{Reply, ok, pool_unavailable_error};
-use super::session_activity::SessionActivityResolver;
+use super::respond::{Reply, ok, require_config_pool};
 use crate::db::session_status::is_active_status;
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{AppError, AppResult};
+use crate::services::session_activity::SessionActivityResolver;
 
 #[derive(Debug, Deserialize)]
 pub struct MementoStatsQuery {
@@ -164,10 +164,8 @@ async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
 
 /// GET /api/stats
 pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<DashboardStats>> {
-    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
-    let body = get_stats_pg(pool)
-        .await
-        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
+    let pool = require_config_pool(state.pg_pool_ref())?;
+    let body = get_stats_pg(pool).await.map_err(AppError::database)?;
     Ok(Json(body))
 }
 

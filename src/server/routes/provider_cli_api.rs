@@ -3,17 +3,18 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use chrono::Utc;
-use serde_json::{Value, json};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
 
-use crate::services::provider_cli::io::{
-    load_migration_state, load_registry, load_smoke_result, save_migration_state,
-};
 use crate::services::provider_cli::orchestration::{
     PromoteMigrationError, PromotePolicy, clear_provider_channel_overrides,
     promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::MigrationState;
+use crate::services::provider_cli::registry::{
+    load_migration_state, load_registry, load_smoke_result, save_migration_state,
+};
 use crate::services::provider_cli::upgrade::transition;
 use crate::services::provider_cli::{
     MigrationDiagnostics, ProviderCliActionRequest, ProviderCliStatusResponse, ProviderDiagnostics,
@@ -29,13 +30,7 @@ const ALL_PROVIDERS: &[&str] = &["codex", "claude"];
 pub async fn get_provider_cli_status(
     State(_state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    let root = crate::config::runtime_root().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "runtime root not configured",
-        )
-    })?;
+    let root = runtime_root()?;
 
     let registry = load_registry(&root)
         .map_err(|e| AppError::internal(format!("load registry: {e}")))?
@@ -91,7 +86,7 @@ pub async fn patch_provider_cli(
     State(_state): State<AppState>,
     Path(provider): Path<String>,
     Json(body): Json<ProviderCliActionRequest>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderCliActionResponse>> {
     let action = match body.action.as_str() {
         "confirm_promote" => ProviderCliApiAction::ConfirmPromote,
         "rollback" => ProviderCliApiAction::Rollback,
@@ -105,13 +100,7 @@ pub async fn patch_provider_cli(
         )));
     }
 
-    let root = crate::config::runtime_root().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "runtime root not configured",
-        )
-    })?;
+    let root = runtime_root()?;
 
     let mut migration = load_migration_state(&root, &provider)
         .map_err(|e| AppError::internal(format!("load migration state: {e}")))?
@@ -154,15 +143,30 @@ pub async fn patch_provider_cli(
             .map_err(|e| AppError::internal(format!("save migration state: {e}")))?;
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "provider": provider,
-            "action": body.action,
-            "state": migration_state_wire_value(&migration.state),
-            "updated_at": migration.updated_at,
-        })),
-    ))
+    Ok(Json(ProviderCliActionResponse {
+        action: body.action,
+        provider,
+        state: migration_state_wire_value(&migration.state),
+        updated_at: migration.updated_at,
+    }))
+}
+
+#[derive(Serialize)]
+pub struct ProviderCliActionResponse {
+    action: String,
+    provider: String,
+    state: String,
+    updated_at: DateTime<Utc>,
+}
+
+fn runtime_root() -> AppResult<std::path::PathBuf> {
+    crate::config::runtime_root().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "runtime root not configured",
+        )
+    })
 }
 
 fn map_promote_error(error: PromoteMigrationError) -> AppError {

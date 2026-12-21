@@ -18,8 +18,7 @@ pub async fn verdict_for_tests(
     let ports = Arc::new(LivePorts {
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
-    let (snapshot, next) =
-        Snapshot::collect_pair(shared, provider, channel, ports).await?;
+    let (snapshot, next) = Snapshot::collect_pair(shared, provider, channel, ports).await?;
     if !snapshot.same_inputs(&next) {
         return Err("superseded".into());
     }
@@ -64,7 +63,8 @@ impl Rig {
 
         let name = provider.build_tmux_session_name(&format!("s1e-{}", self.channel));
         let nonce = crate::services::tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap();
-        self.admit_transcript_execution(provider, &name, &nonce).await;
+        self.admit_transcript_execution(provider, &name, &nonce)
+            .await;
         super::super::super::tests::log_turn_source(
             provider,
             self.channel.get(),
@@ -76,8 +76,12 @@ impl Rig {
             &name,
             TuiRuntimeBinding {
                 runtime_kind: match provider {
-                    ProviderKind::Claude => crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                    ProviderKind::Codex => crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+                    ProviderKind::Claude => {
+                        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui
+                    }
+                    ProviderKind::Codex => {
+                        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui
+                    }
                     _ => unreachable!(),
                 },
                 output_path: path.display().to_string(),
@@ -117,11 +121,8 @@ impl Rig {
             named_session: endpoint.herdr_session,
             pane_id: "p-1".into(),
         });
-        let key = adk_session::build_namespaced_session_key(
-            &self.shared.token_hash,
-            provider,
-            name,
-        );
+        let key =
+            adk_session::build_namespaced_session_key(&self.shared.token_hash, provider, name);
         inflight::seed_session_row_hashed(
             self.shared.pg_pool.as_ref().unwrap(),
             &key,

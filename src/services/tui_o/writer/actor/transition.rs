@@ -689,7 +689,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {
     //! Lets a test wait for the probe workers, count the snapshots, and look in just before a

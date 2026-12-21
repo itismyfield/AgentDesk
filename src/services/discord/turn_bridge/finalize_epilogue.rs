@@ -438,7 +438,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn session_transition_fences_finalizer_dequeue_and_preserves_fifo_4794() {
         let tmp = tempfile::tempdir().expect("runtime root");
@@ -694,7 +693,8 @@ mod tests {
                         .join(ProviderKind::Claude.as_str())
                         .join(&shared.token_hash);
                     let disk = ["json", "dispatch"].map(|ext| {
-                        std::fs::read_to_string(dir.join(format!("{}.{ext}", channel_id.get()))).ok()
+                        std::fs::read_to_string(dir.join(format!("{}.{ext}", channel_id.get())))
+                            .ok()
                     });
                     let ids: Vec<_> = snapshot
                         .intervention_queue

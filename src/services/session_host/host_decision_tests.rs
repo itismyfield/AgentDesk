@@ -1,8 +1,8 @@
 use super::*;
 use crate::config::session_hosts::force_for_test as force_hosts;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::services::session_host::thread_host;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::thread_host;
 
 fn held(decision: &HostDecision) -> bool {
     matches!(decision, HostDecision::Hold(_))
@@ -81,12 +81,7 @@ async fn thread_launch_decision_table_pg() {
     let cases = [
         ("NewThread", None, None, ChildFresh),
         ("FreshAfterKill", Some(None), None, ChildFresh),
-        (
-            "ResumeTmux",
-            Some(Some("tmux-id")),
-            None,
-            ChildFresh,
-        ),
+        ("ResumeTmux", Some(Some("tmux-id")), None, ChildFresh),
         ("NonHerdrParentThread", None, None, Unconfigured),
         (
             "RetiredNative",
@@ -100,19 +95,9 @@ async fn thread_launch_decision_table_pg() {
             Some(HostedState::Retired),
             Hold,
         ),
-        (
-            "Pending",
-            Some(None),
-            Some(HostedState::Pending),
-            Fresh,
-        ),
+        ("Pending", Some(None), Some(HostedState::Pending), Fresh),
         #[cfg(unix)]
-        (
-            "Bound",
-            Some(None),
-            Some(HostedState::Bound),
-            Bound,
-        ),
+        ("Bound", Some(None), Some(HostedState::Bound), Bound),
         ("Unread", None, None, Hold),
     ];
     let provider = ProviderKind::Claude;
@@ -192,7 +177,11 @@ async fn thread_launch_decision_table_pg() {
         assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
         assert_same_host().await;
         let control = host_decision(Some(&pool), Some(TOKEN), Some(&provider), channel).await;
-        assert_eq!(control.is_herdr(), matches!(want, ChildFresh | Fresh | Bound), "{entry}");
+        assert_eq!(
+            control.is_herdr(),
+            matches!(want, ChildFresh | Fresh | Bound),
+            "{entry}"
+        );
         let observed =
             turn_host::for_observation(Some(&pool), &provider, channel, Some(&key)).await;
         assert_eq!(

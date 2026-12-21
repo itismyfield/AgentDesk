@@ -25,12 +25,12 @@ use crate::services::session_forwarding::{
     resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::herdr_host::{
-    HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg,
-    eligible_hosted_pg, idle_cleanup_support,
+    HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg,
+    idle_cleanup_support,
 };
 use crate::services::session_host::operation_policy::terminate_enabled;
 
-use super::now_unix_nanos;
+use super::{now_unix_nanos, resolve_forwarded_session};
 
 const PAGE_KEYS: usize = 64;
 const ENDPOINT: &str = "/api/sessions/idle-cleanup-candidates";
@@ -293,39 +293,21 @@ async fn cleanup_with_context(
     let primary = current_key == session_key;
     let session_key = current_key.as_str();
     let (active_dispatch_id, _, runtime_channel_id, _, owner_instance_id) = session;
-    if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
-        headers,
-        owner_instance_id.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        return response;
-    }
-    if !crate::services::session_forwarding::is_forwarded_request(headers) {
-        match crate::services::session_forwarding::resolve_forward_target(
-            forward_context,
-            owner_instance_id.as_deref(),
-            pool,
-        )
+    match resolve_forwarded_session(forward_context, headers, owner_instance_id.as_deref(), pool)
         .await
-        {
-            crate::services::session_forwarding::ForwardResolution::Local => {}
-            crate::services::session_forwarding::ForwardResolution::Forward(target) => {
-                return crate::services::session_forwarding::forward_idle_cleanup(
-                    forward_context,
-                    &target,
-                    session_key,
-                    reason,
-                    minimum_idle_minutes,
-                )
-                .await;
-            }
-            crate::services::session_forwarding::ForwardResolution::Unavailable {
-                status,
-                body,
-            } => {
-                return (status, Json(body));
-            }
+    {
+        Ok(ForwardResolution::Forward(target)) => {
+            return crate::services::session_forwarding::forward_idle_cleanup(
+                forward_context,
+                &target,
+                session_key,
+                reason,
+                minimum_idle_minutes,
+            )
+            .await;
         }
+        Ok(_) => {}
+        Err(reply) => return reply,
     }
     let channel = runtime_channel_id.as_deref().unwrap_or(session_key);
     let preserve = |reason| preserved(pool, session_key, channel, reason);
@@ -335,9 +317,20 @@ async fn cleanup_with_context(
         return preserve("session_occupied_or_recent").await;
     };
     let guard = match confirm_idle_cleanup_key_pg(
-        pool, session_key, Some(hosted_threshold), HOSTED_IDLE_POLICY,
-    ).await {
-        Ok(Some(guard)) if runtime_channel_id.as_deref().is_none_or(|id| id == guard.channel_id()) => guard,
+        pool,
+        session_key,
+        Some(hosted_threshold),
+        HOSTED_IDLE_POLICY,
+    )
+    .await
+    {
+        Ok(Some(guard))
+            if runtime_channel_id
+                .as_deref()
+                .is_none_or(|id| id == guard.channel_id()) =>
+        {
+            guard
+        }
         Ok(Some(_)) => return preserve("host_row_conflict").await,
         Ok(None) => return preserve("unsupported_host").await,
         Err(refusal) => return preserve(refusal.candidate_reason()).await,
@@ -345,7 +338,10 @@ async fn cleanup_with_context(
     let Some(port) = hosted else {
         return preserve("idle_runtime_unavailable").await;
     };
-    if let Err(reason) = port.terminate_idle(pool.clone(), current_key.clone(), guard).await {
+    if let Err(reason) = port
+        .terminate_idle(pool.clone(), current_key.clone(), guard)
+        .await
+    {
         return preserve(reason).await;
     }
     (
@@ -369,7 +365,10 @@ async fn preserved(
         .await
         .unwrap_or(0);
     crate::services::observability::record_idle_cleanup_preserved(
-        session_key, channel, reason, runtime_activity_age_minutes(last_seen, now_unix_nanos()),
+        session_key,
+        channel,
+        reason,
+        runtime_activity_age_minutes(last_seen, now_unix_nanos()),
     );
     (
         StatusCode::OK,
@@ -602,9 +601,18 @@ mod tests {
     #[test]
     fn runtime_activity_age_minutes_uses_observed_last_seen() {
         let minute = 60_000_000_000i64;
-        assert_eq!(runtime_activity_age_minutes(100 * minute, 465 * minute), Some(365));
+        assert_eq!(
+            runtime_activity_age_minutes(100 * minute, 465 * minute),
+            Some(365)
+        );
         assert_eq!(runtime_activity_age_minutes(0, 465 * minute), None);
-        assert_eq!(runtime_activity_age_minutes(465 * minute, 465 * minute), Some(0));
-        assert_eq!(runtime_activity_age_minutes(466 * minute, 465 * minute), Some(0));
+        assert_eq!(
+            runtime_activity_age_minutes(465 * minute, 465 * minute),
+            Some(0)
+        );
+        assert_eq!(
+            runtime_activity_age_minutes(466 * minute, 465 * minute),
+            Some(0)
+        );
     }
 }

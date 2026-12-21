@@ -17,8 +17,7 @@ use super::coverage::{CoverageProvenanceCounts, CoverageReport};
 use super::discovery::TranscriptStat;
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
 use super::ledger::{
-    LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path,
-    read_ledger_snapshot_at,
+    LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path, read_ledger_snapshot_at,
 };
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
@@ -545,13 +544,15 @@ impl CoveredIdleSource {
     ) -> bool {
         let age = Duration::from_secs(REACHABILITY_OBSERVATION_INTERVAL_SECS);
         match (self, path) {
-            (Self::Watched(stat), Some(path)) => crate::services::tui_turn_state::jsonl_relay_inactive(
-                provider,
-                Path::new(path),
-                (stat.file_id.dev, stat.file_id.ino),
-                age,
-                |eof| eof > 0 && eof == stat.len,
-            ),
+            (Self::Watched(stat), Some(path)) => {
+                crate::services::tui_turn_state::jsonl_relay_inactive(
+                    provider,
+                    Path::new(path),
+                    (stat.file_id.dev, stat.file_id.ino),
+                    age,
+                    |eof| eof > 0 && eof == stat.len,
+                )
+            }
             _ => false,
         }
     }

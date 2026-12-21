@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 
-use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
 use super::RelayE2eHarness;
+use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
 use crate::domain::bot_role::UtilityBotRole;
 
 /// The announce bot, which agent-to-agent sends post as.

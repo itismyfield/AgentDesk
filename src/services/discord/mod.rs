@@ -146,8 +146,7 @@ pub(crate) use adk_discord::services::discord::test_fixtures;
 use adk_engine::services::discord::synthetic_headless_message_id;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::{
-    RestGuardForTest,
-    gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
+    RestGuardForTest, gateway_context_for_test, input_mailbox_for_test, input_queue_path_for_test,
     ready_gateway_for_test, rest_for_test,
 };
 

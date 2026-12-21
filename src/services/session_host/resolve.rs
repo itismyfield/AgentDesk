@@ -44,11 +44,16 @@ pub fn resolve_host_kind(evidence: HostEvidence<'_>) -> HostKindResolution {
         return HostKindResolution::Unknown;
     };
     if [evidence.durable_runtime_kind, evidence.runtime_kind_marker]
-        .into_iter().flatten().any(|kind| kind != RuntimeHandoffKind::ProcessBackend)
+        .into_iter()
+        .flatten()
+        .any(|kind| kind != RuntimeHandoffKind::ProcessBackend)
     {
         return HostKindResolution::Unknown;
     }
-    HostKindResolution::Known { kind: HostKind::Process, source }
+    HostKindResolution::Known {
+        kind: HostKind::Process,
+        source,
+    }
 }
 
 /// How a consumer names a session. The full key is kept as given: no host or
@@ -351,12 +356,16 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
 fn host_votes(
     evidence: &SessionTargetEvidence,
 ) -> impl Iterator<Item = (HostKind, HostKindSource)> + '_ {
-    let durable = [evidence.durable_runtime_kind, evidence.inflight_runtime_kind]
-        .into_iter()
-        .flatten()
-        .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
-        .map(|_| (HostKind::Process, HostKindSource::DurableRuntimeKind));
-    let marker = evidence.runtime_kind_marker
+    let durable = [
+        evidence.durable_runtime_kind,
+        evidence.inflight_runtime_kind,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
+    .map(|_| (HostKind::Process, HostKindSource::DurableRuntimeKind));
+    let marker = evidence
+        .runtime_kind_marker
         .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
         .map(|_| (HostKind::Process, HostKindSource::RuntimeKindMarker));
     let registry = evidence
@@ -431,10 +440,7 @@ mod tests {
             process_registry_hit: true,
             ..named()
         };
-        assert_eq!(
-            resolve_host_kind(evidence),
-            HostKindResolution::Unknown
-        );
+        assert_eq!(resolve_host_kind(evidence), HostKindResolution::Unknown);
     }
 
     struct FakeSource {

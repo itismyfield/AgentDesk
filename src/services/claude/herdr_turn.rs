@@ -5,10 +5,10 @@ pub mod first_input;
 pub mod handoff;
 pub mod hold_record;
 pub(crate) mod hold_resolve;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use first_input::owned_pending_prompt_for_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::first_model_answer_for_test;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use first_input::owned_pending_prompt_for_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::regression_tests::regression_attached;
 #[cfg(any(test, feature = "test-support"))]

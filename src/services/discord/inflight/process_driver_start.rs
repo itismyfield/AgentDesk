@@ -72,7 +72,11 @@ mod tests {
     #[test]
     fn intake_agy_resume_turn_marks_process_driver_start() {
         let mut state = intake_resume_row(ProviderKind::Antigravity, None);
-        stamp_process_driver_start(&mut state, &TurnHost::NonTerminal, StartEntry::DiscordIntake);
+        stamp_process_driver_start(
+            &mut state,
+            &TurnHost::NonTerminal,
+            StartEntry::DiscordIntake,
+        );
         assert!(state.headless_process_start);
     }
 }

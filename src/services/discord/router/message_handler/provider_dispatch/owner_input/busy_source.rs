@@ -13,7 +13,9 @@ pub(super) fn live_source(
     if let Some(bound) = bound_codex_herdr(provider, host, session) {
         return Some(bound);
     }
-    row.output_path.as_ref().map(|path| (path.clone(), row.session_id.clone()))
+    row.output_path
+        .as_ref()
+        .map(|path| (path.clone(), row.session_id.clone()))
 }
 
 /// A Bound Herdr Codex row reads the binding its attach proved names the new source, so a binding

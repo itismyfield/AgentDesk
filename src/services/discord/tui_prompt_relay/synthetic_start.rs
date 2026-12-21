@@ -6,7 +6,8 @@ pub(super) mod bridge_handoff;
 mod tests {
     use super::*;
     use crate::services::discord::inflight::{
-        self, synthetic_claim::{preserve_admitted_source, preserve_stamped_source},
+        self,
+        synthetic_claim::{preserve_admitted_source, preserve_stamped_source},
     };
 
     fn synthetic_state(
@@ -205,15 +206,10 @@ mod tests {
             &original
         ));
         assert!(bridge_handoff::record(&next, Some(&successor), None));
-        preserve_admitted_source(
-            &InflightEpisodePin::from_state(&next),
-            &admitted,
-            &original,
-        );
+        preserve_admitted_source(&InflightEpisodePin::from_state(&next), &admitted, &original);
         assert!(Arc::ptr_eq(
             &bridge_handoff::retained_actor(&next).unwrap().unwrap(),
             &successor
         ));
     }
-
 }

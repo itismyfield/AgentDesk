@@ -564,7 +564,16 @@ async fn inflightless_ranged_frame_acquires_sink_lease_before_terminal_delivery_
         } => {
             assert_eq!(holder, super::super::LeaseHolder::Sink);
             assert_eq!((start, end), (range_start, range_end));
-            let watcher_key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(ChannelId::new(channel_id), shared.restart.current_generation, 0, None, None, Some(range_start), "watcher");
+            let watcher_key =
+                crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
+                    ChannelId::new(channel_id),
+                    shared.restart.current_generation,
+                    0,
+                    None,
+                    None,
+                    Some(range_start),
+                    "watcher",
+                );
             assert_eq!(key, watcher_key);
         }
         other => panic!("expected production sink lease before transport, got {other:?}"),
@@ -618,7 +627,8 @@ fn watcher_preemption_blocks_task_context_route_promotion_before_card_post_4277(
 
         let range_start = 640;
         let range_end = 1_024;
-        let watcher_key = rebind.delivery_lease_key(channel, shared.restart.current_generation, "watcher");
+        let watcher_key =
+            rebind.delivery_lease_key(channel, shared.restart.current_generation, "watcher");
         assert!(shared.delivery_lease(channel).try_acquire(
             watcher_key,
             super::super::LeaseHolder::Watcher { instance_id: 91 },
@@ -682,7 +692,15 @@ async fn watcher_preemption_blocks_inflightless_sink_post_4277() {
     let sink = SessionBoundDiscordRelaySink::new(registry);
     let range_start = 700;
     let range_end = 900;
-    let watcher_key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(channel, shared.restart.current_generation, 0, None, None, Some(range_start), "watcher");
+    let watcher_key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
+        channel,
+        shared.restart.current_generation,
+        0,
+        None,
+        None,
+        Some(range_start),
+        "watcher",
+    );
     assert!(shared.delivery_lease(channel).try_acquire(
         watcher_key,
         super::super::LeaseHolder::Watcher { instance_id: 77 },
@@ -742,7 +760,15 @@ async fn sink_preemption_blocks_watcher_acquire_for_same_inflightless_range_4277
         .await
         .expect("sink acquired before watcher contention");
 
-    let watcher_key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(channel, shared.restart.current_generation, 0, None, None, Some(range_start), "watcher");
+    let watcher_key = crate::services::discord::DeliveryLeaseKey::new_for_site_with_fallback_offset(
+        channel,
+        shared.restart.current_generation,
+        0,
+        None,
+        None,
+        Some(range_start),
+        "watcher",
+    );
     assert!(
         !shared.delivery_lease(channel).try_acquire(
             watcher_key,
@@ -2885,6 +2911,5 @@ impl SessionBoundDiscordRelaySink {
         sink
     }
 }
-
 
 mod first_admission_tests;

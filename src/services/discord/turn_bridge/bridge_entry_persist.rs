@@ -5,9 +5,7 @@ use super::chunk_compose::body_mutation_telemetry::{
 };
 use super::*;
 use crate::services::discord::turn_context::BridgeCompletionSignal;
-use identity_and_owner::{
-    reconciled_watcher_owner_channel_id, relay_owner_flags,
-};
+use identity_and_owner::{reconciled_watcher_owner_channel_id, relay_owner_flags};
 
 mod identity_and_owner;
 
@@ -848,7 +846,6 @@ mod tests {
         assert!(mailbox.cancel_token.is_none() && mailbox.intervention_queue.is_empty());
     }
 
-
     struct ReconcileHarness<'a> {
         runtime: BridgeEntryRuntimeState<'a>,
     }
@@ -883,8 +880,6 @@ mod tests {
             }
         }
     }
-
-
 
     #[test]
     fn same_turn_owner_advancement_suppresses_bridge_stream_relay() {

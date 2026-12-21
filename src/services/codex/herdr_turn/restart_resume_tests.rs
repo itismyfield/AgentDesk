@@ -318,7 +318,9 @@ mod greeting {
         let nonce = "223344556677889900aabbccddeeff11";
         let (source, _) = record_source(&runtime, nonce, None, |_| None);
         let other_id = uuid::Uuid::new_v4().to_string();
-        let other = source.path.with_file_name(format!("rollout-{other_id}.jsonl"));
+        let other = source
+            .path
+            .with_file_name(format!("rollout-{other_id}.jsonl"));
         let now = chrono::Utc::now() + chrono::Duration::seconds(1);
         let header = serde_json::json!({
             "type":"session_meta", "timestamp":now, "payload":{

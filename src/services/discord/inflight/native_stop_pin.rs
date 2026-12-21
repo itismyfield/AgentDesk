@@ -373,7 +373,9 @@ impl BusyNativeInput {
         use history::native_row::{native_prompt, read_native_row};
 
         const MAX_ROW: u64 = 128 * 1024;
-        if offset < self.source_offset || ReceiptSourceIdentity::capture(&self.session)? != self.pane {
+        if offset < self.source_offset
+            || ReceiptSourceIdentity::capture(&self.session)? != self.pane
+        {
             return None;
         }
         let native = read_native_row(

@@ -14,7 +14,6 @@ pub use submission::{
 mod composer_status;
 mod herdr_cancel;
 pub(crate) mod modal;
-pub use herdr_cancel::herdr_turn_in_progress;
 use composer_content::Composer;
 pub use composer_content::{
     BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
@@ -23,6 +22,7 @@ pub use composer_content::{
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
+pub use herdr_cancel::herdr_turn_in_progress;
 pub(crate) use modal::pane_shows_codex_interactive_modal;
 
 const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
@@ -236,7 +236,6 @@ mod tests {
         submission::prompt_readiness_from_ansi_pane(pane).0
     }
 
-
     // ------------------------------------------------------------------
     // plan_prompt_submit
     // ------------------------------------------------------------------
@@ -289,8 +288,6 @@ mod tests {
         }
         assert_eq!(reassembled, prompt);
     }
-
-
 
     // ------------------------------------------------------------------
     // Readiness detector
@@ -384,7 +381,6 @@ The documentation example ends with:
     // Timeout policy
     // ------------------------------------------------------------------
 
-
     // ------------------------------------------------------------------
     // Cancellation contract (no tmux required — uses dead session name
     // and a pre-cancelled token to drive the wait loop deterministically).
@@ -417,5 +413,4 @@ test result: ok. 5 passed\n\
 finalising response";
         assert!(!pane_looks_ready_for_codex_prompt(pane));
     }
-
 }

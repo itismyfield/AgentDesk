@@ -1,7 +1,7 @@
 use serde_json::json;
 
-use super::io::{load_registry, save_migration_state, save_registry};
-use super::registry::{MigrationState, ProviderChannels, ProviderCliMigrationState};
+use super::registry::{MigrationState, ProviderCliMigrationState, ProviderCliRegistry};
+use super::registry::{load_registry, save_migration_state, save_registry};
 use super::session_guard::{SessionGuardEvaluation, evaluate_session_migration_guards};
 use super::upgrade::{advance_to, transition};
 
@@ -110,24 +110,36 @@ pub fn promote_provider_migration(
     save(state)
 }
 
+fn mutate_registry(
+    root: &std::path::Path,
+    edit: impl FnOnce(&mut ProviderCliRegistry) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut registry = load_registry(root)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    edit(&mut registry)?;
+    save_registry(root, &registry).map_err(|e| e.to_string())
+}
+
+fn no_candidate(provider: &str) -> String {
+    format!("no candidate channel registered for provider: {provider}")
+}
+
 pub fn apply_canary_override(
     root: &std::path::Path,
     provider: &str,
     agent_id: &str,
 ) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let channels = registry.providers.entry(provider.to_string()).or_default();
-    if channels.candidate.is_none() {
-        return Err(format!(
-            "no candidate channel registered for provider: {provider}"
-        ));
-    }
-    channels
-        .agent_overrides
-        .insert(agent_id.to_string(), "candidate".to_string());
-    save_registry(root, &registry).map_err(|e| e.to_string())
+    mutate_registry(root, |registry| {
+        let channels = registry.providers.entry(provider.to_string()).or_default();
+        if channels.candidate.is_none() {
+            return Err(no_candidate(provider));
+        }
+        channels
+            .agent_overrides
+            .insert(agent_id.to_string(), "candidate".to_string());
+        Ok(())
+    })
 }
 
 pub fn clear_canary_override(
@@ -135,63 +147,53 @@ pub fn clear_canary_override(
     provider: &str,
     agent_id: &str,
 ) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    if let Some(channels) = registry.providers.get_mut(provider) {
-        channels.agent_overrides.remove(agent_id);
-    }
-    save_registry(root, &registry).map_err(|e| e.to_string())
+    mutate_registry(root, |registry| {
+        if let Some(channels) = registry.providers.get_mut(provider) {
+            channels.agent_overrides.remove(agent_id);
+        }
+        Ok(())
+    })
 }
 
 pub fn clear_provider_channel_overrides(
     root: &std::path::Path,
     provider: &str,
 ) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    if let Some(channels) = registry.providers.get_mut(provider) {
-        channels.agent_overrides.clear();
-    }
-    save_registry(root, &registry).map_err(|e| e.to_string())
+    mutate_registry(root, |registry| {
+        if let Some(channels) = registry.providers.get_mut(provider) {
+            channels.agent_overrides.clear();
+        }
+        Ok(())
+    })
 }
 
 pub fn promote_registry_candidate(root: &std::path::Path, provider: &str) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let channels = registry.providers.entry(provider.to_string()).or_default();
-    let candidate = channels
-        .candidate
-        .clone()
-        .ok_or_else(|| format!("no candidate channel registered for provider: {provider}"))?;
-    if channels.current.as_ref() != Some(&candidate) {
-        channels.previous = channels
-            .current
+    mutate_registry(root, |registry| {
+        let channels = registry.providers.entry(provider.to_string()).or_default();
+        let candidate = channels
+            .candidate
             .clone()
-            .or_else(|| channels.previous.clone());
-        channels.current = Some(candidate.clone());
-    }
-    channels.default = Some(candidate);
-    channels.agent_overrides.clear();
-    save_registry(root, &registry).map_err(|e| e.to_string())
+            .ok_or_else(|| no_candidate(provider))?;
+        if channels.current.as_ref() != Some(&candidate) {
+            let replaced = channels.current.replace(candidate.clone());
+            channels.previous = replaced.or_else(|| channels.previous.take());
+        }
+        channels.default = Some(candidate);
+        channels.agent_overrides.clear();
+        Ok(())
+    })
 }
 
 pub fn rollback_registry_previous(root: &std::path::Path, provider: &str) -> Result<(), String> {
-    let mut registry = load_registry(root)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let channels = registry
-        .providers
-        .entry(provider.to_string())
-        .or_insert_with(ProviderChannels::default);
-    if let Some(previous) = channels.previous.clone() {
-        channels.current = Some(previous);
-        channels.candidate = None;
-    }
-    channels.agent_overrides.clear();
-    save_registry(root, &registry).map_err(|e| e.to_string())
+    mutate_registry(root, |registry| {
+        let channels = registry.providers.entry(provider.to_string()).or_default();
+        if let Some(previous) = channels.previous.clone() {
+            channels.current = Some(previous);
+            channels.candidate = None;
+        }
+        channels.agent_overrides.clear();
+        Ok(())
+    })
 }
 
 pub fn evaluate_provider_session_guard(
@@ -245,24 +247,20 @@ pub fn canary_promotion_evidence(
         canary_active_since(state),
     )?;
 
+    let mut verified = json!({ "operator_evidence": operator_evidence });
     match canary_launch {
-        Some(launch) => Ok(serde_json::to_string(&json!({
-            "operator_evidence": operator_evidence,
-            "canary_launch": launch,
-        }))
-        .unwrap_or_else(|_| operator_evidence.to_string())),
+        Some(launch) => verified["canary_launch"] = json!(launch),
         None => {
             eprintln!(
                 "WARNING: no candidate launch artifact recorded for {}/{} after canary activation — proceeding without canary verification (possible quota exhaustion)",
                 state.provider, agent_id
             );
-            Ok(serde_json::to_string(&json!({
-                "operator_evidence": operator_evidence,
-                "warning": "no canary turn recorded; proceeding without canary verification (possible quota exhaustion)",
-            }))
-            .unwrap_or_else(|_| operator_evidence.to_string()))
+            verified["warning"] = json!(
+                "no canary turn recorded; proceeding without canary verification (possible quota exhaustion)"
+            );
         }
     }
+    Ok(verified.to_string())
 }
 
 fn canary_active_since(state: &ProviderCliMigrationState) -> chrono::DateTime<chrono::Utc> {
@@ -276,7 +274,10 @@ fn canary_active_since(state: &ProviderCliMigrationState) -> chrono::DateTime<ch
 }
 
 fn provider_target_agent_ids(provider: &str, selected_agent_id: Option<&str>) -> Vec<String> {
-    let mut agent_ids = configured_provider_agent_ids(provider);
+    let mut agent_ids: Vec<_> = configured_provider_agents(provider)
+        .into_iter()
+        .map(|agent| agent.agent_id)
+        .collect();
     if agent_ids.is_empty() {
         if let Some(agent_id) = selected_agent_id.filter(|value| !value.trim().is_empty()) {
             agent_ids.push(agent_id.to_string());
@@ -285,13 +286,6 @@ fn provider_target_agent_ids(provider: &str, selected_agent_id: Option<&str>) ->
     agent_ids.sort();
     agent_ids.dedup();
     agent_ids
-}
-
-fn configured_provider_agent_ids(provider: &str) -> Vec<String> {
-    configured_provider_agents(provider)
-        .into_iter()
-        .map(|agent| agent.agent_id)
-        .collect()
 }
 
 pub fn configured_provider_agents(provider: &str) -> Vec<super::AgentInfo> {

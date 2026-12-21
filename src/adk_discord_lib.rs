@@ -288,6 +288,12 @@ pub mod services {
         pub mod relay_health;
         pub mod relay_owner_observability;
         pub mod replace_outcome_policy;
+        pub mod restore_context {
+            pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
+        }
+        #[cfg(unix)]
+        #[path = "session_relay_sink/native_codex.rs"]
+        pub mod native_codex;
         pub mod routine_presentation;
         pub mod semantic_boundaries;
         pub mod session_banner;
@@ -303,9 +309,6 @@ pub mod services {
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
-        #[cfg(unix)]
-        #[path = "session_relay_sink/native_codex.rs"]
-        pub mod native_codex;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         pub mod terminal_delivery_custody;

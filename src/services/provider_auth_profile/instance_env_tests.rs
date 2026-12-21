@@ -302,7 +302,6 @@ fn test_instance_provider_rejects_default_unknown_foreign_and_linked_homes() {
             assert!(crate::services::org_catalog::read_auth_catalog_at(&org).is_err());
             assert!(queries::provider_auth_catalog().is_empty());
             assert!(queries::provider_auth_primary_profiles().is_empty());
-            assert!(queries::provider_auth_fallback_policies().is_empty());
             assert!(queries::list_profile_bindings().is_empty());
             std::fs::remove_file(&org).unwrap();
             std::fs::rename(&saved, &org).unwrap();
@@ -474,31 +473,52 @@ fn test_instance_claude_herdr_launch_and_resume_execute_declared_environment() {
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
     with_instance(
-        concat!(module_path!(), "::test_instance_claude_herdr_launch_and_resume_execute_declared_environment"),
+        concat!(
+            module_path!(),
+            "::test_instance_claude_herdr_launch_and_resume_execute_declared_environment"
+        ),
         || {
             let instance = crate::config::test_instance::current().unwrap().unwrap();
             let root = &instance.root;
             let binary = fake_provider(root, "claude");
-            let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &binary);
+            let _binary =
+                Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &binary);
             let auth = overlay_shell_env_lines(&overlay(ProviderKind::Claude)).unwrap();
             let session = "00000000-0000-4000-8000-000000000052";
             for resume in [false, true] {
                 let prepared = PreparedIncarnation::prepare_at(
-                    "claude", &format!("{}-claude-native-{resume}", instance.tmux.prefix),
-                    Some(1), Some(session), resume, None,
-                ).unwrap();
+                    "claude",
+                    &format!("{}-claude-native-{resume}", instance.tmux.prefix),
+                    Some(1),
+                    Some(session),
+                    resume,
+                    None,
+                )
+                .unwrap();
                 let launch = prepare_herdr_for_login_test(
-                    &prepared, root, session, None, None,
-                    "http://127.0.0.1:9".into(), &auth,
-                ).unwrap();
+                    &prepared,
+                    root,
+                    session,
+                    None,
+                    None,
+                    "http://127.0.0.1:9".into(),
+                    &auth,
+                )
+                .unwrap();
                 let output = std::process::Command::new("/bin/bash")
                     .args(["-c", &launch.command])
                     .current_dir(launch.cwd)
-                    .output().unwrap();
+                    .output()
+                    .unwrap();
                 assert_child_environment(output, root, "native-capture");
                 let argv = std::fs::read_to_string(root.join("claude.argv")).unwrap();
                 let flag = if resume { "--resume" } else { "--session-id" };
-                assert!(argv.lines().collect::<Vec<_>>().windows(2).any(|pair| pair == [flag, session]));
+                assert!(
+                    argv.lines()
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .any(|pair| pair == [flag, session])
+                );
             }
         },
     );

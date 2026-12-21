@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{
-    ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings,
-};
+use super::{ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings};
 use crate::services::claude_tui::input::compact::{Outcome, Target};
 use crate::services::session_host::host_decision::HostDecision;
 

@@ -200,7 +200,6 @@ mod tests {
             }
         }
     }
-
 }
 
 #[cfg(all(test, unix))]
@@ -384,7 +383,5 @@ fi
             args.join("\n").contains(system_prompt),
             "an exec line inside an argument is left alone: {args:?}"
         );
-
-
     }
 }

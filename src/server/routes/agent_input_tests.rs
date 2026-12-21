@@ -1063,9 +1063,7 @@ mod dashboard_response_types {
 
     #[test]
     fn dashboard_response_types_match_rust() {
-        use agents_crud::dashboard_response::{
-            AgentListResponse, SessionListResponse,
-        };
+        use agents_crud::dashboard_response::{AgentListResponse, SessionListResponse};
         let mut bindings = Bindings {
             responses: Vec::new(),
             config: Config::default().with_large_int("number"),
@@ -1085,7 +1083,7 @@ mod dashboard_response_types {
         bindings.visit::<crate::services::discord::health::DiscordHealthSnapshot>();
         bindings.response::<super::super::skills_api::SkillCatalogResponse>();
         bindings.response::<super::super::skills_api::SkillRankingResponse>();
-        bindings.response::<crate::server::dto::agents::AgentSkillsResponse>();
+        bindings.response::<crate::services::agents::serialization::AgentSkillsResponse>();
         bindings.response::<AgentListResponse>();
         bindings.response::<agents_crud::AgentResponse>();
         bindings.response::<agents_crud::AgentUpdateResponse>();
@@ -1106,7 +1104,8 @@ mod dashboard_response_types {
         bindings.response::<release_notes::ReleaseNoteList>();
         bindings.response::<release_notes::ReleaseNote>();
         bindings.response::<super::super::cron_api::CronJobsResponse>();
-        bindings.response::<crate::server::dto::agents::AgentDispatchedSessionsResponse>();
+        bindings
+            .response::<crate::services::agents::serialization::AgentDispatchedSessionsResponse>();
         bindings.response::<super::super::discord::DiscordBindingsResponse>();
         bindings.response::<super::super::discord::DiscordChannelInfo>();
         bindings.response::<super::super::stats::DashboardStats>();

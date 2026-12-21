@@ -52,15 +52,24 @@ fn provider_exec_registry_conformance_invariant() {
         );
         match compaction_adapter {
             ProviderCompactionAdapter::ClaudeEnvironment => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert_eq!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::Claude
+                );
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
             ProviderCompactionAdapter::CodexCli => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert_eq!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::Codex
+                );
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
             ProviderCompactionAdapter::StreamJsonDisabled(_) => {
-                assert!(provider.compact_env_vars(80).is_empty());
+                assert!(matches!(
+                    execution_adapter,
+                    crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(_)
+                ));
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
         }

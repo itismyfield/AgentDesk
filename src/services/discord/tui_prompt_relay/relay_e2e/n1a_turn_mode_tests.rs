@@ -40,12 +40,25 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
             native_turn_id: None,
             steer_echo: false,
         };
-        use super::super::{relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring, task_notification_prompt};
+        use super::super::{
+            relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring,
+            task_notification_prompt,
+        };
         let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-        let observation = task_notification_prompt::observe(&h.shared, &prompt, h.channel_id, decision.injected_class);
+        let observation = task_notification_prompt::observe(
+            &h.shared,
+            &prompt,
+            h.channel_id,
+            decision.injected_class,
+        );
         synthetic_start_wiring::post_passive_prompt_notice(
-            &h.shared, &prompt, h.channel_id, &decision, observation,
-        ).await;
+            &h.shared,
+            &prompt,
+            h.channel_id,
+            &decision,
+            observation,
+        )
+        .await;
 
         assert!(
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL_ID).is_none(),

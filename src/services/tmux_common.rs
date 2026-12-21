@@ -23,14 +23,14 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+use crate::services::claude_tui::busy_inject::screen as claude_screen;
+pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
 #[cfg(test)]
 use crate::services::session_host;
 use crate::services::session_host::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
     legacy_tmp_session_path, session_temp_path, with_tmux_source_authority,
 };
-use crate::services::claude_tui::busy_inject::screen as claude_screen;
-pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
 
 const CLAUDE_TUI_READY_SCAN_LINES: usize = 12;
 const CLAUDE_TUI_READY_BANNER: &str = "Ready for input (type message + Enter)";

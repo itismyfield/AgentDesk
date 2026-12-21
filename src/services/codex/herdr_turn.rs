@@ -37,9 +37,9 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
-use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_guarded_herdr};
 #[cfg(test)]
 use crate::services::codex_tui::host_input::run_herdr;
+use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_guarded_herdr};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
     pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
@@ -607,7 +607,9 @@ fn composer_ready(
 
 fn startup_prompt_error(screen: &str, working_dir: &str) -> Option<String> {
     let (reason, remedy) = crate::services::codex_tui::input::modal::startup_modal(screen)?;
-    Some(format!("Codex startup blocked by {reason} dialog in {working_dir}. {remedy}"))
+    Some(format!(
+        "Codex startup blocked by {reason} dialog in {working_dir}. {remedy}"
+    ))
 }
 
 fn owned_hold(reason: &'static str) -> SubmissionError {
@@ -715,7 +717,14 @@ pub(super) fn verified_read_for_test(
     path: &Path,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    read_reply(turn, target, path, 0, "81280700-0000-0000-0000-000000000001".into(), sender)
+    read_reply(
+        turn,
+        target,
+        path,
+        0,
+        "81280700-0000-0000-0000-000000000001".into(),
+        sender,
+    )
 }
 
 /// Whether a run that submitted nothing left the composer as it was: only a refusal or a cancel
@@ -870,7 +879,12 @@ fn followup(
     };
     let hook = crate::services::claude_tui::owner_input::launch_hook();
     if hook.is_none() {
-        composer_ready(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT, turn.working_dir)?;
+        composer_ready(
+            target,
+            turn.cancel.as_deref(),
+            COMPOSER_READY_WAIT,
+            turn.working_dir,
+        )?;
     }
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
     let before = Arc::new(AtomicU64::new(meta.len()));

@@ -262,7 +262,8 @@ fn protected_for(snapshot: &BootChannels, context: Option<BindingContext>) -> bo
 }
 
 pub(super) fn held_runtime_context(channel: u64, session: &str) -> bool {
-    protected_context(channel, session).is_some_and(|ctx| ctx.claude_thread_writer_parent().is_some())
+    protected_context(channel, session)
+        .is_some_and(|ctx| ctx.claude_thread_writer_parent().is_some())
 }
 
 fn resume_under(snapshot: &BootChannels, channel: u64, session: Option<&str>) -> bool {

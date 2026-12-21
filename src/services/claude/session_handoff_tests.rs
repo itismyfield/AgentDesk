@@ -69,7 +69,6 @@ fn o_reads_only_a_cursor_its_own_bind_would_continue() {
     );
 }
 
-
 #[test]
 fn resumed_start_matches_only_the_successor_native_id_and_context() {
     use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
@@ -82,7 +81,8 @@ fn resumed_start_matches_only_the_successor_native_id_and_context() {
         "execution_nonce": old, "tmux_session": "AgentDesk-claude-resume-start",
         "channel_id": 7503, "owner_runtime_root": "/fixture", "host": "test-node",
         "expected_native_session_id": session, "launch_mode": "resume"
-    })).unwrap();
+    }))
+    .unwrap();
     let mut event = HookEvent {
         provider: "claude".into(),
         session_id: session.into(),

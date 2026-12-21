@@ -111,13 +111,21 @@ impl Pending {
                 })
         });
         let controls_clear = || {
-            self.target.capture_checked(-80).ok()
+            self.target
+                .capture_checked(-80)
+                .ok()
                 .is_some_and(|capture| !super::idle::focus_modal(&capture))
         };
-        let editable = self.target.capture_checked(-80).ok().is_some_and(|capture| {
-            !super::idle::focus_modal(&capture)
-                && input::final_prompt_ready(&input::prompt_readiness_snapshot_from_capture(Some(&capture), true))
-        });
+        let editable =
+            self.target
+                .capture_checked(-80)
+                .ok()
+                .is_some_and(|capture| {
+                    !super::idle::focus_modal(&capture)
+                        && input::final_prompt_ready(
+                            &input::prompt_readiness_snapshot_from_capture(Some(&capture), true),
+                        )
+                });
         if !editable {
             return Outcome::Pending;
         }
@@ -132,9 +140,21 @@ impl Pending {
             return Outcome::Pending;
         }
         let host = host_input::InputTarget::Herdr(self.target.clone());
-        let current = || reservation.as_ref().is_some_and(|reserved| reserved.current());
-        let gate = input::compact::CurrentPane { pane: &self.target, current: &current };
-        match host_input::run_plan(&host, &gate, &[input::TuiInputAction::Literal("/compact".into())], None) {
+        let current = || {
+            reservation
+                .as_ref()
+                .is_some_and(|reserved| reserved.current())
+        };
+        let gate = input::compact::CurrentPane {
+            pane: &self.target,
+            current: &current,
+        };
+        match host_input::run_plan(
+            &host,
+            &gate,
+            &[input::TuiInputAction::Literal("/compact".into())],
+            None,
+        ) {
             host_input::InputRun::Applied => {}
             host_input::InputRun::Refused(_) => {
                 if let Some(reservation) = reservation {

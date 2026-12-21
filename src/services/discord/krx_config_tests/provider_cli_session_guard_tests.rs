@@ -1,5 +1,5 @@
-use crate::services::provider_cli::io::save_launch_artifact;
 use crate::services::provider_cli::registry::LaunchArtifact;
+use crate::services::provider_cli::registry::save_launch_artifact;
 use crate::services::provider_cli::session_guard::*;
 use chrono::Utc;
 

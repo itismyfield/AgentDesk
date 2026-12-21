@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 use crate::db::timestamps::parse_timestamp;
 
@@ -510,13 +511,6 @@ pub fn discord_delivery_origin(channel_id: u64, message_id: u64) -> String {
 
 fn delivery_origin(turn_id: &str) -> String {
     format!("dlg:{turn_id}#delivered")
-}
-
-fn normalized_opt(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 fn u64_to_i64(value: u64) -> i64 {

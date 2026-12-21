@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::mailbox_snapshot;
-use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
@@ -123,7 +123,11 @@ async fn s1_unbound_restored_owner_without_core_is_not_idle() {
     let path = root.path().join("s1-restored.jsonl");
     write(&path, &[prompt("prior"), end()]);
     crate::services::discord::turn_presence::activity::tests::log_turn_source(
-        &provider, channel.get(), "s1-restored", "archived", &path,
+        &provider,
+        channel.get(),
+        "s1-restored",
+        "archived",
+        &path,
     );
     assert!(!shared.core.lock().await.sessions.contains_key(&channel));
     let observed = activity_now(&shared, &provider, channel).await;

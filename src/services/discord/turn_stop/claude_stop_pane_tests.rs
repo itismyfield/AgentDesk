@@ -13,10 +13,7 @@ fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
     );
 }
 
-fn with_bound_turn(
-    session: &str,
-    check: impl FnOnce(&std::path::Path, &str, &mut std::fs::File),
-) {
+fn with_bound_turn(session: &str, check: impl FnOnce(&std::path::Path, &str, &mut std::fs::File)) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::shadow::capture::file_identity;
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};

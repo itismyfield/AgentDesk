@@ -319,7 +319,7 @@ where
     let warn = || say("⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.".into());
     let restarted = restart_managed_session(http, shared, provider, channel_id, command_name, warn);
     match restarted.await? {
-        Ok(_) => {},
+        Ok(_) => {}
         Err(reason) => {
             say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await?;
             return Ok(());
@@ -327,12 +327,7 @@ where
     };
 
     let seed_status = start_seed().await;
-    say(build_restart_response(
-        provider,
-        &action,
-        &seed_status,
-    ))
-    .await?;
+    say(build_restart_response(provider, &action, &seed_status)).await?;
     log_info_event!(
         "discord_restart_triggered",
         channel_id = channel_id.get(),
@@ -455,7 +450,10 @@ mod host_guard_tests {
             "configured: no in-flight warning"
         );
         let reason = restarted.expect_err("a configured channel refuses the restart");
-        assert!(reason.contains("no reset operation for a named session"), "{reason}");
+        assert!(
+            reason.contains("no reset operation for a named session"),
+            "{reason}"
+        );
         crate::services::session_backend::remove_process_session(&name);
         db.drop().await;
     }

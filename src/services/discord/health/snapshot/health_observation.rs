@@ -370,6 +370,8 @@ pub(super) async fn relay_thread_proof_for_channel(
     current_channel_has_live_evidence: bool,
     deadline: Option<Instant>,
 ) -> (RelayThreadProofSnapshot, Option<MailboxObservationFailure>) {
+    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+
     let (thread_channel_id, parent_channel_id) = super::thread_pair(shared, channel_id);
 
     let mut unanswered = None;
@@ -384,8 +386,8 @@ pub(super) async fn relay_thread_proof_for_channel(
                 Ok(thread_mailbox) => {
                     thread_mailbox.cancel_token.is_some()
                         || matches!(
-                            crate::services::session_host::thread_host::current_execution_cached(thread_channel.get()),
-                            crate::services::session_host::thread_host::Execution::Herdr(_)
+                            current_execution_cached(thread_channel.get()),
+                            Execution::Herdr(_)
                         )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.

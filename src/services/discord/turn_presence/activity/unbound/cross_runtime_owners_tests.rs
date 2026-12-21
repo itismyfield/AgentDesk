@@ -71,7 +71,14 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
     assert_ne!(before, valid);
     let second_key =
         adk_session::build_namespaced_session_key(&caller.token_hash, &ProviderKind::Claude, NAME);
-    insert_receipt(&pool, "caller-conflict", &second_key, Some("turn-c"), FOREIGN + 1).await;
+    insert_receipt(
+        &pool,
+        "caller-conflict",
+        &second_key,
+        Some("turn-c"),
+        FOREIGN + 1,
+    )
+    .await;
     let conflict = OwnerEvidence::collect(&names, &pool, &membership.entries, 0)
         .await
         .unwrap();
@@ -143,14 +150,27 @@ async fn admitted_herdr_first_create_refuses_stale_nonce_and_receipt_witnesses_p
     let current = reading_now(&rig.shared, &provider, rig.channel).await;
     assert_eq!(current.observed, observed(Activity::Idle, "no_session"));
     assert!(current.publish_if_current(|| ()).await.is_some());
-    let key =
-        adk_session::build_namespaced_session_key(&foreign.token_hash, &ProviderKind::Codex, &rig.name());
+    let key = adk_session::build_namespaced_session_key(
+        &foreign.token_hash,
+        &ProviderKind::Codex,
+        &rig.name(),
+    );
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
         .execute(pool)
         .await
         .unwrap();
-    insert_receipt(pool, "self-receipt", &key, Some("turn-self"), rig.channel.get()).await;
+    insert_receipt(
+        pool,
+        "self-receipt",
+        &key,
+        Some("turn-self"),
+        rig.channel.get(),
+    )
+    .await;
     assert!(current.publish_if_current(|| ()).await.is_none());
     let held = reading_now(&rig.shared, &provider, rig.channel).await;
-    assert_eq!(held.observed, observed(Activity::Unknown, "session_identity_unresolved"));
+    assert_eq!(
+        held.observed,
+        observed(Activity::Unknown, "session_identity_unresolved")
+    );
 }

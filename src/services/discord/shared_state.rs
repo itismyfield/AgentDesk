@@ -539,7 +539,6 @@ pub fn clear_codex_goals_reset_pending_for_channel(
         .is_some()
 }
 
-
 /// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile
 /// bookkeeping for the current boot, restart/shutdown drain flags, and the
 /// process-global active/finalizing/shutdown counters.

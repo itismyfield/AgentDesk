@@ -349,7 +349,8 @@ async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_fra
     drop(transcript);
     let missing_tools = tempfile::tempdir().unwrap();
     let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "PATH", missing_tools.path(),
+        "PATH",
+        missing_tools.path(),
     );
     let watch = Arc::new(Mutex::new(Watch::default()));
     let ports: Arc<dyn Ports> = Arc::new(Immediate(LivePorts {

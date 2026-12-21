@@ -410,7 +410,9 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             });
         }
     }
-    Err(ResumeRebindError::HostUnsupported("no verified hosting adapter".into()))
+    Err(ResumeRebindError::HostUnsupported(
+        "no verified hosting adapter".into(),
+    ))
 }
 
 #[cfg(unix)]

@@ -263,14 +263,14 @@ pub(super) mod fresh_resume;
 mod idle;
 mod notice_settlement;
 // Test builds open it to the notice tests mounted in the discord-layer test host.
-#[cfg(not(any(test, feature = "test-support")))]
-mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
-pub mod notice_work;
 mod automatic;
 pub(in crate::services::tui_o::writer) mod automatic_age;
 mod codex_age;
 pub mod codex_retention;
+#[cfg(not(any(test, feature = "test-support")))]
+mod notice_work;
+#[cfg(any(test, feature = "test-support"))]
+pub mod notice_work;
 mod transition;
 mod transition_snapshot;
 // Test seams for the actor tests mounted in the discord-layer test host.

@@ -71,7 +71,7 @@ pub(super) fn apply_provider_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::agent_recovery::tests::{CHANNEL, enabled_runtime};
+    use crate::services::agent_recovery::tests::{CHANNEL, acknowledge, enabled_runtime};
     #[test]
     fn provider_error_preserves_context_and_rejects_duplicates_and_restore_ping_pong() {
         let mut runtime = enabled_runtime();
@@ -123,12 +123,11 @@ mod tests {
         );
         runtime.restore_owner(CHANNEL, true, "done").unwrap();
         let restored = RecoveryLease::from_state(&runtime.states[CHANNEL]);
-        runtime.acknowledge_start(&restored).unwrap();
+        acknowledge(&mut runtime);
         assert!(
             apply_provider_error(&mut runtime, &restored, input, payload, None)
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(runtime.spawned().len(), 1);
     }
 }

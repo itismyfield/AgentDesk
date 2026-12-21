@@ -229,7 +229,10 @@ exec {real} -L {socket} -f {config} "$@"
 
     fn control(&self) {
         self.session("control");
-        assert!(self.tmux(&["capture-pane", "-p", "-t", "control"]).contains("control"));
+        assert!(
+            self.tmux(&["capture-pane", "-p", "-t", "control"])
+                .contains("control")
+        );
     }
 
     /// `kill-server` returns before the server process exits; a client started in that gap

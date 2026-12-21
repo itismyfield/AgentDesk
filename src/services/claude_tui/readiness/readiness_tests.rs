@@ -406,7 +406,10 @@ fn idle_compaction_proves_readiness_without_a_later_stop_hook() {
 
 #[cfg(unix)]
 fn append_local_compact(r: &Rig) {
-    for line in include_str!("../../../../tests/fixtures/claude_compact/local-command-2.1.322.jsonl").lines() {
+    for line in
+        include_str!("../../../../tests/fixtures/claude_compact/local-command-2.1.322.jsonl")
+            .lines()
+    {
         r.append(serde_json::from_str(line).unwrap());
     }
 }
@@ -425,8 +428,14 @@ fn compact_completion_reads_past_idle_metadata_after_its_output() {
     }
     r.append(json!({"type":"system","subtype":"informational"}));
     let native = r.ctx.expected_native_session_id.as_deref().unwrap();
-    assert_eq!(compact::completion::read(&r.path, &floor, native, false), Some(true));
-    assert_eq!(compact::completion::read(&r.path, &floor, native, true), Some(true));
+    assert_eq!(
+        compact::completion::read(&r.path, &floor, native, false),
+        Some(true)
+    );
+    assert_eq!(
+        compact::completion::read(&r.path, &floor, native, true),
+        Some(true)
+    );
 }
 
 #[cfg(unix)]
@@ -441,8 +450,14 @@ fn compact_completed_prefix_cannot_hide_a_new_native_turn_or_require_its_submit_
     r.append(json!({"type":"user","message":{"content":"a new busy original"}}));
     r.assistant("new turn still running");
     let native = r.ctx.expected_native_session_id.as_deref().unwrap();
-    assert_eq!(compact::completion::read(&r.path, &floor, native, false), Some(true));
-    assert_eq!(compact::completion::read(&r.path, &floor, native, true), None);
+    assert_eq!(
+        compact::completion::read(&r.path, &floor, native, false),
+        Some(true)
+    );
+    assert_eq!(
+        compact::completion::read(&r.path, &floor, native, true),
+        None
+    );
     assert!(!r.ready());
     r.terminal();
     assert!(r.ready());

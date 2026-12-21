@@ -37,7 +37,9 @@ mod tests {
             retains_channel_with(41, None),
             Err("terminal delivery custody reader not installed".into()),
         );
-        let reader = TerminalCustody { retains_channel: |channel| Ok(channel == 41) };
+        let reader = TerminalCustody {
+            retains_channel: |channel| Ok(channel == 41),
+        };
         assert_eq!(retains_channel_with(41, Some(&reader)), Ok(true));
         assert_eq!(retains_channel_with(42, Some(&reader)), Ok(false));
     }

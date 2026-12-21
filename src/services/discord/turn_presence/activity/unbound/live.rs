@@ -483,13 +483,9 @@ impl Snapshot {
             .collect();
         names.sort();
         names.dedup();
-        let first = ownership::OwnerInputs::collect(
-            shared,
-            membership.clone(),
-            &names,
-            channel.get(),
-        )
-        .await?;
+        let first =
+            ownership::OwnerInputs::collect(shared, membership.clone(), &names, channel.get())
+                .await?;
         before.owners = first.effective_owners(channel.get());
         before.ownership = Some(first);
         if for_poll {
@@ -497,8 +493,7 @@ impl Snapshot {
         }
         let mut after = Box::new(Box::pin(Self::collect(shared, provider, channel, ports)).await?);
         let next =
-            ownership::OwnerInputs::collect(shared, membership, &names, channel.get())
-                .await?;
+            ownership::OwnerInputs::collect(shared, membership, &names, channel.get()).await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
         Ok((before, after))
@@ -522,7 +517,11 @@ impl Snapshot {
             }
     }
     pub fn verdict(&self, shared: &SharedData) -> Verdict {
-        let verdict = decide_unbound(self.files.candidates.clone(), self.scope(shared), &self.owners);
+        let verdict = decide_unbound(
+            self.files.candidates.clone(),
+            self.scope(shared),
+            &self.owners,
+        );
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {

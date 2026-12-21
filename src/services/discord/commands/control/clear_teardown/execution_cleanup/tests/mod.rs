@@ -250,10 +250,18 @@ async fn owner_cleanup_actual_normal_end_retries_and_retires_only_exact_launch_f
             .unwrap();
         assert_eq!(run(&shared, &row).await, Response::Ended);
         assert_eq!(alive.load(std::sync::atomic::Ordering::SeqCst), absent);
-        assert!(cleanup::respond(&fx.pool, &row, Response::Ended).await.unwrap());
+        assert!(
+            cleanup::respond(&fx.pool, &row, Response::Ended)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             binding_context::observe_spawn_nonce_marker(owner),
-            if absent { SpawnNonceMarker::Absent } else { SpawnNonceMarker::Known(binding["execution_nonce"].as_str().unwrap().to_owned()) },
+            if absent {
+                SpawnNonceMarker::Absent
+            } else {
+                SpawnNonceMarker::Known(binding["execution_nonce"].as_str().unwrap().to_owned())
+            },
             "only source with no process handle is discarded on this pass"
         );
         fx.pool.close().await;

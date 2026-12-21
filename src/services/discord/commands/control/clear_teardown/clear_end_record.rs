@@ -3,7 +3,9 @@ use chrono::Utc;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::services::session_host;
 use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
-use crate::services::tui_prompt_dedupe::{binding_context, binding_events::claude_fold::settled_pane_source};
+use crate::services::tui_prompt_dedupe::{
+    binding_context, binding_events::claude_fold::settled_pane_source,
+};
 
 pub(in super::super) fn record_herdr_clear(channel: u64, execution: &HostedExecution) {
     let owner = &execution.owner;

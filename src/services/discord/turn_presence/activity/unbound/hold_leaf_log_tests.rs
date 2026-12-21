@@ -185,15 +185,24 @@ fn unresolved_hold_leaf_is_logged_once_per_transition() {
     rearm(channel);
 
     let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    let events: Vec<_> = logs.lines().filter(|line| line.contains("unbound hold leaf")).collect();
+    let events: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("unbound hold leaf"))
+        .collect();
     assert_eq!(events.len(), 4, "{logs}");
-    assert!(events[..3].iter().all(|line| {
-        line.contains(r#"leaf="owner_unresolved""#)
-            && line.contains(r#"unresolved_owners=["candidate"]"#)
-            && line.contains("unresolved_owner_count=1")
-    }), "{logs}");
+    assert!(
+        events[..3].iter().all(|line| {
+            line.contains(r#"leaf="owner_unresolved""#)
+                && line.contains(r#"unresolved_owners=["candidate"]"#)
+                && line.contains("unresolved_owner_count=1")
+        }),
+        "{logs}"
+    );
     let last = events[3];
-    assert!(last.contains(r#"leaf="exact_canonical_mismatch""#), "{last}");
+    assert!(
+        last.contains(r#"leaf="exact_canonical_mismatch""#),
+        "{last}"
+    );
     assert!(last.contains(r#"canonical="found""#), "{last}");
     assert!(last.contains("exact_matches_canonical=false"), "{last}");
 }

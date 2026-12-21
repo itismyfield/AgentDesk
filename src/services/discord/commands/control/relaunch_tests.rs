@@ -1,6 +1,6 @@
 use super::*;
-use poise::serenity_prelude::ChannelId;
 use crate::services::discord::admin_host_guard::tests::Recorder;
+use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {

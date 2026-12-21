@@ -21,12 +21,15 @@ impl PromotionRig {
         let root = tempfile::tempdir().unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let provider = ProviderKind::Claude;
         let name = format!("스마트홈-cc-{channel}");
         let key = adk_session::build_namespaced_session_key(&shared.token_hash, &provider, &name);
         let old = adk_session::build_namespaced_session_key(
-            &shared.token_hash, &provider, &format!("s2-old-{channel}"),
+            &shared.token_hash,
+            &provider,
+            &format!("s2-old-{channel}"),
         );
         let id = sqlx::query_scalar(
             "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, active_turn_nonce, status)
@@ -44,7 +47,17 @@ impl PromotionRig {
             .execute(&pool)
             .await
             .unwrap();
-        Self { pool, shared, key, name, old, channel: ChannelId::new(channel), id, root, db }
+        Self {
+            pool,
+            shared,
+            key,
+            name,
+            old,
+            channel: ChannelId::new(channel),
+            id,
+            root,
+            db,
+        }
     }
 
     pub(crate) async fn snapshot(&self) -> serde_json::Value {

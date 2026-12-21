@@ -1,10 +1,10 @@
 mod confirmed_dead_pane;
 mod discovery;
 mod options;
+use confirmed_dead_pane::ConfirmedDeadPane;
 pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
-use confirmed_dead_pane::ConfirmedDeadPane;
 #[cfg(test)]
 use options::DEFAULT_PANE_BUSY_VETO_CAP_SECS;
 
@@ -14,13 +14,13 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
 #[cfg(test)]
 use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::session_host::HostLiveness;
 use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
+use crate::services::session_host::HostLiveness;
 use parser::{
     RolloutParseState, emit_done, process_rollout_line_bytes,
     task_complete_fallback_supersedes_final_text,
@@ -246,7 +246,6 @@ impl<'a> RelaySuppressionSender<'a> {
         Self {
             inner,
             cancel_token,
-
         }
     }
 
@@ -565,7 +564,9 @@ mod tests {
         })
         .unwrap();
         assert!(probes >= 3);
-        assert!(matches!(result, ReadOutputResult::Completed { offset } if offset == file.as_file().metadata().unwrap().len()));
+        assert!(
+            matches!(result, ReadOutputResult::Completed { offset } if offset == file.as_file().metadata().unwrap().len())
+        );
         assert_eq!(
             rx.try_iter()
                 .filter_map(|message| match message {

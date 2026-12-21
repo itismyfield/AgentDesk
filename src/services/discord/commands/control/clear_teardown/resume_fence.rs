@@ -22,7 +22,8 @@ pub(in crate::services::discord) async fn set_channel(
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;
     if *provider != ProviderKind::Claude
-        || host(shared, provider, channel.get()).await == crate::services::session_host::host_decision::HostDecision::Unconfigured
+        || host(shared, provider, channel.get()).await
+            == crate::services::session_host::host_decision::HostDecision::Unconfigured
     {
         return;
     }

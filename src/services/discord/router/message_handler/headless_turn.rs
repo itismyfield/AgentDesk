@@ -197,7 +197,10 @@ async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
         .filter(|_| early_channel_name.is_none());
-    let initial_mode = if early_thread_parent.is_some() || early_channel_name.is_some() || channel_name_hint.is_some() {
+    let initial_mode = if early_thread_parent.is_some()
+        || early_channel_name.is_some()
+        || channel_name_hint.is_some()
+    {
         crate::services::turn_host::ExecutionMode::for_channel(&provider, channel_id.get())
     } else {
         crate::services::turn_host::ExecutionMode::NonTerminal
@@ -499,7 +502,11 @@ async fn start_reserved_headless_turn_admitted(
             &provider,
             channel_id,
             ExpiryTarget {
-                mode: crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref()),
+                mode: crate::services::turn_host::ExecutionMode::for_request(
+                    &provider,
+                    channel_id.get(),
+                    tmux_session_name.as_deref(),
+                ),
                 cwd: &current_path,
                 key: adk_session_key.as_deref(),
                 logical: tmux_session_name.as_deref(),
@@ -720,7 +727,7 @@ async fn start_reserved_headless_turn_admitted(
     );
 
     let prelaunch_runtime_kind =
-            prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
+        prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
 
     let (model_for_turn, model_for_status, effort_for_turn) = launch_settings::models_for_turn(
         shared,
@@ -772,7 +779,9 @@ async fn start_reserved_headless_turn_admitted(
             prompt.to_string()
         },
         session_id.clone(),
-        tmux_session_name.clone().filter(|_| prelaunch_runtime_kind.is_some()),
+        tmux_session_name
+            .clone()
+            .filter(|_| prelaunch_runtime_kind.is_some()),
         None,
         None,
         0,
@@ -818,8 +827,21 @@ async fn start_reserved_headless_turn_admitted(
         tmux_session_name.clone(),
         channel_name.clone(),
     );
-    let mode = crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref());
-    let existing = || crate::services::turn_host::for_key(pool, &provider, channel_id.get(), key, channel_input, mode);
+    let mode = crate::services::turn_host::ExecutionMode::for_request(
+        &provider,
+        channel_id.get(),
+        tmux_session_name.as_deref(),
+    );
+    let existing = || {
+        crate::services::turn_host::for_key(
+            pool,
+            &provider,
+            channel_id.get(),
+            key,
+            channel_input,
+            mode,
+        )
+    };
     #[cfg(unix)]
     let recorded = match replay_request
         .recorded(
@@ -1037,7 +1059,13 @@ async fn start_reserved_headless_turn_admitted(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session
                             && owner.is_none()
-                            && !super::provider_dispatch::cold_dispatch_is_current(&turn_host, execution_pool.as_ref(), &provider_for_blocking, channel_id.get(), execution_key.as_deref())
+                            && !super::provider_dispatch::cold_dispatch_is_current(
+                                &turn_host,
+                                execution_pool.as_ref(),
+                                &provider_for_blocking,
+                                channel_id.get(),
+                                execution_key.as_deref(),
+                            )
                         {
                             return Err("NotSent(\"expired_session_host_changed\")".into());
                         }

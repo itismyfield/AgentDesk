@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::discord::outbound::delivery_record::parked_owner::finish_confirmed_parked_owners;
-use crate::services::session_host::{
-    session_temp_path,
-};
+use crate::services::session_host::session_temp_path;
 
 pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Option<u64> {
     use crate::services::codex_tui::session::checkpoint::{ScanStats, Source};

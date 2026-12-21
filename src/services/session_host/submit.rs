@@ -75,14 +75,8 @@ pub(crate) const HERDR_UNSENT: &str = "herdr input not sent";
 pub enum SubmitPayload<'a> {
     Literal(&'a str),
     BracketedText(&'a str),
-    LoadText {
-        buffer: &'a str,
-        text: &'a str,
-    },
-    Paste {
-        buffer: &'a str,
-        delete: bool,
-    },
+    LoadText { buffer: &'a str, text: &'a str },
+    Paste { buffer: &'a str, delete: bool },
     Keys(&'a [HostKey]),
     KeyNames(&'a [&'a str]),
 }
@@ -152,8 +146,6 @@ impl SubmitOutcome {
             )),
         }
     }
-
-
 }
 
 pub(super) fn submit(

@@ -8,10 +8,9 @@ use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, Ordering, PlaceholderState, QueuedPlaceholderState,
-    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord,
-    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell, inflight,
-    shared_state, turn_completion_events, turn_finalizer,
-    turn_view_reconciler,
+    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, UserId, UserRecord,
+    answer_flush_barrier, delivery_lease_cell, inflight, shared_state, turn_completion_events,
+    turn_finalizer, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{

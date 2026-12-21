@@ -906,8 +906,12 @@ fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
     let transcript = herdr.ingress.transcript(&session);
     let nonce = herdr.launch(&session);
     let attached = herdr.launched(&nonce, &session, &herdr.pane(&nonce, |_| {}));
-    assert!(matches!(attached, HerdrSourceAttach::Published { bound: true, .. }));
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(herdr.pool.clone()));
+    assert!(matches!(
+        attached,
+        HerdrSourceAttach::Published { bound: true, .. }
+    ));
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(herdr.pool.clone()));
     idle_polls_leave_the_herdr_source(herdr, &shared);
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
@@ -929,13 +933,23 @@ fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
     dedupe::install_herdr_execution(&logical, &nonce);
     admit_herdr_execution(&logical, &nonce);
 
-    let HostedLookup::Found(observation) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+    let HostedLookup::Found(observation) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner))
+    else {
         panic!("attached execution requires a canonical hosted row");
     };
     let mut row = InflightTurnState::new(
-        ProviderKind::Claude, channel, None, 1, channel + 1, channel + 1,
-        "original input".into(), Some(session), Some(logical.clone()),
-        Some(transcript.display().to_string()), None, 0,
+        ProviderKind::Claude,
+        channel,
+        None,
+        1,
+        channel + 1,
+        channel + 1,
+        "original input".into(),
+        Some(session),
+        Some(logical.clone()),
+        Some(transcript.display().to_string()),
+        None,
+        0,
     );
     row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
     row.turn_source = TurnSource::ExternalInput;
@@ -949,18 +963,17 @@ fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
     assert_eq!(owner(Poll), Some(ChannelId::new(channel)));
 
     let marker = std::path::PathBuf::from(
-        crate::services::session_host::session_temp_path_read_only(&logical, "spawn_nonce")
+        crate::services::session_host::session_temp_path_read_only(&logical, "spawn_nonce"),
     );
     let current = std::fs::read(&marker).unwrap();
     let owned = herdr.bound().unwrap();
     let recorded = herdr.log();
     let write_marker = |bytes: Option<&[u8]>| {
-        crate::services::session_host::with_tmux_source_authority(&logical, |_| {
-            match bytes {
-                Some(bytes) => std::fs::write(&marker, bytes),
-                None => std::fs::remove_file(&marker),
-            }
-        }).unwrap();
+        crate::services::session_host::with_tmux_source_authority(&logical, |_| match bytes {
+            Some(bytes) => std::fs::write(&marker, bytes),
+            None => std::fs::remove_file(&marker),
+        })
+        .unwrap();
     };
     let replacement = uuid::Uuid::new_v4().simple().to_string();
     for (shape, bytes) in [
@@ -969,7 +982,11 @@ fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
         ("missing", None),
     ] {
         write_marker(bytes);
-        assert_eq!(owner(Poll), None, "{shape} must not offer the previous transcript");
+        assert_eq!(
+            owner(Poll),
+            None,
+            "{shape} must not offer the previous transcript"
+        );
         assert_eq!(herdr.log(), recorded);
         write_marker(Some(&current));
         assert_eq!(herdr.bound(), Some(owned.clone()));
@@ -1128,7 +1145,11 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
         let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
         super::super::source_tick::codex_source_phase(&shared, &mut next).await
     });
-    assert!(!candidates.iter().any(|source| source.tmux_session_name == logical));
+    assert!(
+        !candidates
+            .iter()
+            .any(|source| source.tmux_session_name == logical)
+    );
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }

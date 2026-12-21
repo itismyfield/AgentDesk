@@ -253,8 +253,7 @@ impl CancelToken {
             pid_killed,
             retry_pid_cleanup,
             tmux_killed: false,
-            duplicate: matches!(request.intent, TmuxCleanupIntent::CleanupSession)
-                && !pid_claimed,
+            duplicate: matches!(request.intent, TmuxCleanupIntent::CleanupSession) && !pid_claimed,
             termination_recorded: pid_killed && request.termination_reason.is_some(),
             host_refused: false,
         }
@@ -291,7 +290,6 @@ impl CancelToken {
         }
         killed
     }
-
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -502,8 +500,6 @@ mod tests {
         });
     }
 
-
-
     #[test]
     fn failed_pid_dispatch_rolls_back_claim_for_retry() {
         with_seam(|| {
@@ -521,9 +517,6 @@ mod tests {
             assert_eq!(token.pid_kill_claim.load(Ordering::Acquire), 1);
         });
     }
-
-
-
 
     #[test]
     fn preserve_does_not_clear_or_consume_cleanup_targets() {

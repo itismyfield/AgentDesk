@@ -1,5 +1,7 @@
 use crate::services::discord::adk_session;
-use crate::services::discord::session_locator::{can_restore, candidates, channel_key, verified_thread_key};
+use crate::services::discord::session_locator::{
+    can_restore, candidates, channel_key, verified_thread_key,
+};
 use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
 use crate::services::provider::ProviderKind;
 
@@ -26,7 +28,9 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
         .unwrap();
     closed.close().await;
     assert!(
-        candidates(Some(&closed), hash, &provider, &rig.name, Some(channel)).await.is_err(),
+        candidates(Some(&closed), hash, &provider, &rig.name, Some(channel))
+            .await
+            .is_err(),
         "the locator must not open another pool when its authoritative pool is closed",
     );
     let alias: i64 =
@@ -46,7 +50,10 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
         candidates_for("another-preference").await,
         [legacy, rig.key.clone()],
     );
-    assert_eq!(rig.snapshot().await["active_turn_nonce"], "current-test-incarnation");
+    assert_eq!(
+        rig.snapshot().await["active_turn_nonce"],
+        "current-test-incarnation"
+    );
     rig.finish().await;
 }
 
@@ -56,7 +63,8 @@ async fn key_promotion_live_and_foreign_namespace_keep_primary_and_execution_pg(
     let before = rig.snapshot().await;
     let provider = ProviderKind::Claude;
     let channel = rig.channel.get();
-    let foreign = adk_session::build_namespaced_session_key("other-registration", &provider, &rig.name);
+    let foreign =
+        adk_session::build_namespaced_session_key("other-registration", &provider, &rig.name);
     sqlx::query(
         "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, status)
          VALUES ($1, 'claude', 'discord_channel', 'other-registration', $2, 'idle')",

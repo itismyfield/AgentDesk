@@ -357,15 +357,15 @@ pub fn decide_unbound(
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::HistoricalInventory
-                | Scope::HerdrFirstCreate
-                | Scope::Hold(_)
+            Scope::HistoricalInventory | Scope::HerdrFirstCreate | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
     }
     if candidates.names.iter().any(|candidate| {
-        owners.get(&candidate.name).is_some_and(|owner| *owner == Some(candidates.channel))
+        owners
+            .get(&candidate.name)
+            .is_some_and(|owner| *owner == Some(candidates.channel))
     }) {
         return Verdict::Hold("owner_unresolved");
     }

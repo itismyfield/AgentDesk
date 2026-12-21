@@ -108,7 +108,9 @@ impl Stamp {
     }
 
     pub(in crate::services::discord::turn_presence) fn local_poll_unchanged(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| snapshot.local_inputs_current(MemoryCheck::IdlePoll))
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.local_inputs_current(MemoryCheck::IdlePoll))
     }
 
     pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(
@@ -182,10 +184,10 @@ impl Stamp {
             (None, None) => true,
             _ => false,
         } || !self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.ownership.as_ref())
-                .is_none_or(ownership::OwnerInputs::files_current)
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.ownership.as_ref())
+            .is_none_or(ownership::OwnerInputs::files_current)
         {
             return None;
         }

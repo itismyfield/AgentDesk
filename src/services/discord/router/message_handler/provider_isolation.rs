@@ -107,8 +107,8 @@ pub(super) fn prelaunch_runtime_kind(
     use crate::services::turn_host::ExecutionMode;
     (ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive
         && matches!(parent_policy(channel), PolicyHost::Herdr { .. }))
-        .then(|| crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()))
-        .flatten()
+    .then(|| crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()))
+    .flatten()
 }
 
 #[cfg(unix)]

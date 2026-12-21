@@ -6,7 +6,7 @@ pub async fn stop_agent_turn(
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
+        return super::super::respond::pool_unavailable();
     };
     let session = {
         match agent_exists_pg(pool, &id).await {
@@ -99,7 +99,9 @@ pub async fn stop_agent_turn(
     let Some(nonce) = session.turn_nonce.as_deref() else {
         return (
             StatusCode::CONFLICT,
-            Json(json!({"error": "no verified active execution", "session_key": session.session_key})),
+            Json(
+                json!({"error": "no verified active execution", "session_key": session.session_key}),
+            ),
         );
     };
     let (status, Json(mut body)) = crate::services::dispatched_sessions::stop_agent_process(
@@ -107,8 +109,13 @@ pub async fn stop_agent_turn(
         &session.session_key,
         nonce,
         &format!("사용자가 {id} 에이전트 턴 수동 중단"),
-    ).await;
+    )
+    .await;
     body["agent_id"] = json!(id);
-    body["status"] = json!(if status.is_success() { "stopped" } else { "refused" });
+    body["status"] = json!(if status.is_success() {
+        "stopped"
+    } else {
+        "refused"
+    });
     (status, Json(body))
 }

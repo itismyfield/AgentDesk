@@ -121,7 +121,6 @@ impl Fixture {
             self.alive.load(Ordering::SeqCst),
             "the process is never killed"
         );
-
     }
 }
 

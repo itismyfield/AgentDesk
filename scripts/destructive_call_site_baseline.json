@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "615b04909eb63cc27ab9e839249798abf289750d",
+  "measured_at_sha": "b07b6e072aeb0fa5c1ff7d770bef74a2d5e6e9d5",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -8,7 +8,6 @@
     },
     "tmux_create_outside_adapter": {
       "files": {
-        "src/cli/dcserver.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 1
       }
     },
@@ -19,7 +18,7 @@
     },
     "tmux_observe_outside_adapter": {
       "files": {
-        "src/cli/dcserver.rs": 2,
+        "src/cli/dcserver.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 2,
         "src/services/discord/commands/control/clear_teardown/clear_end_record.rs": 3,
         "src/services/discord/commands/control/clear_teardown/execution_cleanup.rs": 2,
@@ -33,14 +32,12 @@
     },
     "tmux_command_args_outside_adapter": {
       "files": {
-        "src/cli/dcserver.rs": 1,
         "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude_tui/input.rs": 1
       }
     },
     "tmux_kill": {
       "files": {
-        "src/cli/dcserver.rs": 1,
         "src/server/routes/provider_auth_profiles.rs": 2
       }
     },
@@ -97,8 +94,8 @@
         "src/domain/atomic_write.rs": 1,
         "src/github/mod.rs": 1,
         "src/logging.rs": 1,
-        "src/runtime_layout/mod.rs": 5,
-        "src/runtime_layout/skill_refresh.rs": 7,
+        "src/runtime_layout/mod.rs": 3,
+        "src/runtime_layout/skill_sync.rs": 1,
         "src/server/dashboard_provision.rs": 1,
         "src/server/routes/agents_setup.rs": 2,
         "src/server/worker_recovery.rs": 1,

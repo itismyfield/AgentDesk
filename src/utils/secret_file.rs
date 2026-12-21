@@ -1,10 +1,12 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 #[cfg(unix)]
 pub mod private_directory;
 
+#[cfg(unix)]
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -101,22 +103,21 @@ pub(crate) fn replacement_target(path: &Path) -> io::Result<std::path::PathBuf> 
 
 /// [`write_secret_file`] by renaming a fully written 0600 sibling over `path` (through a
 /// symlink), so readers never see a truncated file.
-pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
     ensure_secret_parent(path)?;
     let target = replacement_target(path)?;
-    let dir = target
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temp = tempfile::Builder::new()
-        .prefix(".agentdesk-secret-")
-        .tempfile_in(dir)?;
     #[cfg(unix)]
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(SECRET_FILE_MODE))?;
-    temp.write_all(contents.as_ref())?;
-    temp.as_file().sync_all()?;
-    temp.persist(&target).map(drop).map_err(|error| error.error)
+    let prepared = crate::domain::atomic_write::prepare_with_permissions(
+        &target,
+        contents.as_ref(),
+        fs::Permissions::from_mode(SECRET_FILE_MODE),
+    );
+    #[cfg(not(unix))]
+    let prepared = crate::domain::atomic_write::prepare(&target, contents.as_ref());
+    prepared
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|failure| failure.error)
 }
 
 /// Write owner-only secret material without changing the parent directory mode.

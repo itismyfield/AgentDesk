@@ -849,8 +849,6 @@ impl OwnerTurn {
         };
         let _ = self.settled.send(result);
     }
-
-
 }
 
 type Shared = std::sync::Arc<crate::services::discord::SharedData>;
@@ -1210,9 +1208,15 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
-    if late.expired_start && !super::cold_dispatch_is_current(
-        turn.host, turn.pool, turn.provider, turn.channel_id, turn.session_key,
-    ) {
+    if late.expired_start
+        && !super::cold_dispatch_is_current(
+            turn.host,
+            turn.pool,
+            turn.provider,
+            turn.channel_id,
+            turn.session_key,
+        )
+    {
         let error = Failure::before_key("expired_session_host_changed");
         let _ = settled.send(Err(error.clone()));
         return Err(error);
@@ -1225,7 +1229,13 @@ pub(super) fn execute_owned(
         claim.front(),
         || {
             let kind = (turn.provider.as_str(), origin, false);
-            Registration::observed(mailbox.clone(), kind, (turn.host, session, None), &claim.front().1, None)
+            Registration::observed(
+                mailbox.clone(),
+                kind,
+                (turn.host, session, None),
+                &claim.front().1,
+                None,
+            )
         },
     );
     // Only the greeting of an explicit restart carries its operation to a Codex launch.
@@ -1428,8 +1438,8 @@ fn take_owned(
         _ => None,
     };
     // Only adapters that consume the first-key gate can supply its stopped-before-key proof.
-    let gate = matches!(route, target::Route::ClaudeBusy)
-        .then(|| turn.cancel.native_stop.receipt_sink());
+    let gate =
+        matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.receipt_sink());
     let native_pin_submitted = registration.native_pin_submitted.clone();
     let busy = matches!(
         route,
@@ -1567,7 +1577,11 @@ fn run(
                     r.mailbox.clone(),
                     front.as_ref().map(FrontClaim::front),
                 ),
-                operation: r.observation.as_ref().ok_or_else(unobserved)?.prepare_busy(),
+                operation: r
+                    .observation
+                    .as_ref()
+                    .ok_or_else(unobserved)?
+                    .prepare_busy(),
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1608,7 +1622,12 @@ fn run(
             let Some((target, writer)) = r.herdr else {
                 return Err(Failure::before_key("owner Herdr input without a pane"));
             };
-            let leaf = BusyCodexHerdr { target, writer, input }.leaf();
+            let leaf = BusyCodexHerdr {
+                target,
+                writer,
+                input,
+            }
+            .leaf();
             (frame, leaf)
         }
         // Every other create or idle pane belongs to a driver that does not hand it over yet.

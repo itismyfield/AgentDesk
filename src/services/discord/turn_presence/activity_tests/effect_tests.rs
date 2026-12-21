@@ -305,7 +305,7 @@ async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
         write(&path, &[prompt("A"), end()]);
         let snapshot = std::fs::metadata(&path).unwrap().len();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 7, 4096);
-                let trace = super::ReadTrace::new(channel);
+        let trace = super::ReadTrace::new(channel);
         let _turn = rig.bind_transcript(&ProviderKind::Claude, &path).await;
         let changed = path.clone();
         let _hook = tail::handoff::HandoffHook::new(

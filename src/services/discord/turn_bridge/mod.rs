@@ -67,9 +67,9 @@ use crate::services::memory::{
 };
 use crate::services::provider::cancel_requested;
 use output_lifecycle::BridgeOutputOwner;
+pub(super) use panel_lifecycle::record_placeholder_live_event;
 #[cfg(unix)]
 pub(in crate::services::discord) use panel_lifecycle::session_panel_instance_key;
-pub(super) use panel_lifecycle::record_placeholder_live_event;
 pub use panel_lifecycle::{emit_session_strategy_lifecycle, process_resumed_event};
 use panel_lifecycle::{ensure_active_placeholder_card, refresh_session_panel_line_from_lifecycle};
 use response_delivery::{
@@ -146,9 +146,9 @@ use recall_feedback::{
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{
-    AutoRetry, bridge_confirmed_response_sent_offset_seed,
-    clear_local_session_state, reset_session_for_auto_retry,
-    sync_response_delivery_state, sync_terminal_error_delivery_state_for_bridge_owner,
+    AutoRetry, bridge_confirmed_response_sent_offset_seed, clear_local_session_state,
+    reset_session_for_auto_retry, sync_response_delivery_state,
+    sync_terminal_error_delivery_state_for_bridge_owner,
 };
 use skill_usage::record_skill_usage_from_tool_use;
 use sqlx::Row;
@@ -163,9 +163,9 @@ use status_panel::{
 };
 use terminal_delivery::{
     BridgeLeaseAcquire, bridge_delivery_lease_for_inflight, bridge_delivery_lease_key_for_inflight,
-    bridge_epilogue_clears_inflight,
-    bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
-    empty_sink_preserves_retry, mirror_frozen_prefix_ids, send_ordered_long_terminal_response,
+    bridge_epilogue_clears_inflight, bridge_epilogue_skip_save_is_identity_guarded,
+    empty_sink_commits_fully_consumed_response, empty_sink_preserves_retry,
+    mirror_frozen_prefix_ids, send_ordered_long_terminal_response,
     silent_turn_skip_marks_committed, terminal_delivery_should_send_new_chunks,
     turn_bridge_replace_outcome_committed, warn_preserved_uncommitted as td_warn,
 };
@@ -183,7 +183,6 @@ pub fn spawn_turn_bridge(
     cancel_token: Arc<CancelToken>,
     rx: mpsc::Receiver<StreamMessage>,
     mut bridge: TurnBridgeContext,
-
 ) {
     use tracing::Instrument;
     #[cfg(any(test, feature = "test-support"))]

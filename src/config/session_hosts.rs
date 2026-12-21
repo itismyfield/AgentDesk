@@ -204,7 +204,10 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
             "{CHANNELS_KEY}: channel {channel} is listed twice"
         );
     }
-    ensure!(hosts.tmux_channels.is_empty(), "{TMUX_KEY}: tmux session hosting has been retired");
+    ensure!(
+        hosts.tmux_channels.is_empty(),
+        "{TMUX_KEY}: tmux session hosting has been retired"
+    );
     Ok(HostAssignments {
         herdr: channels,
         default,

@@ -26,8 +26,7 @@ use crate::services::provider::restart_report_env::{
 };
 use crate::services::provider::session_prompt;
 use crate::services::provider::{
-    CancelToken, ProviderKind, cancel_requested,
-    register_child_pid, spawn_cancel_watchdog,
+    CancelToken, ProviderKind, cancel_requested, register_child_pid, spawn_cancel_watchdog,
 };
 use crate::services::session_backend::{
     StreamLineState, emit_status_events_from_stream_json, observe_stream_context,

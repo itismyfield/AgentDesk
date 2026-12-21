@@ -8,18 +8,18 @@ use std::{fs, io, path::Path};
 /// Request owner id stamped on TUI-direct synthetic turn rows in place of a Discord user.
 pub const TUI_DIRECT_SYNTHETIC_OWNER_USER_ID: u64 = 1;
 
-
 mod state;
-pub use state::{
-    TuiDirectPendingStart, discard_legacy_waiting, load_all, pending_synthetic_start_present,
-    pending_synthetic_start_blocks_idle_kickoff, retire_completed, turn_retirement,
-};
 #[cfg(unix)]
 pub(in crate::services::discord) use state::no_pending_channel_start;
 #[cfg(any(test, feature = "test-support"))]
 pub use state::{
-    PendingStartState, PENDING_START_MAX_CLAIM_ATTEMPTS, delete, mark_absent, mark_present,
+    PENDING_START_MAX_CLAIM_ATTEMPTS, PendingStartState, delete, mark_absent, mark_present,
     pending_synthetic_start_abandoned, persist, records_for_channel, reset_present_for_tests, root,
+};
+pub use state::{
+    TuiDirectPendingStart, discard_legacy_waiting, load_all,
+    pending_synthetic_start_blocks_idle_kickoff, pending_synthetic_start_present, retire_completed,
+    turn_retirement,
 };
 
 pub fn holds_for_retention(

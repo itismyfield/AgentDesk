@@ -20,7 +20,7 @@ pub struct AgentDef {
     pub name_ko: Option<String>,
     #[serde(default = "default_provider")]
     pub provider: String,
-    #[serde(default, skip_serializing_if = "AgentClaudeConfig::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub claude: AgentClaudeConfig,
     #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
     pub channels: AgentChannels,
@@ -47,12 +47,6 @@ pub struct AgentClaudeConfig {
     pub code_mode: bool,
 }
 
-impl AgentClaudeConfig {
-    fn is_default(&self) -> bool {
-        !self.code_mode
-    }
-}
-
 /// `memory.shared_knowledge_injection`: whether the SAK file goes into agent prompts.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -64,12 +58,6 @@ pub enum SharedKnowledgeInjection {
     Off,
 }
 
-impl SharedKnowledgeInjection {
-    pub fn is_auto(&self) -> bool {
-        *self == Self::Auto
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MemoryConfig {
@@ -77,7 +65,7 @@ pub struct MemoryConfig {
     pub backend: String,
     pub file: FileMemoryConfig,
     pub mcp: McpMemoryConfig,
-    #[serde(skip_serializing_if = "SharedKnowledgeInjection::is_auto")]
+    #[serde(skip_serializing_if = "is_default")]
     pub shared_knowledge_injection: SharedKnowledgeInjection,
 }
 

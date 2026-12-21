@@ -209,10 +209,22 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
         let provider = target.provider.as_ref()?;
         let channel = target.channel_id?;
         let execution = if let Some(row) = row {
-            let (source, selected) = crate::db::dispatched_sessions::termination::load_force_kill_session_hosted_pg(row.pool, row.session_key).await.ok()??;
-            if selected.hosted.is_some() || !selected.execution.active()
+            let (source, selected) =
+                crate::db::dispatched_sessions::termination::load_force_kill_session_hosted_pg(
+                    row.pool,
+                    row.session_key,
+                )
+                .await
+                .ok()??;
+            if selected.hosted.is_some()
+                || !selected.execution.active()
                 || source.2.as_deref()?.parse::<u64>().ok()? != channel.get()
-                || source.3.as_deref().and_then(ProviderKind::from_str).as_ref() != Some(provider)
+                || source
+                    .3
+                    .as_deref()
+                    .and_then(ProviderKind::from_str)
+                    .as_ref()
+                    != Some(provider)
                 || row.stored_provider.is_some_and(|s| s != provider.as_str())
             {
                 return None;
@@ -223,10 +235,18 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
         } else {
             return None;
         };
-        let runtime = registry?.nameless_runtime_teardown(provider, channel, "turn_lifecycle_force_kill").await?;
+        let runtime = registry?
+            .nameless_runtime_teardown(provider, channel, "turn_lifecycle_force_kill")
+            .await?;
         Some((Some(runtime), execution))
-    }.await.unwrap_or_default();
-    ForceKillVerdict { target: target.clone(), runtime: judged.0, execution: judged.1 }
+    }
+    .await
+    .unwrap_or_default();
+    ForceKillVerdict {
+        target: target.clone(),
+        runtime: judged.0,
+        execution: judged.1,
+    }
 }
 
 /// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
@@ -236,7 +256,14 @@ pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     reason: &str,
     termination_reason_code: &'static str,
 ) -> TurnLifecycleStopResult {
-    force_kill_on_verdict(health_registry, verdict, reason, termination_reason_code, true).await
+    force_kill_on_verdict(
+        health_registry,
+        verdict,
+        reason,
+        termination_reason_code,
+        true,
+    )
+    .await
 }
 
 async fn force_kill_on_verdict<R: TurnStopPort>(

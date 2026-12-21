@@ -109,5 +109,4 @@ mod tests {
         assert!(!should_emit_drift_warn("tmux-a").emit);
         reset_drift_state_for_tests();
     }
-
 }

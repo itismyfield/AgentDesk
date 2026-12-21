@@ -1056,32 +1056,55 @@ fn idle_compaction_actual_preparation_submits_one_original() {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     rig.run_provider(&rig.context(NONCE), false);
-    std::fs::write(session_host::session_temp_path(&ready.session, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        session_host::session_temp_path(&ready.session, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     let _admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(
-            true, Some(root.path().join("absent-admission-stop")),
+            true,
+            Some(root.path().join("absent-admission-stop")),
         ),
     );
     let (_, target) = bound_target(&rig, &ready.session);
     let mut file = std::fs::OpenOptions::new()
-        .create(true).append(true).open(&ready.path).unwrap();
+        .create(true)
+        .append(true)
+        .open(&ready.path)
+        .unwrap();
     for mut record in std::iter::once(end_turn()).chain(tail()) {
         record["sessionId"] = serde_json::json!(ready.ctx.expected_native_session_id);
         writeln!(file, "{record}").unwrap();
     }
     drop(file);
-    assert!(ready.ready(), "current compacted transcript authorizes the next input without a hook");
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{
-        "pane_id":PANE, "source":"recent_unwrapped", "text":pane("✻ Baked for 2s", ""),
-        "revision":1, "truncated":false,
-    }}));
-    let plan = [TuiInputAction::PasteBuffer("one original".into()), TuiInputAction::Enter];
-    assert_eq!(run_ready(&ready.session, &ready.path, &target, &plan, None), InputRun::Applied);
+    assert!(
+        ready.ready(),
+        "current compacted transcript authorizes the next input without a hook"
+    );
+    rig.answer(
+        "pane.read",
+        serde_json::json!({"type":"pane_read", "read":{
+            "pane_id":PANE, "source":"recent_unwrapped", "text":pane("✻ Baked for 2s", ""),
+            "revision":1, "truncated":false,
+        }}),
+    );
+    let plan = [
+        TuiInputAction::PasteBuffer("one original".into()),
+        TuiInputAction::Enter,
+    ];
+    assert_eq!(
+        run_ready(&ready.session, &ready.path, &target, &plan, None),
+        InputRun::Applied
+    );
     let sends = rig.sends();
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[0]["text"], "\u{1b}[200~one original\u{1b}[201~");
     assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
-    assert!(!ready.ready(), "the successful input consumed its current readiness");
+    assert!(
+        !ready.ready(),
+        "the successful input consumed its current readiness"
+    );
 }
 
 #[test]
@@ -1108,10 +1131,15 @@ fn uncertain_paste_or_enter_never_retries_or_claims_the_prompt_was_not_sent() {
         rig.answer_sends_then_leave_unanswered(answered);
         let run = run_herdr(
             &target,
-            &[TuiInputAction::PasteBuffer(frame.into()), TuiInputAction::Enter],
+            &[
+                TuiInputAction::PasteBuffer(frame.into()),
+                TuiInputAction::Enter,
+            ],
             None,
         );
-        assert!(matches!(run, InputRun::Indeterminate { confirmed, cause: StopCause::Send(_) } if confirmed == answered));
+        assert!(
+            matches!(run, InputRun::Indeterminate { confirmed, cause: StopCause::Send(_) } if confirmed == answered)
+        );
         let sends = rig.sends();
         assert_eq!(sends.len(), answered + 1);
         assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
@@ -1127,7 +1155,10 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
         InputRefusal, InputTarget, MutationGate, StopCause, run_plan,
     };
     use crate::services::claude_tui::input::TuiInputAction;
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     struct Owner<'a>(&'a HerdrTarget, Arc<AtomicBool>);
     impl MutationGate for Owner<'_> {
@@ -1146,7 +1177,8 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
     rig.run_provider(&rig.context(NONCE), false);
     let _admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(
-            true, Some(root.path().join("absent-admission-stop")),
+            true,
+            Some(root.path().join("absent-admission-stop")),
         ),
     );
     let (_, target) = bound_target(&rig, "changed-after-paste");
@@ -1154,12 +1186,21 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
     let writer = moved.clone();
     rig.on_send(move |_| writer.store(true, Ordering::Release));
     let run = run_plan(
-        &InputTarget::Herdr(target.clone()), &Owner(&target, moved),
-        &[TuiInputAction::PasteBuffer("one draft".into()), TuiInputAction::Enter], None,
+        &InputTarget::Herdr(target.clone()),
+        &Owner(&target, moved),
+        &[
+            TuiInputAction::PasteBuffer("one draft".into()),
+            TuiInputAction::Enter,
+        ],
+        None,
     );
-    assert_eq!(run, InputRun::Indeterminate {
-        confirmed: 1, cause: StopCause::Refused(InputRefusal::IdentityMismatch),
-    });
+    assert_eq!(
+        run,
+        InputRun::Indeterminate {
+            confirmed: 1,
+            cause: StopCause::Refused(InputRefusal::IdentityMismatch),
+        }
+    );
     assert!(!run.unsent());
     let sends = rig.sends();
     assert_eq!(sends.len(), 1);
@@ -1169,7 +1210,10 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
 #[test]
 fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     use crate::services::claude_tui::composer_lock::with_composer_permit;
-    use crate::services::claude_tui::readiness::{compact::{Outcome, Pending}, tests::Rig};
+    use crate::services::claude_tui::readiness::{
+        compact::{Outcome, Pending},
+        tests::Rig,
+    };
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -1178,10 +1222,15 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     let _registry = rig.registry_on_this_thread();
     let nonce = &ready.ctx.execution_nonce;
     rig.run_provider(&context_path("claude", nonce).unwrap(), false);
-    std::fs::write(session_host::session_temp_path(&ready.session, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        session_host::session_temp_path(&ready.session, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     let _admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(
-            true, Some(root.path().join("absent-admission-stop")),
+            true,
+            Some(root.path().join("absent-admission-stop")),
         ),
     );
     let (mut record, unrelated) = bound_target(&rig, &ready.session);
@@ -1191,12 +1240,24 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     record.expected = Some(rig.expected(nonce));
     let target = herdr_endpoints().target(&record).unwrap();
     ready.assistant("checking the tally");
-    let capture = |screen: &str| serde_json::json!({"type":"pane_read", "read":{
-        "pane_id":PANE, "source":"recent_unwrapped", "text":screen, "revision":1, "truncated":false,
-    }});
-    rig.answer_sequence("pane.read", [capture(&pane("✻ Baked for 2s", "")), capture(&pane("✻ Baked for 2s", "/compact"))]);
+    let capture = |screen: &str| {
+        serde_json::json!({"type":"pane_read", "read":{
+            "pane_id":PANE, "source":"recent_unwrapped", "text":screen, "revision":1, "truncated":false,
+        }})
+    };
+    rig.answer_sequence(
+        "pane.read",
+        [
+            capture(&pane("✻ Baked for 2s", "")),
+            capture(&pane("✻ Baked for 2s", "/compact")),
+        ],
+    );
     let mut pending = Pending::capture(&ready.session, target).unwrap();
-    let mut poll = || with_composer_permit(&ready.session, |permit| pending.poll(permit, |publish| publish()));
+    let mut poll = || {
+        with_composer_permit(&ready.session, |permit| {
+            pending.poll(permit, |publish| publish())
+        })
+    };
     assert_eq!(poll(), Outcome::Pending);
     assert!(rig.sends().is_empty());
 
@@ -1209,7 +1270,11 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     assert_eq!(sends[0]["text"], "/compact");
     assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
 
-    std::fs::write(session_host::session_temp_path(&ready.session, "spawn_nonce"), NONCE).unwrap();
+    std::fs::write(
+        session_host::session_temp_path(&ready.session, "spawn_nonce"),
+        NONCE,
+    )
+    .unwrap();
     assert_eq!(poll(), Outcome::Obsolete);
     assert_eq!(rig.sends().len(), 2);
 }

@@ -412,7 +412,10 @@ fn herdr_idle_scan_retires_only_routine_created_threads_pg() {
 #[test]
 fn native_idle_tick_skips_unsupported_before_budget_pg() {
     check_herdr_idle_scan(
-        concat!(module_path!(), "::native_idle_tick_skips_unsupported_before_budget_pg"),
+        concat!(
+            module_path!(),
+            "::native_idle_tick_skips_unsupported_before_budget_pg"
+        ),
         IdleScanCase::Budget,
     );
 }
@@ -888,7 +891,10 @@ async fn idle_cleanup_refuses_missing_and_future_host_proof_without_mutation_pg(
     let state = pg_route_state(pool.clone(), None);
     for (case, proof) in [
         ("missing", None),
-        ("future", Some(serde_json::json!({"schema":99,"state":"bound"}))),
+        (
+            "future",
+            Some(serde_json::json!({"schema":99,"state":"bound"})),
+        ),
     ] {
         let key = format!("fixture:AgentDesk-claude-{case}");
         sqlx::query("INSERT INTO sessions (session_key, provider, status, last_heartbeat, hosted_execution, claude_session_id)
@@ -900,9 +906,13 @@ async fn idle_cleanup_refuses_missing_and_future_host_proof_without_mutation_pg(
             Default::default(),
             Path(key.clone()),
             Json(serde_json::from_value(serde_json::json!({})).unwrap()),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{case}: {body}");
-        assert!(body["preserved_reason"].as_str().is_some(), "{case}: {body}");
+        assert!(
+            body["preserved_reason"].as_str().is_some(),
+            "{case}: {body}"
+        );
         assert_ne!(body["hosted_terminated"], true, "{case}: {body}");
         assert_eq!(dispatched_row(&pool, &key).await, before);
     }
@@ -912,7 +922,10 @@ async fn idle_cleanup_refuses_missing_and_future_host_proof_without_mutation_pg(
 
 async fn dispatched_row(pool: &sqlx::PgPool, key: &str) -> serde_json::Value {
     sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key = $1")
-        .bind(key).fetch_one(pool).await.unwrap()
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -922,23 +935,39 @@ async fn stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_
     let pool = db.connect_and_migrate_with_max_connections(4).await;
     let state = pg_route_state(pool.clone(), None);
     let key = "fixture:AgentDesk-claude-stale-reconcile";
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, last_heartbeat, claude_session_id)
-                 VALUES ($1, 'claude', 'turn_active', NOW() - INTERVAL '8 hours', 'saved')")
-        .bind(key).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, last_heartbeat, claude_session_id)
+                 VALUES ($1, 'claude', 'turn_active', NOW() - INTERVAL '8 hours', 'saved')",
+    )
+    .bind(key)
+    .execute(&pool)
+    .await
+    .unwrap();
     let alias = "old-fixture:AgentDesk-claude-stale-reconcile-prior";
-    sqlx::query("INSERT INTO session_key_aliases (session_key, session_id)
-                 SELECT $1, id FROM sessions WHERE session_key = $2")
-        .bind(alias).bind(key).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO session_key_aliases (session_key, session_id)
+                 SELECT $1, id FROM sessions WHERE session_key = $2",
+    )
+    .bind(alias)
+    .bind(key)
+    .execute(&pool)
+    .await
+    .unwrap();
     let before = dispatched_row(&pool, key).await;
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM sessions WHERE session_key = $1 FOR UPDATE")
-        .bind(key).execute(&mut *lock).await.unwrap();
+        .bind(key)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
 
     for locator in [key, alias] {
         let (status, Json(body)) = witness_step(
             "stale reconciliation without a write lock",
             super::reconcile_stale_turn(State(state.clone()), Path(locator.into())),
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["session_key"], key);
         assert_eq!(body["reconciled"], false);
@@ -954,7 +983,9 @@ async fn stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_
 async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     use crate::services::discord::health::resume_ports;
     use crate::services::provider::ProviderKind;
-    use crate::services::session_resume::{ResumePreviousOptions, ResumeRebindError, perform_resume_rebind};
+    use crate::services::session_resume::{
+        ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -962,24 +993,42 @@ async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     let channel = poise::serenity_prelude::ChannelId::new(812980);
     for (case, proof) in [
         ("absent", None),
-        ("future", Some(serde_json::json!({"schema":99,"state":"bound"}))),
+        (
+            "future",
+            Some(serde_json::json!({"schema":99,"state":"bound"})),
+        ),
     ] {
         let logical = format!("AgentDesk-claude-resume-{case}");
         let key = format!("fixture:{logical}");
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, hosted_execution,
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, hosted_execution,
                                            claude_session_id, raw_provider_session_id)
-                     VALUES ($1, 'claude', 'idle', $2, 'kept', 'raw-kept')")
-            .bind(&key).bind(proof).execute(&pool).await.unwrap();
+                     VALUES ($1, 'claude', 'idle', $2, 'kept', 'raw-kept')",
+        )
+        .bind(&key)
+        .bind(proof)
+        .execute(&pool)
+        .await
+        .unwrap();
         let before = dispatched_row(&pool, &key).await;
         let opts = ResumePreviousOptions {
             session_id: Some("81280600-0000-0000-0000-000000000001".into()),
             cwd: None,
         };
         let result = perform_resume_rebind(
-            &pool, resume_ports(Some(&registry)), &key, Some(ProviderKind::Claude),
-            Some(channel), &logical, &opts,
-        ).await;
-        assert!(matches!(result, Err(ResumeRebindError::HostUnsupported(_))), "{case}: {result:?}");
+            &pool,
+            resume_ports(Some(&registry)),
+            &key,
+            Some(ProviderKind::Claude),
+            Some(channel),
+            &logical,
+            &opts,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ResumeRebindError::HostUnsupported(_))),
+            "{case}: {result:?}"
+        );
         assert_eq!(dispatched_row(&pool, &key).await, before);
     }
     pool.close().await;
@@ -990,7 +1039,9 @@ async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
 async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     use crate::services::discord::health::resume_ports;
     use crate::services::provider::ProviderKind;
-    use crate::services::session_resume::{ResumePreviousOptions, ResumeRebindError, perform_resume_rebind};
+    use crate::services::session_resume::{
+        ResumePreviousOptions, ResumeRebindError, perform_resume_rebind,
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1009,10 +1060,19 @@ async fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
         cwd: None,
     };
     let result = perform_resume_rebind(
-        &pool, resume_ports(Some(&registry)), &key, Some(ProviderKind::Claude),
-        Some(channel), logical, &opts,
-    ).await;
-    assert!(matches!(result, Err(ResumeRebindError::ActiveTurn)), "{result:?}");
+        &pool,
+        resume_ports(Some(&registry)),
+        &key,
+        Some(ProviderKind::Claude),
+        Some(channel),
+        logical,
+        &opts,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ResumeRebindError::ActiveTurn)),
+        "{result:?}"
+    );
     assert!(host::turn_kept(&shared, channel, &token).await);
     assert_eq!(dispatched_row(&pool, &key).await, before);
     pool.close().await;
@@ -1025,11 +1085,19 @@ fn unrecognized_session_labels_do_not_override_recorded_provider() {
     let unknown = "s3-unregistered-codex-123";
     assert_eq!(session_provider(None, None, unknown), None);
     assert_eq!(
-        session_provider(None, Some("codex/hash/host:s3-unregistered-codex-123"), unknown),
+        session_provider(
+            None,
+            Some("codex/hash/host:s3-unregistered-codex-123"),
+            unknown
+        ),
         Some(ProviderKind::Codex),
     );
     assert_eq!(
-        session_provider(Some("claude"), Some("codex/hash/host:s3-unregistered-codex-123"), unknown),
+        session_provider(
+            Some("claude"),
+            Some("codex/hash/host:s3-unregistered-codex-123"),
+            unknown
+        ),
         Some(ProviderKind::Claude),
     );
 }

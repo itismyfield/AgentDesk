@@ -1,10 +1,10 @@
 #[path = "turn_retirement.rs"]
 pub mod turn_retirement;
 
+use super::super::runtime_store;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
-use serde::{Deserialize, Serialize};
-use super::super::runtime_store;
 
 mod clear_waiting;
 pub use clear_waiting::discard_legacy_waiting;

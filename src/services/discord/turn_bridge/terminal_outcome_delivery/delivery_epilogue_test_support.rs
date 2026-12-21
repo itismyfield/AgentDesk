@@ -66,8 +66,11 @@ pub fn prove_claude_input(root: &std::path::Path, row: &mut InflightTurnState) {
     {
         crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)
             .expect("stamp generation");
-        row.tui_terminal_generation_mtime_ns =
-            Some(crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(&session));
+        row.tui_terminal_generation_mtime_ns = Some(
+            crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                &session,
+            ),
+        );
     }
     inflight::clear_inflight_state(&ProviderKind::Claude, row.channel_id);
     inflight::save_inflight_state_create_new(row).unwrap();

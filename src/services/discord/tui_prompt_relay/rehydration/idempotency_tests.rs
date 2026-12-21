@@ -100,8 +100,11 @@ fn codex_bootstrap_with_parked_custody_refuses_a_conflicting_file() {
         save_inflight_state(&row).unwrap();
         assert!(
             codex_tui_rehydrated_binding_from_rollout_path(
-                SESSION, &path, Some("source-conflict".into()),
-            ).is_none(),
+                SESSION,
+                &path,
+                Some("source-conflict".into()),
+            )
+            .is_none(),
             "another known custody source cannot bind this rollout"
         );
         assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());

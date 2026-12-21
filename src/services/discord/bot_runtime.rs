@@ -47,7 +47,6 @@ pub fn status_update_interval() -> Duration {
     *CACHED.get_or_init(|| env_duration_secs("AGENTDESK_STATUS_INTERVAL_SECS", 5))
 }
 
-
 /// Consume a legacy deferred-restart signal.
 ///
 /// #2713 changed restart semantics to quick-exit + rehydrate: provider TUI/tmux

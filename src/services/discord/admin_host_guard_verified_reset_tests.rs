@@ -285,9 +285,16 @@ fn verified_health_clear_rechecks_late_pin_after_host_validation_pg() {
         let pool = db.connect_and_migrate().await;
         let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
         let (shared, registry, token) = fixture.runtime(Some(pool.clone())).await;
-        assert!(super::super::commands::control::verified_codex_reset_refusal_for_target(
-            &shared, &ProviderKind::Codex, fixture.channel, Some(&fixture.tmux),
-        ).await.is_none());
+        assert!(
+            super::super::commands::control::verified_codex_reset_refusal_for_target(
+                &shared,
+                &ProviderKind::Codex,
+                fixture.channel,
+                Some(&fixture.tmux),
+            )
+            .await
+            .is_none()
+        );
         let tmux = fixture.tmux.clone();
         let channel = fixture.channel.get();
         let root = fixture.root.path().to_owned();

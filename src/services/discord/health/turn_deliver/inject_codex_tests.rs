@@ -102,9 +102,13 @@ impl CodexPane {
 
     async fn bind_hosted(&mut self, shared: &crate::services::discord::SharedData) {
         let host = super::inject_tests::HostedPaneRig::bind(
-            shared.pg_pool.as_ref().unwrap(), &shared.token_hash, &ProviderKind::Codex,
-            self.channel, &self.session(),
-        ).await;
+            shared.pg_pool.as_ref().unwrap(),
+            &shared.token_hash,
+            &ProviderKind::Codex,
+            self.channel,
+            &self.session(),
+        )
+        .await;
         host.screen(&fs::read_to_string(self.path("cap.before")).unwrap());
         let dir = self.dir.path().to_owned();
         let mut body = String::new();
@@ -144,7 +148,9 @@ impl CodexPane {
     }
 
     fn host_calls(&self) -> usize {
-        self.hosted.as_ref().map_or(0, super::inject_tests::HostedPaneRig::calls)
+        self.hosted
+            .as_ref()
+            .map_or(0, super::inject_tests::HostedPaneRig::calls)
     }
 
     pub(super) fn session(&self) -> String {
@@ -157,7 +163,9 @@ impl CodexPane {
 
     fn set(&self, name: &str, value: &str) {
         fs::write(self.path(name), value).unwrap();
-        if name == "fail.enter" && let Some(host) = &self.hosted {
+        if name == "fail.enter"
+            && let Some(host) = &self.hosted
+        {
             host.unanswered_after(1);
         }
     }

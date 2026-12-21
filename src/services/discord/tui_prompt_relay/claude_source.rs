@@ -168,8 +168,10 @@ pub(in crate::services::discord) fn other_session_claimed_transcripts(
     tmux_session_name: &str,
 ) -> std::collections::HashSet<PathBuf> {
     crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
-        .into_iter().filter(|(other, _)| other != tmux_session_name)
-        .map(|(_, binding)| PathBuf::from(binding.output_path)).collect()
+        .into_iter()
+        .filter(|(other, _)| other != tmux_session_name)
+        .map(|(_, binding)| PathBuf::from(binding.output_path))
+        .collect()
 }
 
 /// #2843: resolve the freshest active Claude transcript for a tmux session.
@@ -191,8 +193,9 @@ pub(super) fn freshest_claude_transcript_for_session(
     // closing #4423, where the old transcript remains on disk forever after
     // Claude compaction moves the live pane to a new UUID.
     let bound = PathBuf::from(&binding.output_path);
-    (bound.is_file() && !crate::services::claude_tui::transcript_tail::claude_transcript_is_headless_sdk(&bound))
-        .then(|| (bound, binding.session_id.clone()))
+    (bound.is_file()
+        && !crate::services::claude_tui::transcript_tail::claude_transcript_is_headless_sdk(&bound))
+    .then(|| (bound, binding.session_id.clone()))
 }
 
 #[cfg(unix)]

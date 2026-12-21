@@ -373,7 +373,8 @@ mod tests {
 
     #[test]
     fn host_terminate_refuses_a_warrant_for_another_host_kind() {
-        let refusal = terminate_hosted_session(host_for(HostKind::Process), warrant(HostKind::Herdr));
+        let refusal =
+            terminate_hosted_session(host_for(HostKind::Process), warrant(HostKind::Herdr));
         assert!(
             matches!(&refusal, HostTerminateEffect::Refused(HostRefusal::Precondition(why)) if why.contains("herdr")),
             "{refusal:?}"

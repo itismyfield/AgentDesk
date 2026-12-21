@@ -102,7 +102,8 @@ pub(super) async fn codex_source_phase(
     if now >= *next_rehydrate {
         super::codex_idle_rollout::codex_discovery_pass(
             crate::services::tui_prompt_dedupe::resolve_codex_claims,
-        ).await;
+        )
+        .await;
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
     }
 

@@ -116,9 +116,7 @@ pub use model::{
     HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
     HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
 };
-pub use pane_state::{
-    HostKindMarker, SessionPresence, read_host_kind_marker,
-};
+pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub(crate) use process_host::ProcessHost;
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};
 pub(crate) use source_fence::session_temp_prefix;
@@ -131,9 +129,7 @@ pub use source_fence::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
-pub use submit::{
-    AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload,
-};
+pub use submit::{AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload};
 pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]

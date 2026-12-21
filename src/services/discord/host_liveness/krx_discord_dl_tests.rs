@@ -3,7 +3,9 @@ mod runtime_store_durable_publish;
 #[path = "../session_transition_tests.rs"]
 mod session_transition;
 
-use super::{historical_execution_ended, terminal_evidence_allows_mailbox_release, tui_structurally_idle};
+use super::{
+    historical_execution_ended, terminal_evidence_allows_mailbox_release, tui_structurally_idle,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::sync::Arc;
 
@@ -20,6 +22,8 @@ fn a_retired_host_marker_does_not_authorize_mailbox_release() {
         assert!(!historical_execution_ended(&name), "{evidence}");
         let idle = tui_structurally_idle(&ProviderKind::Claude, &token);
         assert_eq!(idle, None, "{evidence}");
-        assert!(!terminal_evidence_allows_mailbox_release(true, true, false, idle));
+        assert!(!terminal_evidence_allows_mailbox_release(
+            true, true, false, idle
+        ));
     }
 }

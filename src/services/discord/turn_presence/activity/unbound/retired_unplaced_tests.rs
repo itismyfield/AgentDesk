@@ -58,7 +58,9 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         decide_unbound(
             names,
             host(),
-            &[(owner.logical_key.clone(), Some(CHANNEL))].into_iter().collect(),
+            &[(owner.logical_key.clone(), Some(CHANNEL))]
+                .into_iter()
+                .collect(),
         ),
         Verdict::Hold("owner_unresolved")
     );

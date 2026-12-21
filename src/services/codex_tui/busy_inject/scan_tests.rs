@@ -121,7 +121,13 @@ fn plain_receipts_do_not_use_a_late_completed_alias_for_the_second_attempt() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native.jsonl");
     fs::write(&path, "").unwrap();
-    let framed = crate::services::claude_tui::busy_inject::frame("discord", "720103", "ann", "ca720106", "same words");
+    let framed = crate::services::claude_tui::busy_inject::frame(
+        "discord",
+        "720103",
+        "ann",
+        "ca720106",
+        "same words",
+    );
     let session = format!("canon-{}", uuid::Uuid::new_v4());
     let register = crate::services::tui_input::human_frame::history::register;
     register(("codex", &session, "ca720106", "720103"), &path, 0, &framed).unwrap();
@@ -134,10 +140,7 @@ fn plain_receipts_do_not_use_a_late_completed_alias_for_the_second_attempt() {
     assert_eq!(submitted(&path, 0, "ca720106"), None);
     writeln!(file, "{}", completed("row-a")).unwrap();
     drop(file);
-    assert_eq!(
-        submitted(&path, 0, "ca720106"),
-        Some(Some("target".into()))
-    );
+    assert_eq!(submitted(&path, 0, "ca720106"), Some(Some("target".into())));
     let second = fs::metadata(&path).unwrap().len();
     register(
         ("codex", &session, "ca720107", "720103"),

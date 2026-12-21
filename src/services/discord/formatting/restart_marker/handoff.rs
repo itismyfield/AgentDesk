@@ -23,24 +23,25 @@ fn seed_restart_handoff_session_metadata(
         return false;
     };
 
-    let session = sessions
-        .entry(channel_id)
-        .or_insert_with(|| crate::services::discord::DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            selector_generation: 0,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(channel_id.get()),
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: crate::services::discord::runtime_store::process_generation(),
-        });
+    let session =
+        sessions
+            .entry(channel_id)
+            .or_insert_with(|| crate::services::discord::DiscordSession {
+                session_id: None,
+                memento_context_loaded: false,
+                selector_generation: 0,
+                memento_reflected: false,
+                current_path: None,
+                history: Vec::new(),
+                pending_uploads: Vec::new(),
+                cleared: false,
+                channel_id: Some(channel_id.get()),
+                channel_name: None,
+                category_name: None,
+                last_active: tokio::time::Instant::now(),
+                worktree: None,
+                born_generation: crate::services::discord::runtime_store::process_generation(),
+            });
 
     let mut changed = false;
     if session
@@ -159,8 +160,13 @@ async fn clear_restart_handoff_provider_session(
         match build_restart_handoff_session_key(state, &shared.token_hash, provider_kind) {
             Some(key) => Some(key),
             None => {
-                crate::services::discord::adk_session::build_adk_session_key(shared, channel_id, provider_kind, None)
-                    .await
+                crate::services::discord::adk_session::build_adk_session_key(
+                    shared,
+                    channel_id,
+                    provider_kind,
+                    None,
+                )
+                .await
             }
         };
     let preserved_session_id = {
@@ -203,7 +209,9 @@ pub async fn start_restart_handoff_from_state(
     best_response: &str,
 ) -> bool {
     let handoff_started = std::time::Instant::now();
-    let Ok(_recovery) = crate::services::discord::live_bridge::try_recovery(provider_kind, state.channel_id) else {
+    let Ok(_recovery) =
+        crate::services::discord::live_bridge::try_recovery(provider_kind, state.channel_id)
+    else {
         return false;
     };
     // A held destination identity keeps the inflight for retry.
@@ -219,15 +227,18 @@ pub async fn start_restart_handoff_from_state(
             if matches!(provider_kind, ProviderKind::Antigravity) {
                 let partial = if o_owns_body { "" } else { best_response };
                 let carries_body = !partial.trim().is_empty();
-                let stale_text = crate::services::discord::turn_stop::stale_inflight_message(partial);
+                let stale_text =
+                    crate::services::discord::turn_stop::stale_inflight_message(partial);
                 let replace = || {
-                    Box::pin(crate::services::discord::formatting::replace_long_message_raw(
-                        http,
-                        channel_id,
-                        current_msg_id,
-                        &stale_text,
-                        shared,
-                    ))
+                    Box::pin(
+                        crate::services::discord::formatting::replace_long_message_raw(
+                            http,
+                            channel_id,
+                            current_msg_id,
+                            &stale_text,
+                            shared,
+                        ),
+                    )
                 };
                 let relay = Box::pin(claim_then_send_at(
                     BodySite::RestartHandoff,
@@ -244,13 +255,15 @@ pub async fn start_restart_handoff_from_state(
                 }
             } else {
                 let marker = crate::services::discord::turn_stop::stale_inflight_message("");
-                let settled = Box::pin(crate::services::discord::formatting::replace_with_restart_marker(
-                    http,
-                    channel_id,
-                    current_msg_id,
-                    &marker,
-                    shared,
-                ));
+                let settled = Box::pin(
+                    crate::services::discord::formatting::replace_with_restart_marker(
+                        http,
+                        channel_id,
+                        current_msg_id,
+                        &marker,
+                        shared,
+                    ),
+                );
                 if !settled.await {
                     return false;
                 }
@@ -347,7 +360,8 @@ async fn release_relinquished_turn_mailbox(
     state: &crate::services::discord::inflight::InflightTurnState,
     handoff_started: std::time::Instant,
 ) {
-    if state.effective_relay_owner_kind() == crate::services::discord::inflight::RelayOwnerKind::None
+    if state.effective_relay_owner_kind()
+        == crate::services::discord::inflight::RelayOwnerKind::None
         || state.channel_id == 0
         || state.user_msg_id == 0
     {
@@ -391,10 +405,13 @@ pub async fn resume_aborted_restart_turn(
     tmux_session_name: &str,
     output_path: &str,
 ) -> bool {
-    let Some(state) = crate::services::discord::inflight::load_inflight_state(provider_kind, channel_id.get()) else {
+    let Some(state) =
+        crate::services::discord::inflight::load_inflight_state(provider_kind, channel_id.get())
+    else {
         let ts = chrono::Local::now().format("%H:%M:%S");
         // A dead pane can leave durable waiting inputs even without an inflight row.
-        let snapshot = crate::services::discord::mailbox_snapshot(shared.as_ref(), channel_id).await;
+        let snapshot =
+            crate::services::discord::mailbox_snapshot(shared.as_ref(), channel_id).await;
         #[cfg(any(test, feature = "test-support"))]
         retirement_await::checkpoint("rowless_snapshot").await;
         let has_queued_backlog = snapshot.queue_depth() > 0;
@@ -806,7 +823,9 @@ mod o_cut_tests {
             );
             assert_eq!(
                 notice.content,
-                Some(crate::services::discord::turn_stop::stale_inflight_message(""))
+                Some(crate::services::discord::turn_stop::stale_inflight_message(
+                    ""
+                ))
             );
             check.assert_settled();
             assert_eq!(check.adoption(), Adoption::Pending);

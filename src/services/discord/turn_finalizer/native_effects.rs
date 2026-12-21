@@ -1191,7 +1191,10 @@ mod tests {
         expected.turn_nonce = Some("own-turn".into());
         expected.hosted_execution_nonce = Some("own-execution".into());
         expected.born_generation = 4;
-        assert_eq!(expected.native_execution(), Some(Execution::Herdr("own-execution")));
+        assert_eq!(
+            expected.native_execution(),
+            Some(Execution::Herdr("own-execution"))
+        );
         assert!(same_projection(&expected, &expected));
 
         let mut candidates = std::array::from_fn::<_, 5, _>(|_| expected.clone());

@@ -173,8 +173,14 @@ async fn bound_transcript(shared: &SharedData, request: &HumanInputRequest) -> O
     let row = read(&request.provider, request.channel_id.get());
     let provider = QueuedProvider::select(&request.provider, request.channel_id.get())?;
     let runtime = provider.runtime();
-    let (session, path, _) =
-        live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref()).await?;
+    let (session, path, _) = live_tui_session(
+        shared,
+        request.channel_id,
+        &request.provider,
+        runtime,
+        row.as_ref(),
+    )
+    .await?;
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)?;
     let session_id = provider.session(&path, binding.session_id.as_deref())?;
     let file = file_id(&std::fs::metadata(&path).ok()?)?;

@@ -576,13 +576,15 @@ fn first_model_answer(
     }
     file.seek(std::io::SeekFrom::Start(start)).ok()?;
     let bytes = file.take(count.min(2 * 1024 * 1024));
-    std::io::BufReader::new(bytes).split(b'\n').find_map(|line| {
-        let record: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
-        (record["type"] == "assistant"
-            && record["sessionId"].as_str() == Some(session)
-            && record["isSidechain"] != true)
-            .then_some(record)
-    })
+    std::io::BufReader::new(bytes)
+        .split(b'\n')
+        .find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(&line.ok()?).ok()?;
+            (record["type"] == "assistant"
+                && record["sessionId"].as_str() == Some(session)
+                && record["isSidechain"] != true)
+                .then_some(record)
+        })
 }
 
 pub(super) fn observe(
@@ -739,7 +741,14 @@ pub(super) fn observe(
             && let Some(answer) = first_model_answer(
                 path,
                 &attached.session_id,
-                (read.start, read.end, SourceFileIdentity::Unix { dev: read.file.0, ino: read.file.1 }),
+                (
+                    read.start,
+                    read.end,
+                    SourceFileIdentity::Unix {
+                        dev: read.file.0,
+                        ino: read.file.1,
+                    },
+                ),
             )
         {
             publishes(logical, &attached.nonce, |_| {
@@ -778,7 +787,13 @@ pub(super) fn observe_cold_for_tests(
         before: 0,
         started_at: chrono::Utc::now(),
     };
-    observe(turn, &Handle::current(), submitted, sender, None::<fn(&str, &serde_json::Value)>)
+    observe(
+        turn,
+        &Handle::current(),
+        submitted,
+        sender,
+        None::<fn(&str, &serde_json::Value)>,
+    )
 }
 
 pub(crate) fn held_input_screen(

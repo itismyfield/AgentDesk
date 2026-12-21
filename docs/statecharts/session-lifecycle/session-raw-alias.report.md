@@ -9,7 +9,7 @@
 
 | 모델 값 | 코드 진입점 |
 |---|---|
-| `src` person·http | `services/dispatched_sessions/termination/session.rs` `prepare`, `services/dispatched_sessions/idle_candidates.rs` `kill_tmux_session_impl`, `services/session_resume.rs` `dispatch_resume_previous`, `server/routes/dispatched_sessions.rs` `reconcile_stale_turn` |
+| `src` person·http | `services/dispatched_sessions/termination.rs` `prepare`, `services/dispatched_sessions/idle_candidates.rs` `kill_tmux_session_impl`, `services/session_resume.rs` `dispatch_resume_previous`, `server/routes/dispatched_sessions.rs` `reconcile_stale_turn` |
 | `src` routine·policy | `engine/ops/timeouts_ops/host_repair.rs` `resolve_policy_target_pg` (`session.kill`·`observeSessionHost`·`repairStaleSession`) |
 | `src` queue | `services/queue.rs` 취소: row primary만 읽으므로 `key = "primary"`만 가능 |
 | `key` primary·alias | 현재 primary, 승격이 보존한 old alias |

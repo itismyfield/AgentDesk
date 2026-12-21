@@ -224,7 +224,10 @@ fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
 
         let retired = InjectPane::new(plain, "external");
         let delivered = deliver_human_input(&registry, request(plain)).await;
-        assert!(!matches!(delivered, Ok(HumanInputDelivery::Injected { .. })));
+        assert!(!matches!(
+            delivered,
+            Ok(HumanInputDelivery::Injected { .. })
+        ));
         assert_eq!(retired.tmux_calls(), 0);
         assert_eq!(rig.sends().len(), 2);
     });

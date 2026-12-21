@@ -63,7 +63,8 @@ pub(super) async fn stop_judged_channel_runtime(
         // The cancel just published ends the judged execution; its receipt commits before this
         // stop's kill, so the pane death that kill causes cannot settle it as failed.
         let judged = Some(stop.token().as_ref());
-        discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, judged).await;
+        discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, judged)
+            .await;
         let outcome = if !result.already_stopping || cleanup_requested {
             stop.stop(cleanup_policy, reason).await
         } else {
@@ -83,11 +84,11 @@ pub(super) async fn stop_judged_channel_runtime(
                     false => InflightDisposition::PreservedByHostGuard,
                     true => InflightDisposition::cleared_if(
                         should_clear_persistent_inflight
-                                && clear_persistent_inflight_for_stop(
-                                    &provider,
-                                    channel_id,
-                                    persistent_inflight_was_present,
-                                ),
+                            && clear_persistent_inflight_for_stop(
+                                &provider,
+                                channel_id,
+                                persistent_inflight_was_present,
+                            ),
                     ),
                 },
                 termination_recorded,
@@ -111,11 +112,12 @@ pub(super) async fn stop_judged_channel_runtime(
         Ok(finish) => finish,
         Err(kept) => return kept,
     };
-    let termination_recorded = if let (Some(_), Some(stop)) = (finish.removed_token.as_ref(), stop.as_ref()) {
-        stop.stop(cleanup_policy, reason).await.termination_recorded
-    } else {
-        false
-    };
+    let termination_recorded =
+        if let (Some(_), Some(stop)) = (finish.removed_token.as_ref(), stop.as_ref()) {
+            stop.stop(cleanup_policy, reason).await.termination_recorded
+        } else {
+            false
+        };
     // An owned queue is resumed only by this stop's notice below, never before its cleanup.
     let owned = discord::queue_io::input_owner::closed::owned(&shared, channel_id).await;
     apply_runtime_hard_stop_cleanup(
@@ -132,7 +134,11 @@ pub(super) async fn stop_judged_channel_runtime(
     discord::mailbox_clear_recovery_marker(&shared, channel_id).await;
     discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, None).await;
     let persistent_inflight_cleared = should_clear_persistent_inflight
-        && clear_persistent_inflight_for_stop(&provider, channel_id, persistent_inflight_was_present);
+        && clear_persistent_inflight_for_stop(
+            &provider,
+            channel_id,
+            persistent_inflight_was_present,
+        );
 
     // #5176 — the runtime fallback is exactly where the zombie survived. It
     // stamps the turn `cancelled` and returns, and when no turn-bridge loop

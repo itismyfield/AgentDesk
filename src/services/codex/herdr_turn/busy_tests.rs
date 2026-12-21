@@ -217,7 +217,13 @@ fn native_busy_modal_and_full_ledger_refuse_without_sending() {
     }
 
     let update = "Update available · 0.160.0 → 9.9.9\n› 1. Update now (runs npm install)\n  2. Skip\n  3. Skip until next version\nenter continue · esc skip";
-    for (index, shown) in [update.to_string(), format!("{update}\n›\ngpt-5.4 xhigh · /tmp")].into_iter().enumerate() {
+    for (index, shown) in [
+        update.to_string(),
+        format!("{update}\n›\ngpt-5.4 xhigh · /tmp"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let rig = rig();
         rig.rig.answer("pane.read", read(&shown, false));
         let full = Full::default();
@@ -227,7 +233,6 @@ fn native_busy_modal_and_full_ledger_refuse_without_sending() {
         assert_eq!(full.0.get(), 0);
         assert!(rig.rig.sends().is_empty());
     }
-
 }
 
 #[test]
@@ -291,7 +296,10 @@ fn native_busy_model_turn_during_compaction_sends_one_prompt() {
     use std::io::Write;
 
     let rig = rig();
-    let mut file = std::fs::OpenOptions::new().append(true).open(&rig.rollout).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rig.rollout)
+        .unwrap();
     writeln!(file, "{}", json!({"type":"event_msg", "payload":{
         "type":"item_started", "turn_id":T, "item":{"type":"ContextCompaction","id":"compacting"}
     }})).unwrap();
@@ -326,18 +334,53 @@ fn native_busy_unowned_reader_refuses_non_model_and_changed_turns_before_reserva
     }
 
     for (veto, records) in [
-        (Veto::NotBusy, fixture("model_turn.jsonl").lines().take(20).collect::<Vec<_>>().join("\n")),
-        (Veto::NotSteerable, fixture("shell_turn.jsonl").lines().take(2).collect::<Vec<_>>().join("\n")),
-        (Veto::TurnChanged, fixture("model_turn.jsonl").lines().take(11).collect::<Vec<_>>().join("\n").replace(T, "another-turn")),
-        (Veto::TurnUnknown, fixture("model_turn.jsonl").lines().take(3).collect::<Vec<_>>().join("\n")),
+        (
+            Veto::NotBusy,
+            fixture("model_turn.jsonl")
+                .lines()
+                .take(20)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        (
+            Veto::NotSteerable,
+            fixture("shell_turn.jsonl")
+                .lines()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        (
+            Veto::TurnChanged,
+            fixture("model_turn.jsonl")
+                .lines()
+                .take(11)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace(T, "another-turn"),
+        ),
+        (
+            Veto::TurnUnknown,
+            fixture("model_turn.jsonl")
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
     ] {
         let rig = rig();
         let _registry = rig.rig.registry_on_this_thread();
-        rig.rig.answer("pane.read", read(&fixture("busy_empty.ansi"), false));
+        rig.rig
+            .answer("pane.read", read(&fixture("busy_empty.ansi"), false));
         std::fs::write(&rig.rollout, format!("{records}\n")).unwrap();
         let request = Request {
-            session: &rig.idle.row.owner.logical_key, rollout: &rig.rollout, source: "discord",
-            author: "7", name: "tester", nonce: "2233445566778899", text: "busy herdr question",
+            session: &rig.idle.row.owner.logical_key,
+            rollout: &rig.rollout,
+            source: "discord",
+            author: "7",
+            name: "tester",
+            nonce: "2233445566778899",
+            text: "busy herdr question",
             target_turn: T,
         };
         let ledger = Count::default();

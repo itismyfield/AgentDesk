@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::discord_mock::{CHANNEL_ID, USER_ID};
 use super::RelayE2eHarness;
+use super::discord_mock::{CHANNEL_ID, USER_ID};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::inject_disposition::{self as disposition, InjectionOutcome};
 use crate::services::discord::router::busy_inject_support as hook;
@@ -65,19 +65,26 @@ impl Runtime {
     }
 
     async fn hold_mailbox(&self) {
-        assert!(crate::services::discord::mailbox_try_start_turn_kinded(
-            &self.h.shared,
-            ChannelId::new(CHANNEL_ID),
-            Arc::new(CancelToken::new()),
-            serenity::UserId::new(USER_ID),
-            MessageId::new(CHANNEL_ID + 10),
-            ActiveTurnKind::Background,
-        ).await);
+        assert!(
+            crate::services::discord::mailbox_try_start_turn_kinded(
+                &self.h.shared,
+                ChannelId::new(CHANNEL_ID),
+                Arc::new(CancelToken::new()),
+                serenity::UserId::new(USER_ID),
+                MessageId::new(CHANNEL_ID + 10),
+                ActiveTurnKind::Background,
+            )
+            .await
+        );
     }
 
     async fn queue(&self) -> Vec<String> {
         crate::services::discord::mailbox_snapshot(&self.h.shared, ChannelId::new(CHANNEL_ID))
-            .await.intervention_queue.iter().map(|item| item.text.clone()).collect()
+            .await
+            .intervention_queue
+            .iter()
+            .map(|item| item.text.clone())
+            .collect()
     }
 
     fn starts(&self) -> usize {

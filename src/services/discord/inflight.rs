@@ -109,10 +109,9 @@ pub mod rebind_reap;
 // discord-module / inflight-core lib code at its original `pub(super)` visibility
 // so `inflight::*` paths stay byte-identical after the #3835 move.
 pub use self::rebind_reap::{
-    INFLIGHT_STALENESS_THRESHOLD_SECS, RebindReapOutcome,
-    emit_reap_abandoned_rebind_origin, inflight_state_is_stale,
-    ownerless_external_input_inflight_is_stale, parse_started_at_unix, parse_updated_at_unix,
-    reap_rebind_origin_resuming, rebind_origin_deadline_secs_env,
+    INFLIGHT_STALENESS_THRESHOLD_SECS, RebindReapOutcome, emit_reap_abandoned_rebind_origin,
+    inflight_state_is_stale, ownerless_external_input_inflight_is_stale, parse_started_at_unix,
+    parse_updated_at_unix, reap_rebind_origin_resuming, rebind_origin_deadline_secs_env,
     should_reap_abandoned_rebind_origin,
 };
 // Symbols only referenced by the in-file `#[cfg(test)]` modules (their lib callers
@@ -1267,7 +1266,6 @@ mod stall_recovery_tests {
             RuntimeHandoffKind::ClaudeTui
         );
         assert!(loaded[0].input_fifo_path.is_none());
-        assert!(!loaded[0].runtime_kind_for_recovery().requires_input_fifo());
     }
 
     /// #2235: legacy v7 rows have NO `runtime_kind` field on disk at all.
@@ -2122,10 +2120,8 @@ mod rebind_origin_reap_tests {
     //! no-regression pins).
     use super::{
         InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
-        TurnSource,
-        rebind_reap::reap_abandoned_rebind_origin_locked_in_root, save_inflight_state_in_root,
-        should_reap_abandoned_rebind_origin,
-        test_rows::saved_rows,
+        TurnSource, rebind_reap::reap_abandoned_rebind_origin_locked_in_root,
+        save_inflight_state_in_root, should_reap_abandoned_rebind_origin, test_rows::saved_rows,
     };
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;

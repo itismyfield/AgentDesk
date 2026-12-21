@@ -73,9 +73,7 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::activity::tests::{
-    BindingRoot, ReadyPane, settled_reason,
-};
+pub(crate) use super::turn_presence::activity::tests::{BindingRoot, ReadyPane, settled_reason};
 mod presence_unknown;
 pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 #[cfg(all(test, unix))]

@@ -561,10 +561,12 @@ fn cold_herdr_thread_first_reservation_pg() {
             assert!(result.is_err() && rig.sends().is_empty(), "{case}");
             if matches!(case, "append_error" | "may_have_sent") {
                 assert_eq!(std::fs::read_to_string(&marker).unwrap(), nonce, "{case}");
-                assert!(matches!(runtime.block_on(herdr_turn::load(&pool, &turn.owner)),
+                assert!(
+                    matches!(runtime.block_on(herdr_turn::load(&pool, &turn.owner)),
                     HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(current)
                         if current.execution_nonce == nonce && current.state == HostedState::Pending)),
-                    "{case}: refused or uncertain input must retain the current pane owner");
+                    "{case}: refused or uncertain input must retain the current pane owner"
+                );
             }
             if case == "may_have_sent" {
                 assert!(not_held(&nonce).is_err());

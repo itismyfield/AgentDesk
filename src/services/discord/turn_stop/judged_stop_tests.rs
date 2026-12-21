@@ -75,7 +75,9 @@ fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
 }
 
 fn tombstone(channel: ChannelId) -> Option<Option<String>> {
-    let stop = crate::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel);
+    let stop = crate::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(
+        channel,
+    );
     stop.map(|stop| stop.tmux_session_name)
 }
 

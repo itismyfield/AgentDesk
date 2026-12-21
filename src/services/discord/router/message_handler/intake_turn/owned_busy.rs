@@ -417,8 +417,6 @@ impl OwnerTurn {
         }
         Ok(self)
     }
-
-
 }
 
 pub(super) fn late(

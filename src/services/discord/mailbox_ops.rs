@@ -48,7 +48,12 @@ pub async fn record_turn_stop_tombstone(
     tmux_session_name: Option<&str>,
     reason: &str,
 ) {
-    super::turn_stop::recent_turn_stop::record_recent_turn_stop(channel_id, tmux_session_name, reason).await;
+    super::turn_stop::recent_turn_stop::record_recent_turn_stop(
+        channel_id,
+        tmux_session_name,
+        reason,
+    )
+    .await;
 }
 
 #[cfg(not(unix))]

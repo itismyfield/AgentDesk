@@ -106,7 +106,7 @@ See `src/services/discord/session_runtime.rs` for session path and worktree crea
 
 ## Runtime Maintenance
 
-- Tick orchestration lives in `src/server/policy_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
+- Tick orchestration lives in `src/server/maintenance_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
 
 ## Session Execution Paths
 

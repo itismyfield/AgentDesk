@@ -130,8 +130,9 @@ pub(super) async fn end_session(
     {
         report.fail("agy_resident", &error);
     }
-    let row_end_confirmed = herdr || crate::services::turn_host::ExecutionMode::for_channel(
-        provider, channel_id.get()) == crate::services::turn_host::ExecutionMode::NonTerminal;
+    let row_end_confirmed = herdr
+        || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
+            == crate::services::turn_host::ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row = stopped_turn && row_end_confirmed && transition.is_some() && !herdr;

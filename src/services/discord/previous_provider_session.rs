@@ -498,9 +498,14 @@ pub async fn expire_before_resume(
         tracing::warn!(%channel, "skipping automatic expiry with pending input");
         return Ok(false);
     }
-    let host =
-        crate::services::turn_host::for_observation_in_mode(pool, provider, channel.get(), target.key, target.mode)
-            .await;
+    let host = crate::services::turn_host::for_observation_in_mode(
+        pool,
+        provider,
+        channel.get(),
+        target.key,
+        target.mode,
+    )
+    .await;
     #[cfg(unix)]
     {
         use crate::services::turn_host::TurnHost;
@@ -542,8 +547,11 @@ pub async fn expire_before_resume(
     }
     #[cfg(not(unix))]
     {
-        if !matches!(host, crate::services::turn_host::TurnHost::NonTerminal | crate::services::turn_host::TurnHost::StreamJson)
-            || !turn.still_expired().await
+        if !matches!(
+            host,
+            crate::services::turn_host::TurnHost::NonTerminal
+                | crate::services::turn_host::TurnHost::StreamJson
+        ) || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }
@@ -957,12 +965,9 @@ impl StoredExpiry {
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            recorded_idle(
-                &provider,
-                &self,
-                (&logical, channel.get(), &nonce),
-                &|| target.foreground_idle(true),
-            )
+            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce), &|| {
+                target.foreground_idle(true)
+            })
         })
         .await
         .unwrap_or(false)

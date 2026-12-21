@@ -161,7 +161,6 @@ impl Pane {
             17,
         )
     }
-
 }
 
 pub(crate) struct Fixture {
@@ -329,11 +328,17 @@ impl Fixture {
             );
         binding.last_offset = bytes.len() as u64;
         assert!(dedupe::register_rehydrated_tmux_runtime_binding(
-            "claude", &self.pane.tmux, self.pane.channel.get(), binding.clone(),
+            "claude",
+            &self.pane.tmux,
+            self.pane.channel.get(),
+            binding.clone(),
         ));
         append(&path, "{\"type\":\"mode\"}\n");
         assert!(dedupe::register_rehydrated_tmux_runtime_binding(
-            "claude", &self.pane.tmux, self.pane.channel.get(), binding,
+            "claude",
+            &self.pane.tmux,
+            self.pane.channel.get(),
+            binding,
         ));
     }
     pub fn assert_posted(&self, session: &str, bytes: &str) {

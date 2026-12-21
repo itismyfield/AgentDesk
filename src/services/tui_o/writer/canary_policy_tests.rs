@@ -12,7 +12,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
-
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
     binding_context::{

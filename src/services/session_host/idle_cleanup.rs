@@ -1,7 +1,4 @@
-use super::{
-    HostCapabilities, HostKind, HostKindMarker, herdr_endpoints,
-    read_host_kind_marker,
-};
+use super::{HostCapabilities, HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
     idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
@@ -98,7 +95,9 @@ pub fn idle_cleanup_support(
             }
             Ok(())
         }
-        Ok(HostedRecord::Legacy | HostedRecord::Unknown(_)) => return Err(CleanupHostRefusal::NotHosted),
+        Ok(HostedRecord::Legacy | HostedRecord::Unknown(_)) => {
+            return Err(CleanupHostRefusal::NotHosted);
+        }
         Err(_) => return Err(CleanupHostRefusal::RowConflict),
     };
     support.map_err(CleanupHostRefusal::Unsupported)

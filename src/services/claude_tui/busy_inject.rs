@@ -13,7 +13,6 @@ use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-
 /// Larger inputs are refused before any tmux call.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 

@@ -1,7 +1,9 @@
 //! Typed Codex context preparation and final local evidence revalidation. No source publication.
 use super::codex_census as census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, health::HealthRegistry, turn_presence::activity::unbound::herdr_bound};
+use crate::services::discord::{
+    SharedData, health::HealthRegistry, turn_presence::activity::unbound::herdr_bound,
+};
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::writer::codex_snapshot::{self as model, Observer};
@@ -76,7 +78,12 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
         ChannelId::new(channel),
     )
     .await
-    .ok_or_else(|| Unavailable::new(Component::HostedExecution, "local Herdr execution is not admitted"))?;
+    .ok_or_else(|| {
+        Unavailable::new(
+            Component::HostedExecution,
+            "local Herdr execution is not admitted",
+        )
+    })?;
     let SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(&tmux) else {
         return Err(Unavailable::new(
             Component::NonceMarker,
@@ -89,7 +96,10 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
         Unavailable::new(Component::HostIdentity, "local host identity unavailable")
     })?;
     if !launch.codex_herdr_source() {
-        return Err(Unavailable::new(Component::LaunchContext, "launch context is not Herdr"));
+        return Err(Unavailable::new(
+            Component::LaunchContext,
+            "launch context is not Herdr",
+        ));
     }
     let (host_path, physical) = hosted(&shared, channel, &tmux, &nonce)
         .await
@@ -104,7 +114,6 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
     };
     let registry = session_host::herdr_endpoints();
     let host = census::host_inventory(registry, physical.as_deref(), &tmux)
-
         .map_err(|reason| Unavailable::new(Component::HostInventory, reason))?;
     let reader = tokio::task::spawn_blocking(move || {
         let binding = session_host::with_tmux_source_authority(&tmux, current_binding)
@@ -213,12 +222,14 @@ impl Observer for Read {
                 .as_deref()
                 .map(str::trim)
                 != Some(self.target.owner_runtime_root.as_str())
-            || dedupe::owner_channel_for_tmux_session(authority.session()) != Some(self.target.channel)
+            || dedupe::owner_channel_for_tmux_session(authority.session())
+                != Some(self.target.channel)
             || !same_pin(&current_binding(authority)?, &self.binding)
         {
             return Err("current Codex publication/context changed".into());
         }
-        let host = census::host_inventory(self.registry, self.physical.as_deref(), &self.target.tmux)?;
+        let host =
+            census::host_inventory(self.registry, self.physical.as_deref(), &self.target.tmux)?;
         if host.identity != self.host.identity || host.live != self.host.live {
             return Err("Codex host inventory changed after preparation".into());
         }
@@ -231,19 +242,10 @@ impl Observer for Read {
             }
         }
         let log = codex::observe_channel(self.target.channel, census::LIMIT)?;
-        let (panes, digest) = census::read(
-            &self.target,
-            &self.context,
-            &log.events,
-            &self.host,
-        )?;
+        let (panes, digest) = census::read(&self.target, &self.context, &log.events, &self.host)?;
         let after = codex::observe_channel(self.target.channel, census::LIMIT)?;
-        let (_, after_census) = census::read(
-            &self.target,
-            &self.context,
-            &after.events,
-            &self.host,
-        )?;
+        let (_, after_census) =
+            census::read(&self.target, &self.context, &after.events, &self.host)?;
         if log.tail != self.tail
             || log.digest != self.log
             || after.digest != log.digest

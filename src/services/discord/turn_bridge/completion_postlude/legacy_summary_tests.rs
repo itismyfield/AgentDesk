@@ -95,7 +95,6 @@ async fn bridge(
         turn_start: std::time::Instant::now(),
     };
     let state = CompletionPostludeState {
-
         full_response: "answer".into(),
         user_text_owned: "question".into(),
         role_binding: None,

@@ -271,7 +271,8 @@ pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?S
                 tokio::task::spawn_blocking(move || {
                     let snapshot = crate::services::claude_tui::activity::observe(&session);
                     !snapshot.current()
-                        || snapshot.background != crate::services::claude_tui::activity::Background::Clear
+                        || snapshot.background
+                            != crate::services::claude_tui::activity::Background::Clear
                 }),
             )
             .await

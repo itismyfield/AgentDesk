@@ -351,7 +351,6 @@ impl CanaryFixture {
             .join(p5::BINDING_EVENTS_DIR)
             .join(format!("{CANARY_CHANNEL}.log"))
     }
-
 }
 
 impl Drop for CanaryFixture {

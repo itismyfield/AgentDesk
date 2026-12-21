@@ -5,8 +5,7 @@ use super::{
     release_pg_singleton_lock, try_acquire_pg_singleton_lock,
 };
 use crate::services::{
-    dispatched_sessions::IdleCleanupScan,
-    session_forwarding::ForwardCallerContext,
+    dispatched_sessions::IdleCleanupScan, session_forwarding::ForwardCallerContext,
 };
 use slo::{run_leader_epoch_slo_api_friction_kickstart, should_run_slo_api_friction_aggregation};
 
@@ -52,6 +51,40 @@ pub(super) async fn run_maintenance_epoch(
             break;
         }
     }
+}
+
+pub(super) async fn policy_tick_loop(
+    pg_pool: Option<Arc<PgPool>>,
+    cluster_runtime: Option<node_registry::ClusterRuntime>,
+    shutdown: Option<Arc<AtomicBool>>,
+    health_registry: Option<Arc<HealthRegistry>>,
+    config: Arc<crate::config::Config>,
+) {
+    let pool = pg_pool.as_deref();
+    let epoch = MaintenanceEpoch {
+        pool,
+        cluster_runtime: cluster_runtime.as_ref(),
+        shutdown: shutdown.as_deref(),
+        health_registry,
+        config: config.clone(),
+    };
+    let work = async |work: Work<'_>| match work {
+        Work::Slo(reason) => slo::run_slo_api_friction_aggregation_tick(pool, reason).await,
+        Work::Minute => {
+            if let Some(pool) = pool {
+                let instance = cluster_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.instance_id().to_owned());
+                if let Err(error) =
+                    super::campaign_deploy_checks::tick(pool, config.clone(), instance).await
+                {
+                    tracing::warn!(target: LOG_TARGET, %error, "[policy-tick] campaign verification failed");
+                }
+            }
+        }
+        Work::FiveMinutes(context, scan) => run_idle_cleanup(context, scan).await,
+    };
+    run_maintenance_epoch(epoch, work).await;
 }
 
 #[derive(Default)]
@@ -133,31 +166,12 @@ impl MaintenanceEpoch<'_> {
             work(Work::FiveMinutes(&context, &mut state.idle_cleanup)).await;
             refresh_memory_health_for_five_min_tick().await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
-            if let Some(pool) = self.pool {
-                match crate::db::idempotency::gc_expired(pool).await {
-                    Ok(0) => {}
-                    Ok(deleted) => {
-                        tracing::info!(target: LOG_TARGET,
-                            deleted,
-                            "[policy-tick] idempotency_keys GC swept expired rows"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET,
-                            error = %error,
-                            "[policy-tick] idempotency_keys GC failed"
-                        );
-                    }
-                }
-            }
         }
         if let Some(conn) = advisory_lock {
             release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
         }
         true
     }
-
-
 }
 
 pub(super) async fn run_idle_cleanup(

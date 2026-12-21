@@ -13,7 +13,8 @@ pub(in crate::services::discord::router::message_handler) fn selected(
     logical: Option<&str>,
 ) -> Scope {
     use crate::services::turn_host::ExecutionMode;
-    let interactive = ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive;
+    let interactive =
+        ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive;
     let driver = provider_hosting::resolve_provider_session_selection_with_channel(
         provider,
         interactive,

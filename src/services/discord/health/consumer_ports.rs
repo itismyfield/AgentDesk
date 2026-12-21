@@ -296,7 +296,6 @@ impl ResumeRuntimePort for HealthRegistry {
             transition,
         ))
     }
-
 }
 
 pub(crate) fn resume_ports(registry: Option<&HealthRegistry>) -> ResumePorts<'_, HealthRegistry> {

@@ -1,16 +1,18 @@
 #[cfg(unix)]
-use super::input::TuiInputAction;
-#[cfg(unix)]
 use super::input::PROMPT_READY_CANCELLED_ERROR;
 #[cfg(unix)]
+use super::input::TuiInputAction;
+pub(crate) use crate::services::claude_tui::host_input::{
+    InputRefusal, InputRun, PlanRun, StopCause,
+};
+#[cfg(unix)]
 use crate::services::claude_tui::host_input::{PlanAction, Protocol, Step, writer};
-pub(crate) use crate::services::claude_tui::host_input::{InputRefusal, InputRun, PlanRun, StopCause};
 #[cfg(unix)]
 use crate::services::provider::CancelToken;
 #[cfg(unix)]
-use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
-#[cfg(unix)]
 use crate::services::session_host::HostKey;
+#[cfg(unix)]
+use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 
 #[cfg(unix)]
 impl PlanAction for TuiInputAction {
@@ -47,25 +49,31 @@ pub(crate) fn run_guarded_herdr(
     actions: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> PlanRun {
+    use super::input::{composer_content::Composer, strip_ansi_escape_sequences};
     use crate::services::claude_tui::host_input::PROMPT_INPUT_BEFORE_ENTER_SETTLE;
     use crate::services::provider::cancel_requested;
     use crate::services::tui_input::submission::Refusal;
-    use super::input::{composer_content::Composer, strip_ansi_escape_sequences};
 
     if cancel_requested(cancel) {
         return PlanRun::untouched(InputRun::Cancelled { confirmed: 0 });
     }
     let capture = || {
-        let screen = target.capture_ansi(-80).ok_or(Refusal::CaptureUnavailable)?;
+        let screen = target
+            .capture_ansi(-80)
+            .ok_or(Refusal::CaptureUnavailable)?;
         Composer::parse(&strip_ansi_escape_sequences(&screen))
-            .guarded_submit_shape().ok_or(Refusal::NotReady)
+            .guarded_submit_shape()
+            .ok_or(Refusal::NotReady)
     };
     let (width, banner) = match capture() {
         Ok(shape) => shape,
-        Err(reason) => return PlanRun::untouched(InputRun::Refused(InputRefusal::Composer(reason))),
+        Err(reason) => {
+            return PlanRun::untouched(InputRun::Refused(InputRefusal::Composer(reason)));
+        }
     };
     let check = |action: &TuiInputAction, next: Option<&TuiInputAction>, confirmed| {
-        if !matches!(action, TuiInputAction::Escape) && !matches!(next, Some(TuiInputAction::Enter)) {
+        if !matches!(action, TuiInputAction::Escape) && !matches!(next, Some(TuiInputAction::Enter))
+        {
             return Ok(());
         }
         std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
@@ -100,7 +108,9 @@ pub(crate) fn run_guarded_herdr(
         Protocol::GuardedCodex,
     );
     if banner {
-        let actions = std::iter::once(TuiInputAction::Escape).chain(actions.iter().cloned()).collect::<Vec<_>>();
+        let actions = std::iter::once(TuiInputAction::Escape)
+            .chain(actions.iter().cloned())
+            .collect::<Vec<_>>();
         guarded.run(&actions, check)
     } else {
         guarded.run(actions, check)

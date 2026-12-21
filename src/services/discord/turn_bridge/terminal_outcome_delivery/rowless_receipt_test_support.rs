@@ -73,7 +73,6 @@ pub async fn run_postlude_for_owner(
         turn_start: output.turn_start,
     };
     let state = postlude::CompletionPostludeState {
-
         full_response: output.full_response,
         user_text_owned: output.user_text_owned,
         role_binding: None,

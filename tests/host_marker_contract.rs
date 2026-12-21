@@ -1,8 +1,7 @@
 use adk_runtime::config::TestRuntimeRootGuard;
 use adk_runtime::services::session_host::{
     HostKind, HostKindMarker, HostMutation, HostRefusal, HostSessionRef, host_for,
-    read_host_kind_marker, resolve_session_temp_path,
-    session_temp_path_read_only,
+    read_host_kind_marker, resolve_session_temp_path, session_temp_path_read_only,
 };
 use std::{fs, path::PathBuf};
 

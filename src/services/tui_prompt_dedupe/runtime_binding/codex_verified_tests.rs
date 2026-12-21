@@ -304,7 +304,13 @@ fn append_tail_response(path: &Path, text: &str) {
 #[test]
 fn verified_native_consumer_still_replays_the_owned_source_when_an_unowned_rollout_is_newer() {
     const COMPETING_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
-    let h = Fixture::with_identity("fresh", None, Some("verified"), Some(CANARY_TMUX), CANARY_CHANNEL);
+    let h = Fixture::with_identity(
+        "fresh",
+        None,
+        Some("verified"),
+        Some(CANARY_TMUX),
+        CANARY_CHANNEL,
+    );
     h.header(ID, false);
     h.send("session-start", ID, Value::Null, None);
     h.assert_proof();
@@ -325,12 +331,18 @@ fn verified_native_consumer_still_replays_the_owned_source_when_an_unowned_rollo
     assert_eq!(owned.last_offset, 0);
     let (tx, rx) = std::sync::mpsc::channel();
     crate::services::codex_tui::rollout_tail::replay_rollout_file(
-        Path::new(&owned.output_path), owned.last_offset, &tx,
-    ).unwrap();
-    let bodies: Vec<_> = rx.try_iter().filter_map(|message| match message {
-        crate::services::agent_protocol::StreamMessage::Done { result, .. } => Some(result),
-        _ => None,
-    }).collect();
+        Path::new(&owned.output_path),
+        owned.last_offset,
+        &tx,
+    )
+    .unwrap();
+    let bodies: Vec<_> = rx
+        .try_iter()
+        .filter_map(|message| match message {
+            crate::services::agent_protocol::StreamMessage::Done { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
     assert_eq!(bodies, ["owned-source"]);
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(h.marker()).unwrap()).unwrap()["rollout_start_offset"],

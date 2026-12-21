@@ -326,11 +326,17 @@ pub(super) mod tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg() {
-        if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(module_path!(), "::root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg")) { return; }
+        if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg"
+        )) {
+            return;
+        }
         let root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let rig = herdr::HerdrRig::start();
         let registry = rig.registry_on_this_thread();
         let orphan = Orphan::install_bound(&shared, ChannelId::new(69383471), rig).await;
@@ -345,5 +351,4 @@ pub(super) mod tests {
         pool.close().await;
         db.drop().await;
     }
-
 }

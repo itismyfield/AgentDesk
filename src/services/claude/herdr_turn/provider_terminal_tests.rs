@@ -246,7 +246,8 @@ fn herdr_claude_transcript_only_completion_preserves_text_and_terminal_boundary(
     let path = root.path().join("transcript-only.jsonl");
     let token = herdr_token();
     let turn = [PROMPT, ASSISTANT, RESULT];
-    let later = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
+    let later =
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
     let (frames, terminal) = read(
         &path,
         &[PROMPT, ASSISTANT, RESULT, later],
@@ -272,7 +273,8 @@ fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_sour
             "user" => PROMPT,
             "assistant" => ASSISTANT,
             _ => RESULT,
-        }).unwrap();
+        })
+        .unwrap();
         row["timestamp"] = "2026-01-02T00:00:00Z".into();
         if kind == "assistant" {
             row["message"]["content"][0]["text"] = "previous-content".into();
@@ -281,13 +283,18 @@ fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_sour
     });
     let previous = earlier.join("\n") + "\n";
     let at = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:01Z")
-        .unwrap().with_timezone(&chrono::Utc);
+        .unwrap()
+        .with_timezone(&chrono::Utc);
     for reused in [false, true] {
         std::fs::write(&path, &previous).unwrap();
         let token = herdr_token();
         if reused {
             let state = token.herdr_interrupt_state().unwrap();
-            assert!(state.record_turn_start(HerdrTurnStart::at_end_of("new-owner", &path, Some(at))));
+            assert!(state.record_turn_start(HerdrTurnStart::at_end_of(
+                "new-owner",
+                &path,
+                Some(at)
+            )));
         }
         let mut body = previous.clone();
         for raw in [PROMPT, ASSISTANT, RESULT] {
@@ -299,8 +306,10 @@ fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_sour
         std::fs::write(&path, &body).unwrap();
         let start = if reused { 0 } else { previous.len() as u64 };
         let (send, receive) = mpsc::channel();
-        let terminal = read_to_provider_terminal(path.to_str().unwrap(), start, &send, &token, |_| None)
-            .unwrap().expect("only the current terminal may close the turn");
+        let terminal =
+            read_to_provider_terminal(path.to_str().unwrap(), start, &send, &token, |_| None)
+                .unwrap()
+                .expect("only the current terminal may close the turn");
         assert_eq!(terminal.end, body.len() as u64);
         assert_eq!(terminal.kind, NativeTerminalKind::Completed);
         let frames: Vec<_> = receive.try_iter().collect();

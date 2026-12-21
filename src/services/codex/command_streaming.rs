@@ -18,7 +18,9 @@ pub struct CommandStreamingRequest<'a> {
     pub compact_token_limit: Option<u64>,
 }
 
-pub fn execute_command_streaming_request(request: CommandStreamingRequest<'_>) -> Result<(), String> {
+pub fn execute_command_streaming_request(
+    request: CommandStreamingRequest<'_>,
+) -> Result<(), String> {
     with_dispatch_attempt(request, execute_direct)
 }
 

@@ -207,7 +207,8 @@ fn boot_entries_select_approved_hosts_pg() {
                 herdr.channels.clear();
                 herdr.default_endpoint = Some("herdr.default".into());
                 let claude = old_config.agents[0].channels.get("claude").unwrap().clone();
-                old_config.agents[0].channels = crate::config::AgentChannels::new().with("claude", claude);
+                old_config.agents[0].channels =
+                    crate::config::AgentChannels::new().with("claude", claude);
             } else {
                 for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
                     let endpoint = herdr.channels.remove(raw).unwrap();
@@ -245,7 +246,8 @@ fn boot_entries_select_approved_hosts_pg() {
             herdr.channels.clear();
             herdr.default_endpoint = Some("herdr.default".into());
             let claude = candidate.agents[0].channels.get("claude").unwrap().clone();
-            candidate.agents[0].channels = crate::config::AgentChannels::new().with("claude", claude);
+            candidate.agents[0].channels =
+                crate::config::AgentChannels::new().with("claude", claude);
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();

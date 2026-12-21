@@ -35,75 +35,32 @@ pub(crate) async fn prepare_locked(
     // the pending claim, claimed stale sweep, and accepted SLA predicates below.
     // Each matches a partial-index predicate that must remain a planner constant;
     // a typed parameter can prevent generic-plan implication.
-    let capable_source_sql = format!(
-        r#"
-        SELECT parent.*
-          FROM intake_outbox parent
-         WHERE parent.status = 'failed_pre_accept'
-           AND btrim(parent.provider) <> ''
-           AND ($3::BIGINT IS NULL OR parent.completed_at >= NOW() - ($3 * INTERVAL '1 second'))
-           AND parent.attempt_no < $2
-           AND parent.attempt_no = (
-                SELECT MAX(family.attempt_no)
-                  FROM intake_outbox family
-                 WHERE family.channel_id = parent.channel_id
-                   AND family.user_msg_id = parent.user_msg_id
-           )
-           AND NOT EXISTS (
-                SELECT 1 FROM intake_outbox open_row
-                 WHERE open_row.channel_id = parent.channel_id
-                   AND open_row.status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-           )
-           AND NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))
-           AND {SOURCE_HOME_STAMP_SQL}
+    let capable_source_sql = source_candidate_sql(
+        "$3",
+        &format!(
+            "AND parent.attempt_no < $2
            AND EXISTS (
                 SELECT 1 FROM worker_nodes worker
-                 WHERE worker.status = 'online'
-                   AND worker.last_heartbeat_at >= NOW() - ($1::BIGINT * INTERVAL '1 second')
-                   AND jsonb_typeof(worker.capabilities) = 'object'
-                   AND jsonb_typeof(worker.capabilities->'intake_worker') = 'object'
-                   AND jsonb_typeof(worker.capabilities->'intake_worker'->'enabled') = 'boolean'
-                   AND worker.capabilities->'intake_worker'->'enabled' = 'true'::jsonb
-                   AND jsonb_typeof(worker.capabilities->'intake_worker'->'providers') = 'array'
-                   AND EXISTS (
-                       SELECT 1
-                         FROM jsonb_array_elements(worker.capabilities->'intake_worker'->'providers')
-                              AS provider_entry(value)
-                        WHERE jsonb_typeof(provider_entry.value) = 'string'
-                          AND lower(btrim(provider_entry.value #>> '{{}}')) = lower(btrim(parent.provider))
-                   )
-                   AND (COALESCE(parent.preserve_on_cancel, false) = false OR
-                        (jsonb_typeof(worker.capabilities->'intake_worker'->'features') = 'array' AND
-                         EXISTS (
-                             SELECT 1
-                               FROM jsonb_array_elements(worker.capabilities->'intake_worker'->'features')
-                                    AS feature_entry(value)
-                              WHERE jsonb_typeof(feature_entry.value) = 'string'
-                                AND lower(btrim(feature_entry.value #>> '{{}}')) = 'preserve_on_cancel_v1'
-                         )))
-                   AND jsonb_typeof(parent.required_labels) = 'array'
-                   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(parent.required_labels) v
-                                    WHERE jsonb_typeof(v) <> 'string')
-                   AND jsonb_typeof(worker.labels) = 'array'
-                   AND worker.labels @> parent.required_labels
+                 WHERE {}
                    AND ((parent.admission_kind IN ('local','forwarded')
                          AND parent.owner_instance_id IS NULL AND parent.owner_generation IS NULL)
                         OR (parent.admission_kind = 'forwarded'
                          AND btrim(parent.owner_instance_id) <> '' AND parent.owner_generation >= 0
                          AND worker.instance_id = parent.owner_instance_id
-                         AND EXISTS (
-                            SELECT 1 FROM intake_session_owners owner
-                             WHERE owner.provider = lower(btrim(parent.provider))
-                               AND owner.raw_channel_id = btrim(parent.channel_id)
-                               AND owner.status = 'active'
-                               AND owner.owner_instance_id = parent.owner_instance_id
-                               AND owner.generation = parent.owner_generation
-                        )))
-           )
-         ORDER BY parent.updated_at ASC, parent.id ASC
-         LIMIT 1
-         FOR UPDATE OF parent SKIP LOCKED
-        "#
+                         AND {}))
+           )",
+            capable_worker_sql(
+                "parent.provider",
+                "parent.preserve_on_cancel",
+                "parent.required_labels"
+            ),
+            active_owner_sql(
+                "parent.provider",
+                "parent.channel_id",
+                "parent.owner_instance_id",
+                "parent.owner_generation"
+            ),
+        ),
     );
     let capable_source: Option<IntakeOutboxRow> = sqlx::query_as(AssertSqlSafe(capable_source_sql))
         .bind(stale_after_secs)
@@ -114,32 +71,7 @@ pub(crate) async fn prepare_locked(
     let source = if capable_source.is_some() {
         capable_source
     } else {
-        let fallback_source_sql = format!(
-            r#"
-            SELECT parent.*
-              FROM intake_outbox parent
-             WHERE parent.status = 'failed_pre_accept'
-               AND btrim(parent.provider) <> ''
-               AND ($1::BIGINT IS NULL OR parent.completed_at >= NOW() - ($1 * INTERVAL '1 second'))
-               AND parent.attempt_no = (
-                    SELECT MAX(family.attempt_no)
-                      FROM intake_outbox family
-                     WHERE family.channel_id = parent.channel_id
-                       AND family.user_msg_id = parent.user_msg_id
-               )
-               AND NOT EXISTS (
-                    SELECT 1 FROM intake_outbox open_row
-                     WHERE open_row.channel_id = parent.channel_id
-                       AND open_row.status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-               )
-               AND NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))
-               AND {SOURCE_HOME_STAMP_SQL}
-             ORDER BY parent.updated_at ASC, parent.id ASC
-             LIMIT 1
-             FOR UPDATE OF parent SKIP LOCKED
-            "#
-        );
-        sqlx::query_as(AssertSqlSafe(fallback_source_sql))
+        sqlx::query_as(AssertSqlSafe(source_candidate_sql("$1", "")))
             .bind(retry_after_secs)
             .fetch_optional(&mut *tx)
             .await?
@@ -186,11 +118,67 @@ pub(crate) async fn prepare_locked(
     }
 
     // Re-check capability after the source lock (a worker may have re-heartbeated).
-    let targets: Vec<Value> = sqlx::query_scalar(
-        r#"
-        SELECT to_jsonb(worker) || jsonb_build_object('api_base_url', worker.capabilities->'agentdesk_api'->>'base_url')
+    let targets_sql = format!(
+        "SELECT to_jsonb(worker) || jsonb_build_object('api_base_url', worker.capabilities->'agentdesk_api'->>'base_url')
           FROM worker_nodes worker
-         WHERE worker.status = 'online'
+         WHERE {}
+           AND ((NOT $4 AND $5::TEXT IS NULL AND $6::BIGINT IS NULL) OR ($4
+                AND worker.instance_id = $5
+                AND {}))
+         ORDER BY worker.last_heartbeat_at DESC, worker.instance_id ASC
+         FOR SHARE",
+        capable_worker_sql("$2", "$3", "$8::JSONB"),
+        active_owner_sql("$2", "$7", "$5", "$6"),
+    );
+    let targets: Vec<Value> = sqlx::query_scalar(AssertSqlSafe(targets_sql))
+        .bind(stale_after_secs)
+        .bind(&source.provider)
+        .bind(source.preserve_on_cancel)
+        .bind(owner_fenced)
+        .bind(source.owner_instance_id.as_deref())
+        .bind(source.owner_generation)
+        .bind(&source.channel_id)
+        .bind(&source.required_labels)
+        .fetch_all(&mut *tx)
+        .await?;
+    Ok(Preparation::Ready(Box::new(PreparedSweep {
+        tx,
+        source,
+        family_max,
+        targets,
+    })))
+}
+
+fn source_candidate_sql(retry_after: &str, capability: &str) -> String {
+    format!(
+        "SELECT parent.*
+          FROM intake_outbox parent
+         WHERE parent.status = 'failed_pre_accept'
+           AND btrim(parent.provider) <> ''
+           AND ({retry_after}::BIGINT IS NULL OR parent.completed_at >= NOW() - ({retry_after} * INTERVAL '1 second'))
+           AND parent.attempt_no = (
+                SELECT MAX(family.attempt_no)
+                  FROM intake_outbox family
+                 WHERE family.channel_id = parent.channel_id
+                   AND family.user_msg_id = parent.user_msg_id
+           )
+           AND NOT EXISTS (
+                SELECT 1 FROM intake_outbox open_row
+                 WHERE open_row.channel_id = parent.channel_id
+                   AND open_row.status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
+           )
+           AND NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))
+           AND {SOURCE_HOME_STAMP_SQL}
+           {capability}
+         ORDER BY parent.updated_at ASC, parent.id ASC
+         LIMIT 1
+         FOR UPDATE OF parent SKIP LOCKED"
+    )
+}
+
+fn capable_worker_sql(provider: &str, preserve_on_cancel: &str, labels: &str) -> String {
+    format!(
+        "worker.status = 'online'
            AND worker.last_heartbeat_at >= NOW() - ($1::BIGINT * INTERVAL '1 second')
            AND jsonb_typeof(worker.capabilities) = 'object'
            AND jsonb_typeof(worker.capabilities->'intake_worker') = 'object'
@@ -202,10 +190,10 @@ pub(crate) async fn prepare_locked(
                  FROM jsonb_array_elements(worker.capabilities->'intake_worker'->'providers')
                       AS provider_entry(value)
                 WHERE jsonb_typeof(provider_entry.value) = 'string'
-                  AND lower(btrim(provider_entry.value #>> '{}')) = lower(btrim($2))
+                  AND lower(btrim(provider_entry.value #>> '{{}}')) = lower(btrim({provider}))
            )
            AND (
-               COALESCE($3, false) = false
+               COALESCE({preserve_on_cancel}, false) = false
                OR (
                    jsonb_typeof(worker.capabilities->'intake_worker'->'features') = 'array'
                    AND EXISTS (
@@ -213,45 +201,29 @@ pub(crate) async fn prepare_locked(
                          FROM jsonb_array_elements(worker.capabilities->'intake_worker'->'features')
                               AS feature_entry(value)
                         WHERE jsonb_typeof(feature_entry.value) = 'string'
-                          AND lower(btrim(feature_entry.value #>> '{}')) = 'preserve_on_cancel_v1'
+                          AND lower(btrim(feature_entry.value #>> '{{}}')) = 'preserve_on_cancel_v1'
                    )
                )
            )
-           AND jsonb_typeof($8::JSONB) = 'array'
-           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($8::JSONB) v
+           AND jsonb_typeof({labels}) = 'array'
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements({labels}) v
                             WHERE jsonb_typeof(v) <> 'string')
            AND jsonb_typeof(worker.labels) = 'array'
-           AND worker.labels @> $8::JSONB
-           AND ((NOT $4 AND $5::TEXT IS NULL AND $6::BIGINT IS NULL) OR ($4
-                AND worker.instance_id = $5
-                AND EXISTS (
-                    SELECT 1 FROM intake_session_owners owner
-                     WHERE owner.provider = lower(btrim($2))
-                       AND owner.raw_channel_id = btrim($7)
-                       AND owner.status = 'active'
-                       AND owner.owner_instance_id = $5
-                       AND owner.generation = $6
-                )))
-         ORDER BY worker.last_heartbeat_at DESC, worker.instance_id ASC
-         FOR SHARE
-        "#,
+           AND worker.labels @> {labels}"
     )
-    .bind(stale_after_secs)
-    .bind(&source.provider)
-    .bind(source.preserve_on_cancel)
-    .bind(owner_fenced)
-    .bind(source.owner_instance_id.as_deref())
-    .bind(source.owner_generation)
-    .bind(&source.channel_id)
-    .bind(&source.required_labels)
-    .fetch_all(&mut *tx)
-    .await?;
-    Ok(Preparation::Ready(Box::new(PreparedSweep {
-        tx,
-        source,
-        family_max,
-        targets,
-    })))
+}
+
+fn active_owner_sql(provider: &str, channel: &str, instance: &str, generation: &str) -> String {
+    format!(
+        "EXISTS (
+                SELECT 1 FROM intake_session_owners owner
+                 WHERE owner.provider = lower(btrim({provider}))
+                   AND owner.raw_channel_id = btrim({channel})
+                   AND owner.status = 'active'
+                   AND owner.owner_instance_id = {instance}
+                   AND owner.generation = {generation}
+            )"
+    )
 }
 
 impl<'a> PreparedSweep<'a> {

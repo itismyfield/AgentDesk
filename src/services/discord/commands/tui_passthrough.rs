@@ -122,7 +122,10 @@ pub(super) async fn effort_save_notice(
             Err(error) => format!("effort 적용 미확인: {error}"),
         };
     }
-    format!("effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.", provider.display_name())
+    format!(
+        "effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.",
+        provider.display_name()
+    )
 }
 
 /// What the saved level does next where no immediate restart runs.
@@ -509,7 +512,9 @@ mod host_guard_tests {
         let codex_draft = "› my unsent draft\n  • Working (esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_staged = codex_draft.replace("\n\n", "/compact\n\n");
         let border = "─".repeat(160);
-        let ready = format!("\n{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n");
+        let ready = format!(
+            "\n{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+        );
         let retired_transport = ScriptedTmux::install();
         runtime.block_on(await_within(async {
             let (db, pool) = postgres().await;
@@ -776,7 +781,10 @@ mod host_guard_tests {
             let notice =
                 compact::notice(&shared, &provider, ChannelId::new(channel), &name, command).await;
             let probes = tmux.take_calls();
-            assert!(notice.starts_with("/compact를 전달하지 않았어요"), "{case:?}: {notice}");
+            assert!(
+                notice.starts_with("/compact를 전달하지 않았어요"),
+                "{case:?}: {notice}"
+            );
             assert!(probes.is_empty(), "{case:?}: no tmux probe");
         }
         let remote_channel = 1_479_671_302_839_000_000;

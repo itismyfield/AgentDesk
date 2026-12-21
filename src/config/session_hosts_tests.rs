@@ -92,7 +92,7 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     }
 
     let empty = load(root.path(), "").unwrap();
-    assert!(empty.session_hosts.is_empty());
+    assert!(crate::config::is_default(&empty.session_hosts));
     let serialized = serde_json::to_value(&empty).unwrap();
     assert!(
         serialized.get("session_hosts").is_none(),
@@ -206,16 +206,17 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
     assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
 
-
 #[test]
 fn tmux_session_assignments_reject_nonempty_legacy_config() {
     for raw in ["{}", r#"{"tmux_channels":[]}"#] {
         let hosts = serde_json::from_str::<SessionHostsConfig>(raw).unwrap();
         assert!(configured_assignments(&hosts).is_ok());
     }
-    let hosts = serde_json::from_str::<SessionHostsConfig>(
-        r#"{"tmux_channels":["41"]}"#,
-    ).unwrap();
+    let hosts = serde_json::from_str::<SessionHostsConfig>(r#"{"tmux_channels":["41"]}"#).unwrap();
     let error = configured_assignments(&hosts).err().unwrap();
-    assert!(error.to_string().contains("tmux session hosting has been retired"));
+    assert!(
+        error
+            .to_string()
+            .contains("tmux session hosting has been retired")
+    );
 }

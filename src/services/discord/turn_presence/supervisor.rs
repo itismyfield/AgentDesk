@@ -963,7 +963,8 @@ impl Effects for LiveEffects {
             &self.shared,
             &self.provider,
             channel_id,
-        ).await?;
+        )
+        .await?;
         let found = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)?;
         Some((session, found.relay_output_path().to_string()))
     }

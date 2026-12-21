@@ -38,6 +38,5 @@ pub(super) fn build<'a>(
         compact_token_limit: None,
         dispatch_type: None,
         force_fresh: false,
-
     }
 }

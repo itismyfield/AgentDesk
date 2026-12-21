@@ -18,22 +18,37 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
     let mut prompt = local_control_prompt("codex-5704-notice", "notice-only prompt", "row-5704");
     prompt.provider = "codex".into();
     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-    let observation = task_notification_prompt::observe(
-        &shared, &prompt, channel, decision.injected_class,
-    );
+    let observation =
+        task_notification_prompt::observe(&shared, &prompt, channel, decision.injected_class);
     synthetic_start_wiring::post_passive_prompt_notice(
-        &shared, &prompt, channel, &decision, observation,
+        &shared,
+        &prompt,
+        channel,
+        &decision,
+        observation,
     )
     .await;
-    let writes: Vec<_> = api.take().into_iter().filter(|call| !call.starts_with("GET ")).collect();
+    let writes: Vec<_> = api
+        .take()
+        .into_iter()
+        .filter(|call| !call.starts_with("GET "))
+        .collect();
     let [post] = writes.as_slice() else {
         panic!("expected exactly one Codex notice: {writes:?}");
     };
     assert!(post.starts_with(&format!("POST /api/v10/channels/{channel}/messages ")));
     assert!(post.contains("notice-only prompt"));
     assert!(inflight::load_inflight_state_read_only(&ProviderKind::Codex, channel.get()).is_none());
-    assert!(crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.is_none());
-    assert!(dedupe::external_input_relay_lease("codex", &prompt.tmux_session_name, channel.get()).is_none());
+    assert!(
+        crate::services::discord::mailbox_snapshot(&shared, channel)
+            .await
+            .cancel_token
+            .is_none()
+    );
+    assert!(
+        dedupe::external_input_relay_lease("codex", &prompt.tmux_session_name, channel.get())
+            .is_none()
+    );
 }
 
 #[test]
@@ -41,7 +56,11 @@ fn codex_idle_scan_cannot_adopt_an_existing_row_from_a_bare_mapping() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("native-rollout.jsonl");
-    std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-source\"}}\n").unwrap();
+    std::fs::write(
+        &path,
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-source\"}}\n",
+    )
+    .unwrap();
     dedupe::run_serial_test(async {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel = ChannelId::new(5_704_300);
@@ -77,13 +96,21 @@ fn codex_idle_scan_cannot_adopt_an_existing_row_from_a_bare_mapping() {
         row.turn_nonce = Some("previous-episode".into());
         row.full_response = "existing native body".into();
         inflight::save_inflight_state(&row).unwrap();
-        let current = || serde_json::to_value(
-            inflight::load_inflight_state_read_only(&ProviderKind::Codex, channel.get()).unwrap(),
-        ).unwrap();
+        let current = || {
+            serde_json::to_value(
+                inflight::load_inflight_state_read_only(&ProviderKind::Codex, channel.get())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
         let before = current();
         let mut next = tokio::time::Instant::now() + Duration::from_secs(30);
         let found = super::super::source_tick::codex_source_phase(&shared, &mut next).await;
-        assert!(!found.iter().any(|candidate| candidate.channel_id == channel));
+        assert!(
+            !found
+                .iter()
+                .any(|candidate| candidate.channel_id == channel)
+        );
         assert_eq!(current(), before);
         assert!(dedupe::external_input_relay_lease("codex", logical, channel.get()).is_none());
         dedupe::clear_tmux_runtime_binding(logical);

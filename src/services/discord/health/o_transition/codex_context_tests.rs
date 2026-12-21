@@ -165,19 +165,24 @@ impl Fixture {
         config.cluster.instance_id = Some(NODE.into());
         let layout = &mut config.session_hosts.herdr;
         layout.channels.insert(CHANNEL.to_string(), ENDPOINT.into());
-        layout.endpoints.insert(ENDPOINT.into(), EndpointConfig {
-            mode: EndpointMode::LegacyDedicated,
-            execution_node: NODE.into(),
-            socket_path: rig.socket().to_owned(),
-            herdr_home: rig.socket().parent().unwrap().to_owned(),
-            herdr_session: SESSION.into(),
-        });
+        layout.endpoints.insert(
+            ENDPOINT.into(),
+            EndpointConfig {
+                mode: EndpointMode::LegacyDedicated,
+                execution_node: NODE.into(),
+                socket_path: rig.socket().to_owned(),
+                herdr_home: rig.socket().parent().unwrap().to_owned(),
+                herdr_session: SESSION.into(),
+            },
+        );
         let hosts = force_config_for_test(&config);
         let registry = rig.registry_as_on_this_thread(NODE, ENDPOINT, rig.socket(), SESSION);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
-        Arc::get_mut(&mut shared).unwrap().provider = crate::services::provider::ProviderKind::Codex;
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
+        Arc::get_mut(&mut shared).unwrap().provider =
+            crate::services::provider::ProviderKind::Codex;
         {
             let mut settings = shared.settings.write().await;
             settings.provider = crate::services::provider::ProviderKind::Codex;
@@ -199,7 +204,10 @@ impl Fixture {
         let mut expected = rig.expected(&self.context.execution_nonce);
         expected.binding_provider = "codex".into();
         row.expected = Some(expected);
-        let key = format!("codex/{}/{NODE}:{}", shared.token_hash, self.context.tmux_session);
+        let key = format!(
+            "codex/{}/{NODE}:{}",
+            shared.token_hash, self.context.tmux_session
+        );
         sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)")
             .bind(key)
             .bind(&shared.token_hash)
@@ -210,12 +218,20 @@ impl Fixture {
             .unwrap();
         dedupe::install_herdr_execution(&self.context.tmux_session, &self.context.execution_nonce);
         dedupe::admit_herdr_execution(&self.context.tmux_session, &self.context.execution_nonce);
-        HostedFixture { shared, rig, _hosts: hosts, _registry: registry, db }
+        HostedFixture {
+            shared,
+            rig,
+            _hosts: hosts,
+            _registry: registry,
+            db,
+        }
     }
 
     fn append_native_source(&self, previous: Option<p5::SourceId>) {
         use std::io::Write;
-        let path = crate::config::runtime_root().unwrap().join(format!("binding_events/{CHANNEL}.log"));
+        let path = crate::config::runtime_root()
+            .unwrap()
+            .join(format!("binding_events/{CHANNEL}.log"));
         let seq = std::fs::read_to_string(&path).unwrap().lines().count() as u64 + 1;
         let event = BindingEvent {
             seq,
@@ -284,7 +300,9 @@ async fn codex_sweep_timeout_keeps_later_observations_running_pg() {
                 let sweep = test_support::codex_sweep_for_test(&registry, &ready, CHANNEL);
                 let (result, ()) = tokio::join!(sweep, async {
                     tokio::time::timeout(std::time::Duration::from_secs(30), waiting.recv())
-                        .await.unwrap().expect("actual Inspect reached the blocked actor");
+                        .await
+                        .unwrap()
+                        .expect("actual Inspect reached the blocked actor");
                     tokio::time::pause();
                     tokio::time::advance(std::time::Duration::from_secs(90)).await;
                     tokio::time::resume();
@@ -315,7 +333,9 @@ fn codex_child_transition_observes_the_bound_rollout() {
 async fn codex_refresh_rechecks_host_inventory_and_final_publication_pg() {
     let fixture = Fixture::new();
     let host = fixture.connect_test_pool_hosted().await;
-    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await.unwrap();
+    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL)
+        .await
+        .unwrap();
     let refreshed = Prepared {
         tmux: prepared.tmux.clone(),
         nonce: prepared.nonce.clone(),
@@ -350,11 +370,19 @@ async fn codex_refresh_rechecks_host_inventory_and_final_publication_pg() {
 async fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown() {
     let fixture = Fixture::new();
     let host = fixture.connect_test_pool_hosted().await;
-    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await.unwrap();
+    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL)
+        .await
+        .unwrap();
     assert_actual_codex_sweep(&fixture, host.shared.clone()).await;
-    assert!(matches!(fixture.observe(&prepared).unwrap().target.host_path, model::HostPath::Herdr { .. }));
+    assert!(matches!(
+        fixture.observe(&prepared).unwrap().target.host_path,
+        model::HostPath::Herdr { .. }
+    ));
     host.rig.show_panes(&[PHYSICAL, "w1-2"]);
-    let refused = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await.err().unwrap();
+    let refused = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused.component.as_str(), "host_inventory");
     assert!(host.rig.sends().is_empty());
     host.finish().await;
@@ -379,7 +407,10 @@ async fn assert_actual_codex_sweep(fixture: &Fixture, shared: Arc<SharedData>) {
                 diagnostics["codex"]["Complete"].is_object(),
                 "{diagnostics}"
             );
-            assert!(reply.hops.is_empty(), "the current admitted source is never a retirement hop");
+            assert!(
+                reply.hops.is_empty(),
+                "the current admitted source is never a retirement hop"
+            );
         },
     )
     .await;
@@ -395,22 +426,49 @@ async fn verified_fresh_durable_source_and_marker_reach_actual_codex_sweep_pg() 
     next.created_at = chrono::Utc::now();
     PreparedIncarnation::create(next.clone()).unwrap();
     fixture.context = next;
-    std::fs::write(session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"), &fixture.context.execution_nonce).unwrap();
-    let fresh_path = fixture.context.provider_root.as_ref().unwrap()
+    std::fs::write(
+        session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
+        &fixture.context.execution_nonce,
+    )
+    .unwrap();
+    let fresh_path = fixture
+        .context
+        .provider_root
+        .as_ref()
+        .unwrap()
         .join(format!("rollout-fresh-{fresh_id}.jsonl"));
     std::fs::write(&fresh_path, format!("{}\n", json!({"type":"session_meta", "payload": {"id": fresh_id, "cwd": "/test", "source":"cli", "timestamp": chrono::Utc::now().to_rfc3339()}}))).unwrap();
     let meta = std::fs::metadata(&fresh_path).unwrap();
-    fixture.source = p5::SourceId { session_id: fresh_id.into(), path: fresh_path, dev: meta.dev(), ino: meta.ino() };
-    dedupe::register_launched_tmux_runtime_binding(&fixture.context.tmux_session, fixture.binding());
+    fixture.source = p5::SourceId {
+        session_id: fresh_id.into(),
+        path: fresh_path,
+        dev: meta.dev(),
+        ino: meta.ino(),
+    };
+    dedupe::register_launched_tmux_runtime_binding(
+        &fixture.context.tmux_session,
+        fixture.binding(),
+    );
     let host = fixture.connect_test_pool_hosted().await;
     let before_publication = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await;
-    assert_eq!(before_publication.err().unwrap().component.as_str(), "hosted_execution");
+    assert_eq!(
+        before_publication.err().unwrap().component.as_str(),
+        "hosted_execution"
+    );
     fixture.append_native_source(Some(predecessor));
     let history = p5::codex::observe_channel(CHANNEL, census::LIMIT).unwrap();
     assert_eq!(history.events.len(), 2);
-    assert_eq!(history.events[1].execution_nonce.as_deref(), Some(fixture.context.execution_nonce.as_str()));
-    assert_eq!(history.events[1].new, BindingTarget::Source(fixture.source.clone()));
-    let log = crate::config::runtime_root().unwrap().join(format!("binding_events/{CHANNEL}.log"));
+    assert_eq!(
+        history.events[1].execution_nonce.as_deref(),
+        Some(fixture.context.execution_nonce.as_str())
+    );
+    assert_eq!(
+        history.events[1].new,
+        BindingTarget::Source(fixture.source.clone())
+    );
+    let log = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("binding_events/{CHANNEL}.log"));
     let before = std::fs::read(&log).unwrap();
     assert_actual_codex_sweep(&fixture, host.shared.clone()).await;
     assert_eq!(std::fs::read(&log).unwrap(), before);
@@ -420,7 +478,9 @@ async fn verified_fresh_durable_source_and_marker_reach_actual_codex_sweep_pg() 
 #[tokio::test(flavor = "current_thread")]
 async fn same_source_resume_requires_its_native_publication_before_actual_codex_sweep_pg() {
     let mut fixture = Fixture::new();
-    let log = crate::config::runtime_root().unwrap().join(format!("binding_events/{CHANNEL}.log"));
+    let log = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("binding_events/{CHANNEL}.log"));
     let before = std::fs::read(&log).unwrap();
     let mut resumed = fixture.context.clone();
     resumed.execution_nonce = "b".repeat(32);
@@ -429,17 +489,37 @@ async fn same_source_resume_requires_its_native_publication_before_actual_codex_
     resumed.expected_native_session_id = Some(ID.into());
     PreparedIncarnation::create(resumed.clone()).unwrap();
     fixture.context = resumed;
-    std::fs::write(session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"), &fixture.context.execution_nonce).unwrap();
-    dedupe::register_launched_tmux_runtime_binding(&fixture.context.tmux_session, fixture.binding());
+    std::fs::write(
+        session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
+        &fixture.context.execution_nonce,
+    )
+    .unwrap();
+    dedupe::register_launched_tmux_runtime_binding(
+        &fixture.context.tmux_session,
+        fixture.binding(),
+    );
     let host = fixture.connect_test_pool_hosted().await;
-    let refused = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await.err().unwrap();
+    let refused = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused.component.as_str(), "hosted_execution");
-    assert_eq!(std::fs::read(&log).unwrap(), before, "a stale source cannot synthesize its own event");
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        before,
+        "a stale source cannot synthesize its own event"
+    );
     fixture.append_native_source(Some(fixture.source.clone()));
     let published = std::fs::read(&log).unwrap();
-    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL).await.unwrap();
+    let prepared = prepare(&HealthRegistry::new(), host.shared.clone(), CHANNEL)
+        .await
+        .unwrap();
     assert_eq!(fixture.observe(&prepared).unwrap().current, fixture.source);
     assert_actual_codex_sweep(&fixture, host.shared.clone()).await;
-    assert_eq!(std::fs::read(&log).unwrap(), published, "the sweep leaves the native proof untouched");
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        published,
+        "the sweep leaves the native proof untouched"
+    );
     host.finish().await;
 }

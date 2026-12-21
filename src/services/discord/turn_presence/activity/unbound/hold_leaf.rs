@@ -72,7 +72,8 @@ impl HoldLeaf {
             exact: lookup_label(exact),
             canonical: lookup_label(canonical),
             exact_matches_canonical: exact == canonical,
-            unresolved_owners: owners.iter()
+            unresolved_owners: owners
+                .iter()
                 .filter(|(_, owner)| owner.is_none())
                 .map(|(name, _)| name.clone())
                 .collect(),

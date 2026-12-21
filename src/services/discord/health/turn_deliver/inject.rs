@@ -232,7 +232,10 @@ async fn live_tui_session(
     use crate::services::tui_prompt_dedupe::binding_context::{
         SpawnNonceMarker, observe_spawn_nonce_marker,
     };
-    if row.and_then(|row| row.runtime_kind).is_some_and(|kind| kind != runtime) {
+    if row
+        .and_then(|row| row.runtime_kind)
+        .is_some_and(|kind| kind != runtime)
+    {
         return None;
     }
     let hashes = [shared.token_hash.clone()];
@@ -244,7 +247,8 @@ async fn live_tui_session(
     )
     .await
     .ok()?;
-    if row.and_then(|row| row.tmux_session_name.as_deref())
+    if row
+        .and_then(|row| row.tmux_session_name.as_deref())
         .is_some_and(|name| name != session)
     {
         return None;
@@ -348,9 +352,15 @@ async fn resolve(
         let read = crate::services::discord::inflight::legacy_channel_state;
         let row = read(&request.provider, channel);
 
-        let pane = live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
-            .await
-            .ok_or(SESSION_UNRESOLVED)?;
+        let pane = live_tui_session(
+            shared,
+            request.channel_id,
+            &request.provider,
+            runtime,
+            row.as_ref(),
+        )
+        .await
+        .ok_or(SESSION_UNRESOLVED)?;
         let binding = binding_key(&pane.0);
         let native_turn = busy_turn(runtime, &pane.1)?;
         // Held until the pane effect ends. Bounded waiters (claim handback, headless start, /clear,
@@ -368,9 +378,16 @@ async fn resolve(
         #[cfg(test)]
         test_hook::final_name_lookup(channel);
         let row = read(&request.provider, channel);
-        if live_tui_session(shared, request.channel_id, &request.provider, runtime, row.as_ref())
-            .await
-            .as_ref() != Some(&pane)
+        if live_tui_session(
+            shared,
+            request.channel_id,
+            &request.provider,
+            runtime,
+            row.as_ref(),
+        )
+        .await
+        .as_ref()
+            != Some(&pane)
             || binding_key(&pane.0) != binding
         {
             return Err(SESSION_UNRESOLVED);
@@ -520,11 +537,7 @@ struct Owner {
 }
 
 impl Owner {
-    async fn run(
-        self,
-        target: Target,
-        input: Arc<Input>,
-    ) -> InjectAttempt {
+    async fn run(self, target: Target, input: Arc<Input>) -> InjectAttempt {
         let channel = self.channel_id.get();
         let provider = self.provider.as_str().to_string();
         let result = self.run_inner(target, input).await;
@@ -541,11 +554,7 @@ impl Owner {
         result
     }
 
-    async fn run_inner(
-        self,
-        target: Target,
-        input: Arc<Input>,
-    ) -> InjectAttempt {
+    async fn run_inner(self, target: Target, input: Arc<Input>) -> InjectAttempt {
         let Owner {
             shared,
             provider,
@@ -593,7 +602,13 @@ impl Owner {
                 if !bound {
                     InjectAttempt::NotSent(imsg_reply::UNBOUND)
                 } else if let Some(native) = native_turn {
-                    run_codex(&herdr, (&session, &transcript, &native), turn_id, message, &input)
+                    run_codex(
+                        &herdr,
+                        (&session, &transcript, &native),
+                        turn_id,
+                        message,
+                        &input,
+                    )
                 } else {
                     herdr::run(&herdr, &session, &transcript, turn_id, &input)
                 }

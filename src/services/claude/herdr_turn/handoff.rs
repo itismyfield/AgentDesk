@@ -961,7 +961,6 @@ pub fn missing_relaunch_binding_for_test(
         return Ok(None);
     };
     let mut prior = PriorExecution {
-
         owner: &record.owner,
         row: Some(row),
     };
@@ -1077,11 +1076,9 @@ mod tests {
         channel: u64,
         logical: &str,
         original: Option<&str>,
-
     ) -> Result<Option<String>, String> {
         let owner = owner();
         let mut prior = PriorExecution {
-
             owner: &owner,
             row: None,
         };
@@ -1125,25 +1122,13 @@ mod tests {
             payload_session_id: continued.clone(),
             payload_transcript_path: Some(source.path.display().to_string()),
         });
-        assert!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-            )
-            .is_err()
-        );
+        assert!(current_session(log.channel, log.logical, Some(&argv),).is_err());
         log.push(events::BindingTarget::Resolved {
             pending_seq: 2,
             source,
         });
         assert_eq!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-            )
-            .unwrap(),
+            current_session(log.channel, log.logical, Some(&argv),).unwrap(),
             Some(continued.clone())
         );
         log.push(events::BindingTarget::Rejected {
@@ -1152,12 +1137,7 @@ mod tests {
             reason: "audit only".into(),
         });
         assert_eq!(
-            current_session(
-                log.channel,
-                log.logical,
-                Some(&argv),
-            )
-            .unwrap(),
+            current_session(log.channel, log.logical, Some(&argv),).unwrap(),
             Some(continued)
         );
         drop(root_guard);
@@ -1167,7 +1147,10 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let mut log = Log::new(8_077_019);
         let owner = owner();
-        let mut prior = PriorExecution { owner: &owner, row: None };
+        let mut prior = PriorExecution {
+            owner: &owner,
+            row: None,
+        };
         let native = uuid::Uuid::new_v4().to_string();
         let source = log.source(&native);
         log.push(events::BindingTarget::Source(source));
@@ -1214,51 +1197,26 @@ mod tests {
                     .is_none()
             );
             assert_eq!(
-                current_session(
-                    log.channel,
-                    log.logical,
-                    Some(&original),
-                )
-                .unwrap(),
+                current_session(log.channel, log.logical, Some(&original),).unwrap(),
                 Some(original.clone())
             );
             if let Some(nonce) = &nonce {
                 std::fs::write(&marker, "b".repeat(32)).unwrap();
-                assert!(
-                    current_session(
-                        log.channel,
-                        log.logical,
-                        Some(&original),
-                    )
-                    .is_err()
-                );
+                assert!(current_session(log.channel, log.logical, Some(&original),).is_err());
                 std::fs::write(&marker, nonce).unwrap();
             } else {
                 std::fs::write(&marker, "b".repeat(32)).unwrap();
                 assert_eq!(
-                    current_session(
-                        log.channel,
-                        log.logical,
-                        Some(&original),
-                    )
-                    .unwrap(),
+                    current_session(log.channel, log.logical, Some(&original),).unwrap(),
                     Some(original.clone())
                 );
                 std::fs::remove_file(&marker).unwrap();
             }
             std::fs::rename(&source.path, source.path.with_extension("old")).unwrap();
             std::fs::write(&source.path, b"{}\n").unwrap();
-            assert!(
-                current_session(
-                    log.channel,
-                    log.logical,
-                    Some(&original),
-                )
-                .is_err()
-            );
+            assert!(current_session(log.channel, log.logical, Some(&original),).is_err());
         }
     }
-
 
     /// The channel's hosted row naming execution `nonce` of `owner` in `state`.
     fn hosted_row(owner: HostedOwner, nonce: &str, state: HostedState) -> HostedRecord {
@@ -1301,11 +1259,7 @@ mod tests {
         ] {
             let owner = owner();
 
-            let mut prior = PriorExecution {
-
-                owner: &owner,
-                row,
-            };
+            let mut prior = PriorExecution { owner: &owner, row };
             assert_eq!(
                 selected_session(log.channel, log.logical, Some(&session), &mut prior),
                 Ok((Some(session.clone()), expected)),
@@ -1320,7 +1274,6 @@ mod tests {
         let owner = owner();
 
         let mut prior = PriorExecution {
-
             owner: &owner,
             row: Some(&retired),
         };
@@ -1350,7 +1303,6 @@ mod tests {
         std::fs::write(log.path(), rows).unwrap();
         events::forget_channel_for_tests(log.channel);
     }
-
 
     #[test]
     fn a_reboot_renumbered_transcript_of_a_herdr_execution_resumes_only_once_its_own_row_is_retired()
@@ -1383,11 +1335,7 @@ mod tests {
             renumber_record(&log, 1, ino_shift, pin_before_boot);
             let owner = owner();
 
-            let mut prior = PriorExecution {
-
-                owner: &owner,
-                row,
-            };
+            let mut prior = PriorExecution { owner: &owner, row };
             selected_session(log.channel, log.logical, Some(&session), &mut prior).map(
                 |(session, retired_native)| {
                     assert!(
@@ -1519,11 +1467,7 @@ mod tests {
             }
             let owner = owner();
 
-            let mut prior = PriorExecution {
-
-                owner: &owner,
-                row,
-            };
+            let mut prior = PriorExecution { owner: &owner, row };
             let judged = selected_session(log.channel, log.logical, None, &mut prior).map(
                 |(session, retired_native)| {
                     assert!(
@@ -1632,7 +1576,6 @@ mod tests {
         let judged = |log: &Log, started, ino_shift| {
             let session = idle_herdr_pin(log, &nonce, started, ino_shift);
             let mut prior = PriorExecution {
-
                 owner: &owner,
                 row: None,
             };
@@ -1657,11 +1600,7 @@ mod tests {
         let other_owner = hosted_row(stranger, &nonce, HostedState::Retired);
         let unknown = HostedRecord::Unknown(serde_json::json!({}));
         let rejected = |row: Option<&HostedRecord>| {
-            let mut prior = PriorExecution {
-
-                owner: &owner,
-                row,
-            };
+            let mut prior = PriorExecution { owner: &owner, row };
             assert_eq!(
                 select_session(log.channel, log.logical, None, &mut prior)
                     .err()
@@ -1672,8 +1611,6 @@ mod tests {
         for row in [&bound, &pending, &other_execution, &other_owner, &unknown] {
             rejected(Some(row));
         }
-
-
 
         let context_path = context::context_path("claude", &nonce).unwrap();
         let launch = context::execution_context("claude", &nonce).unwrap();
@@ -1794,7 +1731,6 @@ mod tests {
         };
         log.push(events::BindingTarget::Source(source.clone()));
         let mut prior = PriorExecution {
-
             owner: &owner(),
             row: Some(&HostedRecord::Legacy),
         };
@@ -1829,19 +1765,29 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         log.push(events::BindingTarget::Source(events::SourceId {
-            session_id: session.clone(), path, dev: meta.dev(), ino: meta.ino(),
+            session_id: session.clone(),
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
         }));
         renumber_record(&log, 1, 0, true);
         let before = std::fs::read(log.path()).unwrap();
         let owner = owner();
         let retired = hosted_row(owner.clone(), "old-execution", HostedState::Retired);
-        let mut prior = PriorExecution { owner: &owner, row: Some(&retired) };
-        assert_eq!(prior.end_reason(log.logical, (Some("old-execution"), &session), true), Some("herdr_retired"));
+        let mut prior = PriorExecution {
+            owner: &owner,
+            row: Some(&retired),
+        };
         assert_eq!(
-            select_session(log.channel, log.logical, None, &mut prior).err().as_deref(),
+            prior.end_reason(log.logical, (Some("old-execution"), &session), true),
+            Some("herdr_retired")
+        );
+        assert_eq!(
+            select_session(log.channel, log.logical, None, &mut prior)
+                .err()
+                .as_deref(),
             Some("handoff transcript unreadable; retry verification"),
         );
         assert_eq!(std::fs::read(log.path()).unwrap(), before);
     }
-
 }

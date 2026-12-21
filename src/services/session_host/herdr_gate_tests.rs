@@ -25,8 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::StopCause,
-    host_input::classify, host_input::run_plan,
+    host_input::InputTarget, host_input::StopCause, host_input::classify, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
@@ -343,7 +342,9 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
         let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
         assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let gate = crate::services::session_host::herdr_endpoints().target(&bound).expect("fixture target");
+        let gate = crate::services::session_host::herdr_endpoints()
+            .target(&bound)
+            .expect("fixture target");
         let ran = run_plan(&target, &gate, &plan, None);
         assert_eq!(ran, InputRun::Refused(refusal));
     }

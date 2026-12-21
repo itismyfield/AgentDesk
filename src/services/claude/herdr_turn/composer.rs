@@ -76,7 +76,6 @@ pub(crate) fn wait_for<T>(
     }
 }
 
-
 pub(super) fn wait_for_clear(
     session: &str,
     nonce: &str,

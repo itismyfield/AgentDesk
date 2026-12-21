@@ -45,7 +45,7 @@ impl ExecutionMode {
     pub fn for_channel(provider: &ProviderKind, channel: u64) -> Self {
         use crate::services::provider_hosting::resolve_provider_session_selection_with_channel;
         if resolve_provider_session_selection_with_channel(provider, true, Some(channel))
-                .requested_tui_hosting
+            .requested_tui_hosting
         {
             Self::Interactive
         } else {
@@ -167,7 +167,15 @@ pub async fn for_turn(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    for_key(pool, provider, channel_id, session_key, true, ExecutionMode::Interactive).await
+    for_key(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        true,
+        ExecutionMode::Interactive,
+    )
+    .await
 }
 
 /// [`for_turn`], recording its judgement only for the channel's own session key.
@@ -207,7 +215,8 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
             | HerdrRefusal::ExecutorNotWired,
         ) => verified_bound.then_some(true),
         TurnHost::Refused(
-            HerdrRefusal::HostUnconfigured | HerdrRefusal::HostedHerdrUnconfigured { .. }
+            HerdrRefusal::HostUnconfigured
+            | HerdrRefusal::HostedHerdrUnconfigured { .. }
             | HerdrRefusal::HostedRowUnreadable { .. }
             | HerdrRefusal::RecordedPlanHeld { .. },
         ) => None,
@@ -248,7 +257,14 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    for_observation_in_mode(pool, provider, channel_id, session_key, ExecutionMode::Interactive).await
+    for_observation_in_mode(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        ExecutionMode::Interactive,
+    )
+    .await
 }
 
 pub async fn for_observation_in_mode(
@@ -358,7 +374,9 @@ async fn resolve(
     let preflight = facts.preflight(Some(provider));
     let (launch, observed) = match preflight {
         Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
-        Some(ThreadLaunch::Unconfigured) if session_key.is_none() => (ThreadLaunch::Unconfigured, Some(Ok(None))),
+        Some(ThreadLaunch::Unconfigured) if session_key.is_none() => {
+            (ThreadLaunch::Unconfigured, Some(Ok(None)))
+        }
         initial => {
             let row = read_row(pool, session_key).await;
             let launch = initial
@@ -493,7 +511,16 @@ where
     F: std::future::Future<Output = Option<String>>,
 {
     let key = session_key().await;
-    match for_key(pool, provider, channel_id, key.as_deref(), channel_key, mode).await {
+    match for_key(
+        pool,
+        provider,
+        channel_id,
+        key.as_deref(),
+        channel_key,
+        mode,
+    )
+    .await
+    {
         TurnHost::NonTerminal | TurnHost::StreamJson => None,
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
@@ -510,8 +537,13 @@ where
     F: std::future::Future<Output = Option<String>>,
 {
     intake_refusal_before_turn_in_mode(
-        pool, provider, channel_id, session_key, ExecutionMode::for_channel(provider, channel_id),
-    ).await
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        ExecutionMode::for_channel(provider, channel_id),
+    )
+    .await
 }
 
 pub async fn intake_refusal_before_turn_in_mode<F>(
@@ -919,7 +951,6 @@ pub fn permits_cold_dispatch(host: &TurnHost) -> bool {
     }
 }
 
-
 pub async fn recheck_cold_dispatch(
     host: &TurnHost,
     pool: Option<&PgPool>,
@@ -941,19 +972,21 @@ pub async fn recheck_cold_dispatch(
     match host {
         TurnHost::Herdr(plan) => match (plan.row.as_ref(), row.as_ref()) {
             (None, None) => key.is_some(),
-            (Some(selected), Some(current)) if selected.session_id() == current.session_id()
-                && selected.record == current.record =>
+            (Some(selected), Some(current))
+                if selected.session_id() == current.session_id()
+                    && selected.record == current.record =>
             {
                 match &current.record {
-                    HostedRecord::Known(record) =>
+                    HostedRecord::Known(record) => {
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-                        && record.location.as_ref().is_none_or(|location| {
-                            location.host == "herdr"
-                                && location.execution_node == plan.endpoint.execution_node
-                                && location.endpoint_config_key == plan.endpoint.config_key
-                                && location.socket_addr == plan.endpoint.socket_addr
-                                && location.named_session == plan.endpoint.herdr_session
-                        }),
+                            && record.location.as_ref().is_none_or(|location| {
+                                location.host == "herdr"
+                                    && location.execution_node == plan.endpoint.execution_node
+                                    && location.endpoint_config_key == plan.endpoint.config_key
+                                    && location.socket_addr == plan.endpoint.socket_addr
+                                    && location.named_session == plan.endpoint.herdr_session
+                            })
+                    }
                     HostedRecord::Legacy => true,
                     _ => false,
                 }

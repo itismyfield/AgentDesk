@@ -163,8 +163,6 @@ impl LiveSummary {
             self.show_quota = usage_footer::enabled(pool, self.key.channel_id.get()).await;
         }
     }
-
-
 }
 
 #[derive(Clone, Copy, Default)]

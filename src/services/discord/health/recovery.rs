@@ -38,9 +38,7 @@ pub use channel_runtime::{
     ProviderMailboxState, resolve_tmux_session_for_cancel,
     schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
 };
-pub(crate) use channel_runtime::{
-    channel_has_active_turn, resume_runtime_for_channel,
-};
+pub(crate) use channel_runtime::{channel_has_active_turn, resume_runtime_for_channel};
 use runtime_lookup::find_runtime_channel_match;
 pub use runtime_lookup::{
     HardStopRuntimeResult, finish_cancelled_provider_channel_mailbox,
@@ -213,8 +211,6 @@ pub async fn clear_provider_channel_runtime(
 
     Some(ManagedReset::Applied(tmux_name))
 }
-
-
 
 #[cfg(test)]
 mod hard_stop_completion_event_tests {

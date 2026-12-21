@@ -264,19 +264,43 @@ mod tests {
             let committed = Arc::new(CancelToken::new());
             let _bridge = live.then(|| committed.native_stop.register_bridge());
             committed.native_stop.completed();
-            let active = if same { committed.clone() } else { Arc::new(CancelToken::new()) };
-            assert!(shared.mailbox(channel).try_start_turn(
-                active.clone(), UserId::new(42), MessageId::new(channel.get() + 1),
-            ).await);
+            let active = if same {
+                committed.clone()
+            } else {
+                Arc::new(CancelToken::new())
+            };
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .try_start_turn(
+                        active.clone(),
+                        UserId::new(42),
+                        MessageId::new(channel.get() + 1),
+                    )
+                    .await
+            );
 
-            let stop = turn_stop::begin_user_stop(&shared, &ProviderKind::Claude, channel, false, "!stop").await;
+            let stop =
+                turn_stop::begin_user_stop(&shared, &ProviderKind::Claude, channel, false, "!stop")
+                    .await;
             if same && live {
                 assert!(matches!(stop, CommandStop::NoActiveTurn));
                 assert!(!active.cancelled.load(Ordering::Acquire));
-                let owner = shared.mailbox_peek(channel).unwrap().cancel_token().await.unwrap();
-                assert!(owner.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, &active)));
+                let owner = shared
+                    .mailbox_peek(channel)
+                    .unwrap()
+                    .cancel_token()
+                    .await
+                    .unwrap();
+                assert!(
+                    owner
+                        .as_ref()
+                        .is_some_and(|owner| Arc::ptr_eq(owner, &active))
+                );
                 #[cfg(unix)]
-                assert!(turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_none());
+                assert!(
+                    turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_none()
+                );
             } else {
                 assert!(matches!(stop, CommandStop::Stop(_)));
                 assert!(active.cancelled.load(Ordering::Acquire));

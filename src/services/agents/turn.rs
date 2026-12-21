@@ -1,4 +1,5 @@
-use chrono::{DateTime, TimeZone, Utc};
+use super::query::{AgentQueryLookupError, pg_timestamp_to_rfc3339};
+use chrono::{TimeZone, Utc};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
@@ -97,18 +98,6 @@ impl AgentHerdrStop {
     }
 }
 
-#[derive(Debug)]
-pub enum AgentTurnLookupError {
-    AgentNotFound,
-    Query(sqlx::Error),
-}
-
-impl From<sqlx::Error> for AgentTurnLookupError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Query(error)
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 struct AgentTurnSessionRow {
     session_key: String,
@@ -188,11 +177,6 @@ struct ParsedTurnToolEvent {
     identity_value: String,
 }
 
-fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
-    value.map(|value| value.to_rfc3339())
-}
-
-/// The working session if any, else the most recent one.
 fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnSession> {
     sessions
         .iter()
@@ -213,11 +197,14 @@ pub async fn find_agent_turn_session_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
 ) -> Result<Option<AgentTurnSession>, sqlx::Error> {
-    let rows = load_agent_turn_rows_pg(pool, agent_id).await?
+    let rows = load_agent_turn_rows_pg(pool, agent_id)
+        .await?
         .iter()
         .map(|row| AgentTurnSessionRow::from_pg(row, agent_id))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(select_agent_turn_session(&resolve_agent_turn_sessions(rows)))
+    Ok(select_agent_turn_session(&resolve_agent_turn_sessions(
+        rows,
+    )))
 }
 
 async fn load_agent_turn_rows_pg(
@@ -253,25 +240,34 @@ async fn load_agent_turn_rows_pg(
 pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-) -> Result<(serde_json::Value, AgentChannelBindings), AgentTurnLookupError> {
+) -> Result<(serde_json::Value, AgentChannelBindings), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
-        .ok_or(AgentTurnLookupError::AgentNotFound)?;
+        .ok_or(AgentQueryLookupError::AgentNotFound)?;
     let raw = load_agent_turn_rows_pg(pool, agent_id).await?;
-    let rows = raw.iter().map(|row| {
-        let mut session = AgentTurnSessionRow::from_pg(row, agent_id)?;
-        session.host_unsupported = match HostedLookup::from_session_row(row) {
-            HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => Some("execution identity unverified".into()),
-            _ => None,
-        };
-        Ok(session)
-    }).collect::<Result<Vec<_>, sqlx::Error>>()?;
+    let rows = raw
+        .iter()
+        .map(|row| {
+            let mut session = AgentTurnSessionRow::from_pg(row, agent_id)?;
+            session.host_unsupported = match HostedLookup::from_session_row(row) {
+                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
+                    Some("execution identity unverified".into())
+                }
+                _ => None,
+            };
+            Ok(session)
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
     let sessions = resolve_agent_turn_sessions(rows);
     let mut status = build_agent_turn_status(agent_id, select_agent_turn_session(&sessions));
     status["active_sessions"] = active_sessions_json(&sessions);
-    tracing::debug!(agent_id, session_rows = raw.len(), total_ms = started.elapsed().as_millis() as u64,
-                    "agent turn status lookup");
+    tracing::debug!(
+        agent_id,
+        session_rows = raw.len(),
+        total_ms = started.elapsed().as_millis() as u64,
+        "agent turn status lookup"
+    );
     Ok((status, bindings))
 }
 
@@ -324,7 +320,9 @@ fn build_agent_turn_status(agent_id: &str, session: Option<AgentTurnSession>) ->
 
     let tmux_name = extract_tmux_name(&session.session_key);
     let inflight = load_inflight_snapshot(
-        session.provider.as_deref(), session.runtime_channel_id.as_deref(), &session.session_key,
+        session.provider.as_deref(),
+        session.runtime_channel_id.as_deref(),
+        &session.session_key,
     );
     let started_at = inflight
         .as_ref()
@@ -454,10 +452,15 @@ pub fn load_inflight_snapshot(
     session_key: &str,
 ) -> Option<InflightTurnSnapshot> {
     let provider = crate::services::provider::ProviderKind::from_str(provider?)?;
-    let channel = channel?.parse::<u64>().ok().filter(|channel| *channel > 0)?;
+    let channel = channel?
+        .parse::<u64>()
+        .ok()
+        .filter(|channel| *channel > 0)?;
     let path = crate::config::runtime_root()?
-        .join("runtime").join("discord_inflight")
-        .join(provider.as_str()).join(format!("{channel}.json"));
+        .join("runtime")
+        .join("discord_inflight")
+        .join(provider.as_str())
+        .join(format!("{channel}.json"));
     let data = std::fs::read_to_string(path).ok()?;
     let state: serde_json::Value = serde_json::from_str(&data).ok()?;
     if state["provider"].as_str() != Some(provider.as_str())
@@ -466,7 +469,12 @@ pub fn load_inflight_snapshot(
     {
         return None;
     }
-    let field = |name: &str| state.get(name).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let field = |name: &str| {
+        state
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
     Some(InflightTurnSnapshot {
         started_at: field("started_at"),
         updated_at: field("updated_at"),
