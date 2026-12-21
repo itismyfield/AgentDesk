@@ -118,6 +118,7 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
             payload: past.payload.clone(),
             anchor_id: store.ledger().anchor(),
             epoch: 1,
+            nonce: None,
             local_retry: Some(LocalRetryMark::Budget),
         },
         LedgerEntry::NotFound { serial: 0 },

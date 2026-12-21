@@ -195,6 +195,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
             payload: "x".into(),
             anchor_id: 0,
             epoch: 1,
+            nonce: None,
             local_retry: None,
         })
         .unwrap();

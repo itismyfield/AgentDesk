@@ -158,6 +158,10 @@ pub struct Started {
     run: Run,
 }
 
+pub(crate) fn ids_for_key(key: &PieceKey) -> Option<RepostIds> {
+    RepostIds::for_piece(&marker(key))
+}
+
 fn withdrawn(permit: DispatchPermit, reason: &str) -> Started {
     let run = Run::Done(DispatchEnd::Withdrawn(reason.into()));
     Started {
@@ -175,7 +179,7 @@ pub async fn start<W: RepostWriter>(
     lease: W::Lease,
     transport: &impl BoundedTransport,
 ) -> Started {
-    let Some(ids) = RepostIds::for_piece(&marker(permit.key())) else {
+    let Some(ids) = ids_for_key(permit.key()) else {
         return withdrawn(permit, MARKER_CANNOT_TRAVEL);
     };
     if permit.deadline.saturating_duration_since(Instant::now()) < POST_TIMEOUT {
