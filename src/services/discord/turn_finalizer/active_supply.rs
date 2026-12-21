@@ -33,6 +33,7 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
     NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -135,29 +136,53 @@ pub async fn canonical_host(
     .await
 }
 
+enum TmuxExecution {
+    Running(String),
+    Ended,
+    Unknown,
+}
+
+fn observe_tmux(owner: &str) -> TmuxExecution {
+    use crate::services::claude::session_handoff::{EarlierExecution, LegacyTmux, Liveness};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+
+    match (
+        observe_spawn_nonce_marker(owner),
+        LegacyTmux(owner).liveness(),
+    ) {
+        (SpawnNonceMarker::Unreadable, _) | (_, Liveness::Unknown(_)) => TmuxExecution::Unknown,
+        (_, Liveness::Ended) => TmuxExecution::Ended,
+        (SpawnNonceMarker::Known(nonce), Liveness::Running) => TmuxExecution::Running(nonce),
+        (SpawnNonceMarker::Absent, Liveness::Running) => TmuxExecution::Unknown,
+    }
+}
+
 pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-) -> Result<bool, String> {
+) -> Result<Option<HashSet<AttemptId>>, String> {
+    let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
     if settlement
         .clear_fence()
         .is_some_and(|clear| !clear.confirmed())
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
     if candidates.is_empty() {
-        return Ok(true);
+        return Ok(Some(deferred));
     }
     let _driver = match clear {
         Some(_) => None,
         None => match owner.clear_driver.try_lock() {
             Ok(guard) => Some(guard),
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         },
     };
     drop(state);
@@ -182,32 +207,57 @@ pub async fn recover_ended(
         }
     };
     match record {
-        Some(HostedRecord::Known(host)) => candidates.retain(|(_, group, _, _)| {
-            host.state == HostedState::Retired
-                || group.0.attempt.target.execution_nonce != host.execution_nonce
-        }),
+        Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
+            candidates.retain(|(_, group, _)| {
+                group.0.attempt.target.execution_nonce != host.execution_nonce
+            });
+        }
         Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
-        None | Some(HostedRecord::Legacy) if clear.is_none() => {
+        None if clear.is_none() => {
             let snapshot = mailbox
                 .try_snapshot()
                 .await
                 .map_err(|error| format!("{error:?}"))?;
-            let busy = snapshot.cancel_token.is_some()
+            if snapshot.cancel_token.is_some()
                 || snapshot.active_turn_nonce.is_some()
-                || snapshot.active_user_message_id.is_some();
-            candidates.retain(|(_, group, _, generation)| {
-                if record.is_none() {
-                    !busy
-                } else {
-                    group.0.attempt.target.host == "herdr"
-                        || (!busy && *generation != shared.restart.current_generation)
+                || snapshot.active_user_message_id.is_some()
+            {
+                return Ok(Some(deferred));
+            }
+        }
+        Some(HostedRecord::Legacy | HostedRecord::Known(_)) if clear.is_none() => {
+            let mut sessions = HashMap::new();
+            for (_, group, _) in &candidates {
+                let target = &group.0.attempt.target;
+                if target.host == "tmux"
+                    && let Entry::Vacant(slot) = sessions.entry(target.owner.clone())
+                {
+                    let name = target.owner.clone();
+                    let status = tokio::task::spawn_blocking(move || observe_tmux(&name))
+                        .await
+                        .unwrap_or(TmuxExecution::Unknown);
+                    slot.insert(status);
+                }
+            }
+            candidates.retain(|(id, group, _)| {
+                let target = &group.0.attempt.target;
+                if target.host == "herdr" {
+                    return true;
+                }
+                match sessions.get(&target.owner) {
+                    Some(TmuxExecution::Running(nonce)) => *nonce != target.execution_nonce,
+                    Some(TmuxExecution::Ended) => true,
+                    Some(TmuxExecution::Unknown) | None => {
+                        deferred.insert(id.clone());
+                        false
+                    }
                 }
             });
         }
-        None | Some(HostedRecord::Legacy) => {}
+        _ => {}
     }
     if candidates.is_empty() {
-        return Ok(true);
+        return Ok(Some(deferred));
     }
     let persistence = shared.queue_persistence_context(&shared.provider, channel);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
@@ -217,7 +267,7 @@ pub async fn recover_ended(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed, _)| {
+                .filter_map(|(id, group, keyed)| {
                     (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
                         .then_some((id, keyed))
                 })
@@ -232,14 +282,15 @@ pub async fn recover_ended(
             .drive_execution(owner, &id, true)
             .await?
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(deferred))
 }
 
 async fn recover_terminated(
     owner: &ChannelOwner,
+    deferred: &HashSet<AttemptId>,
     provider: &ProviderKind,
     channel: u64,
 ) -> Result<(), String> {
@@ -249,7 +300,8 @@ async fn recover_terminated(
             .settlement()
             .attempts()
             .filter(|(id, attempt)| {
-                attempt.phase.unresolved()
+                !deferred.contains(*id)
+                    && attempt.phase.unresolved()
                     && state.settlement().native_control_result(id)
                         == Some(NativeControlResult::Ended)
             })
@@ -778,9 +830,11 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None).await {
-            Ok(true) => {}
-            Ok(false) => {
+        let deferred = match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None)
+            .await
+        {
+            Ok(Some(deferred)) => deferred,
+            Ok(None) => {
                 if let Some(ports) = self
                     .shared
                     .restart
@@ -796,8 +850,10 @@ impl Port {
                 tracing::warn!(channel_id = self.channel, %detail, "native execution recovery pending");
                 return;
             }
-        }
-        if let Err(detail) = recover_terminated(&owner, &self.shared.provider, self.channel).await {
+        };
+        if let Err(detail) =
+            recover_terminated(&owner, &deferred, &self.shared.provider, self.channel).await
+        {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         let (unbound, effects) = {
@@ -805,11 +861,13 @@ impl Port {
             let state = handle.settlement();
             let unbound: Vec<_> = state
                 .attempts()
+                .filter(|(id, _)| !deferred.contains(*id))
                 .filter(|(_, input)| matches!(input.phase, AttemptPhase::Keyed { .. }))
                 .filter_map(|(id, _)| Some((id.clone(), handle.native_ticket(id)?)))
                 .collect();
             let effects: Vec<_> = state
                 .attempts()
+                .filter(|(id, _)| !deferred.contains(*id))
                 .filter(|(_, a)| {
                     matches!(
                         a.phase,

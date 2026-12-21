@@ -365,7 +365,10 @@ async fn settle(
         };
         drop(state);
         let protected = episode.as_ref().map(|ep| &ep.attempt);
-        if !recover_ended(shared, channel, owner, Some((&lookup, protected))).await? {
+        if recover_ended(shared, channel, owner, Some((&lookup, protected)))
+            .await?
+            .is_none()
+        {
             return Err("native clear recovery pending".into());
         }
         state = owner.lock().await;
