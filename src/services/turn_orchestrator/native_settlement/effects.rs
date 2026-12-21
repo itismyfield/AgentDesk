@@ -451,10 +451,7 @@ impl ChannelSettlement {
                 && end <= closer)
                 .then_some((start, end))
         });
-        let attr = input
-            .attribution
-            .as_deref()
-            .ok_or(Refusal::EffectMismatch)?;
+        let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         let primary = attr.owning_episode.is_some();
         let executed = outcome.disposition == Disposition::Executed;
         if (!capture.joined.is_empty() && (!primary || !executed))
@@ -469,10 +466,7 @@ impl ChannelSettlement {
             let mut members = vec![attr];
             for id in &capture.joined {
                 let other = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
-                let joined = other
-                    .attribution
-                    .as_deref()
-                    .ok_or(Refusal::EffectMismatch)?;
+                let joined = other.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
                 if id.namespace != attempt.namespace
                     || joined.owning_episode.is_some()
                     || joined.key.attempt.target != attr.key.attempt.target
@@ -490,7 +484,7 @@ impl ChannelSettlement {
                 evidence: attempt.key.clone(),
                 messages: members
                     .into_iter()
-                    .flat_map(Attribution::originals)
+                    .flat_map(|member| member.originals())
                     .filter(|id| is_real_discord_message_id_value(*id))
                     .collect(),
             };
