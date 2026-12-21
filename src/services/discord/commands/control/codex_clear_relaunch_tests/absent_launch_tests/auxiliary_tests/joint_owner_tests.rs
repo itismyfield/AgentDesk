@@ -380,7 +380,7 @@ async fn registered_and_routine_foreign_owners_drain_restored_fifo_pg() {
     if !isolated(test) {
         return;
     }
-    full_fifo_with_owners(None, Some(case)).await;
+    full_fifo_with_owners(Some(case)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
