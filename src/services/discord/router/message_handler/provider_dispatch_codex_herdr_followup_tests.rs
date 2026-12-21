@@ -183,6 +183,11 @@ fn replace_turn<T>(
                 fx.session_hook(&context_of(&nonce), &id, &path, source),
                 202
             );
+            eprintln!(
+                "replacement resume={} hook={source} history={}",
+                exec.contains("'resume'"),
+                history.is_some()
+            );
             let reply = recall_reply(&path);
             append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
@@ -764,7 +769,10 @@ fn after_child_close_refusal(revert: bool) {
         })
     };
     show_workspace(false);
+    let sends = fx.rig.sends();
     assert!(replace(&fx, &ports).is_err());
+    assert_eq!(fx.rig.sends(), sends);
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     assert_eq!(fx.record(), predecessor);
     assert!(close_targets().next().is_none());
     show_workspace(true);
