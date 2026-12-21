@@ -1314,7 +1314,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     if self.channel == THREAD_ID {
                         let log = self.runtime_log();
                         let current = log.strip_prefix(before).unwrap_or(&log);
-                        for channel in [THREAD_ID, CHANNEL_ID, CHANNEL_ID + 10] {
+                        for channel in [CHANNEL_ID, CHANNEL_ID + 10] {
                             let marker = format!("[turn_presence] activity channel={channel} ");
                             let last = current.lines().rev().find(|line| line.contains(&marker));
                             if !last.is_some_and(|line| line.contains(" to=idle ")) {

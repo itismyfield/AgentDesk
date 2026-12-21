@@ -937,7 +937,7 @@ mod fake_discord {
                 let mut test = Scenario::start_with(
                     "claude",
                     name,
-                    json!({"before-upgrade":{"stream":"upgrade-started","answer":"upgrade-finished"}}),
+                    json!({"before-upgrade":{"stream":"upgrade-started","answer":"upgrade-finished"},"after-upgrade":{"answer":"after-ok8118"}}),
                     executable().with_file_name("previous").join("agentdesk"),
                 )
                 .await;
@@ -952,6 +952,13 @@ mod fake_discord {
                 assert_eq!(test.count("upgrade-finished"), 1);
                 assert_eq!(test.summaries(), 1);
                 test.upgrade_completed(&event, &before).await;
+                if name == "upgrade-thread" {
+                    let next = test.send("after-upgrade");
+                    test.visible("after-ok8118").await;
+                    test.completed(&next).await;
+                    test.assert_inputs(&["before-upgrade", "after-upgrade"]);
+                    assert_eq!(test.count("after-ok8118"), 1);
+                }
             },
             WAIT_CAP,
         )

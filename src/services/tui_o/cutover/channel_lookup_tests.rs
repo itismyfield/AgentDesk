@@ -133,7 +133,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
             ..
         }
     ));
-    assert_eq!(parent_policy(83), PolicyHost::Tmux);
+    assert!(matches!(parent_policy(83), PolicyHost::Unknown(_)));
 
     boot.reserve_boot_children(&[(86, 81)]);
     let mut text = discord(85, 81);

@@ -242,7 +242,10 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
         let refusal = refusal_before_turn(None, &ProviderKind::Claude, channel, key, true).await;
         (refusal, keys.load(Ordering::Relaxed) - before)
     };
-    assert_eq!(judged(tmux_child).await, (None, 0));
+    assert!(matches!(
+        judged(tmux_child).await,
+        (Some(HerdrRefusal::HostedRowUnreadable { .. }), 1)
+    ));
     assert_eq!(judged(8_118_304).await, (None, 0), "a plain channel");
     assert!(judged(held).await.0.is_some());
     assert_eq!(judged(child).await.1, 1);
@@ -265,8 +268,11 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
         session_host::HostSessionRef::tmux("AgentDesk-claude-hosted"),
         session_host::HostPresence::Present,
     );
-    assert!(matches!(judge().await, TurnHost::Tmux));
-    assert_eq!(current_execution_cached(child), Execution::Tmux);
+    assert!(matches!(
+        judge().await,
+        TurnHost::Refused(_) | TurnHost::Herdr(_)
+    ));
+    assert_eq!(current_execution_cached(child), Execution::Unknown);
     // A refused judgement forgets the execution; it is not left reading tmux.
     seed(&pool, recorded(HostedState::Pending)).await;
     assert!(matches!(judge().await, TurnHost::Refused(_)));
@@ -411,7 +417,7 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     }));
     assert_eq!(recorded_execution(&planned, false), None);
     let refused = |refusal| recorded_execution(&TurnHost::Refused(refusal), true);
-    assert_eq!(recorded_execution(&TurnHost::Tmux, true), Some(false));
+    assert_eq!(recorded_execution(&TurnHost::Tmux, true), None);
     for gate in [
         HerdrRefusal::ProviderUnsupported {
             provider: "codex".into(),
@@ -579,11 +585,18 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         &at.herdr_session,
     );
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
-    assert!(matches!(judge().await, TurnHost::Tmux));
-    assert!(matches!(
+    for host in [
+        judge().await,
         for_observation(Some(&pool), &agy, child, Some(key)).await,
-        TurnHost::Tmux
-    ));
+    ] {
+        assert!(
+            matches!(
+                host,
+                TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
+            ),
+            "{host:?}"
+        );
+    }
     assert!(session_start_is_cold(&pool, &agy, CHANNEL, (Some(SESSION_KEY), None)).await);
     let _mismatch = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-book")]);
     assert_eq!(

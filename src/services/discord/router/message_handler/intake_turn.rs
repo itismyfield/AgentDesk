@@ -192,9 +192,9 @@ pub(super) async fn handle_text_message(
                             );
                         }
                     }
-                    if let Some(ws_path) = workspace {
+                    if let Some(ws_path) = workspace.filter(|path| std::path::Path::new(path).is_dir()) {
                         let ws = std::path::Path::new(&ws_path);
-                        if ws.is_dir() {
+                        {
                             let canonical = ws
                                 .canonicalize()
                                 .map(|p| p.display().to_string())
@@ -360,14 +360,13 @@ pub(super) async fn handle_text_message(
                                 eff_path,
                                 provider_isolation_applied,
                             )
-                        } else {
-                            rate_limit_wait(shared, channel_id).await;
-                            let _ = channel_id
-                                .say(http, "No active session. Set a workspace in agentdesk.yaml.")
-                                .await;
-                            return Ok(IntakeExecution::Executed);
                         }
                     } else {
+                        #[cfg(unix)]
+                        if early_thread_parent.is_some() && let Some(owner) = owner.as_ref() {
+                            owner.missing_workspace();
+                            return Ok(IntakeExecution::Executed);
+                        }
                         rate_limit_wait(shared, channel_id).await;
                         let _ = channel_id
                             .say(http, "No active session. Set a workspace in agentdesk.yaml.")

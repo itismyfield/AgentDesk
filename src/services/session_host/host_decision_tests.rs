@@ -211,6 +211,16 @@ async fn thread_launch_decision_table_pg() {
             rig.show_panes(&["pane-1"]);
         }
         assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
+        assert_same_host().await;
+        let control = host_decision(Some(&pool), Some(TOKEN), Some(&provider), channel).await;
+        assert_eq!(control.is_herdr(), want != Hold, "{entry}");
+        let observed =
+            turn_host::for_observation(Some(&pool), &provider, channel, Some(&key)).await;
+        assert_eq!(
+            matches!(observed, turn_host::TurnHost::Herdr(_)),
+            control.is_herdr(),
+            "{entry}"
+        );
         assert!(!thread_host::legacy_handoff_target(channel));
         assert_eq!(
             admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,

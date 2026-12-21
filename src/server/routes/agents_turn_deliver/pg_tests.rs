@@ -121,6 +121,38 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         let parent = ChannelId::new(9_747_101 + index as u64 * 10);
         let thread = ChannelId::new(parent.get() + 1);
         let host = HeadlessHost::with_thread(parent, thread, provider.clone()).await;
+        use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
+        let _acp = (provider == ProviderKind::Antigravity)
+            .then(crate::services::agy_acp::relay::steering_tests::enable);
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(parent.get(), "test-node")],
+        );
+        let kind = if provider == ProviderKind::Codex {
+            CodexTui
+        } else {
+            ClaudeTui
+        };
+        let _boot = test_override::force_channels(&[(parent.get(), kind)]);
+        let root = crate::config::runtime_root().unwrap();
+        let (store, era) =
+            crate::services::herdr_launch::o_store_for_test(&root, &[parent.get(), thread.get()]);
+        for id in [parent.get(), thread.get()] {
+            store
+                .open_channel(&era, id)
+                .unwrap()
+                .unwrap()
+                .set_binding_checkpoint(1)
+                .unwrap();
+        }
+        let _intake = test_probe::answer_with(move |id| id == thread.get() || id == parent.get());
+        let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+        let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+        let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+        let _admission =
+            force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
         let agent = "thread-start-agent";
         sqlx::query(
             "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, $1, $2, $3)",
