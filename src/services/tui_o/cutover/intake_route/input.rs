@@ -6,7 +6,7 @@ use crate::services::tui_prompt_dedupe::clear_relaunch;
 
 const FRESH_REFUSAL: &str = "O writer refused fresh input";
 
-pub fn fresh_input_refused(detail: &str) -> bool {
+fn fresh_input_refused(detail: &str) -> bool {
     detail.starts_with(FRESH_REFUSAL)
 }
 
@@ -53,33 +53,25 @@ pub fn transient_placement(
     channel: u64,
     route: &IntakeRoute,
 ) -> Option<TransientIntake> {
-    let Some(kind) = super::super::owned_kind(channel) else {
-        // As `writer_wait`: only a gateway owner whose writer has not failed keeps it local.
-        use crate::services::tui_o::ownership::{GatewayOwnership::Owned, gate};
-        let owned = matches!(gate(provider).current(), Owned { .. });
-        let up = owned
-            && crate::services::tui_o::writer::host::channel_startup_failure(channel).is_none();
-        let held = super::prelaunch_reserved(channel) && *route == super::writer_unready(channel);
-        return (provider == "claude" && up && held).then_some(TransientIntake::WriterStarting);
-    };
-    let unready = matches!(route, IntakeRoute::Hold(_)) && *route == super::writer_unready(channel);
-    let mut reason = None;
-    super::judge_with(provider, channel, kind, |channel| {
-        reason = super::writer_wait(provider, channel, unready);
-        IntakeRoute::Gateway
-    });
-    match (reason, route) {
-        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => reason,
-        (Some(_), _) if unready => reason,
-        (Some(TransientIntake::ExecutionRead), IntakeRoute::Hold(detail))
-            if super::super::boot_snapshot()
-                .and_then(|s| s.execution(channel))
-                .is_some_and(|view| view.permit.as_ref().err() == Some(detail)) =>
-        {
-            reason
-        }
-        _ => None,
+    let wait = super::Observed::now(provider, channel).wait()?;
+    let applies = *route == super::writer_unready(channel)
+        || match (wait, route) {
+            (TransientIntake::GatewayLease, IntakeRoute::Gateway) => true,
+            (TransientIntake::ExecutionRead, IntakeRoute::Hold(detail)) => {
+                super::super::boot_snapshot()
+                    .and_then(|s| s.execution(channel))
+                    .is_some_and(|view| view.permit.as_ref().err() == Some(detail))
+            }
+            _ => false,
+        };
+    applies.then_some(wait)
+}
+
+pub fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'static str> {
+    if fresh_input_refused(detail) {
+        return Err("fresh_input_refused");
     }
+    super::Observed::now(provider, channel).hold()
 }
 
 async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
@@ -224,7 +216,7 @@ fn judge_at(
     let mut reason = "provider_or_turn_guard";
     let route = super::judge_with(provider, channel, kind, |channel| {
         if kind != RuntimeHandoffKind::CodexTui {
-            return super::writer_route(channel);
+            return super::writer_route(provider, channel);
         }
         if clear_relaunch::successor_unproved_for_channel(channel) {
             reason = "successor_unproved";

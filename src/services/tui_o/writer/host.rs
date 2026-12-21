@@ -214,6 +214,15 @@ fn locked<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
     set.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriterState {
+    Absent,
+    Starting,
+    Ready,
+    Down,
+    Failed,
+}
+
 impl Readiness {
     /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
     /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
@@ -303,17 +312,34 @@ impl Readiness {
         locked(&self.live).insert(channel, live);
     }
 
-    /// Ready, with the gate Owned and actor running resumed as read now.
-    pub fn accepts(&self, channel: u64) -> bool {
+    pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
+        let hosted = locked(&self.hosted);
         let live = locked(&self.live);
-        let Some(live) = live.get(&channel).filter(|_| self.is_ready(channel)) else {
-            return false;
+        if locked(&self.startup_failures).contains_key(&channel) {
+            return WriterState::Failed;
+        }
+        let Some(live) = live.get(&channel) else {
+            return if hosted.contains_key(&channel) {
+                WriterState::Starting
+            } else {
+                WriterState::Absent
+            };
         };
-        let owned = owned_now(&live.gate);
-        owned
-            && !*live.stopping.borrow()
-            && live.resumed.has_changed().is_ok()
-            && *live.resumed.borrow()
+        if *live.stopping.borrow() || live.resumed.has_changed().is_err() {
+            WriterState::Down
+        } else if !*live.resumed.borrow() {
+            WriterState::Starting
+        } else if !owned_now(&live.gate) {
+            WriterState::Down
+        } else if self.is_ready(channel) {
+            WriterState::Ready
+        } else {
+            WriterState::Starting
+        }
+    }
+
+    pub fn accepts(&self, channel: u64) -> bool {
+        self.writer_state(channel) == WriterState::Ready
     }
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
@@ -518,19 +544,6 @@ pub fn channel_startup_failure(channel: u64) -> Option<String> {
     locked(&PROCESS.startup_failures).get(&channel).cloned()
 }
 
-pub(crate) fn channel_starting(channel: u64, observed_unready: bool) -> bool {
-    let hosted = locked(&PROCESS.hosted);
-    let live = locked(&PROCESS.live);
-    if !hosted.contains_key(&channel) || locked(&PROCESS.startup_failures).contains_key(&channel) {
-        return false;
-    }
-    live.get(&channel).is_none_or(|live| {
-        !*live.stopping.borrow()
-            && live.resumed.has_changed().is_ok()
-            && (!*live.resumed.borrow()
-                || (owned_now(&live.gate) && (observed_unready || !PROCESS.is_ready(channel))))
-    })
-}
 /// [`Readiness::rotation_unsettled`] of this process's writer.
 pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
     #[cfg(any(test, feature = "test-support"))]
@@ -985,7 +998,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let claim = readiness
         .claim(channel)
         .expect("fixture channel already hosted");
-    assert!(channel_starting(channel, false));
+    assert_eq!(readiness.writer_state(channel), WriterState::Starting);
     let starting = before_start.await;
     let (gate, gate_rx) = watch::channel(GatewayObservation::default());
     let (resumed, resumed_rx) = watch::channel(false);
@@ -1009,7 +1022,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     );
     drop((gate, resumed));
     claim.clear(false);
-    assert!(!channel_starting(channel, false));
+    assert_ne!(readiness.writer_state(channel), WriterState::Starting);
     let aborted = after_abort.await;
     claim.release();
     locked(&readiness.startup_failures).remove(&channel);

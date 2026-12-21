@@ -154,3 +154,62 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
         assert!(!boot.hosts_output(channel));
     }
 }
+
+#[test]
+fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() {
+    use crate::services::tui_o::{ownership::GatewayOwnership::*, writer::host::WriterState};
+    use intake_route::{Claim, Observed};
+    let owned = Owned { epoch: 1 };
+    let executing = ExecutionOwned {
+        epoch: 1,
+        generation: 1,
+    };
+    let claims = [
+        Claim::NoSnapshot,
+        Claim::OtherKind,
+        Claim::Foreign,
+        Claim::Home,
+        Claim::Prelaunch,
+        Claim::Reading,
+        Claim::Unverified,
+        Claim::OtherIdentity,
+    ]
+    .into_iter()
+    .chain([owned, executing, Unknown, Lost].map(Claim::Permitted));
+    let mut wrong = Vec::new();
+    for claim in claims {
+        for gateway in [owned, Unknown, Lost] {
+            for writer in [
+                WriterState::Absent,
+                WriterState::Starting,
+                WriterState::Ready,
+                WriterState::Down,
+                WriterState::Failed,
+            ] {
+                let seen = Observed {
+                    gateway,
+                    writer,
+                    claim,
+                };
+                let entitled = gateway != Lost
+                    && writer != WriterState::Failed
+                    && matches!(
+                        claim,
+                        Claim::Home
+                            | Claim::Prelaunch
+                            | Claim::Reading
+                            | Claim::Permitted(Owned { .. } | ExecutionOwned { .. } | Unknown)
+                    );
+                let (wait, hold) = (seen.wait(), seen.hold());
+                let retried = wait.is_some() || writer == WriterState::Down;
+                if hold.is_ok() != entitled
+                    || (entitled && !retried)
+                    || (wait.is_some() && !entitled)
+                {
+                    wrong.push(format!("{seen:?} wait={wait:?} hold={hold:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
