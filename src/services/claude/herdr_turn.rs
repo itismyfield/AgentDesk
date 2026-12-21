@@ -573,9 +573,9 @@ pub fn not_held(nonce: &str) -> Result<(), String> {
     }
 }
 
-fn legacy_not_held(nonce: &str) -> Result<(), String> {
+fn legacy_not_held(owner: &HostedOwner, record: &HostedExecution) -> Result<(), String> {
     match crate::services::claude_tui::owner_input::launch_refuses_live() {
-        Ok(()) => not_held(nonce),
+        Ok(()) => hold_resolve::before_start(owner, record),
         Err(_) => Ok(()),
     }
 }

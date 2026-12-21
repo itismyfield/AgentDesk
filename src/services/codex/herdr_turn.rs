@@ -33,7 +33,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    HoldRelease, composer, gate, hold, launched, load, not_held, release_hold,
+    HoldRelease, composer, gate, hold_record, hold_resolve, launched, load, not_held, release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
@@ -185,7 +185,7 @@ pub fn execute_planned(
         let settings = TurnSettings::new(&turn);
         let (nonce, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                not_held(&record.execution_nonce)?;
+                hold_resolve::before_start(&turn.owner, record)?;
                 let target = gate(record)?;
                 ports.confirm_bound(&turn.owner, record, &target)?;
                 let plan = plan_prompt_submit(turn.prompt)?;
@@ -199,7 +199,7 @@ pub fn execute_planned(
                 (nonce, Lineage::Replaced { previous_nonce })
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                not_held(&record.execution_nonce)?;
+                hold_resolve::before_start(&turn.owner, record)?;
                 settings.kept(&record.execution_nonce)?;
                 let nonce = pending_launch(&turn, &runtime, ports, record, settings)?;
                 (nonce, Lineage::Pending)
@@ -521,6 +521,35 @@ fn hook_logged(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<bool, String> {
 /// latest record; refusal audits do not move the pane.
 fn logged_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
     execution_source(turn.channel_id, &turn.owner.logical_key, nonce)
+}
+
+pub(crate) fn hold_source(record: &hold_record::HoldRecord) -> Option<(SourceId, u64)> {
+    let nonce = &record.execution_nonce;
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
+            .ok()?;
+    verified_start(context.channel_id?, &record.logical_key, nonce).ok()
+}
+
+fn record_hold(
+    logical: &str,
+    nonce: &str,
+    prompt: &str,
+    source: Option<(&Path, u64)>,
+) -> Result<(), String> {
+    let record = crate::services::claude::herdr_turn::first_input::input_record(
+        "codex",
+        logical,
+        nonce,
+        prompt,
+        source,
+        chrono::Utc::now(),
+    );
+    hold_record::write(&record).map(drop).inspect_err(|_| {
+        if crate::services::claude_tui::owner_input::active() {
+            crate::services::claude_tui::owner_input::vetoed("hold_unavailable");
+        }
+    })
 }
 
 pub fn verified_start(channel: u64, logical: &str, nonce: &str) -> Result<(SourceId, u64), String> {
@@ -892,7 +921,15 @@ fn followup(
                         .len();
                     start.store(at, Ordering::SeqCst);
                     let at = (path.as_path(), at);
-                    followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
+                    followup_write(
+                        &logical,
+                        &nonce,
+                        cancel.as_deref(),
+                        at,
+                        &target,
+                        &frame,
+                        &plan,
+                    )
                 })?;
                 match written {
                     true => Ok(()),
@@ -917,8 +954,16 @@ fn followup(
                     .len();
                 before.store(at, Ordering::SeqCst);
                 let at = (path.as_path(), at);
-                followup_write(logical, nonce, turn.cancel.as_deref(), at, target, &plan)
-                    .map_err(SubmissionError::into_legacy)
+                followup_write(
+                    logical,
+                    nonce,
+                    turn.cancel.as_deref(),
+                    at,
+                    target,
+                    turn.prompt,
+                    &plan,
+                )
+                .map_err(SubmissionError::into_legacy)
             })?;
             if !written {
                 return Ok(());
@@ -937,6 +982,7 @@ fn followup_write(
     cancel: Option<&CancelToken>,
     (path, before): (&std::path::Path, u64),
     target: &HerdrTarget,
+    prompt: &str,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
 ) -> Result<bool, SubmissionError> {
     let epoch_scope = clear_epoch::current();
@@ -945,11 +991,7 @@ fn followup_write(
         .map(|scope| scope.check_epoch())
         .transpose()
         .map_err(|_| owned_hold("clear_epoch_changed"))?;
-    hold(nonce).inspect_err(|_| {
-        if crate::services::claude_tui::owner_input::active() {
-            crate::services::claude_tui::owner_input::vetoed("hold_unavailable");
-        }
-    })?;
+    record_hold(logical, nonce, prompt, Some((path, before)))?;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let start = || {

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
 use crate::services::claude_tui::owner_input;
 use crate::services::session_host::{BusyTarget, SubmitPayload, TmuxHost};
+pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
     submitted,

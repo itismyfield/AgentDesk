@@ -111,6 +111,37 @@ fn receipt_elapsed(record: &HoldRecord) -> bool {
     since(record.outcome_at.as_ref().unwrap_or(&record.recorded_at)) >= RECEIPT
 }
 
+pub(crate) fn before_start(
+    owner: &super::HostedOwner,
+    record: &super::HostedExecution,
+) -> Result<(), String> {
+    let nonce = &record.execution_nonce;
+    if !super::input_held(nonce)? {
+        return Ok(());
+    }
+    if record.owner != *owner {
+        return Err("herdr turn: held execution owner changed".into());
+    }
+    let logical = &owner.logical_key;
+    let check = || {
+        let ports = LivePorts {
+            target: &super::gate(record)?,
+            notice: None,
+        };
+        match resolve(logical, nonce, &ports)? {
+            Verdict::Clear(_) => Ok(()),
+            Verdict::Kept => super::not_held(nonce),
+        }
+    };
+    match owner.provider.as_str() {
+        "codex" => crate::services::codex_tui::input::with_composer_mutation_lock(logical, check),
+        "claude" => {
+            crate::services::claude_tui::composer_lock::with_composer_mutation_lock(logical, check)
+        }
+        _ => super::not_held(nonce),
+    }
+}
+
 /// One pass over execution `nonce`'s hold; the caller holds the composer lock.
 pub(crate) fn resolve(logical: &str, nonce: &str, ports: &dyn Ports) -> Result<Verdict, String> {
     judge(logical, nonce, ports, &mut None)
@@ -157,7 +188,10 @@ pub(crate) fn judge(
     if delivered(&record) {
         return release(record, Disposition::Delivered);
     }
-    if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
+    if record.provider == "codex"
+        || !receipt_elapsed(&record)
+        || !secure_notice(&mut record, ports)?
+    {
         return Ok(Verdict::Kept);
     }
     // Clearing is best effort: a frame still shown never keeps the hold. Its evidence outlives
@@ -375,14 +409,30 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
 /// A user record after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
     use std::io::{BufRead, Seek};
-    let Ok(mut file) = std::fs::File::open(&record.transcript) else {
+    let mut offset = record.offset_before;
+    let mut path = std::path::PathBuf::from(&record.transcript);
+    let mut identity = record.file;
+    if record.provider == "codex" {
+        let Some((source, start)) = crate::services::codex::herdr_turn::hold_source(record) else {
+            return false;
+        };
+        if !path.as_os_str().is_empty()
+            && (path != source.path || identity != Some((source.dev, source.ino)))
+        {
+            return false;
+        }
+        path = source.path;
+        identity = Some((source.dev, source.ino));
+        offset = offset.max(start);
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
     let Ok(meta) = file.metadata() else {
         return false;
     };
     let current = file_identity(&meta);
-    let file_matches = record.file.is_none_or(|saved| {
+    let file_matches = identity.is_none_or(|saved| {
         FileMatch::between(saved, current) == FileMatch::Exact
             || renumbered_file(
                 saved,
@@ -392,15 +442,17 @@ fn delivered(record: &HoldRecord) -> bool {
                 current,
             )
     });
-    if !file_matches
-        || meta.len() < record.offset_before
-        || file
-            .seek(std::io::SeekFrom::Start(record.offset_before))
-            .is_err()
+    if !file_matches || meta.len() < offset || file.seek(std::io::SeekFrom::Start(offset)).is_err()
     {
         return false;
     }
     let lines = std::io::BufReader::new(file).lines().map_while(Result::ok);
+    if record.provider == "codex" {
+        return lines
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .filter_map(|row| crate::services::codex_tui::busy_inject::user_input(&row))
+            .any(|(body, _)| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256);
+    }
     lines
         .filter(|line| super::is_turn_prompt(line))
         .any(|line| {
