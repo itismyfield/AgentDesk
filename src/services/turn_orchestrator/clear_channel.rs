@@ -3,7 +3,6 @@
 
 use std::path::Path;
 
-use adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::closed_verdict::MailboxRefusal;
@@ -86,10 +85,10 @@ pub struct ClearPersistence {
     pub not_waiting: Vec<MessageId>,
 }
 
-fn native_refused() -> ClearChannelResult {
+pub(super) fn refused(reason: &'static str) -> ClearChannelResult {
     ClearChannelResult {
         persistence: ClearPersistence {
-            failed: vec!["native_input"],
+            failed: vec![reason],
             count_unknown: true,
             ..Default::default()
         },
@@ -137,24 +136,17 @@ pub(super) fn clear_channel_state(
         && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
         && !matches!(
             queued_head::compat::inspect(&raw),
-            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
-                if provider_tui_hosting_driver_available(&persistence.provider)
+            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(snapshot))
+                if !queued_head::compat::ownerless(&persistence.provider) || snapshot.head_injection.is_none()
         )
     {
-        return ClearChannelResult {
-            persistence: ClearPersistence {
-                failed: vec!["queue_read_only"],
-                count_unknown: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        return refused("queue_read_only");
     }
     if active == ActivePolicy::Release
         && let Err(error) = super::policy_close::permit_ordinary_release(state)
     {
         tracing::debug!(channel_id = channel_id.get(), %error, "clear native input control was refused");
-        return native_refused();
+        return refused("native_input");
     }
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;
