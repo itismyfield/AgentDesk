@@ -496,6 +496,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 row["hosted_execution_nonce"].is_string(),
                 row["native_stop_user_pin"].is_object()
             );
+            if self.channel == THREAD_ID {
+                let path = self.evidence.join("script.json");
+                let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                control["pane_env"] = json!("HERDR_PANE_ID");
+                control["agentdesk"] = json!(executable().canonicalize().unwrap());
+                fs::write(path, control.to_string()).unwrap();
+            }
             self.restart().await;
         }
 
