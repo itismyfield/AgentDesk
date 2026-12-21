@@ -710,56 +710,76 @@ fn onboarding_draft_path(runtime_root: &Path) -> PathBuf {
     crate::runtime_layout::config_dir(runtime_root).join("onboarding_draft.json")
 }
 
-fn load_onboarding_draft(runtime_root: &Path) -> Result<Option<OnboardingDraft>, String> {
-    let path = onboarding_draft_path(runtime_root);
+fn load_json_with_quarantine<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    label: &str,
+    fallback_name: &str,
+) -> Result<Option<T>, String> {
     if !path.is_file() {
         return Ok(None);
     }
 
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("failed to read onboarding draft {}: {e}", path.display()))?;
-    let draft = match serde_json::from_str::<OnboardingDraft>(&content) {
-        Ok(draft) => draft,
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {label} {}: {e}", path.display()))?;
+    match serde_json::from_str::<T>(&content) {
+        Ok(value) => Ok(Some(value)),
         Err(error) => {
             let corrupt_path = path.with_file_name(format!(
                 "{}.corrupt-{}",
                 path.file_name()
                     .and_then(|value| value.to_str())
-                    .unwrap_or("draft"),
+                    .unwrap_or(fallback_name),
                 now_unix_ms()
             ));
-            match std::fs::rename(&path, &corrupt_path) {
+            match std::fs::rename(path, &corrupt_path) {
                 Ok(()) => tracing::warn!(
-                    "ignored corrupt onboarding draft {}; moved to {}: {}",
+                    "ignored corrupt {label} {}; moved to {}: {}",
                     path.display(),
                     corrupt_path.display(),
                     error
                 ),
                 Err(rename_error) => tracing::warn!(
-                    "ignored corrupt onboarding draft {}; failed to move aside: {}; parse error: {}",
+                    "ignored corrupt {label} {}; failed to move aside: {}; parse error: {}",
                     path.display(),
                     rename_error,
                     error
                 ),
             }
-            return Ok(None);
+            Ok(None)
         }
+    }
+}
+
+fn save_json_atomic<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    label: &str,
+    dir_label: &str,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {dir_label} dir {}: {e}", parent.display()))?;
+    }
+    let content = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("failed to serialize {label}: {e}"))?;
+    crate::services::discord::runtime_store::atomic_write(path, &content)
+        .map_err(|e| format!("failed to write {label} {}: {e}", path.display()))
+}
+
+fn load_onboarding_draft(runtime_root: &Path) -> Result<Option<OnboardingDraft>, String> {
+    let path = onboarding_draft_path(runtime_root);
+    let Some(mut draft) =
+        load_json_with_quarantine::<OnboardingDraft>(&path, "onboarding draft", "draft")?
+    else {
+        return Ok(None);
     };
-    let mut draft = draft;
     draft.owner_id = sanitize_draft_owner_id(&draft.owner_id);
     Ok(Some(draft))
 }
 
 fn save_onboarding_draft(runtime_root: &Path, draft: &OnboardingDraft) -> Result<(), String> {
     let path = onboarding_draft_path(runtime_root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create draft dir {}: {e}", parent.display()))?;
-    }
-    let content = serde_json::to_string_pretty(draft)
-        .map_err(|e| format!("failed to serialize onboarding draft: {e}"))?;
-    crate::services::discord::runtime_store::atomic_write(&path, &content)
-        .map_err(|e| format!("failed to write onboarding draft {}: {e}", path.display()))
+    save_json_atomic(&path, draft, "onboarding draft", "draft")
 }
 
 fn clear_onboarding_draft(runtime_root: &Path) -> Result<(), String> {
@@ -782,44 +802,7 @@ fn load_onboarding_completion_state(
     runtime_root: &Path,
 ) -> Result<Option<OnboardingCompletionState>, String> {
     let path = onboarding_completion_state_path(runtime_root);
-    if !path.is_file() {
-        return Ok(None);
-    }
-
-    let content = std::fs::read_to_string(&path).map_err(|e| {
-        format!(
-            "failed to read onboarding completion state {}: {e}",
-            path.display()
-        )
-    })?;
-    let state = match serde_json::from_str::<OnboardingCompletionState>(&content) {
-        Ok(state) => state,
-        Err(error) => {
-            let corrupt_path = path.with_file_name(format!(
-                "{}.corrupt-{}",
-                path.file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("state"),
-                now_unix_ms()
-            ));
-            match std::fs::rename(&path, &corrupt_path) {
-                Ok(()) => tracing::warn!(
-                    "ignored corrupt onboarding completion state {}; moved to {}: {}",
-                    path.display(),
-                    corrupt_path.display(),
-                    error
-                ),
-                Err(rename_error) => tracing::warn!(
-                    "ignored corrupt onboarding completion state {}; failed to move aside: {}; parse error: {}",
-                    path.display(),
-                    rename_error,
-                    error
-                ),
-            }
-            return Ok(None);
-        }
-    };
-    Ok(Some(state))
+    load_json_with_quarantine(&path, "onboarding completion state", "state")
 }
 
 fn save_onboarding_completion_state(
@@ -827,22 +810,12 @@ fn save_onboarding_completion_state(
     state: &OnboardingCompletionState,
 ) -> Result<(), String> {
     let path = onboarding_completion_state_path(runtime_root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create completion state dir {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-    let content = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("failed to serialize onboarding completion state: {e}"))?;
-    crate::services::discord::runtime_store::atomic_write(&path, &content).map_err(|e| {
-        format!(
-            "failed to write onboarding completion state {}: {e}",
-            path.display()
-        )
-    })
+    save_json_atomic(
+        &path,
+        state,
+        "onboarding completion state",
+        "completion state",
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1044,35 +1017,56 @@ fn requested_channel_fingerprint(body: &CompleteBody, provider: &str) -> Result<
     Ok(hex::encode(hasher.finalize()))
 }
 
+async fn discord_guild_channels_request<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    token: &str,
+    api_base: &str,
+    guild_id: &str,
+    payload: Option<&serde_json::Value>,
+    op_labels: (&str, &str, &str),
+) -> Result<T, String> {
+    let url = format!(
+        "{}/guilds/{}/channels",
+        api_base.trim_end_matches('/'),
+        guild_id
+    );
+    let request = match payload {
+        Some(body) => client.post(&url).json(body),
+        None => client.get(&url),
+    };
+    let (send_op, status_op, parse_op) = op_labels;
+    let resp = request
+        .header("Authorization", format!("Bot {}", token))
+        .send()
+        .await
+        .map_err(|e| format!("failed to {send_op}: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Discord API {status} while {status_op}: {body}"));
+    }
+
+    resp.json::<T>()
+        .await
+        .map_err(|e| format!("failed to parse {parse_op}: {e}"))
+}
+
 async fn discord_list_guild_channels(
     client: &reqwest::Client,
     token: &str,
     api_base: &str,
     guild_id: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let url = format!(
-        "{}/guilds/{}/channels",
-        api_base.trim_end_matches('/'),
-        guild_id
-    );
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bot {}", token))
-        .send()
-        .await
-        .map_err(|e| format!("failed to fetch guild channels: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Discord API {status} while listing channels: {body}"
-        ));
-    }
-
-    resp.json::<Vec<serde_json::Value>>()
-        .await
-        .map_err(|e| format!("failed to parse guild channels: {e}"))
+    discord_guild_channels_request(
+        client,
+        token,
+        api_base,
+        guild_id,
+        None,
+        ("fetch guild channels", "listing channels", "guild channels"),
+    )
+    .await
 }
 
 async fn discord_create_text_channel(
@@ -1083,35 +1077,19 @@ async fn discord_create_text_channel(
     channel_name: &str,
     mapping: &ChannelMapping,
 ) -> Result<serde_json::Value, String> {
-    let url = format!(
-        "{}/guilds/{}/channels",
-        api_base.trim_end_matches('/'),
-        guild_id
-    );
-
     let payload = channel::create_payload(channel_name, mapping);
-
-    // Existing channels in other categories are excluded by the lookup below.
-
-    let resp = client
-        .post(&url)
-        .header("Authorization", format!("Bot {}", token))
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("failed to create channel '{channel_name}': {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Discord API {status} while creating channel '{channel_name}': {body}"
-        ));
-    }
-
-    resp.json::<serde_json::Value>()
-        .await
-        .map_err(|e| format!("failed to parse created channel '{channel_name}': {e}"))
+    let send_op = format!("create channel '{channel_name}'");
+    let status_op = format!("creating channel '{channel_name}'");
+    let parse_op = format!("created channel '{channel_name}'");
+    discord_guild_channels_request(
+        client,
+        token,
+        api_base,
+        guild_id,
+        Some(&payload),
+        (&send_op, &status_op, &parse_op),
+    )
+    .await
 }
 
 async fn resolve_channel_mapping(
@@ -2396,50 +2374,61 @@ async fn complete_response_with_options<R>(
             .map(|state| state.partial_apply)
             .unwrap_or(false);
 
-    let mut completion_state = build_onboarding_completion_state(
-        &request_fingerprint,
-        &body.guild_id,
-        provider,
-        rerun_policy,
+    let checkpoint_stage = |stage: OnboardingCompletionStage,
+                            partial_apply: bool,
+                            check_failpoint: bool|
+     -> Result<OnboardingCompletionState, CompleteReply> {
+        let mut state = build_onboarding_completion_state(
+            &request_fingerprint,
+            &body.guild_id,
+            provider,
+            rerun_policy,
+            stage,
+            partial_apply,
+            partial_apply,
+            None,
+            &resolved_channels,
+        );
+        if let Err(error) = save_onboarding_completion_state(&root, &state) {
+            return Err(ctx.error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(&state),
+                Some(error),
+                Vec::new(),
+            ));
+        }
+        if check_failpoint && options.fail_after_stage == Some(stage) {
+            let error = format!("test failpoint triggered after stage {}", stage.as_str());
+            state.last_error = Some(error.clone());
+            state.retry_recommended = true;
+            if let Err(save_error) = save_onboarding_completion_state(&root, &state) {
+                return Err(ctx.error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Some(&state),
+                    Some(format!(
+                        "{error}; additionally failed to persist completion state: {save_error}"
+                    )),
+                    Vec::new(),
+                ));
+            }
+            return Err(ctx.error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(&state),
+                Some(error),
+                Vec::new(),
+            ));
+        }
+        Ok(state)
+    };
+
+    let mut completion_state = match checkpoint_stage(
         OnboardingCompletionStage::ChannelsResolved,
         has_partial_apply,
-        has_partial_apply,
-        None,
-        &resolved_channels,
-    );
-    if let Err(error) = save_onboarding_completion_state(&root, &completion_state) {
-        return ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some(&completion_state),
-            Some(error),
-            Vec::new(),
-        );
-    }
-
-    if options.fail_after_stage == Some(OnboardingCompletionStage::ChannelsResolved) {
-        let error = format!(
-            "test failpoint triggered after stage {}",
-            OnboardingCompletionStage::ChannelsResolved.as_str()
-        );
-        completion_state.last_error = Some(error.clone());
-        completion_state.retry_recommended = true;
-        if let Err(save_error) = save_onboarding_completion_state(&root, &completion_state) {
-            return ctx.error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&completion_state),
-                Some(format!(
-                    "{error}; additionally failed to persist completion state: {save_error}"
-                )),
-                Vec::new(),
-            );
-        }
-        return ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some(&completion_state),
-            Some(error),
-            Vec::new(),
-        );
-    }
+        true,
+    ) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
 
     let conflicts = if let Some(pool) = state.pg_pool_ref() {
         collect_onboarding_conflicts_pg(pool, &root, provider, &resolved_channels, rerun_policy)
@@ -2486,50 +2475,11 @@ async fn complete_response_with_options<R>(
         Err(response) => return response,
     };
 
-    completion_state = build_onboarding_completion_state(
-        &request_fingerprint,
-        &body.guild_id,
-        provider,
-        rerun_policy,
-        OnboardingCompletionStage::ArtifactsPersisted,
-        true,
-        true,
-        None,
-        &resolved_channels,
-    );
-    if let Err(error) = save_onboarding_completion_state(&root, &completion_state) {
-        return ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some(&completion_state),
-            Some(error),
-            Vec::new(),
-        );
-    }
-
-    if options.fail_after_stage == Some(OnboardingCompletionStage::ArtifactsPersisted) {
-        let error = format!(
-            "test failpoint triggered after stage {}",
-            OnboardingCompletionStage::ArtifactsPersisted.as_str()
-        );
-        completion_state.last_error = Some(error.clone());
-        completion_state.retry_recommended = true;
-        if let Err(save_error) = save_onboarding_completion_state(&root, &completion_state) {
-            return ctx.error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&completion_state),
-                Some(format!(
-                    "{error}; additionally failed to persist completion state: {save_error}"
-                )),
-                Vec::new(),
-            );
-        }
-        return ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some(&completion_state),
-            Some(error),
-            Vec::new(),
-        );
-    }
+    completion_state =
+        match checkpoint_stage(OnboardingCompletionStage::ArtifactsPersisted, true, true) {
+            Ok(state) => state,
+            Err(response) => return response,
+        };
 
     if let Some(pool) = state.pg_pool_ref() {
         if let Err(error) = persist_onboarding_pg(pool, body, provider, &resolved_channels).await {
@@ -2544,25 +2494,10 @@ async fn complete_response_with_options<R>(
         );
     }
 
-    completion_state = build_onboarding_completion_state(
-        &request_fingerprint,
-        &body.guild_id,
-        provider,
-        rerun_policy,
-        OnboardingCompletionStage::Completed,
-        false,
-        false,
-        None,
-        &resolved_channels,
-    );
-    if let Err(error) = save_onboarding_completion_state(&root, &completion_state) {
-        return ctx.error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Some(&completion_state),
-            Some(error),
-            Vec::new(),
-        );
-    }
+    completion_state = match checkpoint_stage(OnboardingCompletionStage::Completed, false, false) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
     if let Err(error) = clear_onboarding_draft(&root) {
         tracing::warn!("failed to clear onboarding draft after completion: {error}");
     }
@@ -2827,5 +2762,207 @@ mod role_map_retirement_tests {
         );
         pool.close().await;
         fixture.drop().await;
+    }
+}
+
+#[cfg(test)]
+mod local_helper_tests {
+    use super::*;
+    use axum::{Router, extract::Request, response::IntoResponse, routing::get};
+
+    #[test]
+    fn corrupt_json_files_are_quarantined_and_valid_saves_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let draft_path = onboarding_draft_path(root);
+        std::fs::create_dir_all(draft_path.parent().unwrap()).unwrap();
+        std::fs::write(&draft_path, "{invalid draft json").unwrap();
+
+        assert_eq!(load_onboarding_draft(root).unwrap(), None);
+        assert!(!draft_path.exists());
+        let corrupt_drafts: Vec<_> = std::fs::read_dir(draft_path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("onboarding_draft.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(corrupt_drafts.len(), 1);
+
+        let draft = OnboardingDraft {
+            owner_id: "not-a-discord-id".to_string(),
+            step: 3,
+            ..OnboardingDraft::default()
+        };
+        save_onboarding_draft(root, &draft).unwrap();
+        let loaded_draft = load_onboarding_draft(root).unwrap().unwrap();
+        assert_eq!(loaded_draft.step, 3);
+        assert_eq!(loaded_draft.owner_id, "");
+
+        let state_path = onboarding_completion_state_path(root);
+        std::fs::write(&state_path, "{invalid state json").unwrap();
+        assert_eq!(load_onboarding_completion_state(root).unwrap(), None);
+        assert!(!state_path.exists());
+        let corrupt_states: Vec<_> = std::fs::read_dir(state_path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("onboarding_completion_state.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(corrupt_states.len(), 1);
+
+        let completion = build_onboarding_completion_state(
+            "fp-1",
+            "999",
+            "claude",
+            OnboardingRerunPolicy::ReuseExisting,
+            OnboardingCompletionStage::ChannelsResolved,
+            true,
+            true,
+            None,
+            &[],
+        );
+        save_onboarding_completion_state(root, &completion).unwrap();
+        let loaded_state = load_onboarding_completion_state(root).unwrap().unwrap();
+        assert_eq!(loaded_state.request_fingerprint, "fp-1");
+        assert_eq!(
+            loaded_state.stage,
+            OnboardingCompletionStage::ChannelsResolved
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn discord_guild_channels_helpers_send_auth_and_format_errors() {
+        let app = Router::new().route(
+            "/guilds/42/channels",
+            get(|req: Request| async move {
+                let auth = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                if auth == "Bot good-token" {
+                    (StatusCode::OK, Json(json!([{"id": "101", "name": "ops"}]))).into_response()
+                } else {
+                    (StatusCode::FORBIDDEN, "denied").into_response()
+                }
+            })
+            .post(|req: Request| async move {
+                let auth = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                if auth == "Bot good-token" {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"id": "202", "name": "ops"})),
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::BAD_REQUEST, "invalid").into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}/");
+        let client = reqwest::Client::new();
+        let listed = discord_list_guild_channels(&client, "good-token", &base, "42")
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "101");
+
+        let list_err = discord_list_guild_channels(&client, "bad-token", &base, "42")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            list_err,
+            "Discord API 403 Forbidden while listing channels: denied"
+        );
+
+        let mapping: ChannelMapping = serde_json::from_value(json!({
+            "channel_id": "",
+            "channel_name": "ops",
+            "role_id": "ops-agent"
+        }))
+        .unwrap();
+        let created =
+            discord_create_text_channel(&client, "good-token", &base, "42", "ops", &mapping)
+                .await
+                .unwrap();
+        assert_eq!(created["id"], "202");
+
+        let create_err =
+            discord_create_text_channel(&client, "bad-token", &base, "42", "ops", &mapping)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            create_err,
+            "Discord API 400 Bad Request while creating channel 'ops': invalid"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn complete_stage_failpoint_persists_error_and_retry_flag() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let state = AppState::<()> {
+            pg_pool: None,
+            config: std::sync::Arc::new(crate::config::Config::default()),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let body: CompleteBody = serde_json::from_value(json!({
+            "token": "fixture-token",
+            "guild_id": "73490000",
+            "provider": "claude",
+            "channels": [{
+                "channel_id": "73490001",
+                "channel_name": "ops",
+                "role_id": "ops-agent"
+            }]
+        }))
+        .unwrap();
+        let options = CompleteExecutionOptions {
+            fail_after_stage: Some(OnboardingCompletionStage::ChannelsResolved),
+            ..CompleteExecutionOptions::default()
+        };
+
+        let (status, response) = complete_response_with_options(&state, &body, &options).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!response.ok);
+        assert!(response.retry_recommended);
+        assert_eq!(
+            response.error.as_deref(),
+            Some("test failpoint triggered after stage channels_resolved")
+        );
+
+        let persisted = load_onboarding_completion_state(root.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.stage, OnboardingCompletionStage::ChannelsResolved);
+        assert!(persisted.retry_recommended);
+        assert_eq!(
+            persisted.last_error.as_deref(),
+            Some("test failpoint triggered after stage channels_resolved")
+        );
     }
 }
