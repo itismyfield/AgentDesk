@@ -671,7 +671,10 @@ _post_deploy_smoke_turn_attempt() {
         return 1
     fi
     if [ "$quota_rc" -eq 0 ]; then
-        "${result[@]}" skipped "provider quota exhausted (${quota})"
+        local reason="provider quota exhausted (${quota})"
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"
+        quota_skips+=" $scenario: $reason"
+        _post_deploy_smoke_note "relay $scenario=skipped: $reason"
         return $?
     fi
     if [ "$rc" -ne 0 ]; then
@@ -737,7 +740,7 @@ _post_deploy_smoke_turn_attempt() {
 }
 
 _post_deploy_smoke_check_turn_scenarios() {
-    local failed=0 codex_channel resolve_rc
+    local failed=0 codex_channel resolve_rc quota_skips=""
     local config_path
     POST_DEPLOY_SMOKE_TURN_COVERAGE=""
     # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
@@ -775,7 +778,7 @@ _post_deploy_smoke_check_turn_scenarios() {
             failed=1
         fi
     fi
-    POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }"
+    POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }${quota_skips}"
     [ "$failed" -eq 0 ]
 }
 
