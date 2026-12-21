@@ -863,6 +863,7 @@ class CellResetTest(unittest.TestCase):
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
         self.persisted_queues = {"claude": {}, "codex": {}}
+        self.presence = {}
         self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
         self.cleared = set()
         self.calls = []
@@ -905,6 +906,8 @@ class CellResetTest(unittest.TestCase):
                     ], "persisted_queues": fixture.persisted_queues})
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
+                elif self.path in fixture.presence:
+                    self.reply({"turn_presence": fixture.presence[self.path]})
                 elif "/messages?" in self.path:
                     channel = self.path.split("/")[4]
                     cell = {"222": "claude-tui", "333": "codex-tui", "999": "claude-tui"}[channel]
@@ -1223,6 +1226,29 @@ exit "$rc"
                                str(self.server.server_port), "all" if run_all else "e1", str(smoke)],
                               capture_output=True, text=True, timeout=120)
 
+    def test_closed_turn_with_active_session_fails_before_clear_or_injection(self):
+        self.sessions = [{"agent_id": driver.cell_default_agent(cell), "provider": driver.cell_provider(cell),
+                          "session_key": f"host:{driver.cell_session_name(cell)}", "status": "turn_active"}
+                         for cell in ("claude-tui", "codex-tui")]
+        self.presence = {f"/api/agents/{row['agent_id']}/turn": {"activity": "idle", "reason": "closed"}
+                         for row in self.sessions}
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: relay E-1", result.stdout)
+        self.assertIn("COVERAGE=E-50=FAIL E-51=FAIL", result.stdout)
+        self.assertIn("turn_active", result.stdout)
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse((self.root / "injected").exists())
+
+    def test_third_consecutive_foreign_lease_fails_e1(self):
+        with driver.lease.acquire("foreign-driver", cell="claude-tui"):
+            for expected in (0, 0, 1):
+                result = self.deploy_round_trip()
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertIn("FAIL: relay E-1", result.stdout)
+        self.assertIn("consecutive=3", result.stdout)
+        self.assertFalse((self.root / "injected").exists())
+
     def test_deploy_resets_both_cells_before_first_idle_guard(self):
         with patch.dict(os.environ, {"AGENTDESK_CONFIG": str(self.root / "ambient-unused.yaml")}):
             result = self.deploy_round_trip()
@@ -1291,11 +1317,18 @@ exit "$rc"
         reason = "writer not ready: target writer codex:333 not accepting: held"
         alert = (f"NOTIFY: ⚠ 배포 스모크 E-51: codex-tui 셀(채널 333)이 배포 2회 연속 idle 미증명으로 건너뛰어졌습니다. "
                  f"셀 점검이 필요합니다. 마지막 사유: {reason}")
-        for ready, alerts, streak in ((False, [], 1), (False, [alert], 2), (True, [], None), (False, [], 1)):
+        for ready, alerts, streak in (
+                (False, [], 1), (False, [alert], 2), (False, [], 3), (True, [], None), (False, [], 1)):
             self.writers = [self.claude_writer]
             if not ready:
                 self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
-            out = self.deploy_round_trip(run_all=True).stdout
+            result = self.deploy_round_trip(run_all=True)
+            out = result.stdout
+            self.assertEqual(result.returncode, int(streak == 3), out + result.stderr)
+            if streak == 3:
+                self.assertIn("COVERAGE=E-50=pass E-51=FAIL", out)
+                self.assertIn("consecutive=3", out)
+                continue
             self.assertEqual([line for line in out.splitlines() if line.startswith("NOTIFY: ")], alerts, out)
             self.assertIn("E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
 
