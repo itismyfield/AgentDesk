@@ -1579,6 +1579,7 @@ fn take_owned(
     reply: Reply,
 ) -> Option<Taken> {
     let host = match turn.host {
+        TurnHost::StreamJson => return None,
         TurnHost::Tmux => "tmux",
         TurnHost::Herdr(_) => "herdr",
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),

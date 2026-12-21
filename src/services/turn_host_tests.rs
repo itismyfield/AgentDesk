@@ -573,6 +573,14 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let child = CHANNEL + 2;
     let _child = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
     let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
+    assert!(matches!(
+        for_turn(Some(&pool), &agy, child, Some(key)).await,
+        TurnHost::StreamJson
+    ));
+    assert!(matches!(
+        for_turn(None, &agy, child, Some(key)).await,
+        TurnHost::Refused(_)
+    ));
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
     seed_owned(&pool, key, &owner, bound_for_owner(&owner)).await;
     let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();

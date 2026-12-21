@@ -684,7 +684,7 @@ pub fn observe_busy(
         TurnHost::Tmux => return BusyObservation::only(BusyState::Legacy),
         TurnHost::Herdr(plan) => plan,
         // Lifecycle refusals and returns keep the existing driver's recovery policy.
-        TurnHost::Return(_) | TurnHost::Refused(_) => {
+        TurnHost::StreamJson | TurnHost::Return(_) | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);
         }
     };

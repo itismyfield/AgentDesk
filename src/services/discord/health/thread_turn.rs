@@ -236,6 +236,9 @@ impl ThreadTurnRuntime {
             crate::services::turn_host::for_turn(Some(pool), &shared.provider, channel, Some(&key))
                 .await;
         let live = match (record, host) {
+            (HostedRecord::Legacy, crate::services::turn_host::TurnHost::StreamJson) => {
+                return Ok(ThreadHost::Cold { channel_name });
+            }
             #[cfg(unix)]
             (record, crate::services::turn_host::TurnHost::Herdr(plan))
                 if !plan.bootstrap
