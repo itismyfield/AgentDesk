@@ -1881,9 +1881,7 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
   - `src/receipt.rs` (giant review surface).
   - `src/github/sync.rs` (giant review surface).
   - `src/server/maintenance.rs` (removed) decomposed in #4710 into
-    `src/server/maintenance/mod.rs` (registry + scheduler loop, now below the
-    1000-line giant threshold) and `src/server/maintenance/storage_jobs.rs`
-    (the storage/voice `MaintenanceJob` impl cluster). No longer a giant.
+    `src/server/maintenance/mod.rs` (one job table + scheduler loop). No longer a giant.
 - active_callsite_coverage: n/a.
 - invariants: config precedence, runtime path generation, receipt
   persistence, and GitHub sync must keep their existing owner-specific

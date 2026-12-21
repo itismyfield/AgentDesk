@@ -171,7 +171,7 @@ impl SupervisedWorkerRegistry {
                         };
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
                         rt.block_on(async {
-                            let work = super::super::policy_tick::policy_tick_loop(
+                            let work = super::super::maintenance_tick::policy_tick_loop(
                                 Some(tick_pg_pool.clone()),
                                 Some(tick_cluster_runtime.clone()),
                                 Some(shutdown.clone()),

@@ -129,7 +129,7 @@ that flag when the quiet-week promotion is approved.
 tracked `*.md` outside `docs/generated/`) names a repo path that does not exist
 or a `path:line` past the end of the file. CI runs it through
 `tests/test_doc_path_refs.sh`. In these pages, name code as `path` plus a symbol
-such as `src/server/policy_tick.rs` and `policy_tick_loop`. Mark a
+such as `src/server/maintenance_tick.rs` and `policy_tick_loop`. Mark a
 path that is intentionally gone or not yet created with `(removed)` /
 `(proposed)` after it, or declare it once per doc; `--help` lists the markers.
 

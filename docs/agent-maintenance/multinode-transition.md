@@ -277,11 +277,11 @@
   supervised workers as `leader_only` or `worker_local`, and
   `src/server/worker_registry/registry.rs` applies that scope before startup.
   `policy_tick_loop` already uses a PG advisory lock in
-  `src/server/policy_tick.rs`, and `github_sync_loop` uses one in
+  `src/server/maintenance_tick.rs`, and `github_sync_loop` uses one in
   `src/server/mod.rs` (`github_sync_loop`); leader lease loss still needs per-loop self-fencing
   before every side effect is considered failover-safe.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
-  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/policy_tick.rs`).
+  (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/maintenance_tick.rs`).
   This does not change the worker's classification — it stays `leader_only`
   behind the existing PG advisory lock — but it does mean the tick's auto-queue
   cleanup replay performs provider-runtime teardown
@@ -461,7 +461,7 @@
   `create_issue_with_options`), `src/github/triage.rs`
   (`write_back_inferred_agent_label`), `src/server/routes/github.rs`
   (`create_issue`).
-- Singleton policy ticks and global hook side effects: `src/server/policy_tick.rs`
+- Singleton policy ticks and global hook side effects: `src/server/maintenance_tick.rs`
   (`policy_tick_loop`) and `src/server/mod.rs` (`fire_tick_hook_by_name_with_timeout`).
 - Global cleanup and maintenance jobs registered as supervised workers:
   the leader-only entries of `src/server/worker_registry.rs` (`WORKER_SPECS`).
@@ -525,7 +525,7 @@
   and any unleased outbox delivery.
 - Current anchors: gateway lease keepalive at
   `src/services/discord/runtime_bootstrap/gateway_lease.rs`, policy tick advisory lock in
-  `src/server/policy_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
+  `src/server/maintenance_tick.rs` (`policy_tick_loop`), GitHub sync advisory lock in
   `src/server/mod.rs` (`github_sync_loop`), server cluster leader lease bootstrap at
   `src/services/cluster/node_registry.rs`, and leader-only worker self-fence in
   `src/server/worker_registry/registry.rs` (`supervise_leader_tokio_worker`).
