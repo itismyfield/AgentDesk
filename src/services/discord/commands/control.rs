@@ -639,9 +639,15 @@ async fn clear_channel_session_state_with_audit(
     .await
     {
         let report = match result {
-            Ok(progress) => ClearReport::from_native(&progress),
+            Ok(progress) => ClearReport {
+                channel_id: channel_id.get(),
+                ..ClearReport::from_native(&progress)
+            },
             Err(detail) => {
-                let mut report = ClearReport::default();
+                let mut report = ClearReport {
+                    channel_id: channel_id.get(),
+                    ..ClearReport::default()
+                };
                 report.native_completion = Some(false);
                 report.fail("native_clear", &detail);
                 report
@@ -649,7 +655,10 @@ async fn clear_channel_session_state_with_audit(
         };
         return clear_teardown::finish(channel_id.get(), report).await;
     }
-    let mut report = ClearReport::default();
+    let mut report = ClearReport {
+        channel_id: channel_id.get(),
+        ..ClearReport::default()
+    };
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
