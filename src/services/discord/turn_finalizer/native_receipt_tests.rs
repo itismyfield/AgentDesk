@@ -298,10 +298,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         if expected == ResultKind::Executed {
             writeln!(transcript, "{CLOSE}").unwrap();
         } else {
-            let interrupt = user(
-                "interrupt",
-                "[Request interrupted by user]",
-            );
+            let interrupt = user("interrupt", "[Request interrupted by user]");
             writeln!(transcript, "{interrupt}").unwrap();
         }
         native_poll(&mut capture, &shared).await;
@@ -321,7 +318,14 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
             .unwrap();
         }
         super::native_effects::retry_reactions(&shared).await;
-        assert_eq!(observed(), if expected == ResultKind::Executed { consumed } else { joined });
+        assert_eq!(
+            observed(),
+            if expected == ResultKind::Executed {
+                consumed
+            } else {
+                joined
+            }
+        );
     }
 
     pool.close().await;

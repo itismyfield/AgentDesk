@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::human_input::native_source::{Episode, Execution};
+use crate::services::tui_input::input_key::is_real_discord_message_id_value;
 use crate::services::turn_orchestrator::queued_head::v2_types::TargetIdentity;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -25,6 +26,17 @@ pub struct EffectCapture {
     pub origins: Vec<String>,
     pub confirmed_at: DateTime<Utc>,
     pub reason: EffectReason,
+}
+
+fn delivery_primary(attr: &Attribution) -> Option<u64> {
+    attr.owning_episode
+        .as_ref()
+        .map(|e| e.user_message_id)
+        .or_else(|| {
+            std::iter::once(attr.key.identity.primary)
+                .chain(attr.originals())
+                .find(|id| is_real_discord_message_id_value(*id))
+        })
 }
 
 impl TargetIdentity {
@@ -260,23 +272,11 @@ impl ChannelSettlement {
                 if !capture.joined.iter().eq(peers.iter().map(|(id, _, _)| id)) {
                     return Err(Refusal::EffectMismatch);
                 }
-                let mut changed = self.apply_effect(
-                    next,
-                    EffectEvent::Outcome {
-                        attempt,
-                        command,
-                        capture,
-                    },
-                )?;
+                let mut changed =
+                    self.apply_outcome(next, attempt, command, *capture, revision, false)?;
                 for (attempt, command, capture) in peers {
-                    changed |= self.apply_effect(
-                        next,
-                        EffectEvent::Outcome {
-                            attempt,
-                            command,
-                            capture: Box::new(capture),
-                        },
-                    )?;
+                    changed |=
+                        self.apply_outcome(next, attempt, command, capture, revision, true)?;
                 }
                 Ok(changed)
             }
@@ -284,27 +284,7 @@ impl ChannelSettlement {
                 attempt,
                 command,
                 capture,
-            } => {
-                let outcome = command.outcome().ok_or(Refusal::InvalidOutcome)?;
-                if let Some(existing) = next.effects.get(&attempt) {
-                    if existing.capture_digest != capture_digest(&capture)?
-                        || existing.outcome != outcome
-                    {
-                        return Err(Refusal::EffectMismatch);
-                    }
-                    self.transition(next, &attempt, &command, Origin::Live)?;
-                    return Ok(false);
-                }
-                if let Some(clear) = &next.clear
-                    && clear.cancellation_won(&attempt)
-                    && outcome.disposition != Disposition::Cancelled
-                {
-                    return Err(Refusal::OutcomeFixed);
-                }
-                self.transition(next, &attempt, &command, Origin::Live)?;
-                self.capture_effect(next, attempt, *capture, outcome, revision)?;
-                Ok(true)
-            }
+            } => self.apply_outcome(next, attempt, command, *capture, revision, false),
             EffectEvent::Claim(attempt) => {
                 if !self.effect_ready(&attempt) {
                     return Ok(false);
@@ -372,25 +352,35 @@ impl ChannelSettlement {
                 if done {
                     debt.capture = None;
                 }
-                if claim.step == TerminalReceipt
+                if matches!(claim.step, TerminalReceipt | ObserveAck)
                     && claim.outcome.disposition == Disposition::Executed
                 {
-                    let primary = claim
-                        .episode()
-                        .ok_or(Refusal::EffectMismatch)?
-                        .user_message_id;
-                    let delivery = next
-                        .deliveries
-                        .get(&primary)
-                        .ok_or(Refusal::EffectMismatch)?
-                        .delivery
-                        .clone();
-                    if delivery.evidence != id.key
-                        || delivery.execution != claim.target.execution_nonce
-                    {
+                    let primary = match claim.step {
+                        TerminalReceipt => Some(
+                            claim
+                                .episode()
+                                .ok_or(Refusal::EffectMismatch)?
+                                .user_message_id,
+                        ),
+                        _ => next
+                            .attempts
+                            .get(id)
+                            .and_then(|entry| delivery_primary(entry.attribution.as_ref()?)),
+                    };
+                    let delivery = primary
+                        .and_then(|key| next.deliveries.get(&key))
+                        .map(|debt| &debt.delivery)
+                        .filter(|d| {
+                            d.evidence == id.key && d.execution == claim.target.execution_nonce
+                        });
+                    if let Some(delivery) = delivery {
+                        next.delivery_event(
+                            self.channel,
+                            DeliveryEvent::Receipt(delivery.clone()),
+                        )?;
+                    } else if claim.step == TerminalReceipt {
                         return Err(Refusal::EffectMismatch);
                     }
-                    next.delivery_event(self.channel, DeliveryEvent::Receipt(delivery))?;
                 }
                 if claim.step == WithdrawalNotice {
                     self.transition(next, id, &Command::AckWithdrawalNotice, Origin::Effect)?;
@@ -406,14 +396,30 @@ impl ChannelSettlement {
         }
     }
 
-    pub(super) fn capture_effect(
+    fn apply_outcome(
         &self,
         next: &mut State,
         attempt: AttemptId,
+        command: Command,
         capture: EffectCapture,
-        outcome: Outcome,
         revision: u64,
-    ) -> Result<(), Refusal> {
+        covered_by_owner: bool,
+    ) -> Result<bool, Refusal> {
+        let outcome = command.outcome().ok_or(Refusal::InvalidOutcome)?;
+        if let Some(existing) = next.effects.get(&attempt) {
+            if existing.capture_digest != capture_digest(&capture)? || existing.outcome != outcome {
+                return Err(Refusal::EffectMismatch);
+            }
+            self.transition(next, &attempt, &command, Origin::Live)?;
+            return Ok(false);
+        }
+        if let Some(clear) = &next.clear
+            && clear.cancellation_won(&attempt)
+            && outcome.disposition != Disposition::Cancelled
+        {
+            return Err(Refusal::OutcomeFixed);
+        }
+        self.transition(next, &attempt, &command, Origin::Live)?;
         let input = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
         capture.validate(self.channel, input, outcome)?;
         let AttemptPhase::OutcomeCommitted {
@@ -424,7 +430,7 @@ impl ChannelSettlement {
         else {
             return Err(Refusal::OutcomeFixed);
         };
-        if saved != outcome || next.effects.contains_key(&attempt) {
+        if saved != outcome {
             return Err(Refusal::EffectMismatch);
         }
         let absorbed_membership = capture.proof.as_ref().and_then(|proof| {
@@ -447,8 +453,15 @@ impl ChannelSettlement {
         });
         let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         let primary = attr.owning_episode.is_some();
-        if let Some(episode) = &attr.owning_episode
-            && outcome.disposition == Disposition::Executed
+        let executed = outcome.disposition == Disposition::Executed;
+        if (!capture.joined.is_empty() && (!primary || !executed))
+            || (covered_by_owner && (primary || !executed))
+        {
+            return Err(Refusal::EffectMismatch);
+        }
+        if executed
+            && !covered_by_owner
+            && let Some(message) = delivery_primary(attr)
         {
             let mut members = vec![attr];
             for id in &capture.joined {
@@ -466,17 +479,13 @@ impl ChannelSettlement {
             }
             let delivery = Delivery {
                 channel: self.channel,
-                primary: episode.user_message_id,
+                primary: message,
                 execution: attr.key.attempt.target.execution_nonce.clone(),
                 evidence: attempt.key.clone(),
                 messages: members
                     .into_iter()
-                    .flat_map(|member| member.members())
-                    .flat_map(|item| &item.sources)
-                    .map(|src| src.message_id)
-                    .filter(|id| {
-                        crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
-                    })
+                    .flat_map(Attribution::originals)
+                    .filter(|id| is_real_discord_message_id_value(*id))
                     .collect(),
             };
             next.delivery_event(self.channel, DeliveryEvent::Import(delivery))?;
@@ -511,7 +520,7 @@ impl ChannelSettlement {
                 superseded: false,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     pub fn effect_ready(&self, id: &AttemptId) -> bool {
