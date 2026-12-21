@@ -124,9 +124,9 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
         use crate::services::herdr_admission::{Admission, force_for_test};
         use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
-        let _acp = (provider == ProviderKind::Antigravity)
+        let acp = (provider == ProviderKind::Antigravity)
             .then(crate::services::agy_acp::relay::steering_tests::enable);
-        let _hosts = crate::config::session_hosts::force_for_test(
+        let hosts = crate::config::session_hosts::force_for_test(
             Some("test-node"),
             &[(parent.get(), "test-node")],
         );
@@ -135,7 +135,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         } else {
             ClaudeTui
         };
-        let _boot = test_override::force_channels(&[(parent.get(), kind)]);
+        let boot = test_override::force_channels(&[(parent.get(), kind)]);
         let root = crate::config::runtime_root().unwrap();
         let (store, era) =
             crate::services::herdr_launch::o_store_for_test(&root, &[parent.get(), thread.get()]);
@@ -147,11 +147,11 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
                 .set_binding_checkpoint(1)
                 .unwrap();
         }
-        let _intake = test_probe::answer_with(move |id| id == thread.get() || id == parent.get());
-        let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
-        let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-        let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-        let _admission =
+        let intake = test_probe::answer_with(move |id| id == thread.get() || id == parent.get());
+        let switch = crate::services::turn_host::force_switch_for_test(Some(true));
+        let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+        let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+        let admission =
             force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
         let agent = "thread-start-agent";
         sqlx::query(
@@ -338,6 +338,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             [expected.clone(), expected]
         );
         assert_eq!(HeadlessHost::dispatches(thread), 0);
+        drop((admission, writer, codex, switch, intake, boot, hosts, acp));
         if index == 1 {
             host.hold_managed_row(parent);
             HeadlessHost::count_dispatches(parent);
