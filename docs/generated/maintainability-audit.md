@@ -6,7 +6,7 @@
 
 Automated audit of giant files, route SRP violations, direct Discord sends, service-to-server backflow, manual JSON row mapping, limit/days clamp duplication, git subprocess callsites, legacy SQLite references, source-of-truth alias writes, and namespace size caps. See `scripts/audit_maintainability.py` (#1282).
 
-Hard-gating is **enabled** for 7 checks: `direct_discord_sends`, `direct_discord_reactions`, `footer_view_writes`, `manual_json_row_mapping`, `git_subprocess_callsites`, `legacy_sqlite_refs`, `source_of_truth_alias_writes`.
+Hard-gating is **enabled** for 9 checks: `direct_discord_sends`, `direct_discord_reactions`, `footer_view_writes`, `manual_json_row_mapping`, `git_subprocess_callsites`, `legacy_sqlite_refs`, `source_of_truth_alias_writes`, `module_layers`, `low_level_accessors`.
 
 Baseline no-regression gates are **enabled** for 3 checks: `parent_test_residue`, `route_srp_violations`, `service_server_backflow`.
 
@@ -14,26 +14,31 @@ Baseline no-regression gates are **enabled** for 3 checks: `parent_test_residue`
 
 | Rule | Hits | Hard gate | Baseline gate |
 |---|---:|:--:|:--:|
-| `giant_files` | 0 | no | no |
+| `giant_files` | 1 | no | no |
 | `giant_file_ratchet` | 0 | no | no |
-| `parent_test_residue` | 10 | no | YES |
-| `namespace_size_caps` | 9 | no | no |
-| `route_srp_violations` | 9 | no | YES |
+| `parent_test_residue` | 9 | no | YES |
+| `namespace_size_caps` | 17 | no | no |
+| `route_srp_violations` | 13 | no | YES |
 | `service_server_backflow` | 0 | no | YES |
 | `direct_discord_sends` | 0 | YES | no |
 | `direct_discord_reactions` | 0 | YES | no |
 | `footer_view_writes` | 0 | YES | no |
 | `manual_json_row_mapping` | 0 | YES | no |
-| `limit_clamp_duplication` | 6 | no | no |
+| `limit_clamp_duplication` | 0 | no | no |
 | `git_subprocess_callsites` | 0 | YES | no |
 | `legacy_sqlite_refs` | 0 | YES | no |
 | `source_of_truth_alias_writes` | 0 | YES | no |
+| `module_layers` | 1 | YES | no |
+| `low_level_accessors` | 13 | YES | no |
+| `duplicate_conditions` | 50 | no | no |
 
 ## Giant files (`giant_files`)
 
 Production Rust files in src/ with >= 1000 lines that are not listed in docs/agent-maintenance/change-surfaces.md.
 
-_No findings._
+| Severity | File | Line | Message |
+|---|---|---:|---|
+| warn | `src/services/tui_o/writer/deliver.rs` |  | 1092 production LoC >= 1000 threshold and is missing from docs/agent-maintenance/change-surfaces.md |
 
 ## Giant file growth warnings (`giant_file_ratchet`)
 
@@ -47,16 +52,15 @@ Decomposition parents whose inline test LoC exceeds 3x their production LoC (fil
 
 | Severity | File | Line | Message |
 |---|---|---:|---|
-| warn | `src/services/codex_tui/input/submission.rs` |  | 711 test LoC vs 181 prod LoC (ratio 3.93x > 3x, 892 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/codex_tui/rollout_tail.rs` |  | 3803 test LoC vs 810 prod LoC (ratio 4.70x > 3x, 4613 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/health/recovery.rs` |  | 4320 test LoC vs 841 prod LoC (ratio 5.14x > 3x, 5161 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/inflight.rs` |  | 5390 test LoC vs 849 prod LoC (ratio 6.35x > 3x, 6239 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/outbound/delivery_record.rs` |  | 3456 test LoC vs 842 prod LoC (ratio 4.10x > 3x, 4298 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/tui_prompt_relay/synthetic_start.rs` |  | 1876 test LoC vs 303 prod LoC (ratio 6.19x > 3x, 2179 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/turn_bridge/cancel_finalize_policy.rs` |  | 453 test LoC vs 149 prod LoC (ratio 3.04x > 3x, 602 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/turn_bridge/followup_requeue.rs` |  | 1147 test LoC vs 204 prod LoC (ratio 5.62x > 3x, 1351 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/turn_finalizer.rs` |  | 3992 test LoC vs 897 prod LoC (ratio 4.45x > 3x, 4889 raw); migrate the stranded tests with the decomposed production code |
-| warn | `src/services/discord/turn_finalizer/delivery_lease.rs` |  | 426 test LoC vs 88 prod LoC (ratio 4.84x > 3x, 514 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/server/routes/queue_api.rs` |  | 575 test LoC vs 183 prod LoC (ratio 3.14x > 3x, 758 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/cluster/task_claims/mod.rs` |  | 929 test LoC vs 53 prod LoC (ratio 17.53x > 3x, 982 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/discord/inflight.rs` |  | 1907 test LoC vs 616 prod LoC (ratio 3.10x > 3x, 2523 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/discord/queue_marker.rs` |  | 673 test LoC vs 220 prod LoC (ratio 3.06x > 3x, 893 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/discord/tmux_placeholder_suppression/mod.rs` |  | 1026 test LoC vs 332 prod LoC (ratio 3.09x > 3x, 1358 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/discord/tui_prompt_relay/synthetic_start.rs` |  | 976 test LoC vs 161 prod LoC (ratio 6.06x > 3x, 1137 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/discord/turn_finalizer.rs` |  | 2831 test LoC vs 675 prod LoC (ratio 4.19x > 3x, 3506 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/provider_usage/mod.rs` |  | 668 test LoC vs 6 prod LoC (ratio 111.33x > 3x, 674 raw); migrate the stranded tests with the decomposed production code |
+| warn | `src/services/turn_orchestrator/followup/mod.rs` |  | 590 test LoC vs 132 prod LoC (ratio 4.47x > 3x, 722 raw); migrate the stranded tests with the decomposed production code |
 
 ## Namespace size caps (`namespace_size_caps`)
 
@@ -64,15 +68,23 @@ Production Rust files under configured namespaces must stay within their per-nam
 
 | Severity | File | Line | Message |
 |---|---|---:|---|
-| warn | `src/services/discord/placeholder_live_events/status_events.rs` |  | 828 LoC > 794 namespace cap for src/services/discord/placeholder_live_events/status_events.rs |
-| warn | `src/services/discord/placeholder_live_events/status_panel.rs` |  | 798 LoC > 794 namespace cap for src/services/discord/placeholder_live_events/status_panel.rs |
-| warn | `src/services/discord/placeholder_live_events/tool_summary.rs` |  | 861 LoC > 700 namespace cap for src/services/discord/placeholder_live_events/** |
-| warn | `src/services/discord/prompt_builder/mod.rs` |  | 734 LoC > 700 namespace cap for src/services/discord/prompt_builder/** |
-| warn | `src/services/discord/tmux_watcher/liveness.rs` |  | 703 LoC > 700 namespace cap for src/services/discord/tmux_watcher/** |
+| warn | `src/services/discord/placeholder_live_events/mod.rs` |  | 752 LoC > 700 namespace cap for src/services/discord/placeholder_live_events/** |
+| warn | `src/services/discord/placeholder_live_events/status_events.rs` |  | 823 LoC > 794 namespace cap for src/services/discord/placeholder_live_events/status_events.rs |
+| warn | `src/services/discord/placeholder_live_events/status_panel.rs` |  | 841 LoC > 794 namespace cap for src/services/discord/placeholder_live_events/status_panel.rs |
+| warn | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs` |  | 1580 LoC > 700 namespace cap for src/services/discord/router/message_handler/intake_turn/** |
+| warn | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs` |  | 874 LoC > 700 namespace cap for src/services/discord/router/message_handler/intake_turn/** |
+| warn | `src/services/discord/runtime_bootstrap/gateway_lease.rs` |  | 1027 LoC > 700 namespace cap for src/services/discord/runtime_bootstrap/** |
+| warn | `src/services/discord/runtime_bootstrap/o_writer_host.rs` |  | 968 LoC > 700 namespace cap for src/services/discord/runtime_bootstrap/** |
+| warn | `src/services/discord/runtime_bootstrap/owner_cleanup.rs` |  | 712 LoC > 700 namespace cap for src/services/discord/runtime_bootstrap/** |
+| warn | `src/services/discord/runtime_bootstrap/spawns.rs` |  | 825 LoC > 700 namespace cap for src/services/discord/runtime_bootstrap/** |
+| warn | `src/services/discord/tmux_watcher/fixture_test_support.rs` |  | 840 LoC > 700 namespace cap for src/services/discord/tmux_watcher/** |
+| warn | `src/services/discord/tmux_watcher/terminal_preflight.rs` |  | 713 LoC > 701 namespace cap for src/services/discord/tmux_watcher/terminal_preflight.rs |
+| warn | `src/services/discord/tmux_watcher/terminal_relay_plan.rs` |  | 977 LoC > 700 namespace cap for src/services/discord/tmux_watcher/** |
+| warn | `src/services/discord/tmux_watcher/turn_stream_collector.rs` |  | 862 LoC > 846 namespace cap for src/services/discord/tmux_watcher/turn_stream_collector.rs |
 | warn | `src/services/discord/turn_bridge/activity_heartbeat.rs` |  | 80 LoC > 77 namespace cap for src/services/discord/turn_bridge/activity_heartbeat.rs |
-| warn | `src/services/discord/turn_bridge/stream_loop.rs` |  | 985 LoC > 979 namespace cap for src/services/discord/turn_bridge/stream_loop.rs |
-| warn | `src/services/discord/turn_bridge/stream_loop/content_arms.rs` |  | 636 LoC > 635 namespace cap for src/services/discord/turn_bridge/stream_loop/content_arms.rs |
-| warn | `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs` |  | 434 LoC > 432 namespace cap for src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs |
+| warn | `src/services/discord/turn_bridge/stream_loop/content_arms.rs` |  | 683 LoC > 635 namespace cap for src/services/discord/turn_bridge/stream_loop/content_arms.rs |
+| warn | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs` |  | 1016 LoC > 890 namespace cap for src/services/discord/turn_bridge/terminal_outcome_delivery.rs |
+| warn | `src/services/provider_stream/mod.rs` |  | 123 LoC > 109 namespace cap for src/services/provider_stream/mod.rs |
 
 ## Route SRP violations (`route_srp_violations`)
 
@@ -80,15 +92,19 @@ Files under src/server/routes/ that mix raw SQL, json!() shaping, and crate::ser
 
 | Severity | File | Line | Message |
 |---|---|---:|---|
-| warn | `src/server/routes/agents_crud.rs` |  | route file mixes SQL (15), json!() (18), and crate::services calls (6) |
-| warn | `src/server/routes/agents_setup.rs` |  | route file mixes SQL (7), json!() (12), and crate::services calls (2) |
-| warn | `src/server/routes/escalation.rs` |  | route file mixes SQL (10), json!() (10), and crate::services calls (2) |
-| warn | `src/server/routes/github.rs` |  | route file mixes SQL (6), json!() (29), and crate::services calls (1) |
-| warn | `src/server/routes/memory_api.rs` |  | route file mixes SQL (17), json!() (10), and crate::services calls (7) |
-| warn | `src/server/routes/provider_cli_api.rs` |  | route file mixes SQL (3), json!() (2), and crate::services calls (7) |
-| warn | `src/server/routes/queue_api.rs` |  | route file mixes SQL (18), json!() (11), and crate::services calls (32) |
-| warn | `src/server/routes/review_verdict/verdict_route.rs` |  | route file mixes SQL (5), json!() (20), and crate::services calls (5) |
-| warn | `src/server/routes/stats.rs` |  | route file mixes SQL (26), json!() (7), and crate::services calls (1) |
+| warn | `src/server/routes/agents_crud.rs` |  | route file mixes SQL (21), json!() (14), and crate::services calls (15) |
+| warn | `src/server/routes/agents_setup.rs` |  | route file mixes SQL (5), json!() (10), and crate::services calls (2) |
+| warn | `src/server/routes/agents_turn_deliver.rs` |  | route file mixes SQL (8), json!() (34), and crate::services calls (8) |
+| warn | `src/server/routes/agents_turn_target.rs` |  | route file mixes SQL (2), json!() (1), and crate::services calls (6) |
+| warn | `src/server/routes/campaigns.rs` |  | route file mixes SQL (7), json!() (43), and crate::services calls (1) |
+| warn | `src/server/routes/desktop_handoff/mod.rs` |  | route file mixes SQL (1), json!() (12), and crate::services calls (2) |
+| warn | `src/server/routes/github.rs` |  | route file mixes SQL (6), json!() (28), and crate::services calls (1) |
+| warn | `src/server/routes/memory_api.rs` |  | route file mixes SQL (17), json!() (12), and crate::services calls (5) |
+| warn | `src/server/routes/provider_cli_api.rs` |  | route file mixes SQL (2), json!() (1), and crate::services calls (6) |
+| warn | `src/server/routes/queue_api.rs` |  | route file mixes SQL (10), json!() (5), and crate::services calls (18) |
+| warn | `src/server/routes/skills_api.rs` |  | route file mixes SQL (10), json!() (1), and crate::services calls (1) |
+| warn | `src/server/routes/stats.rs` |  | route file mixes SQL (8), json!() (2), and crate::services calls (1) |
+| warn | `src/server/routes/transcript_rotation.rs` |  | route file mixes SQL (2), json!() (1), and crate::services calls (1) |
 
 ## Server-layer backflow (`service_server_backflow`)
 
@@ -124,14 +140,7 @@ _No findings._
 
 Inline `clamp(1, 2000)` is owned by `crate::utils::api::clamp_api_limit` and is flagged on every site outside the helper definition. Other limit/days clamp expressions are flagged when they appear in 3+ source files, signalling another shared helper candidate.
 
-| Severity | File | Line | Message |
-|---|---|---:|---|
-| info | `src/db/dispatches/outbox/claim.rs` | 120 | duplicated clamp `limit::1, 500`: `limit.clamp(1, 500)` |
-| info | `src/db/intake_outbox.rs` | 586 | duplicated clamp `limit::1`: `limit.max(1)` |
-| info | `src/db/intake_outbox_delivery_proof.rs` | 112 | duplicated clamp `limit::1, 500`: `limit.clamp(1, 500)` |
-| info | `src/services/agent_recovery/checkpoint.rs` | 480 | duplicated clamp `limit::1`: `limit.max(1)` |
-| info | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` | 184 | duplicated clamp `limit::1, 500`: `limit.clamp(1, 500)` |
-| info | `src/voice/metrics.rs` | 255 | duplicated clamp `limit::1`: `limit.max(1)` |
+_No findings._
 
 ## Direct git subprocess callsites (`git_subprocess_callsites`)
 
@@ -150,4 +159,89 @@ _No findings._
 File-write callsites that touch alias paths listed in docs/source-of-truth.md. Writes should target the canonical path.
 
 _No findings._
+
+## Module dependency coverage (`module_layers`)
+
+Layer debt ratchet: warn on hub growth, public API growth and new giants; block new cycles and unresolved public globs
+
+| Severity | File | Line | Message |
+|---|---|---:|---|
+| info | `src` |  | module_layers mode=local base=209cb443c3 head=209cb443c3 errors=0 warnings=0; decreases: reverse 0 id/0 occ, indeterminate 0 id/0 occ, uncertainties 0 id/0 occ; approvals used: 0; analyzer: unchanged |
+
+## Low-level host accessors (`low_level_accessors`)
+
+Raw accessor site multiset outside policy owners may only shrink.
+
+| Severity | File | Line | Message |
+|---|---|---:|---|
+| info | `src/db/dispatched_sessions.rs` | 1370 | configured_channel_ids in clear_stale_session_id_pg (count=1) |
+| info | `src/db/dispatched_sessions.rs` | 1468 | configured_channel_ids in clear_session_id_by_key_pg (count=1) |
+| info | `src/server/routes/health_api/runtime_profile.rs` | 16 | boot_channels in herdr_health (count=1) |
+| info | `src/server/routes/health_api/runtime_profile.rs` | 63 | with_boot in herdr_health (count=1) |
+| info | `src/services/discord/commands/control/clear_teardown.rs` | 174 | herdr_endpoint in end_session (count=1) |
+| info | `src/services/discord/queue_dispatch.rs` | 255 | herdr_endpoint in mailbox_take_next_automatic_intervention (count=1) |
+| info | `src/services/discord/recovery_engine/consent_endpoint.rs` | 22 | with_boot in endpoint (count=1) |
+| info | `src/services/discord/recovery_engine/consent_endpoint.rs` | 24 | herdr_endpoint in endpoint (count=1) |
+| info | `src/services/discord/router/herdr_consent.rs` | 381 | with_boot in recover (count=1) |
+| info | `src/services/discord/router/herdr_consent/return_input.rs` | 14 | herdr_endpoint in handle (count=1) |
+| info | `src/services/discord/router/herdr_consent/startup.rs` | 27 | with_boot in selected (count=1) |
+| info | `src/services/discord/turn_presence/activity/unbound.rs` | 248 | herdr_endpoint in host_scope_result (count=1) |
+| info | `src/services/session_host/thread_host.rs` | 28 | herdr_endpoint in parent_policy (count=1) |
+
+## Repeated conditions (advisory) (`duplicate_conditions`)
+
+Three or more exact copies of boolean policy logic; review only.
+
+| Severity | File | Line | Message |
+|---|---|---:|---|
+| warn | `src/cli/client.rs` | 252 | copied condition at 5 sites; review for a shared policy |
+| warn | `src/config/test_instance.rs` | 258 | copied condition at 8 sites; review for a shared policy |
+| warn | `src/config/test_instance.rs` | 523 | copied condition at 8 sites; review for a shared policy |
+| warn | `src/config/test_instance/agy_cell.rs` | 80 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/config/test_instance/lifecycle.rs` | 214 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/domain/cluster_policy.rs` | 18 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/domain/tool_summary.rs` | 522 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/claude/herdr_turn.rs` | 240 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/claude/herdr_turn/dispatch.rs` | 28 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/claude_tui/hook_registry.rs` | 257 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/claude_tui/hosting/followup_support.rs` | 46 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/claude_tui/readiness/mod.rs` | 806 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/codex/herdr_turn/replacement.rs` | 107 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/codex_tui/rollout_index.rs` | 153 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/catch_up/phase2.rs` | 91 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/health/headless_turn.rs` | 252 | copied condition at 9 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/clear_store/mod.rs` | 781 | copied condition at 5 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/orphan_relay_reclaim.rs` | 190 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/save_store/identity_gate.rs` | 137 | copied condition at 8 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/save_store/identity_gate.rs` | 165 | copied condition at 5 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/save_store/identity_gate.rs` | 273 | copied condition at 6 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/save_store/identity_gate/captured_nonce.rs` | 55 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs` | 288 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/previous_provider_session.rs` | 1127 | copied condition at 5 sites; review for a shared policy |
+| warn | `src/services/discord/router/intake_dispatch/queued/race_loss.rs` | 57 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/router/intake_gate/queue_effects.rs` | 232 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/router/message_handler/provider_isolation.rs` | 589 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/tmux.rs` | 604 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/discord/tmux_watcher/loop_poll_prologue.rs` | 374 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/tmux_watcher/utf8_chunk_decoder.rs` | 303 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_bridge/stream_loop.rs` | 188 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_bridge/stream_loop/tool_arms.rs` | 354 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/discord/turn_bridge/stream_loop/tool_arms.rs` | 354 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs` | 810 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_stop/claude_stop_identity.rs` | 223 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_view_reconciler.rs` | 788 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/discord/turn_view_reconciler/resolution.rs` | 207 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/session_host/herdr/policy/consent.rs` | 261 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/session_host/herdr/policy/writer_compat.rs` | 21 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/session_host/herdr/policy/writer_compat.rs` | 28 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/tui_input/submission_tmux/guarded.rs` | 37 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/tui_o/writer/actor/codex_submission.rs` | 225 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/tui_o/writer/input_facts.rs` | 694 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/tui_o/writer/input_facts/native/receipt.rs` | 124 | copied condition at 5 sites; review for a shared policy |
+| warn | `src/services/tui_o/writer/input_facts/queued.rs` | 121 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/tui_prompt_dedupe/extract.rs` | 199 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/tui_prompt_dedupe/observation.rs` | 523 | copied condition at 6 sites; review for a shared policy |
+| warn | `src/services/tui_prompt_dedupe/observation.rs` | 541 | copied condition at 4 sites; review for a shared policy |
+| warn | `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs` | 504 | copied condition at 3 sites; review for a shared policy |
+| warn | `src/services/turn_orchestrator/dispatch_reservation.rs` | 329 | copied condition at 3 sites; review for a shared policy |
 

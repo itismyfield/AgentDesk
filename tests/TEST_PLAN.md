@@ -17,9 +17,7 @@
 
 - broad regression: `cargo test --all-targets`
 - high-risk recovery gate: `cargo test --lib high_risk_recovery::`
-- restart / boot reconcile만 재현: `cargo test --lib -- high_risk_recovery::boot_reconcile high_risk_recovery::restart_recovery`
-- outbox boundary만 재현: `cargo test --lib -- high_risk_recovery::runtime_reconcile_auto_queue_pending_delivery_orphans_requeues_notify_outbox_pg services::dispatches::outbox_queue:: services::dispatches::outbox_claiming::`
-- delayed worker / watchdog만 재현: `cargo test --lib -- services::discord::health::recovery::self_watchdog services::hang_forensics::tests services::dispatch_watchdog::tests`
+- 세부 영역별 CI 선택자는 `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절을 정본으로 조회한다.
 - 테스트는 모두 lib에 있다. 실행 수가 0이면(`running 0 tests`) 통과가 아니라 실패로 본다.
 
 고위험 coverage inventory와 `existing vs missing` 매핑은 `docs/high-risk-recovery-lane.md`가 기준 문서다.

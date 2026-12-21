@@ -1327,7 +1327,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py ce75fde5c42d93bb105de557954a024c294317b83261b87452b7b7a3e1f2ee5d
-          pin scripts/check-ci-runner-hardening.sh 005711707311c70983f60479c6489012f9890ad5791e29a71a2403c26fcc268f
+          pin scripts/check-ci-runner-hardening.sh 160af207007873bb2b008233829802257b5a53c07c9ef91f63209b1cefeb41d4
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1783,8 +1783,6 @@ jobs:
       # Install PyYAML for independent workflow-shape test oracles.
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1874,7 +1872,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
 
       - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
+        run: if ! command -v shellcheck >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck; fi
 
       - name: Run script checks
         shell: bash
@@ -1912,9 +1910,6 @@ jobs:
 
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash
@@ -1963,9 +1958,6 @@ jobs:
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
-
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -2004,7 +1996,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
       - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
+        run: if ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y zsh; fi
 
       - name: Run script checks
         shell: bash
@@ -2060,9 +2052,6 @@ jobs:
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
 
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
-
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -2109,9 +2098,6 @@ jobs:
 
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-
-      - name: Install shellcheck
-        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi
 
       - name: Run script checks
         shell: bash
