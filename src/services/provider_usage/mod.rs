@@ -5,7 +5,7 @@ pub mod snapshots;
 
 #[cfg(test)]
 mod tests {
-    use super::{policy::*, pressure::*, snapshots::*};
+    use super::{auth_profiles::profile_deferred, policy::*, pressure::*, snapshots::*};
     use crate::services::provider::ProviderKind;
     use crate::services::settings::SettingSource;
     use serde_json::{Value, json};

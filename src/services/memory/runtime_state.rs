@@ -209,7 +209,7 @@ pub fn backend_is_active(kind: MemoryBackendKind) -> bool {
     }
 }
 
-async fn probe_memento(config: MementoRuntimeConfig) -> Result<(), String> {
+pub(super) async fn probe_memento(config: MementoRuntimeConfig) -> Result<(), String> {
     let mut request = MEMENTO_HTTP_CLIENT
         .get(format!("{}{MEMENTO_HEALTH_PATH}", config.endpoint))
         .timeout(HEALTH_PROBE_TIMEOUT)

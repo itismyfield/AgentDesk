@@ -27,14 +27,12 @@ pub(crate) fn wait_for_group_exit(
     Ok(())
 }
 
-fn read_pipe<R: Read + Send + 'static>(
+fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut bytes));
-        let _ = tx.send(read.map(|_| bytes));
+        let _ = tx.send(pipe.map_or(Ok(Vec::new()), read_pipe));
     });
     rx
 }
@@ -48,8 +46,8 @@ pub fn output_within(
     let deadline = std::time::Instant::now() + timeout;
     let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
     drop(child.stdin.take());
-    let stdout = read_pipe(child.stdout.take());
-    let stderr = read_pipe(child.stderr.take());
+    let stdout = spawn_pipe_reader(child.stdout.take());
+    let stderr = spawn_pipe_reader(child.stderr.take());
     let collected = (|| {
         let stdout = stdout.recv_timeout(remaining()).ok()?;
         let stderr = stderr.recv_timeout(remaining()).ok()?;
