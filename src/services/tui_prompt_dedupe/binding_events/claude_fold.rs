@@ -315,13 +315,13 @@ pub fn settled_pane_source(
 #[cfg(unix)]
 pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
     channel: u64,
-    project: impl FnOnce(Option<&JudgedHistory>) -> io::Result<T>,
+    project: impl FnOnce(Option<Arc<JudgedHistory>>) -> io::Result<T>,
 ) -> io::Result<Arc<T>> {
     let Some(path) = log_path(channel)? else {
         return project(None).map(Arc::new);
     };
     let _logs = lock_logs();
-    read_cache::read(&path, |path| project(Some(&*judged(path, || {})?)))
+    read_cache::read(&path, |path| project(Some(judged(path, || {})?)))
 }
 
 pub(crate) fn binding_events_judged_since(

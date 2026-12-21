@@ -153,9 +153,36 @@ impl ChannelStore {
                 .validate_boot(namespace, channel, envelope.epoch, *size)?;
         }
         let mut settlement = load(current.map(|(envelope, _)| envelope), channel, budget)?;
-        let bytes = opening_snapshot(namespace, lineage, &mut settlement)?;
-        let digest = scoped_digest(&settlement.committed, lineage).map_err(StoreError::Corrupt)?;
+        let compact_passive = activation.is_some_and(|(_, previous)| previous.is_some())
+            && settlement.committed.migration_drain.is_none();
+        let mut bytes = opening_snapshot(namespace, lineage, &mut settlement)?;
+        let mut revision = None;
+        if compact_passive
+            && settlement
+                .committed
+                .migration_drain
+                .as_ref()
+                .is_some_and(|drain| {
+                    drain.normalized_bytes <= budget.candidate_bytes as u64
+                        && budget.admits(&settlement.committed)
+                })
+            && let Some(next) = settlement
+                .apply(settlement.epoch(), SettlementEvent::CompactDrain)
+                .map_err(StoreError::Refused)?
+        {
+            bytes = candidate(namespace, &mut settlement, bytes.len(), lineage)?;
+            revision = Some(next);
+        }
+        let state = settlement.pending.as_ref().unwrap_or(&settlement.committed);
+        let digest = scoped_digest(state, lineage).map_err(StoreError::Corrupt)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
+        if let Some(revision) = revision
+            && !settlement.commit_ack(revision)
+        {
+            return Err(StoreError::Unconfirmed(
+                "native open compaction was not promoted".into(),
+            ));
+        }
         Ok((
             Self {
                 _root: root.clone(),

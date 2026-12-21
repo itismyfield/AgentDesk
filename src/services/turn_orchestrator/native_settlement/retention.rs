@@ -20,9 +20,9 @@ pub struct Budget {
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            passive: 1024,
+            passive: 64,
             debt: 256,
-            passive_bytes: 4 << 20,
+            passive_bytes: 128 << 10,
             debt_bytes: 8 << 20,
             candidate_bytes: 12 << 20,
         }

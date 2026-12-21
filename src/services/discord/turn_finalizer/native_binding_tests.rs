@@ -14,6 +14,97 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[test]
+fn claude_origin_reuses_the_index_until_binding_file_changes() {
+    use crate::services::tui_o::{shadow::SourceRange, writer::input_notices::NoticeOrigin};
+    use dedupe::binding_events as p5;
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let _root = BindingRoot::enter(Some(dir.path()));
+    let channel = 9_054_832;
+    let path = p5::log_path(channel).unwrap().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let source = SourceId {
+        session_id: "claude-fixture".into(),
+        path: dir.path().join("transcript.jsonl"),
+        dev: 1,
+        ino: 7,
+    };
+    let origin = NoticeOrigin {
+        record: SourceRange {
+            source: source.clone(),
+            start: 0,
+            end: 1,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "fixture-run".into(),
+    };
+    let at = chrono::Utc::now();
+    let event = p5::BindingEvent {
+        seq: 1,
+        channel_id: channel,
+        provider: "claude".into(),
+        tmux_session: origin.logical_session.clone(),
+        execution_nonce: Some(origin.execution_nonce.clone()),
+        old: None,
+        new: p5::BindingTarget::Source(source.clone()),
+        cause: p5::BindingCause::Startup,
+        parent_hint: None,
+        evidence: p5::BindingEvidence {
+            hook_event: None,
+            received_at: at,
+        },
+        committed_at: at,
+    };
+    let line = format!("{}\n", serde_json::to_string(&event).unwrap());
+    std::fs::write(&path, &line).unwrap();
+    let bindings = ChannelBindingLog::new(channel, ShadowProvider::Claude);
+    let check = || super::super::check_origin(&bindings, &ProviderKind::Claude, channel, &origin);
+    let first = bindings.native_bindings(channel).unwrap();
+    for _ in 0..3 {
+        check().unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &bindings.native_bindings(channel).unwrap()
+        ));
+    }
+    let updated = p5::BindingEvent {
+        seq: 2,
+        old: Some(source.clone()),
+        new: p5::BindingTarget::Source(SourceId { dev: 2, ..source }),
+        cause: p5::BindingCause::SameSessionVerified,
+        evidence: p5::BindingEvidence {
+            hook_event: Some("stop".into()),
+            received_at: at,
+        },
+        ..event
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{}", serde_json::to_string(&updated).unwrap()).unwrap();
+    drop(file);
+    assert!(check().is_err());
+
+    let appended = std::fs::read_to_string(&path).unwrap();
+    let rewritten = appended.replace("\"dev\":2", "\"dev\":1");
+    let modified =
+        filetime::FileTime::from_last_modification_time(&std::fs::metadata(&path).unwrap());
+    assert_ne!(rewritten, appended);
+    std::fs::write(&path, rewritten).unwrap();
+    filetime::set_file_mtime(&path, modified).unwrap();
+    check().unwrap();
+
+    let replacement = path.with_extension("replacement");
+    std::fs::write(&replacement, appended).unwrap();
+    filetime::set_file_mtime(&replacement, modified).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert!(check().is_err());
+}
+
 struct Fixture {
     _bindings: BindingRoot,
     shared: Arc<SharedData>,
