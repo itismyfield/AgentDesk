@@ -163,7 +163,7 @@ It models where a thread's new execution under a Herdr parent runs, and what res
 | `MutS2SelectorIgnored` | RED | `ExistingTmuxStaysTmux` |
 | `MutS2ReplayResubmit` | RED | `SingleSubmit` (a contract mutant: whether a replay path really resubmits is open) |
 
-The chart `thread-host-s2.chart.mmd` draws `S2Replay` (one new thread under the S2 contract, every step of its life) with the view `thread-host-s2.view.mjs`; `S2All` and `S2ExecAll` now exceed the 500-state chart budget.
+The chart `thread-host-s2.chart.mmd` draws `S2Replay` (new threads with and without a bound parent, every step of its life) with the view `thread-host-s2.view.mjs`; `S2All` and `S2ExecAll` now exceed the 500-state chart budget.
 
 ### Outside the S2 section
 
@@ -238,27 +238,24 @@ New rules: `KeyAfterReservation` (no first key before its output reservation) an
 
 Each w1 counterexample was checked against the code coordinates in the table above. The other three P1 (4 command unsent after a tab create, 6 slot archive before settlement, 8 per-provider current execution) are covered by production tests in the design, not by this model.
 
-### S2-J launch judgement
+### S2 launch and placement at b57f404f437ee0d996564e78a009e62f24a92758
 
-The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regression `thread_launch_decision_table_pg` exercises the seven entries and compares the policy with the flag off against the existing keyed decision. It also checks the synchronous base answers for cached Herdr executions at the parent's endpoint and at a different endpoint. The cached decision on the base returns Tmux when the execution row is unreadable.
+The earlier S1b, design and mutation results above describe their historical modes.
+The active S2 contract supersedes the live tmux and selector retention assumptions.
+The chart combines the two creation outcomes. The model records the created placement
+in `made` across a lost reply and restart. `tabs` counts child panes in either placement.
 
-| Model entry or transition | Code and result |
+| Entry or transition | Code and observation |
 |---|---|
-| `NewThread` and `FreshAfterKill` → `Launch` | `src/services/session_host/thread_launch.rs:90,122,134` selects Herdr Fresh for a Claude thread with tmux and selector both absent when enabled. The flag-off result is Tmux. |
-| `ResumeTmux` → `LaunchHost` | `src/db/dispatched_sessions/hosted_execution.rs:296,318` reads the selector with the hosted record. `src/services/session_host/thread_launch.rs:122,134` keeps Tmux when the selector is present. |
-| `LiveTmuxNoSel` → `LiveTmuxStaysTmux` | `src/services/session_host/tmux_host.rs:218` supplies presence. `src/services/session_host/thread_launch.rs:134` keeps a live session on Tmux even without a selector. |
-| `TmuxParentThread` → `LaunchHost` | `src/services/session_host/thread_host.rs:24` resolves the policy. `src/services/session_host/thread_launch.rs:70` selects Tmux. |
-| `SelUnknown` → `ReadRecovers` | `src/services/turn_host.rs:153` distinguishes missing and unread. `src/services/session_host/thread_launch.rs:86,123,135` holds on an unread row, an unqueried selector required for launch, or a failed tmux probe. |
-| `RetiredNative` → `LaunchHost` | `src/services/session_host/thread_launch.rs:106,134` checks the owner before selecting Herdr Fresh and checks the endpoint when the row has a stored location. A Retired row without a location still goes through the tmux presence check. `src/services/turn_host.rs:142` supplies the completed return evidence that lets a retained selector keep Tmux. |
-| `Pending` and `Placed` → `Bound` | `src/services/session_host/thread_launch.rs:95,154` holds Pending and observes the verified Bound pane when enabled. `src/services/session_host/herdr_registry.rs:370` uses the registered read-only host. The flag-off Bound result follows the row verification in `src/services/turn_host.rs:349`. |
+| NewThread, FreshAfterKill, ResumeTmux, LiveTmuxNoSel, RetiredNative | `src/services/session_host/thread_launch.rs:92` selects ChildFresh after verifying the row. Old tmux presence and selectors grant no launch. |
+| TmuxParentThread | `src/services/session_host/thread_host.rs:26` holds the input without a parent endpoint. ThreadHostOnly excludes both creation and submission here. |
+| SelUnknown | `src/services/session_host/host_decision.rs:225` propagates read errors. ReadRecovers permits another judgement after a successful read. |
+| Q14Record | `src/services/tui_o/cutover.rs:246` records the checked relationship independently of writer selection. |
+| Create, parent Bound | `src/services/herdr_launch.rs:1191` verifies the endpoint and parent workspace for ParentTab. |
+| Create, UnboundParent | `src/services/herdr_launch.rs:1140` and `src/services/herdr_launch.rs:1229` select Workspace without creating a parent session. |
+| Resolve, RecoverThread | `src/services/herdr_launch/unplaced.rs:333` verifies placement evidence. `src/services/session_host/thread_host.rs:138` records a verified reconnect. |
+| Close | `src/services/session_host/herdr_gate/placed_pending.rs:48` verifies the independent workspace or the child tab before termination. |
 
-| Entry point | S2-J path |
-|---|---|
-| `src/services/session_host/thread_host.rs:137,142,147` | The cached next-host decision delegates to `src/services/session_host/thread_launch.rs:175`. |
-| `src/services/discord/queue_io/input_owner/claude_handoff.rs:273` | Uses `next_is_herdr`. |
-| `src/services/discord/router/intake_gate/busy_inject.rs:110` | Uses `next_is_herdr`. |
-| `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162` | Uses `next_is_herdr`. |
-| [당시 thread context 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/headless_turn/isolated_context_thread_tests.rs#L376) | Exercises `next_is_herdr` for a thread. |
-| `src/services/turn_host.rs:167,177,214,384,409,673` | Turn selection, read-only observation and admission retain the existing policy. |
-| `src/services/session_host/host_decision.rs:75,86,105,151` | Command, cleanup and input query the current execution. |
-| `src/services/session_host/thread_launch.rs:46,60` | Observation-based launch judgement exercised in `src/services/session_host/host_decision_tests.rs:57`. S2-W owns the operational connection. |
+S2All and S2ExecAll exercise both placements and the held input. EligibleInputResolves
+requires submission for every entry except the one held by missing endpoint policy.
+The older S2Replay receipt counterexample remains outside this placement change.
