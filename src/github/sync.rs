@@ -193,7 +193,19 @@ async fn sync_github_issues_for_repo_pg_with_adapter_and_mainline<F>(
 where
     F: FnOnce(&str) -> Vec<i64>,
 {
-    complete_open_issue_announcements_pg(pool, repo, issues, mainline_scanner).await;
+    crate::services::issue_announcements::complete_open_issue_announcements_pg(
+        pool,
+        repo,
+        || {
+            issues
+                .iter()
+                .filter(|issue| issue.state == "CLOSED")
+                .map(|issue| issue_completion_event(repo, issue))
+                .collect()
+        },
+        mainline_scanner,
+    )
+    .await;
 
     let updated = sqlx::query("UPDATE github_repos SET last_synced_at = NOW() WHERE id = $1")
         .bind(repo)
@@ -203,81 +215,6 @@ where
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
-}
-
-async fn complete_open_issue_announcements_pg<F>(
-    pool: &PgPool,
-    repo: &str,
-    issues: &[GhIssue],
-    mainline_scanner: F,
-) where
-    F: FnOnce(&str) -> Vec<i64>,
-{
-    let mut open_announcements =
-        match crate::services::issue_announcements::load_open_announcements_for_repo_pg(pool, repo)
-            .await
-        {
-            Ok(announcements) => announcements,
-            Err(error) => {
-                tracing::warn!(
-                    "[github-sync] {repo}: failed to load open issue announcements: {error}"
-                );
-                return;
-            }
-        };
-
-    if open_announcements.is_empty() {
-        return;
-    }
-
-    for issue in issues.iter().filter(|issue| issue.state == "CLOSED") {
-        let Some(row) = open_announcements.remove(&issue.number) else {
-            continue;
-        };
-        let event = issue_completion_event(repo, issue);
-        if let Err(error) =
-            crate::services::issue_announcements::complete_loaded_issue_announcement_pg(
-                pool, &row, &event,
-            )
-            .await
-        {
-            tracing::warn!(
-                "[github-sync] {repo}#{}: issue announcement completion edit failed: {error}",
-                issue.number
-            );
-        }
-    }
-
-    if open_announcements.is_empty() {
-        return;
-    }
-
-    for issue_number in mainline_scanner(repo) {
-        let Some(row) = open_announcements.remove(&issue_number) else {
-            continue;
-        };
-        let event = crate::services::issue_announcements::IssueCompletionEvent {
-            repo: repo.to_string(),
-            issue_number,
-            title: None,
-            kind: crate::services::issue_announcements::IssueCompletionKind::Merged,
-            pr_number: None,
-            pr_url: None,
-        };
-        if let Err(error) =
-            crate::services::issue_announcements::complete_loaded_issue_announcement_pg(
-                pool, &row, &event,
-            )
-            .await
-        {
-            tracing::warn!(
-                "[github-sync] {repo}#{issue_number}: mainline issue announcement completion edit failed: {error}"
-            );
-        }
-        if open_announcements.is_empty() {
-            break;
-        }
-    }
 }
 
 fn issue_completion_event(

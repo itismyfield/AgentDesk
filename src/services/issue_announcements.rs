@@ -174,7 +174,69 @@ pub async fn complete_issue_announcement_pg(
     Ok(true)
 }
 
-pub async fn complete_loaded_issue_announcement_pg(
+pub(crate) async fn complete_open_issue_announcements_pg<C, F>(
+    pool: &PgPool,
+    repo: &str,
+    closed_events: C,
+    mainline_scanner: F,
+) where
+    C: FnOnce() -> Vec<IssueCompletionEvent>,
+    F: FnOnce(&str) -> Vec<i64>,
+{
+    let mut open_announcements = match load_open_announcements_for_repo_pg(pool, repo).await {
+        Ok(announcements) => announcements,
+        Err(error) => {
+            tracing::warn!(
+                "[github-sync] {repo}: failed to load open issue announcements: {error}"
+            );
+            return;
+        }
+    };
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for event in closed_events() {
+        let Some(row) = open_announcements.remove(&event.issue_number) else {
+            continue;
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{}: issue announcement completion edit failed: {error}",
+                event.issue_number
+            );
+        }
+    }
+
+    if open_announcements.is_empty() {
+        return;
+    }
+
+    for issue_number in mainline_scanner(repo) {
+        let Some(row) = open_announcements.remove(&issue_number) else {
+            continue;
+        };
+        let event = IssueCompletionEvent {
+            repo: repo.to_string(),
+            issue_number,
+            title: None,
+            kind: IssueCompletionKind::Merged,
+            pr_number: None,
+            pr_url: None,
+        };
+        if let Err(error) = complete_loaded_issue_announcement_pg(pool, &row, &event).await {
+            tracing::warn!(
+                "[github-sync] {repo}#{issue_number}: mainline issue announcement completion edit failed: {error}"
+            );
+        }
+        if open_announcements.is_empty() {
+            break;
+        }
+    }
+}
+
+async fn complete_loaded_issue_announcement_pg(
     pool: &PgPool,
     row: &IssueAnnouncementRow,
     event: &IssueCompletionEvent,
@@ -252,7 +314,7 @@ pub async fn complete_loaded_issue_announcement_pg(
     }
 }
 
-pub async fn load_open_announcements_for_repo_pg(
+async fn load_open_announcements_for_repo_pg(
     pool: &PgPool,
     repo: &str,
 ) -> Result<HashMap<i64, IssueAnnouncementRow>, String> {
