@@ -17,6 +17,7 @@ RUNTIME_GUIDE_PATHS=(
     prompts/channel-role-binding.md
     prompts/longterm-memory.md
     prompts/queued-turn-rules.md
+    prompts/secretary-delegation.md
 )
 
 _runtime_guide_changes_only() {

@@ -163,7 +163,8 @@ pub const FIELDS: &[FieldReload] = &[
     row("tui_o.tool_cards.enabled", Live, "`src/services/tui_o/store/tool_card_switch.rs` global_enabled (current())"),
     row("tui_o.turn", Restart, "`src/services/discord/tui_direct_pending_start/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set)"),
     row("tui_o.alert_channel_id", Restart, "`src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot)"),
-    row("agy_acp", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
+    row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
+    row("agy_acp.thinking_translate_endpoint", Live, "`src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current())"),
     row("session_hosts", Restart, "`src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots)"),
     row("config_hot_reload", Restart, "`src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime)"),
 ];
