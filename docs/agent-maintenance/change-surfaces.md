@@ -165,7 +165,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   event it runs under `if: ${{ always() }}`, so a failed or cancelled need fails
   it instead of skipping it. Its judge step runs
   `scripts/ci/nextest_required.py required-gate` over `toJSON(needs)`; each of
-  the nine contexts (`Lint`, `Script checks`, ...) is a sub-verdict printed with
+  the contexts (`Fake Discord E2E`, `Lint`, `Script checks`, ...) is a sub-verdict printed with
   its evidence in the log and step summary, and any failed sub-verdict or
   unjudged need fails the job. The pin step first compares the SHA-256 of the
   judge and of the gate itself, then runs only the verified gate copy; its
@@ -196,10 +196,11 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
+  | `fake_e2e` | `changes` | `${{ !github.event.pull_request.draft }}` |
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
@@ -2267,7 +2268,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
-- `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`

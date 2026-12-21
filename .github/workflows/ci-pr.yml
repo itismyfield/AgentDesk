@@ -1274,6 +1274,7 @@ jobs:
       - relay_authority_mutations
       - check_fast_cross_os
       - check_fast_cross_os_targets
+      - fake_e2e
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -1306,8 +1307,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh e4f3f1e42bc2f28b9d1547250ae494f679c40af3ffd5500a1900f5a4f659630e
+          pin scripts/ci/nextest_required.py e86ba281920aa37be165d7bf2064bc0ddcf48c7ca589dc95717513a21ffa2eff
+          pin scripts/check-ci-runner-hardening.sh 7266e0abc5cf45e407dabb07328c721479f321f92b0545db050081f1a05a1c9f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

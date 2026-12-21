@@ -46,10 +46,11 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "check_fast_cross_os",
     "check_fast_cross_os_targets",
 )
-KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence")
+KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence", "fake_e2e")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
+    "Fake Discord E2E",
     "Lint",
     "Script checks",
     "Fast check (ubuntu-latest)",
@@ -900,7 +901,8 @@ OVERRIDDEN = {"high_risk_recovery": "high_risk_recovery", "cross_os_rust": "cros
 N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evidence")
 # The contexts each upstream job decides, written here independently of the judge's table.
 CONTEXTS_OF = {
-    **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
+    **{job: set(REQUIRED_CONTEXTS) - {"Fake Discord E2E"} for job in N_JOBS},
+    "fake_e2e": {"Fake Discord E2E"},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
     **{job: {"Script checks"} for job in nextest_required.SCRIPT_JOBS},
     "dashboard": {"Dashboard (Node 22)"},

@@ -21,6 +21,7 @@ nreq = sys.modules["nextest_required"]
 # Written from the old *_required_context mirrors and design section 1.5, not from the implementation:
 # context -> (N gate, {own job: gate}). A gate lists changes outputs that make the job expected; "!x" means x false.
 EXPECTED = {
+    "Fake Discord E2E": (None, {"fake_e2e": []}),
     "Lint": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
     "Script checks": (["rust_tests"], {job: [] for job in nreq.SCRIPT_JOBS}),
     "Fast check (ubuntu-latest)": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
@@ -38,6 +39,8 @@ ON = {"rust_build": "true", "rust_tests": "true", "rust_or_policy": "true", "rel
 
 def jobs_of(name):
     n_gate, own = EXPECTED[name]
+    if n_gate is None:
+        return own
     build_gate = ["rust_build", *[term for term in n_gate if term != "rust_tests"]]
     return {"rust_build": build_gate, "test_evidence": build_gate,
             "base_compare": n_gate, "rust_tests": n_gate, "test_non_lib": n_gate, **own}
@@ -56,7 +59,6 @@ ALL_JOBS = sorted({job for name in EXPECTED for job in jobs_of(name)})
 
 
 class RequiredGate(unittest.TestCase):
-    """`CI required`: the nine contexts, each N AND its own jobs, failing closed like the old mirror."""
 
     def gate(self, outputs, results, changes="success", pins="success", extra=None):
         """(rc, stdout, summary) of `required-gate`; results override all-success, None drops a need."""
@@ -80,7 +82,7 @@ class RequiredGate(unittest.TestCase):
     def all_success(self, name):
         return {job: "success" for job in jobs_of(name)}
 
-    def test_the_gate_passes_only_with_all_nine_and_reports_each_in_log_and_summary(self):
+    def test_the_gate_passes_only_with_all_contexts_and_reports_each_in_log_and_summary(self):
         self.assertEqual(sorted(nreq.CONTEXTS), sorted(EXPECTED))
         rc, out, summary = self.gate(ON, {})
         self.assertEqual(rc, 0, out)
@@ -142,11 +144,14 @@ class RequiredGate(unittest.TestCase):
 
     def test_reuse_only_waives_the_jobs_covered_by_its_proof(self):
         partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence"), "skipped")
-        full = dict.fromkeys(ALL_JOBS, "skipped")
+        full = {**dict.fromkeys(ALL_JOBS, "skipped"), "fake_e2e": "success"}
         cases = (
             ("sweep", partial, "success", 0),
             ("sweep", {**partial, "base_compare": "skipped"}, "success", 1),
             ("full", full, "success", 0),
+            *((mode, {**baseline, "fake_e2e": result}, "success", 1)
+              for mode, baseline in (("sweep", partial), ("full", full))
+              for result in (None, "skipped", "cancelled", "failure")),
             ("full", {**full, "scripts": "cancelled"}, "success", 1),
             ("full", full, "failure", 1),
             ("unexpected", {}, "success", 1),

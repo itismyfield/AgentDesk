@@ -431,6 +431,7 @@ gh() {
                 self.assertIn("scripts/check-ci-runner-hardening.sh\n", pins["run"])
                 needs = {name: {"result": "skipped"} for name in judge["needs"]}
                 needs["changes"] = {"result": "success", "outputs": {"sweep_cache": "full"}}
+                needs["fake_e2e"] = {"result": "success"}
                 passed, _ = nextest_required.gate_verdict(needs, expected)
                 self.assertEqual(passed, expected == "success")
 
