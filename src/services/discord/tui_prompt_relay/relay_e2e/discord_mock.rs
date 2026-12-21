@@ -29,6 +29,7 @@ pub(crate) struct MintedMessage {
 }
 
 type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
+type NonceMessages = std::collections::HashMap<(u64, u64, String), Value>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 #[derive(Debug)]
@@ -60,6 +61,7 @@ pub(crate) enum NoteAnswer {
 /// silently degrading a scenario into a weaker one.
 #[derive(Clone)]
 pub(crate) struct DiscordMockState {
+    nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
     pub(super) first_placeholder_arrived: Arc<Notify>,
@@ -121,6 +123,7 @@ pub(crate) struct DiscordMockState {
 impl DiscordMockState {
     pub(crate) fn new() -> Self {
         Self {
+            nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
             first_placeholder_arrived: Arc::new(Notify::new()),
@@ -434,6 +437,12 @@ fn mint_message(
     bot: u64,
 ) -> Response {
     let content = adk_runtime::services::tui_o::writer::confirm::echo_text(content);
+    let key = (payload["enforce_nonce"] == true && !payload["nonce"].is_null())
+        .then(|| (channel_id, bot, payload["nonce"].to_string()));
+    let mut nonces = state.nonces.lock().unwrap();
+    if let Some(message) = key.as_ref().and_then(|key| nonces.get(key)) {
+        return Json(message.clone()).into_response();
+    }
     let id = state.message_id();
     let reply_to = payload
         .pointer("/message_reference/message_id")
@@ -455,6 +464,10 @@ fn mint_message(
         .cloned()
         .unwrap_or_else(|| json!([]));
     message["timestamp"] = json!(chrono::Utc::now());
+    message["nonce"] = payload["nonce"].clone();
+    if let Some(key) = key {
+        nonces.insert(key, message.clone());
+    }
     state.record(json!({"post":payload,"channel":channel_id,"id":id,"bot":bot}));
     if state.events.lock().unwrap().is_some() {
         state.seed_history_message(message.clone());

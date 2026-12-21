@@ -595,6 +595,7 @@ async fn scenario(role: &str, wake: Wake) {
                 epoch: 1,
                 reply_to: None,
                 notice_origin: None,
+                nonce: None,
                 local_retry: None,
             })
             .unwrap();

@@ -71,6 +71,7 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
             payload: "normal body".into(),
             anchor_id: 100,
             epoch: 3,
+            nonce: None,
             local_retry: None,
             notice_origin: None,
         })
@@ -146,6 +147,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
             payload: "body".into(),
             anchor_id: 100,
             epoch: 3,
+            nonce: None,
             local_retry: None,
             notice_origin: None,
         })
@@ -205,6 +207,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
                 payload: "x".repeat(1024 * 1024),
                 anchor_id: 200,
                 epoch: 3,
+                nonce: None,
                 local_retry: None,
                 notice_origin: None,
             },
@@ -265,6 +268,7 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
             payload: payload.into(),
             anchor_id: 100,
             epoch: 3,
+            nonce: None,
             local_retry: None,
             notice_origin: None,
         })

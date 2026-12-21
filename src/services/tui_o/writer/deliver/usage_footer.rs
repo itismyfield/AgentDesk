@@ -107,6 +107,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             let record = PieceRecord {
                 tool_card_members: Vec::new(),
                 notice_origin: piece.notice_origin.clone(),
+                nonce: None,
                 local_retry: None,
                 outcome_at: None,
                 unit_key: piece.unit_key.clone(),
