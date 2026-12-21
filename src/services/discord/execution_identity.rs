@@ -29,16 +29,65 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::ExecutionIdentityMode;
 
-use super::tmux::tmux_session_files::read_spawn_nonce;
+use crate::services::session_host::resolve_session_temp_path;
+use crate::services::tmux_common::spawn_markers::SPAWN_NONCE_SUFFIX;
+
+/// Read the per-spawn nonce from the `.spawn_nonce` marker CONTENT. Returns
+/// `None` when the marker is missing/unreadable/empty in BOTH the canonical
+/// persistent location and the legacy `/tmp/` fallback. Unlike a missing mtime
+/// (which the prior design folded into a `#0` key that COLLIDED across
+/// respawns of the same tmux session name), a missing nonce yields `None` so
+/// the key is simply unavailable — never a colliding key that would suppress a
+/// real reset (#3087 Edge 3).
+pub(in crate::services::discord) fn read_spawn_nonce(tmux_session_name: &str) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    tally_spawn_nonce_read(tmux_session_name);
+    let path = resolve_session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX)?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let nonce = raw.trim();
+    if nonce.is_empty() {
+        return None;
+    }
+    Some(nonce.to_string())
+}
+
+/// #5399: per-session tally of `read_spawn_nonce` entries, so a test can assert
+/// that a mode which would discard the answer makes no marker read at all.
+///
+/// Keyed by session name rather than kept as one process-wide counter: the lib
+/// suite runs tests in parallel and other marker readers do not hold the shared
+/// test env lock, so a global tally would drift under an unrelated test. Every
+/// entry is counted, including one whose path does not resolve — the assertion
+/// is about the attempt, not about finding a marker.
+#[cfg(any(test, feature = "test-support"))]
+static SPAWN_NONCE_READS_BY_SESSION: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(any(test, feature = "test-support"))]
+fn tally_spawn_nonce_read(tmux_session_name: &str) {
+    *SPAWN_NONCE_READS_BY_SESSION
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .entry(tmux_session_name.to_string())
+        .or_default() += 1;
+}
+
+/// How many times `read_spawn_nonce` has been entered for `tmux_session_name`
+/// in this process.
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_nonce_reads_for(tmux_session_name: &str) -> u64 {
+    SPAWN_NONCE_READS_BY_SESSION
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(tmux_session_name)
+        .copied()
+        .unwrap_or(0)
+}
 
 // Herdr executions compare the stored hosted record, not a `.spawn_nonce` marker.
 #[path = "execution_identity/herdr_observation.rs"]
 pub(crate) mod herdr_observation;
-
-/// #5399: re-exported here because `tmux_session_files` is private to `tmux`,
-/// while the fence whose reads it tallies lives in `tmux_watcher_registry`.
-#[cfg(any(test, feature = "test-support"))]
-pub use super::tmux::tmux_session_files::spawn_nonce_reads_for;
 
 /// One tmux session's execution identity as the on-disk markers describe it.
 ///

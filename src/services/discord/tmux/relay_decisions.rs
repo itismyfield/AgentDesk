@@ -47,7 +47,7 @@ pub(in crate::services::discord) async fn sniff_background_agent_pending_for_com
     .unwrap_or(claude)
 }
 
-pub(super) fn record_watcher_invariant(
+pub(in crate::services::discord) fn record_watcher_invariant(
     condition: bool,
     provider: Option<&ProviderKind>,
     channel_id: ChannelId,

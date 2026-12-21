@@ -8,5 +8,5 @@ mod tmux;
 mod witness;
 
 pub(in crate::services::discord) use herdr::notice as herdr_notice;
-pub(in crate::services::discord) use recovery::{kick, resume_owed};
-pub(in crate::services::discord) use tmux::{Restart, restart};
+pub(in crate::services::discord) use recovery::{Restart, kick, resume_owed};
+pub(in crate::services::discord) use tmux::restart;

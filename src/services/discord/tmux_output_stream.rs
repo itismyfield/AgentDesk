@@ -54,8 +54,7 @@ pub fn build_watcher_placeholder_status_block(
     status_block
 }
 
-#[path = "tmux_output_stream/native_codex.rs"]
-mod native_codex;
+use crate::services::discord::native_codex;
 pub use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines, process_watcher_lines_for_turn,
 };

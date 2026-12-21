@@ -1,7 +1,8 @@
 //! Render messages decoded by the canonical Codex rollout parser through the
 //! watcher's existing normalized-event path. Raw byte offsets stay in the
 //! outer reader; normalized render bytes never become source coordinates.
-use super::*;
+use crate::services::provider::ProviderKind;
+use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
 
 pub fn watcher_source_witness(
     provider: &ProviderKind,

@@ -2293,3 +2293,14 @@ mod tests {
         );
     }
 }
+
+#[cfg(unix)]
+pub mod terminal_long_chunks;
+
+#[cfg(unix)]
+#[path = "delivery_record/confirmed_end.rs"]
+mod confirmed_end;
+#[cfg(unix)]
+pub use confirmed_end::{WatcherDeliveryTarget, advance_watcher_confirmed_end};
+#[cfg(unix)]
+pub(in crate::services::discord) use confirmed_end::advance_watcher_confirmed_end_for_generation;

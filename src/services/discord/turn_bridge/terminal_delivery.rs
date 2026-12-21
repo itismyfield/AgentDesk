@@ -4,7 +4,7 @@ use super::super::inflight::CodexRange;
 #[cfg(unix)]
 use super::super::outbound::delivery_record as dr;
 #[cfg(unix)]
-use super::super::tmux::tmux_watcher::terminal_long_chunks as watcher_mutation;
+use super::super::outbound::delivery_record::terminal_long_chunks as watcher_mutation;
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 

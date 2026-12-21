@@ -1,7 +1,35 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
+use crate::services::provider::SessionProbe;
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
+
+/// Transcript-poll callbacks: the legacy tmux probe for a local tmux session; for another
+/// or unknown host the poll never reads dead and takes readiness from the transcript alone.
+pub fn host_poll_probe(
+    tmux_session_name: Option<&str>,
+    provider: ProviderKind,
+    runtime_kind: Option<RuntimeHandoffKind>,
+    transcript: &str,
+) -> SessionProbe {
+    let Some(name) = tmux_session_name else {
+        let transcript = std::path::PathBuf::from(transcript);
+        return SessionProbe::new(
+            || true,
+            move || {
+                crate::services::tui_turn_state::jsonl_ready_for_input(
+                    &provider,
+                    runtime_kind,
+                    &transcript,
+                    None,
+                )
+                .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
+            },
+        );
+    };
+    let (name, transcript) = (name.to_string(), transcript.to_string());
+    SessionProbe::tmux_with_structured_output(name, provider, runtime_kind, transcript)
+}
 
 mod submitted {
     use super::Attached;
@@ -633,8 +661,7 @@ pub(super) fn observe(
     let (mut terminal, mut unconfirmed) = (None, false);
     if early.is_none() {
         let kind = Some(RuntimeHandoffKind::ClaudeTui);
-        let probe =
-            super::super::host_gate::host_poll_probe(None, ProviderKind::Claude, kind, &transcript);
+        let probe = host_poll_probe(None, ProviderKind::Claude, kind, &transcript);
         let cancel = turn.cancel.clone();
         if let Some(token) = cancel.as_ref()
             && herdr_provider_terminal_only(Some(token)).is_some()

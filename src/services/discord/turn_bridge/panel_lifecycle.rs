@@ -111,7 +111,7 @@ pub(super) async fn refresh_session_panel_line_from_lifecycle(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .and_then(super::super::tmux::session_panel_instance_key);
+        .and_then(session_panel_instance_key);
     #[cfg(not(unix))]
     let session_instance_key = Option::<String>::None;
     let channel_id_text = channel_id.get().to_string();
@@ -172,4 +172,33 @@ pub(super) async fn ensure_active_placeholder_card<G: TurnGateway + ?Sized>(
         .placeholder_controller
         .ensure_active(gateway, key, input)
         .await
+}
+
+#[cfg(unix)]
+/// Build the stable session-INSTANCE key the status panel uses to detect a
+/// genuine new-session boundary (#3087): `"{tmux_session_name}#{nonce}"`, where
+/// `nonce` is the per-spawn `.spawn_nonce` marker CONTENT (a v4 UUID). The nonce
+/// is written once per spawn and never touched by the live wrapper, so this key
+/// is invariant across every status tick and every TURN of one session, and
+/// across the `None`→`Some` provider-session-id assignment — yet it changes on a
+/// real respawn (`/clear`, idle-timeout, cancel→respawn, …) because each spawn
+/// mints a fresh UUID.
+///
+/// Returns `None` when `tmux_session_name` is blank OR no readable nonce exists
+/// yet (headless / pre-spawn / unreadable marker). Crucially, a missing nonce
+/// yields `None` rather than a `{name}#0` key: a `None` key is gated NOT to
+/// reset on the `None`→`Some` availability transition (so no false reset) AND
+/// does not collide across respawns of the same name (so no suppressed real
+/// reset — the provider-session delta remains the secondary boundary). This is
+/// the codex Edge-3/Edge-4 fix: switching from mtime (non-unique, missing→`#0`
+/// collision) to a per-spawn nonce (unique, missing→`None`).
+pub(in crate::services::discord) fn session_panel_instance_key(
+    tmux_session_name: &str,
+) -> Option<String> {
+    let name = tmux_session_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let nonce = crate::services::discord::execution_identity::read_spawn_nonce(name)?;
+    Some(format!("{name}#{nonce}"))
 }

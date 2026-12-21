@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::tui_o::cutover::BodySite;
-#[path = "tmux_watcher/cancel_handoff.rs"]
+#[path = "relay_coord/cancel_handoff.rs"]
 pub mod cancel_handoff;
 use crate::services::discord::InflightTurnState;
 use crate::services::discord::outbound::delivery_record as dr; // #3089 B2b
@@ -133,7 +133,7 @@ mod terminal_readiness;
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
 
-#[path = "tmux_watcher/utf8_chunk_decoder.rs"]
+#[path = "outbound/delivery_record/utf8_chunk_decoder.rs"]
 pub mod utf8_chunk_decoder;
 
 #[path = "tmux_watcher/jsonl_rotation.rs"]

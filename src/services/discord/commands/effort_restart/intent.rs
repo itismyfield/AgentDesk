@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::codex::herdr_turn::restart_intent::EffortResume;
 use crate::services::discord::SharedData;
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, Request};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -91,4 +94,15 @@ pub(in crate::services::discord) async fn herdr_resume(
             retired_nonce,
         })
     }))
+}
+
+/// Whether the channel's owner takes a synthetic start, the only path a continuation has.
+pub(super) async fn owner_takes(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    use crate::services::discord::queue_io::input_owner::{ingress, origin::InputOrigin};
+    ingress::execution(provider, channel.get()).owner_takes(InputOrigin::HttpStart)
+        && matches!(ingress::adopt(shared, provider, channel).await, Ok(true))
 }

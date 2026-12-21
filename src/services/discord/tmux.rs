@@ -38,10 +38,11 @@ mod relay_decisions;
 #[path = "tmux/turn_lifecycle.rs"]
 mod turn_lifecycle;
 
+pub(in crate::services::discord) use self::relay_decisions::record_watcher_invariant;
 pub use self::relay_decisions::should_gate_completion_for_tui_quiescence;
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
 use self::relay_decisions::{
-    advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
+    advance_buffer_start_offset, is_terminal_finalize_stop_candidate,
     should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
     watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
     watcher_stop_decision_after_terminal_finalize,
@@ -63,7 +64,7 @@ mod monitor_auto_turn_inflight;
 #[cfg(test)]
 #[path = "tmux/n1a_monitor_tests.rs"]
 mod n1a_monitor_tests;
-#[path = "tmux_placeholder_suppression/mod.rs"]
+#[path = "placeholder_cleanup/suppression/mod.rs"]
 mod placeholder_suppression;
 #[path = "tmux_session_files.rs"]
 pub(super) mod tmux_session_files;
@@ -78,7 +79,7 @@ use self::placeholder_suppression::*;
 pub use self::tmux_session_files::committed_frontier_for_current_generation;
 pub use self::tmux_session_files::reset_relay_watermark_on_generation_change;
 pub use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
-pub(super) use self::tmux_session_files::session_panel_instance_key;
+pub(super) use super::turn_bridge::session_panel_instance_key;
 use self::tmux_session_files::{
     preserve_session_generation_mtime_after_write,
     reset_stale_local_relay_offset_if_output_regressed, sweep_orphan_session_files,
@@ -101,7 +102,7 @@ pub use watcher_lifecycle::ReaderStartObservation;
 const READY_FOR_INPUT_IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const SOFT_TERMINAL_DEBOUNCE: Duration = Duration::from_millis(1500);
 pub(super) const WATCHER_ACTIVITY_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
-#[path = "tmux_kill_policy.rs"]
+#[path = "turn_stop/recent_turn_stop.rs"]
 mod tmux_kill_policy;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::tmux_kill_policy::recent_turn_stop_for_channel;
@@ -689,109 +690,8 @@ async fn start_monitor_auto_turn_when_available(
     }
 }
 
-/// Monotonic-CAS advance of the channel's `confirmed_end_offset` watermark to
-/// `committed_end_offset`, pairing the pre-CAS `.generation` mtime on a real
-/// advance and recording the `tmux_confirmed_end_monotonic` invariant. #3041
-/// P1-1 makes this `pub(in crate::services::discord)`. The watcher commits its
-/// delivery lease and then calls this to advance the watermark INLINE
-/// (synchronously) on a `Delivered` outcome — the lease commit + this inline
-/// advance are the single thing that advances the watermark for the watcher
-/// terminal path (§5.2). (The `TurnFinalizer` actor's `CommitDelivery`/
-/// `ReleaseDelivery` handlers are DORMANT — retained for a later phase, NOT the
-/// live watcher path after the R2 revert.) The monotonic CAS keeps the advance
-/// idempotent: a second `Delivered` commit of an already-confirmed range
-/// observes `cur >= committed_end_offset` and does not move (and does not
-/// refresh the mtime), so no double-advance.
-pub fn advance_watcher_confirmed_end(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    committed_end_offset: u64,
-    context: &'static str,
-) {
-    let generation_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
-    let _ = advance_watcher_confirmed_end_inner(
-        WatcherDeliveryTarget {
-            shared,
-            provider,
-            channel_id,
-            tmux_session_name,
-        },
-        committed_end_offset,
-        (generation_mtime_ns != 0).then_some(generation_mtime_ns),
-        context,
-    );
-}
-
-/// Advance a delivery range only for the immutable source generation captured
-/// with its bytes. Callers hold the relay-frontier mutation guard, so reset
-/// incarnation is stable while this validates and advances.
-pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation(
-    target: WatcherDeliveryTarget<'_>,
-    committed_end_offset: u64,
-    source_generation_mtime_ns: i64,
-    context: &'static str,
-) -> bool {
-    if source_generation_mtime_ns == 0
-        || read_generation_file_mtime_ns(target.tmux_session_name) != source_generation_mtime_ns
-    {
-        return false;
-    }
-    advance_watcher_confirmed_end_inner(
-        target,
-        committed_end_offset,
-        Some(source_generation_mtime_ns),
-        context,
-    )
-}
-
-/// The `(shared state, provider, channel, tmux session)` tuple every watcher
-/// delivery advance is scoped to. Bundled so the guarded funnel's helpers stay
-/// within the argument-count ratchet instead of carrying an `allow`.
-#[derive(Clone, Copy)]
-pub struct WatcherDeliveryTarget<'a> {
-    pub shared: &'a SharedData,
-    pub provider: &'a ProviderKind,
-    pub channel_id: ChannelId,
-    pub tmux_session_name: &'a str,
-}
-
-fn advance_watcher_confirmed_end_inner(
-    target: WatcherDeliveryTarget<'_>,
-    committed_end_offset: u64,
-    mtime_at_attempt: Option<i64>,
-    context: &'static str,
-) -> bool {
-    let WatcherDeliveryTarget {
-        shared,
-        provider,
-        channel_id,
-        tmux_session_name,
-    } = target;
-    let relay_coord = shared.tmux_relay_coord(channel_id);
-    let confirmed_end =
-        relay_coord.advance_untyped_frontier(committed_end_offset, mtime_at_attempt);
-    let confirmed_reached_current = confirmed_end >= committed_end_offset;
-    record_watcher_invariant(
-        confirmed_reached_current,
-        Some(provider),
-        channel_id,
-        "tmux_confirmed_end_monotonic",
-        context,
-        "watcher confirmed_end_offset must reach the committed tmux output end",
-        serde_json::json!({
-            "current_offset": committed_end_offset,
-            "confirmed_end": confirmed_end,
-            "tmux_session_name": tmux_session_name,
-        }),
-    );
-    debug_assert!(
-        confirmed_reached_current,
-        "watcher confirmed_end_offset must reach committed output end"
-    );
-    confirmed_reached_current
-}
+pub use super::outbound::delivery_record::{WatcherDeliveryTarget, advance_watcher_confirmed_end};
+pub(in crate::services::discord) use super::outbound::delivery_record::advance_watcher_confirmed_end_for_generation;
 
 async fn drain_watcher_output_tail_to_eof(
     output_path: &str,

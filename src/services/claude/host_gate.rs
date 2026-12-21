@@ -1,12 +1,12 @@
 //! Host evidence a Claude turn reads before it probes, kills or launches a tmux session by
 //! name, and the output-poll probe that evidence allows.
 
-use crate::services::agent_protocol::RuntimeHandoffKind;
 #[cfg(unix)]
 use crate::services::provider::session_probe::{
     SessionLiveness, SessionProbeTarget, observe_session_liveness,
 };
-use crate::services::provider::{ProviderKind, SessionProbe};
+#[cfg(test)]
+use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::session_host::{
     self, HostKind, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
@@ -142,33 +142,6 @@ pub(super) fn live_pane(tmux_session_name: &str, session_exists: bool) -> Result
             ))
         }
     }
-}
-
-/// Transcript-poll callbacks: the legacy tmux probe for a local tmux session; for another
-/// or unknown host the poll never reads dead and takes readiness from the transcript alone.
-pub fn host_poll_probe(
-    tmux_session_name: Option<&str>,
-    provider: ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-    transcript: &str,
-) -> SessionProbe {
-    let Some(name) = tmux_session_name else {
-        let transcript = std::path::PathBuf::from(transcript);
-        return SessionProbe::new(
-            || true,
-            move || {
-                crate::services::tui_turn_state::jsonl_ready_for_input(
-                    &provider,
-                    runtime_kind,
-                    &transcript,
-                    None,
-                )
-                .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
-            },
-        );
-    };
-    let (name, transcript) = (name.to_string(), transcript.to_string());
-    SessionProbe::tmux_with_structured_output(name, provider, runtime_kind, transcript)
 }
 
 #[cfg(test)]

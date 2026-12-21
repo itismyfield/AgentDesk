@@ -92,7 +92,7 @@ pub use herdr::contract::ServerWitness;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr::model::HerdrEndpoint;
 pub use herdr::policy;
-pub use herdr_gate::legacy_return;
+pub use herdr_gate::retired_execution;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr_gate::shut_execution_for_test;
 pub use herdr_gate::{execution_closing, restore_execution_fence, try_notice_fence};

@@ -7,90 +7,9 @@ use poise::serenity_prelude::ChannelId;
 use std::io::{Read, Seek, Write};
 
 use super::SharedData;
-use crate::services::tmux_common::spawn_markers::{
-    SPAWN_NONCE_SUFFIX, read_generation_file_mtime_ns,
-};
-
-/// Read the per-spawn nonce from the `.spawn_nonce` marker CONTENT. Returns
-/// `None` when the marker is missing/unreadable/empty in BOTH the canonical
-/// persistent location and the legacy `/tmp/` fallback. Unlike a missing mtime
-/// (which the prior design folded into a `#0` key that COLLIDED across
-/// respawns of the same tmux session name), a missing nonce yields `None` so
-/// the key is simply unavailable — never a colliding key that would suppress a
-/// real reset (#3087 Edge 3).
-pub(in crate::services::discord) fn read_spawn_nonce(tmux_session_name: &str) -> Option<String> {
-    #[cfg(any(test, feature = "test-support"))]
-    tally_spawn_nonce_read(tmux_session_name);
-    let path = resolve_session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX)?;
-    let raw = std::fs::read_to_string(&path).ok()?;
-    let nonce = raw.trim();
-    if nonce.is_empty() {
-        return None;
-    }
-    Some(nonce.to_string())
-}
-
-/// #5399: per-session tally of `read_spawn_nonce` entries, so a test can assert
-/// that a mode which would discard the answer makes no marker read at all.
-///
-/// Keyed by session name rather than kept as one process-wide counter: the lib
-/// suite runs tests in parallel and other marker readers do not hold the shared
-/// test env lock, so a global tally would drift under an unrelated test. Every
-/// entry is counted, including one whose path does not resolve — the assertion
-/// is about the attempt, not about finding a marker.
-#[cfg(any(test, feature = "test-support"))]
-static SPAWN_NONCE_READS_BY_SESSION: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, u64>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-fn tally_spawn_nonce_read(tmux_session_name: &str) {
-    *SPAWN_NONCE_READS_BY_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .entry(tmux_session_name.to_string())
-        .or_default() += 1;
-}
-
-/// How many times `read_spawn_nonce` has been entered for `tmux_session_name`
-/// in this process.
-#[cfg(any(test, feature = "test-support"))]
-pub fn spawn_nonce_reads_for(tmux_session_name: &str) -> u64 {
-    SPAWN_NONCE_READS_BY_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(tmux_session_name)
-        .copied()
-        .unwrap_or(0)
-}
-
-/// Build the stable session-INSTANCE key the status panel uses to detect a
-/// genuine new-session boundary (#3087): `"{tmux_session_name}#{nonce}"`, where
-/// `nonce` is the per-spawn `.spawn_nonce` marker CONTENT (a v4 UUID). The nonce
-/// is written once per spawn and never touched by the live wrapper, so this key
-/// is invariant across every status tick and every TURN of one session, and
-/// across the `None`→`Some` provider-session-id assignment — yet it changes on a
-/// real respawn (`/clear`, idle-timeout, cancel→respawn, …) because each spawn
-/// mints a fresh UUID.
-///
-/// Returns `None` when `tmux_session_name` is blank OR no readable nonce exists
-/// yet (headless / pre-spawn / unreadable marker). Crucially, a missing nonce
-/// yields `None` rather than a `{name}#0` key: a `None` key is gated NOT to
-/// reset on the `None`→`Some` availability transition (so no false reset) AND
-/// does not collide across respawns of the same name (so no suppressed real
-/// reset — the provider-session delta remains the secondary boundary). This is
-/// the codex Edge-3/Edge-4 fix: switching from mtime (non-unique, missing→`#0`
-/// collision) to a per-spawn nonce (unique, missing→`None`).
-pub(in crate::services::discord) fn session_panel_instance_key(
-    tmux_session_name: &str,
-) -> Option<String> {
-    let name = tmux_session_name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let nonce = read_spawn_nonce(name)?;
-    Some(format!("{name}#{nonce}"))
-}
+use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
+#[cfg(test)]
+use crate::services::discord::execution_identity::read_spawn_nonce;
 
 #[cfg(any(test, feature = "test-support"))]
 type PreserveMtimeAfterMetadataHook = std::sync::Arc<dyn Fn() + Send + Sync + 'static>;
@@ -242,28 +161,6 @@ fn warn_preserve_mtime_failure(path: &str, context: &str, operation: &str, error
     );
 }
 
-/// Decide what watermark a stale-output regression (current EOF lower than
-/// `confirmed`) should land on, based on whether the wrapper instance is
-/// the same one that advanced the watermark in the first place.
-///
-/// - Same wrapper (`.generation` mtime unchanged): mid-flight rotation
-///   (`truncate_jsonl_head_safe` rename). The byte stream beyond the
-///   surviving content is genuinely new, so we pin to `observed_output_end`
-///   to avoid re-relaying surviving content (PR #1256 intent).
-/// - Different wrapper (mtime changed, mtime missing, or first observation
-///   with stored mtime == 0): cancel→respawn or any fresh spawn. The
-///   current file is fully new content — reset to 0 so the watcher walks
-///   it from the beginning (#1270 regression fix).
-pub(super) fn watermark_after_output_regression(
-    stored_generation_mtime_ns: i64,
-    current_generation_mtime_ns: i64,
-    observed_output_end: u64,
-) -> u64 {
-    let same_wrapper = stored_generation_mtime_ns != 0
-        && stored_generation_mtime_ns == current_generation_mtime_ns;
-    if same_wrapper { observed_output_end } else { 0 }
-}
-
 /// #3358 round 2 — gate the committed relay frontier on same-generation identity
 /// for the synthetic-inflight carry-forward. Returns `Some(committed)` ONLY when
 /// the watermark provably belongs to the CURRENT wrapper instance: it is non-zero
@@ -316,122 +213,11 @@ pub fn committed_frontier_for_current_generation(
     )
 }
 
-/// Reset the shared relay watermark when the `.generation` mtime has CHANGED
-/// since the watermark was committed (#3016 #3017 codex r6/r7). This is the
-/// "different wrapper → reset to 0" case that
-/// `reset_stale_relay_watermark_if_output_regressed` MISSES: that helper only
-/// resets when the current EOF is LOWER than the stored watermark, but a
-/// respawned same-named wrapper whose fresh JSONL has already grown PAST the
-/// previous wrapper's watermark never trips the EOF-regression check. Both the
-/// tmux watcher and the idle-JSONL relay call this before consulting the
-/// committed offset for the no-inflight dedup, so a fresh wake/background result
-/// whose consumed end is below the stale watermark is not wrongly suppressed.
-///
-/// Returns `true` when it reset the watermark. No-op (returns `false`) when the
-/// wrapper identity is unchanged, the watermark is already 0, or either
-/// `.generation` mtime is unavailable (0) — in which case the EOF-regression
-/// path remains the authority.
-pub fn reset_relay_watermark_on_generation_change(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    context: &str,
-) -> bool {
-    let relay_coord = shared.tmux_relay_coord(channel_id);
-    let stored_gen_mtime_ns = relay_coord
-        .confirmed_end_generation_mtime_ns
-        .load(std::sync::atomic::Ordering::Acquire);
-    let current_gen_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
-    let different_wrapper = stored_gen_mtime_ns != 0
-        && current_gen_mtime_ns != 0
-        && stored_gen_mtime_ns != current_gen_mtime_ns;
-    if !different_wrapper {
-        return false;
-    }
-    let watermark = relay_coord
-        .confirmed_end_offset
-        .load(std::sync::atomic::Ordering::Acquire);
-    if watermark == 0 {
-        return false;
-    }
-    if relay_coord.reset_confirmed_frontier_with_generation(
-        watermark,
-        0,
-        Some(current_gen_mtime_ns),
-    ) {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!(
-            "  [{ts}] 👁 Reset relay watermark on wrapper generation change for {} (channel {}, context={}, stale_watermark={}, stored_gen_mtime={}, current_gen_mtime={})",
-            tmux_session_name,
-            channel_id.get(),
-            context,
-            watermark,
-            stored_gen_mtime_ns,
-            current_gen_mtime_ns
-        );
-        return true;
-    }
-    false
-}
+pub use self::relay_watermark::{reset_relay_watermark_on_generation_change, reset_stale_relay_watermark_if_output_regressed};
+use self::relay_watermark::watermark_after_output_regression;
 
-pub fn reset_stale_relay_watermark_if_output_regressed(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    observed_output_end: u64,
-    context: &str,
-) -> bool {
-    let relay_coord = shared.tmux_relay_coord(channel_id);
-    let mut confirmed = relay_coord
-        .confirmed_end_offset
-        .load(std::sync::atomic::Ordering::Acquire);
-
-    while confirmed != 0 && observed_output_end < confirmed {
-        let stored_gen_mtime_ns = relay_coord
-            .confirmed_end_generation_mtime_ns
-            .load(std::sync::atomic::Ordering::Acquire);
-        let current_gen_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
-        let new_watermark = watermark_after_output_regression(
-            stored_gen_mtime_ns,
-            current_gen_mtime_ns,
-            observed_output_end,
-        );
-
-        if relay_coord.reset_confirmed_frontier_with_generation(
-            confirmed,
-            new_watermark,
-            Some(current_gen_mtime_ns),
-        ) {
-            relay_coord
-                .last_relay_ts_ms
-                .store(0, std::sync::atomic::Ordering::Release);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] 👁 Reset stale tmux relay watermark for {} (channel {}, context={}, observed_output_end={}, stale_confirmed_end={}, new_watermark={}, generation_mtime_changed={})",
-                tmux_session_name,
-                channel_id.get(),
-                context,
-                observed_output_end,
-                confirmed,
-                new_watermark,
-                stored_gen_mtime_ns != current_gen_mtime_ns
-            );
-            return true;
-        }
-        let observed = relay_coord
-            .confirmed_end_offset
-            .load(std::sync::atomic::Ordering::Acquire);
-        if observed == confirmed {
-            // An admitted frontier mutation currently owns this incarnation.
-            // Yield this tick rather than spin on the async executor thread;
-            // the next watcher tick will retry the still-observable regression.
-            return false;
-        }
-        confirmed = observed;
-    }
-
-    false
-}
+#[path = "session_relay_sink/idle_jsonl/relay_watermark.rs"]
+mod relay_watermark;
 
 pub(super) fn reset_stale_local_relay_offset_if_output_regressed(
     last_relayed_offset: &mut Option<u64>,
@@ -618,7 +404,7 @@ mod tests {
         source_authority_contention_key_for_tests,
     };
     use crate::services::tmux_common::spawn_markers::{
-        self, stamp_session_generation_marker, stamp_spawn_markers, write_spawn_nonce,
+        self, SPAWN_NONCE_SUFFIX, stamp_session_generation_marker, stamp_spawn_markers, write_spawn_nonce,
     };
     use std::io;
     use std::sync::{Arc, Mutex};

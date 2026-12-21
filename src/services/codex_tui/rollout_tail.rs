@@ -1,9 +1,11 @@
+mod confirmed_dead_pane;
 mod discovery;
 mod handoff;
 mod options;
 pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
+use confirmed_dead_pane::ConfirmedDeadPane;
 use discovery::{latest_rollout_for_cwd_and_session_since, rollout_file_len, same_path};
 use handoff::{
     discord_handoff_tail_options, pane_busy_probe_for_tmux,
@@ -24,7 +26,6 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
-use crate::services::session_host::legacy_collapse::ConfirmedDeadPane;
 use parser::{
     RolloutParseState, emit_done, process_rollout_line_bytes,
     task_complete_fallback_supersedes_final_text,

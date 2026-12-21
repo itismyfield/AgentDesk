@@ -307,6 +307,9 @@ pub mod services {
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
+        #[cfg(unix)]
+        #[path = "session_relay_sink/native_codex.rs"]
+        pub mod native_codex;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         pub mod terminal_delivery_custody;
@@ -317,6 +320,7 @@ pub mod services {
         #[cfg(unix)]
         pub mod tmux_overload_retry;
         #[cfg(unix)]
+        #[path = "formatting/restart_marker/handoff.rs"]
         pub mod tmux_restart_handoff;
         pub mod tmux_watcher_registry;
         pub mod tui_direct_abort_marker;

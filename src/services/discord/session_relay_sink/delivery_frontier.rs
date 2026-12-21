@@ -4,7 +4,7 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{SessionRelayDelivery, SinkDeliveryLeaseGuard};
 use crate::services::discord::tmux::WatcherDeliveryTarget;
-use crate::services::discord::tmux::tmux_watcher::terminal_long_chunks::{
+use crate::services::discord::outbound::delivery_record::terminal_long_chunks::{
     WatcherDeliveryIdentity, WatcherDeliveryMutation, begin_watcher_delivery_mutation,
     watcher_delivery_identity,
 };

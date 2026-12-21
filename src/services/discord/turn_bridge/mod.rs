@@ -1,4 +1,4 @@
-mod activity_heartbeat;
+pub(in crate::services::discord) mod activity_heartbeat;
 pub mod before_start_stop;
 pub mod bridge_entry_persist;
 pub mod bridge_latency_spans;
@@ -69,6 +69,8 @@ use crate::services::memory::{
 };
 use crate::services::provider::cancel_requested;
 use output_lifecycle::BridgeOutputOwner;
+#[cfg(unix)]
+pub(in crate::services::discord) use panel_lifecycle::session_panel_instance_key;
 pub(super) use panel_lifecycle::record_placeholder_live_event;
 pub use panel_lifecycle::{emit_session_strategy_lifecycle, process_resumed_event};
 use panel_lifecycle::{ensure_active_placeholder_card, refresh_session_panel_line_from_lifecycle};

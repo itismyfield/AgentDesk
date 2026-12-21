@@ -178,26 +178,8 @@ pub(super) fn should_resume_watcher_after_turn(
     !defer_watcher_resume && !(has_local_queued_turns && can_chain_locally)
 }
 
-fn datetime_from_unix_nanos(unix_nanos: i64) -> Option<chrono::DateTime<chrono::Utc>> {
-    if unix_nanos <= 0 {
-        return None;
-    }
-    let secs = unix_nanos.div_euclid(1_000_000_000);
-    let nanos = unix_nanos.rem_euclid(1_000_000_000) as u32;
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos)
-}
-
-pub(in crate::services::discord) fn runtime_activity_heartbeat_at(
-    tmux_session_name: &str,
-    fallback_now: chrono::DateTime<chrono::Utc>,
-) -> chrono::DateTime<chrono::Utc> {
-    datetime_from_unix_nanos(
-        crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
-            tmux_session_name,
-        ),
-    )
-    .unwrap_or(fallback_now)
-}
+#[cfg(test)]
+use super::turn_bridge::activity_heartbeat::runtime_activity_heartbeat_at;
 
 fn tui_direct_watcher_synthetic_inflight_shape_matches(
     state: Option<&InflightTurnState>,

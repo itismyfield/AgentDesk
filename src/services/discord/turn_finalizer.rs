@@ -55,6 +55,7 @@ pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
 pub(in crate::services::discord) mod transcript_lines;
+pub use transcript_lines::{WatcherToolState, process_watcher_lines, process_watcher_lines_for_turn};
 pub mod watcher_backstop;
 
 pub use cleanup::SyntheticClaimSnapshot;
