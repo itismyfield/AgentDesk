@@ -1338,7 +1338,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh d113f20cd47b8fd53e4b0e4789c489909c60dfc9b83b85717ce046d09568c825
+          pin scripts/check-ci-runner-hardening.sh 3da8b4d3b177f3830c6d9531647ce500d6c61efde17a8df381a251b59bcc3fe3
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -2045,7 +2045,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
       - name: Run script checks

@@ -310,7 +310,7 @@ module PrNextestWiring
     env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "census"
     env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
     timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
-    depth = %w[census contracts guards e2e].include?(shard) ? "0" : "2"
+    depth = %w[census contracts contracts2 guards e2e].include?(shard) ? "0" : "2"
     windows_steps = if shard == "windows"
       rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
       rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
