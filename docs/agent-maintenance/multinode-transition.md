@@ -1,14 +1,8 @@
-<!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
-<!-- doc-path-refs: removed policies/00-pr-tracking.js policies/review-automation.js src/db/auto_queue/claim.rs src/db/auto_queue/slots.rs src/db/dispatches/outbox src/db/dispatches/outbox/claim.rs -->
-<!-- doc-path-refs: removed src/db/dispatches/outbox/delivery.rs src/db/dispatches/outbox/retry.rs src/engine/ops/db_ops.rs src/engine/ops/pr_tracking_ops.rs src/github/triage.rs -->
-<!-- doc-path-refs: removed src/server/routes/dispatches/outbox.rs src/server/routes/dispatches/thread_reuse.rs src/services/auto_queue/runtime.rs src/services/dispatches/discord_delivery/guard.rs -->
-<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_queue.rs -->
 # Multinode Transition
-<!-- doc-path-refs: removed src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/server/routes/dispatches/thread_reuse.rs src/services/discord/commands/voice.rs src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/voice_barge_in/progress_playback.rs src/services/dispatches/discord_delivery/thread_reuse.rs src/voice/tts/edge.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/commands/voice.rs src/services/discord/voice_barge_in/progress_playback.rs src/services/discord/voice_lifecycle.rs src/voice/cancel_tombstone.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/tts/edge.rs -->
-
-> Last refreshed: 2026-08-15 (against #5071 T2-W S-W3 intake-delivery sweep).
+> Last refreshed: 2026-12-21 (against `main` @ `209cb443c3`).
 
 ### Audited touches
 - 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
@@ -239,12 +233,6 @@
   the flag is default-ON (opt-out via `AGENTDESK_SINGLE_MESSAGE_PANEL=0|false`).
   Gateway lease, startup order, worker ownership, and singleton assumptions are
   unchanged.
-- 2026-06-17 audit note (#3548): PR analyzer hygiene guard work is confined to
-  `scripts/analyze_prs.py`; gateway lease, startup order, worker ownership, and
-  singleton assumptions are unchanged.
-- 2026-06-17 audit note (#3546): SQLite rowid compatibility work is confined to
-  `src/engine/ops/db_ops.rs`; gateway lease, startup order, worker ownership,
-  and singleton assumptions are unchanged.
 - invariants: `singleton_on_leader`,
   `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix` only before #876/#877. New gateway, reconnect,
@@ -306,12 +294,11 @@
 - canonical_modules: none in JS — `policies/merge-automation.js` (removed) (terminal
   cards, direct pushes, auto-merge) was removed in #5716 slice B. GitHub issue
   mutation lives in `src/github/mod.rs` (`comment_issue_with`,
-  `create_issue_with_options`, `close_issue_with`), `src/github/triage.rs`
-  (`write_back_inferred_agent_label`), and `src/server/routes/github.rs`
+  `create_issue_with_options`, `close_issue_with`) and `src/server/routes/github.rs`
   (`create_issue`).
 - legacy_modules: none. The removed policy was the last JS merge surface.
-- do_not_edit_without_migration_plan: `policies/review-automation.js` create-pr
-  handoff and `policies/00-pr-tracking.js` tracking paths (#5716 slice B).
+- do_not_edit_without_migration_plan: none (the former JS review/PR-tracking
+  policies were removed).
 - active_callsite_coverage: single-node policy engine. The current flow assumes
   one automation owner is allowed to run `git push`, `gh issue edit`, `gh issue
   create`, and `gh pr merge --auto`.
@@ -388,35 +375,6 @@
 - tests: node-local MCP routing and expired-worker routing rejection.
 - related_issues: #876, #879, #884.
 
-### `multinode / dispatch_outbox`
-
-- feature: `multinode / dispatch_outbox`
-- canonical_modules: `src/server/worker_registry.rs` (`WORKER_SPECS`) registers
-  the worker, `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`) claims PostgreSQL rows
-  with `FOR UPDATE SKIP LOCKED`, `src/services/dispatches/outbox_queue.rs`
-  (`process_outbox_batch_with_pg`) processes a batch,
-  `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`) is the Discord delivery reservation
-  guard, and `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`)
-  plus `src/db/dispatches/outbox/delivery.rs` (`mark_outbox_failed_pg`) apply
-  retry/permanent-failure state.
-- legacy_modules: removed SQLite-only fallback paths are historical context;
-  current dispatch outbox behavior is PostgreSQL-first.
-  `src/server/routes/dispatches/outbox.rs` is now a thin re-export shim.
-- do_not_edit_without_migration_plan:
-  `src/db/dispatches/outbox/` and `src/services/dispatches/outbox_queue.rs`
-  claim, notify, followup, status reaction, retry, and failure paths.
-- active_callsite_coverage: partial. The PostgreSQL claim path prevents two
-  consumers from processing the same pending row concurrently, but #878 still
-  owns explicit PG lease/idempotency semantics for multinode delivery.
-- invariants: `pg_lease_backed_claim`, `singleton_on_leader`.
-- allowed_changes: `bugfix` before #878; `new_feature` only if the new action has
-  an idempotency key and a tested lease/claim story.
-- tests: duplicate outbox claim prevention, retry idempotency, leader failover
-  while rows are processing, and two-node Discord delivery dedupe.
-- related_issues: #877, #878, #884.
-
 ### `multinode / memory_cache`
 
 - feature: `multinode / memory_cache`
@@ -449,10 +407,9 @@
 | Discord gateway singleton | `src/services/discord/runtime_bootstrap.rs`, `src/services/discord/runtime_bootstrap/gateway_lease.rs`, `src/services/discord/runtime_bootstrap/shutdown.rs` | Two nodes starting a gateway for the same provider can duplicate command intake, watcher startup, and shutdown cleanup unless #877 fences gateway ownership to the leader. |
 | Supervised workers singleton | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/server/mod.rs` (`run`) | Cluster-enabled worker nodes skip `leader_only` supervised workers unless they hold the startup leader lease; lease-loss self-fencing for already-running loops remains follow-up work. |
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
-| GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/github/triage.rs` (`write_back_inferred_agent_label`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
+| GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
-| `dispatch_outbox` local retry loop | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/db/dispatches/outbox/claim.rs` (`select_pending_dispatch_outbox_claim_candidates_pg`), `src/services/dispatches/outbox_queue.rs` (`process_outbox_batch_with_pg`), `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`) | Current PG claim narrows duplicate row processing, but multinode delivery still needs explicit lease/idempotency tests before multiple nodes drain it. |
 | Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
@@ -460,18 +417,12 @@
 - GitHub merge and auto-merge: removed with `policies/merge-automation.js` (removed)
   in #5716 slice B; no automated merge surface remains.
 - GitHub issue/body mutation: `src/github/mod.rs` (`comment_issue_with`,
-  `create_issue_with_options`), `src/github/triage.rs`
-  (`write_back_inferred_agent_label`), `src/server/routes/github.rs`
+  `create_issue_with_options`), `src/server/routes/github.rs`
   (`create_issue`).
 - Singleton policy ticks and global hook side effects: `src/server/policy_tick.rs`
   (`policy_tick_loop`) and `src/server/mod.rs` (`fire_tick_hook_by_name_with_timeout`).
 - Global cleanup and maintenance jobs registered as supervised workers:
   the leader-only entries of `src/server/worker_registry.rs` (`WORKER_SPECS`).
-- `dispatch_outbox` delivery if the action is not proven lease-backed and
-  idempotent: `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`),
-  `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`).
 
 ## Worker-Local Side Effects
 
@@ -506,18 +457,6 @@
   latch never needs cross-node coordination; a worker restart simply re-arms the
   channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).
 
-- #4234/#4235/#4236 voice connection lifecycle registries:
-  `src/services/discord/voice_lifecycle.rs`. Three process-static singletons —
-  `lifecycle_router()` (`DashMap<provider, UnboundedSender<ReconnectRequest>>`),
-  `rejoin_inflight()` (`DashSet<(provider, guild)>`), and the pre-existing
-  `voice_occupancy()` in `commands/voice.rs` — are all **worker-local**. A guild's
-  songbird voice connection is pinned to whichever node's bot token holds it
-  (Discord allows one voice connection per bot-token per guild), so the rejoin
-  supervisor, its in-flight guard, and the occupancy desired-state map never need
-  cross-node coordination: a node only supervises the connections it itself owns.
-  The `reconnect-degraded` alert dedup reuses the existing per-process
-  `voice_notify_dedup` set, so it is likewise once-per-node, not cluster-global.
-
 ## Required Invariants
 
 ### `singleton_on_leader`
@@ -539,28 +478,15 @@
 
 - Any durable queue that can be drained by more than one node must claim work in
   PostgreSQL, record ownership/attempt state, and make delivery idempotent.
-- Current anchors: `dispatch_outbox` records `claimed_at`/`claim_owner` through
-  `migrations/postgres/0030_dispatch_outbox_claims.sql`, uses `FOR UPDATE SKIP
-  LOCKED` plus stale processing reclaim in `src/db/dispatches/outbox/claim.rs`
-  (`select_pending_dispatch_outbox_claim_candidates_pg`,
-  `select_stale_dispatch_outbox_claim_owner_candidates_pg`), calls delivery with
-  a reservation guard in `src/services/dispatches/discord_delivery/guard.rs`
-  (`send_dispatch_with_delivery_guard`),
-  and clears claim fields on done/retry/failure.
-- Enablement condition: #878 still needs the same claim model on
-  `task_dispatches`; `dispatch_outbox` now has a stale-claim regression test.
+- Current anchors: `dispatch_outbox` was retired in #9278; the claim invariant
+  continues to apply to any future multi-consumer durable queue.
 
 ### `resource_locks_before_exclusive_editor_test`
 
 - Any exclusive editor, simulator, or hardware-bound test must acquire a durable
   `resource_locks` record before launching local work, and must release or expire
   that record on worker death.
-- Current anchors: auto-queue slots already use PG compare-and-set style claims
-  through `src/db/auto_queue/claim.rs` (`allocate_slot_for_group_agent_pg`) and
-  release ownership through `src/db/auto_queue/slots.rs` (`release_run_slots_pg`);
-  slot cleanup clears local runtime state through
-  `src/services/auto_queue/runtime.rs` (`clear_slot_sessions_pg`); #880 owns the missing
-  resource-lock table and API.
+- Current anchors: #880 owns the missing resource-lock table and API.
 - Enablement condition: two workers contending for the same Unreal editor/test
   resource cannot run the exclusive phase concurrently.
 
@@ -591,9 +517,8 @@
 
 - A merge may only proceed when the required phase evidence exists for the same
   head SHA that will be merged.
-- Current anchors: PR tracking treats `head_sha` as authoritative at
-  `src/engine/ops/pr_tracking_ops.rs` (`observe_on_pg_tx`); the head-SHA load and merge-readiness
-  mismatch check went with `policies/merge-automation.js` (removed) in #5716 slice B.
+- Current anchors: the head-SHA load and merge-readiness mismatch check went
+  with `policies/merge-automation.js` (removed) in #5716 slice B.
 - Enablement condition: #881/#882/#883 defined phase-run evidence for
   merge-automation; with that policy removed the condition has no consumer.
 
@@ -1721,25 +1646,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
     `voice.tts.progress_cache_dir` / `voice.audio.temp_dir` are swept, not the
     defaults. Pool-less, no new lease, durable queue, leader-election surface, or
     singleton assumption.
-- #3914 voice P3 cleanup bundle (observability / leak / validation) — **all
-  Worker-local**: every state surface touched is process-global on the node that
-  holds the live voice session, with no cross-node coordination introduced.
-  - `src/voice/receiver.rs`: the songbird `ClientDisconnect` handler prunes the
-    leaver's SSRC→user entries from the in-process `ssrc_users` map. The map is
-    pinned to the node running that voice connection (songbird driver is
-    node-local), so disconnect cleanup is purely worker-local.
-  - `src/voice/metrics.rs`: the new STT outcome counters and `voice_stt_outcome`
-    structured events are process-local telemetry (same class as the existing
-    `voice_latency_turn` registry), flowing through the node-local observability
-    event sink. No leader/standby ownership.
-  - `src/voice/cancel_tombstone.rs`: the re-fire guard remains an explicitly
-    process-local `OnceLock<RwLock<HashMap>>` (documented in its module header) —
-    the poison-recovery + read-path prune changes do not alter that boundary; a
-    dcserver restart between the two cancel attempts is still covered by the
-    background turn's own cancel-on-restart recovery.
-  - `src/voice/tts/edge.rs` keeps the edge-tts subprocess timeout a worker-local
-    constant; making it configurable + adding TTS synth/cache hit-miss metrics is
-    explicitly deferred (informational sub-item) and would also be worker-local.
 - #4002 (recap duplicate root fix — SystemContinuation Path-X convergence): the
   compact-resume suppress branch (`tui_prompt_relay.rs`) used to post its neutral
   note and fall through INFLIGHT-LESS, so the observer spawned an un-arbitrated
@@ -1977,5 +1883,3 @@ new binary runs there. The canonical redeploy regenerates the plist from
   removal cannot silently return the gate to its preparatory zero-site state.
   B2 adds only a dormant reducer; it adds no task, configuration, lease, routing
   decision, or reachable database write.
-
-<!-- doc-path-refs: removed scripts/analyze_prs.py -->

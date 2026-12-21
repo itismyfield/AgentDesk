@@ -326,7 +326,7 @@ cluster:
   runtime_profile: full
 ```
 
-`cluster.dispatch_routing.default_preferred_labels` is parsed only. Use an agent's **Preferred execution device** for new sessions. Configure `cluster.nodes` explicitly for trusted forwarding origins; runner self-advertisement does not establish trust.
+Use an agent's **Preferred execution device** for new sessions. Configure `cluster.nodes` explicitly for trusted forwarding origins; runner self-advertisement does not establish trust.
 
 See [configuration reload classes](docs/config-reload-classes.md) to tell which edits apply immediately and which need a restart.
 
