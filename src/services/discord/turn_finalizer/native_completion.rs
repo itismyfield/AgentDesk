@@ -33,6 +33,9 @@ use tracing::Instrument;
 
 use super::native_terminal::stamp as capture_stamp;
 
+#[path = "writer_completion.rs"]
+mod writer_completion;
+
 /// Records an executed primary's completion once its result is durable and before its row CAS.
 /// A missing or replaced row, or an unreadable run, ends the step without records.
 #[cfg(any(test, feature = "test-support"))]
@@ -596,7 +599,7 @@ async fn complete_metadata(
     let current = record_selector(shared, row, session, None, started).await;
     drop(store);
     if current {
-        crate::services::discord::turn_bridge::native_input::record_writer_completion(
+        writer_completion::record(
             shared,
             row,
             Some(session),
@@ -623,7 +626,7 @@ pub async fn finish_unowned(
     {
         return;
     }
-    crate::services::discord::turn_bridge::native_input::record_writer_completion(
+    writer_completion::record(
         shared,
         row,
         selector,
