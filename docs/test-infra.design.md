@@ -592,7 +592,8 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 사건은 `at_ms`(그 목록 시작 뒤 누적 밀리초)를 가질 수 있고 기록된 순서대로 실행된다.
 `create`(transcript 파일 생성), `hook`(`detached`면 기다리지 않고 목록 끝에서 결과 확인),
 `user`, `absorbed`, `tool`, `stream`(`modal`), `join`, `wait`(파일, `modal`), `record`, `answer`, `dialog`,
-`mark`, `move`, `withhold`, `ready`, `background`, `hold_tool`(agy)이 있다. 여러 표식이 한 입력에 합쳐지면
+`mark`, `move`, `withhold`, `ready`, `background`가 있다. agy는 `hold_tool`, `thought`, `release_after_thought`도 지원한다.
+여러 표식이 한 입력에 합쳐지면
 첫 표식의 사건 목록과 각 답을 줄바꿈으로 이은 답을 쓴다. T14 격리 시험의 `control.json`도 같은 사건 목록으로 바뀌어 실행된다.
 
 새 사고는 명령 한 번으로 묶음을 만든다. 운영 호스트에서 해당 채널의 `binding_events/<채널>.log`,

@@ -1417,7 +1417,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "codex",
                 "clear",
                 json!({
-                    "held9054":{"stream":"working9054","wait_dialog":true,"answer":"old9054"},
+                    "held9054":{"answer":"old9054","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9054","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                     "next9054":{"answer":"fresh9054"}
                 }),
             )

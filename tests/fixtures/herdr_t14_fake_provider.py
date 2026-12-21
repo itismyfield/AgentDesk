@@ -82,6 +82,7 @@ def plan(steps, prompt, default):
     matched = [step for _, step in sorted(((prompt.index(marker), step) for marker, step in steps.items()
         if marker in prompt), key=lambda item: item[0])]
     step = matched[0] if matched else {}
+    assert set(step) <= {"answer", "events"}, f"unsupported step keys: {step}"
     answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
     if len(matched) > 1:
         answer = "\n".join(item["answer"] for item in matched)
