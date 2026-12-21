@@ -654,63 +654,35 @@ async fn terminate_with_scope(
     {
         return Err(Refused("captured turn runs another dispatch".into()));
     }
-    guard_child_close(pool, &row).await.map_err(Refused)?;
-    let retired = record.state == HostedState::Retired;
-    enum CloseTarget {
-        Retired,
-        Recorded(HerdrTarget),
-        Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
-    }
-    let (target, fence) = if placed_pending {
-        if let Some(asked) = never_started {
-            asked.qualify(&shared, channel, true).await?;
-        }
-        let target = herdr_endpoints()
-            .placed_pending_target(record)
-            .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
-        let (fence, created) = never_started::placed_fence(channel, record, &target)?;
-        (
-            CloseTarget::Placed(Box::new(target), created),
-            Arc::new(fence),
+    let mut row = row;
+    let mut retry_clear = proof == ExplicitProof::Clear;
+    let (target, fence, unsent) = loop {
+        let fenced = CloseTarget::fenced(
+            pool,
+            &row,
+            (&shared, channel),
+            &proof,
+            never_started,
+            placed_pending,
         )
-    } else if retired {
-        let probe = herdr_endpoints()
-            .retired_probe(record)
-            .ok_or_else(|| Refused("missing retired endpoint".into()))?;
-        let (fence, proof) = tokio::task::spawn_blocking(move || probe.confirm())
-            .await
-            .map_err(|error| Indeterminate(error.to_string()))?
-            .map_err(|error| {
-                if error.retryable() {
-                    Indeterminate(format!("{error:?}"))
-                } else {
-                    Refused(format!("{error:?}"))
-                }
-            })?;
-        if !proof.matches(record) {
-            return Err(Refused("retired execution changed".into()));
+        .await?;
+        if proof != ExplicitProof::Clear {
+            break fenced;
         }
-        (CloseTarget::Retired, Arc::new(fence))
-    } else {
-        let target = herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        let target = if proof == ExplicitProof::ByPane {
-            target.verified_by_pane()
-        } else {
-            target
-        };
-        let shut = match never_started {
-            Some(asked) => asked.fence(&shared, channel, record, &target).await,
-            None => target
-                .termination_fence()
-                .map_err(|error| Refused(format!("{error:?}"))),
-        };
-        (CloseTarget::Recorded(target), Arc::new(shut?))
+        let current = load(pool, &request.session_key).await?;
+        if current == row && current.session_key() == row.session_key() {
+            break fenced;
+        }
+        if !retry_clear || !same_clear_advance(&row, &current, resume_retired) {
+            return Err(Refused("row changed under fence".into()));
+        }
+        retry_clear = false;
+        row = current;
     };
-    let unsent = UnsentClose((!retired).then(|| fence.clone()));
-    #[cfg(any(test, feature = "test-support"))]
-    run_probe(&AFTER_FENCE).await;
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(Refused("unknown execution".into()));
+    };
+    let retired = record.state == HostedState::Retired;
     #[cfg(unix)]
     let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
         use super::native_owners::control::{self, Authority};
@@ -745,7 +717,8 @@ async fn terminate_with_scope(
         None
     };
     let closed = async {
-        if load(pool, &request.session_key).await.as_ref() != Ok(&row)
+        if (proof != ExplicitProof::Clear
+            && load(pool, &request.session_key).await.as_ref() != Ok(&row))
             || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
         {
             if !retired {
@@ -840,6 +813,104 @@ async fn terminate_with_scope(
     Ok((held, wake))
 }
 #[cfg(unix)]
+enum CloseTarget {
+    Retired,
+    Recorded(HerdrTarget),
+    Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
+}
+
+fn same_clear_advance(
+    before: &HostedObservation,
+    after: &HostedObservation,
+    resume_retired: bool,
+) -> bool {
+    let (HostedRecord::Known(previous), HostedRecord::Known(current)) =
+        (&before.record, &after.record)
+    else {
+        return false;
+    };
+    let allowed = match (previous.state, current.state) {
+        (HostedState::Pending, HostedState::Bound) => true,
+        (HostedState::Pending | HostedState::Bound, HostedState::Retired) => resume_retired,
+        _ => false,
+    };
+    let mut advanced = previous.clone();
+    advanced.state = current.state;
+    allowed
+        && before.session_id() == after.session_id()
+        && before.session_key() == after.session_key()
+        && advanced == *current
+}
+
+impl CloseTarget {
+    async fn fenced(
+        pool: &PgPool,
+        row: &HostedObservation,
+        (shared, channel): (&Arc<SharedData>, ChannelId),
+        proof: &ExplicitProof,
+        never_started: Option<&NeverStartedTerminate>,
+        placed_pending: bool,
+    ) -> Result<(Self, Arc<TerminationFence>, UnsentClose), TerminationResult> {
+        use TerminationResult::{Indeterminate, Refused};
+        guard_child_close(pool, row).await.map_err(Refused)?;
+        let HostedRecord::Known(record) = &row.record else {
+            return Err(Refused("unknown execution".into()));
+        };
+        let retired = record.state == HostedState::Retired;
+        let (target, fence) = if placed_pending && !retired {
+            if let Some(asked) = never_started {
+                asked.qualify(shared, channel, true).await?;
+            }
+            let target = herdr_endpoints()
+                .placed_pending_target(record)
+                .ok_or_else(|| Refused("missing placed Pending endpoint".into()))?;
+            let (fence, created) = never_started::placed_fence(channel, record, &target)?;
+            (
+                CloseTarget::Placed(Box::new(target), created),
+                Arc::new(fence),
+            )
+        } else if retired {
+            let probe = herdr_endpoints()
+                .retired_probe(record)
+                .ok_or_else(|| Refused("missing retired endpoint".into()))?;
+            let (fence, proof) = tokio::task::spawn_blocking(move || probe.confirm())
+                .await
+                .map_err(|error| Indeterminate(error.to_string()))?
+                .map_err(|error| {
+                    if error.retryable() {
+                        Indeterminate(format!("{error:?}"))
+                    } else {
+                        Refused(format!("{error:?}"))
+                    }
+                })?;
+            if !proof.matches(record) {
+                return Err(Refused("retired execution changed".into()));
+            }
+            (CloseTarget::Retired, Arc::new(fence))
+        } else {
+            let target = herdr_endpoints()
+                .target(record)
+                .ok_or_else(|| Refused("missing launch evidence".into()))?;
+            let target = if *proof == ExplicitProof::ByPane {
+                target.verified_by_pane()
+            } else {
+                target
+            };
+            let shut = match never_started {
+                Some(asked) => asked.fence(shared, channel, record, &target).await,
+                None => target
+                    .termination_fence()
+                    .map_err(|error| Refused(format!("{error:?}"))),
+            };
+            (CloseTarget::Recorded(target), Arc::new(shut?))
+        };
+        let unsent = UnsentClose((!retired).then(|| fence.clone()));
+        #[cfg(any(test, feature = "test-support"))]
+        run_probe(&AFTER_FENCE).await;
+        Ok((target, fence, unsent))
+    }
+}
+
 async fn settle_owned_termination(
     shared: &Arc<SharedData>,
     channel: ChannelId,
