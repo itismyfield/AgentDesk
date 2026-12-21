@@ -124,15 +124,39 @@ async fn db_retention_pass(
     yield_to_foreground(&should_yield).await;
     retain_session_transcripts(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
-    retain_message_outbox(pool, dry_run, &mut report).await?;
+    retain_table_by_where(
+        pool,
+        dry_run,
+        &mut report,
+        "message_outbox",
+        "sent_at IS NOT NULL AND sent_at < NOW() - ($1::INT || ' days')::INTERVAL AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
+        OUTBOX_RETENTION_DAYS,
+    )
+    .await?;
     yield_to_foreground(&should_yield).await;
     queue_and_dispatch::retain_auto_queue_entries(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
     queue_and_dispatch::retain_task_dispatches(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
-    retain_turn_lifecycle_events(pool, dry_run, &mut report).await?;
+    retain_table_by_where(
+        pool,
+        dry_run,
+        &mut report,
+        "turn_lifecycle_events",
+        "created_at < NOW() - ($1::INT || ' days')::INTERVAL",
+        TURN_LIFECYCLE_RETENTION_DAYS,
+    )
+    .await?;
     yield_to_foreground(&should_yield).await;
-    retain_skill_usage(pool, dry_run, &mut report).await?;
+    retain_table_by_where(
+        pool,
+        dry_run,
+        &mut report,
+        "skill_usage",
+        "used_at IS NOT NULL AND used_at < NOW() - ($1::INT || ' days')::INTERVAL",
+        SKILL_USAGE_RETENTION_DAYS,
+    )
+    .await?;
     yield_to_foreground(&should_yield).await;
     retain_turns(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
@@ -225,120 +249,38 @@ async fn retain_session_transcripts(
     Ok(())
 }
 
-// `sent_at` is stamped together with status='sent'. Permanent dedupe sentinels
-// (`dedupe_key` set, `dedupe_expires_at` NULL) are never deleted.
-async fn retain_message_outbox(
+async fn retain_table_by_where(
     pool: &PgPool,
     dry_run: bool,
     report: &mut RetentionReport,
+    table_name: &'static str,
+    where_clause: &'static str,
+    retention_days: i32,
 ) -> Result<()> {
     if dry_run {
-        let would = sqlx::query(
-            "SELECT COUNT(*)::BIGINT AS n FROM message_outbox \
-             WHERE sent_at IS NOT NULL \
-               AND sent_at < NOW() - ($1::INT || ' days')::INTERVAL \
-               AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
-        )
-        .bind(OUTBOX_RETENTION_DAYS)
+        let would = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*)::BIGINT AS n FROM {table_name} WHERE {where_clause}"
+        )))
+        .bind(retention_days)
         .fetch_one(pool)
         .await?;
         let n: i64 = would.try_get("n").unwrap_or(0);
         report.push(TableReport {
-            table_name: "message_outbox",
+            table_name,
             action: "delete_would",
             rows_affected: n,
         });
         return Ok(());
     }
 
-    let del = sqlx::query(
-        "DELETE FROM message_outbox \
-         WHERE sent_at IS NOT NULL \
-           AND sent_at < NOW() - ($1::INT || ' days')::INTERVAL \
-           AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
-    )
-    .bind(OUTBOX_RETENTION_DAYS)
+    let del = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {table_name} WHERE {where_clause}"
+    )))
+    .bind(retention_days)
     .execute(pool)
     .await?;
     report.push(TableReport {
-        table_name: "message_outbox",
-        action: "delete",
-        rows_affected: del.rows_affected() as i64,
-    });
-    Ok(())
-}
-
-async fn retain_turn_lifecycle_events(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-) -> Result<()> {
-    if dry_run {
-        let would = sqlx::query(
-            "SELECT COUNT(*)::BIGINT AS n FROM turn_lifecycle_events \
-             WHERE created_at < NOW() - ($1::INT || ' days')::INTERVAL",
-        )
-        .bind(TURN_LIFECYCLE_RETENTION_DAYS)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
-            table_name: "turn_lifecycle_events",
-            action: "delete_would",
-            rows_affected: n,
-        });
-        return Ok(());
-    }
-
-    let del = sqlx::query(
-        "DELETE FROM turn_lifecycle_events \
-         WHERE created_at < NOW() - ($1::INT || ' days')::INTERVAL",
-    )
-    .bind(TURN_LIFECYCLE_RETENTION_DAYS)
-    .execute(pool)
-    .await?;
-    report.push(TableReport {
-        table_name: "turn_lifecycle_events",
-        action: "delete",
-        rows_affected: del.rows_affected() as i64,
-    });
-    Ok(())
-}
-
-// `used_at` is nullable; a row with NULL `used_at` is kept.
-async fn retain_skill_usage(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-) -> Result<()> {
-    if dry_run {
-        let would = sqlx::query(
-            "SELECT COUNT(*)::BIGINT AS n FROM skill_usage \
-             WHERE used_at IS NOT NULL \
-               AND used_at < NOW() - ($1::INT || ' days')::INTERVAL",
-        )
-        .bind(SKILL_USAGE_RETENTION_DAYS)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
-            table_name: "skill_usage",
-            action: "delete_would",
-            rows_affected: n,
-        });
-        return Ok(());
-    }
-
-    let del = sqlx::query(
-        "DELETE FROM skill_usage \
-         WHERE used_at IS NOT NULL \
-           AND used_at < NOW() - ($1::INT || ' days')::INTERVAL",
-    )
-    .bind(SKILL_USAGE_RETENTION_DAYS)
-    .execute(pool)
-    .await?;
-    report.push(TableReport {
-        table_name: "skill_usage",
+        table_name,
         action: "delete",
         rows_affected: del.rows_affected() as i64,
     });
