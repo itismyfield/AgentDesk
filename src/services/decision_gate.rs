@@ -665,6 +665,7 @@ mod types {
         pub question: Question,
     }
 
+    #[derive(Debug, PartialEq)]
     pub struct DecisionAttempt {
         pub result: DecisionResult,
     }

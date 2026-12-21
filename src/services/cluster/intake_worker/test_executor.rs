@@ -87,4 +87,5 @@ impl Drop for Recorder {
 
 /// No channel's checkpoint waits in the worker's own unit tests: they read rows as a dormant
 /// channel's worker does, which is what the router's check answers until a channel is activated.
+#[cfg(test)]
 pub(crate) const CHECKPOINT_WAITS: super::CheckpointWaits = |_| false;

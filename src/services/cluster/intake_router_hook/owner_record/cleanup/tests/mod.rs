@@ -10,9 +10,11 @@ pub struct Fixture {
     pub pool: PgPool,
     id: OwnerIdentity,
     generation: i64,
+    #[cfg(test)]
     pending: i64,
 }
 impl Fixture {
+    #[cfg(test)]
     async fn new(channel: u64) -> Self {
         Self::with_native(channel, None).await
     }
@@ -107,6 +109,7 @@ impl Fixture {
             pool,
             id,
             generation: 0,
+            #[cfg(test)]
             pending,
         }
     }
