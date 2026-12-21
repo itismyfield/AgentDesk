@@ -42,9 +42,9 @@ impl Environment {
             || manifest["api"]["self_url"] != api
             || config["server"]["host"] != "127.0.0.1"
             || config["server"]["port"] != port
-            || config
-                .get("mcp_servers")
-                .is_some_and(|servers| servers.as_object().is_none_or(|map| !map.is_empty()))
+            || config["mcp_servers"]
+                .as_object()
+                .is_none_or(|map| !map.is_empty())
             || config["memory"]["backend"] != "file"
             || config["memory"]["mcp"]["endpoint"] != ""
         {
