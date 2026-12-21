@@ -403,6 +403,16 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         }
         let shared_published = match (shared.pg_pool.as_ref(), proof.as_ref()) {
             (Some(pool), Some(proof)) => {
+                if !crate::services::discord::receipt_settle::legacy_receipt_allowed(
+                    provider,
+                    &shared.token_hash,
+                    channel,
+                    captured.id,
+                )
+                .await
+                {
+                    continue;
+                }
                 let publish =
                     publish_shared_delivery(pool, provider, channel, &captured, proof.posted_ms);
                 let result = tokio::time::timeout_at(deadline, publish).await;
