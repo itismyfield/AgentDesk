@@ -15,12 +15,13 @@ use std::{
 
 use super::{
     AppState,
+    respond::require_db_pool,
     skill_usage_analytics::{
         SkillUsageSummary, collect_direct_agent_skill_usage_summary_pg,
         collect_direct_skill_usage_summary_pg,
     },
 };
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{AppError, AppResult};
 use crate::services::skills_manifest_audit::{
     SkillRootKind, audit_skill_manifest_agents, manifest_audit_request, skill_roots,
 };
@@ -355,16 +356,10 @@ pub async fn catalog(
     State(state): State<AppState>,
     Query(params): Query<SkillCatalogQuery>,
 ) -> AppResult<(StatusCode, Json<SkillCatalogResponse>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
-    };
-    let disk_skill_ids = sync_skills_from_disk_pg(pool).await.map_err(|error| {
-        AppError::internal(format!("skill sync failed: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let disk_skill_ids = sync_skills_from_disk_pg(pool)
+        .await
+        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
     let include_stale = params.include_stale.unwrap_or(false);
     // Dashboard catalog requests should stay cheap. Use the canonical
     // skill_usage table instead of reparsing large transcript JSON on every
@@ -373,12 +368,10 @@ pub async fn catalog(
         load_skill_metadata_pg(pool),
         collect_direct_skill_usage_summary_pg(pool, None),
     );
-    let metadata = metadata_result.map_err(|error| {
-        AppError::internal(format!("metadata query failed: {error}")).with_code(ErrorCode::Database)
-    })?;
-    let usage = usage_result.map_err(|error| {
-        AppError::internal(format!("usage query failed: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let metadata = metadata_result
+        .map_err(|error| AppError::database(format!("metadata query failed: {error}")))?;
+    let usage =
+        usage_result.map_err(|error| AppError::database(format!("usage query failed: {error}")))?;
     let totals = aggregate_usage_summaries(usage);
     let known_ids: HashSet<String> = metadata.keys().cloned().collect();
 
@@ -447,16 +440,10 @@ pub async fn ranking(
     State(state): State<AppState>,
     Query(params): Query<RankingQuery>,
 ) -> AppResult<(StatusCode, Json<SkillRankingResponse>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
-    };
-    let disk_skill_ids = sync_skills_from_disk_pg(pool).await.map_err(|error| {
-        AppError::internal(format!("skill sync failed: {error}")).with_code(ErrorCode::Database)
-    })?;
+    let pool = require_db_pool(state.pg_pool_ref())?;
+    let disk_skill_ids = sync_skills_from_disk_pg(pool)
+        .await
+        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
 
     let window = params.window.as_deref().unwrap_or("7d");
     let limit = params.limit.unwrap_or(20);
@@ -470,16 +457,12 @@ pub async fn ranking(
         collect_direct_skill_usage_summary_pg(pool, days),
         collect_direct_agent_skill_usage_summary_pg(pool, days),
     );
-    let metadata = metadata_result.map_err(|error| {
-        AppError::internal(format!("metadata query failed: {error}")).with_code(ErrorCode::Database)
-    })?;
-    let usage = usage_result.map_err(|error| {
-        AppError::internal(format!("usage query failed: {error}")).with_code(ErrorCode::Database)
-    })?;
-    let by_agent_usage = by_agent_usage_result.map_err(|error| {
-        AppError::internal(format!("agent usage query failed: {error}"))
-            .with_code(ErrorCode::Database)
-    })?;
+    let metadata = metadata_result
+        .map_err(|error| AppError::database(format!("metadata query failed: {error}")))?;
+    let usage =
+        usage_result.map_err(|error| AppError::database(format!("usage query failed: {error}")))?;
+    let by_agent_usage = by_agent_usage_result
+        .map_err(|error| AppError::database(format!("agent usage query failed: {error}")))?;
 
     let mut overall = aggregate_usage_summaries(usage)
         .into_iter()
@@ -569,26 +552,15 @@ pub async fn prune(
     State(state): State<AppState>,
     Query(params): Query<PruneSkillsQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
-    };
+    let pool = require_db_pool(state.pg_pool_ref())?;
 
     let dry_run = params.dry_run.unwrap_or(false);
     let disk_skill_ids = sync_skills_from_disk_with_prune_pg(pool, !dry_run)
         .await
-        .map_err(|error| {
-            AppError::internal(format!("skill sync failed: {error}")).with_code(ErrorCode::Database)
-        })?;
+        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
     let stale_skill_ids = load_stale_skill_ids_pg(pool, &disk_skill_ids)
         .await
-        .map_err(|error| {
-            AppError::internal(format!("stale skill query failed: {error}"))
-                .with_code(ErrorCode::Database)
-        })?;
+        .map_err(|error| AppError::database(format!("stale skill query failed: {error}")))?;
 
     // The same read-only audit serves doctor, startup warnings and this response.
     // Unavailable sources remain explicit even when there are no findings.

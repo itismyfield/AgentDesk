@@ -84,17 +84,6 @@ pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
     None
 }
 
-pub fn mailbox_kind_from_name(name: &str) -> MailboxStallKind {
-    match name {
-        "healthy" => MailboxStallKind::Healthy,
-        "active_foreground_stream" => MailboxStallKind::ActiveForegroundStream,
-        "explicit_background_work" => MailboxStallKind::ExplicitBackgroundWork,
-        "tmux_alive_relay_dead" => MailboxStallKind::TmuxAliveRelayDead,
-        "orphan_pending_token" => MailboxStallKind::OrphanPendingToken,
-        _ => MailboxStallKind::Other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

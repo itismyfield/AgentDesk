@@ -279,7 +279,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     assert_eq!(cards().await, staged);
     assert_eq!(withheld().await, refused);
 
-    use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
+    use adk_runtime::services::transcript_view::list_transcripts_pg;
     sqlx::query("INSERT INTO session_transcripts (turn_id, agent_id) VALUES ($1, 'worker-a')")
         .bind(caller_turn)
         .execute(&pool)

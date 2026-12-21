@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{checked_path, rejected};
+use super::{checked_path, json_path, rejected, require_exact_keys};
 
 pub(super) const AGY_LOGIN_MARKER: &str = "AGENTDESK_TEST_AGY_LOGIN";
 const GEMINI_API_KEY: &str = "gemini_api_key";
@@ -72,23 +72,17 @@ impl AgyLogin {
                 Ok(None)
             };
         };
-        let keys = ["mode", "login_home", "cli"];
         if !agy
             || manifest.get("claude_login").is_some()
-            || value
-                .as_object()
-                .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
+            || !require_exact_keys(value, &["mode", "login_home", "cli"])
             || value["mode"] != "dedicated_home"
         {
             return Err(rejected("agy_login.schema"));
         }
-        let path = |key| {
-            value[key]
-                .as_str()
-                .map(PathBuf::from)
-                .ok_or_else(|| rejected("agy_login.path"))
-        };
-        let (home, cli) = (path("login_home")?, path("cli")?);
+        let (home, cli) = (
+            json_path(value, "login_home", "agy_login.path")?,
+            json_path(value, "cli", "agy_login.path")?,
+        );
         if root
             .parent()
             .and_then(Path::parent)

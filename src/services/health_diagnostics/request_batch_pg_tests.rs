@@ -13,9 +13,7 @@ async fn kv_oracle(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> 
 }
 
 async fn batched(pool: &sqlx::PgPool) -> HealthKvMeta {
-    load_health_kv_meta(ProbedPool::wrap(Some(pool)).unwrap())
-        .await
-        .expect("kv read")
+    load_health_kv_meta(Some(pool)).await.expect("kv read")
 }
 
 async fn assert_same(pool: &sqlx::PgPool, label: &str) {
@@ -67,10 +65,10 @@ async fn health_batch_queries_preserve_main_semantics() {
         ('c-tie-1', 'claude', 'idle', NULL, '103', '2026-10-01T00:00:00Z'),
         ('c-tie-2', 'codex', 'awaiting_user', ' ', '103', '2026-10-01T00:00:00Z')").await;
     let channels = [101, 102, 103, 104, 101];
-    let bulk = load_channel_session_states(ProbedPool::wrap(Some(&pool)).unwrap(), &channels).await;
+    let bulk = load_mailbox_session_states(Some(&pool), &channels).await;
     assert_eq!(bulk.len(), 4);
     for channel in channels {
-        let oracle = super::super::load_channel_session_state(Some(&pool), channel).await;
+        let oracle = load_channel_session_state(Some(&pool), channel).await;
         assert_eq!(
             serde_json::to_value(&bulk[&channel]).unwrap(),
             serde_json::to_value(&oracle).unwrap(),

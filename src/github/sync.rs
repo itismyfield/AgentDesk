@@ -2,9 +2,11 @@ use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 
 mod campaign_nodes;
-mod open_issues;
 
 const ISSUE_JSON_FIELDS: &str =
     "number,state,title,labels,body,url,closedAt,closedByPullRequestsReferences";
@@ -119,7 +121,7 @@ fn merge_unique_issues(target: &mut Vec<GhIssue>, extras: Vec<GhIssue>) {
 static REPO_MAPPING_WARN_SENT: OnceLock<dashmap::DashSet<String>> = OnceLock::new();
 
 fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
-    let repo_dir = match crate::services::platform::shell::resolve_repo_dir_for_target(Some(repo)) {
+    let repo_dir = match crate::services::git::resolve_repo_dir_for_target(Some(repo)) {
         Ok(Some(repo_dir)) => repo_dir,
         Ok(None) => {
             tracing::debug!("[github-sync] {repo}: repo dir unavailable for mainline sync");
@@ -130,7 +132,7 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
             // safe to rate-suppress. Persistent misconfiguration errors — invalid
             // mapped dir, non-git worktree, wrong remote — must keep WARNing with an
             // accurate label so they aren't hidden behind a "no mapping" message (#3566).
-            if crate::services::platform::shell::is_no_repo_mapping_error(&error) {
+            if crate::services::git::is_no_repo_mapping_error(&error) {
                 let warned = REPO_MAPPING_WARN_SENT.get_or_init(dashmap::DashSet::new);
                 if warned.insert(repo.to_string()) {
                     tracing::warn!(
@@ -150,7 +152,7 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
         }
     };
 
-    match crate::services::platform::shell::git_mainline_issue_numbers(&repo_dir) {
+    match crate::services::git::git_mainline_issue_numbers(&repo_dir) {
         Ok(numbers) => numbers,
         Err(error) => {
             tracing::warn!("[github-sync] {repo}: mainline commit scan failed: {error}");
@@ -211,7 +213,7 @@ where
         .bind(repo)
         .execute(pool)
         .await;
-    open_issues::refresh_open_issues(pool, repo, adapter).await;
+    refresh_open_issues(pool, repo, adapter).await;
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
@@ -245,4 +247,95 @@ fn parse_repo_owner_name(repo: &str) -> Result<(&str, &str), String> {
         return Err(format!("repo id '{repo}' is not in owner/name form"));
     }
     Ok((owner, name))
+}
+
+const OPEN_ISSUE_LIMIT: usize = 1000;
+const OPEN_ISSUE_READ_TIMEOUT_SECS: u64 = 60;
+
+#[derive(serde::Deserialize)]
+struct OpenIssue {
+    number: i64,
+    title: String,
+    url: String,
+}
+
+async fn refresh_open_issues(pool: &PgPool, repo: &str, adapter: &dyn super::GitHubAdapter) {
+    if let Err(error) = replace_open_issues(pool, repo, adapter).await {
+        tracing::warn!("[github-sync] {repo}: open issue snapshot kept: {error}");
+    }
+}
+
+async fn replace_open_issues(
+    pool: &PgPool,
+    repo: &str,
+    adapter: &dyn super::GitHubAdapter,
+) -> Result<(), String> {
+    let read_at = Utc::now();
+    let args = [
+        "issue",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "open",
+        "--limit",
+        &OPEN_ISSUE_LIMIT.to_string(),
+        "--json",
+        "number,title,url",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let output = adapter
+        .run_async(
+            args,
+            Duration::from_secs(OPEN_ISSUE_READ_TIMEOUT_SECS),
+            format!("github open issue list timed out for {repo}"),
+        )
+        .await?;
+    let issues: Vec<OpenIssue> =
+        serde_json::from_str(&output).map_err(|e| format!("parse open issue list: {e}"))?;
+    if issues.len() >= OPEN_ISSUE_LIMIT {
+        return Err(format!("open issue list truncated at {OPEN_ISSUE_LIMIT}"));
+    }
+    let repo_id = repo.to_lowercase();
+    let numbers: Vec<_> = issues.iter().map(|issue| issue.number).collect();
+    let titles: Vec<_> = issues.iter().map(|issue| issue.title.as_str()).collect();
+    let urls: Vec<_> = issues.iter().map(|issue| issue.url.as_str()).collect();
+    let db = |error: sqlx::Error| format!("replace open issue snapshot: {error}");
+    let mut tx = pool.begin().await.map_err(db)?;
+    let claimed = sqlx::query(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+         WHERE kv_meta.value::TIMESTAMPTZ < EXCLUDED.value::TIMESTAMPTZ",
+    )
+    .bind(format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}"))
+    .bind(read_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    if claimed.rows_affected() == 0 {
+        return Ok(());
+    }
+    sqlx::query("DELETE FROM github_open_issues WHERE repo_id = $1 AND issue_number <> ALL($2)")
+        .bind(&repo_id)
+        .bind(&numbers)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    sqlx::query(
+        "INSERT INTO github_open_issues (repo_id, issue_number, title, url, observed_at)
+         SELECT $1, i.number, i.title, i.url, $5
+         FROM UNNEST($2::BIGINT[], $3::TEXT[], $4::TEXT[]) AS i(number, title, url)
+         ON CONFLICT (repo_id, issue_number) DO UPDATE
+         SET title = EXCLUDED.title, url = EXCLUDED.url, observed_at = EXCLUDED.observed_at",
+    )
+    .bind(&repo_id)
+    .bind(&numbers)
+    .bind(&titles)
+    .bind(&urls)
+    .bind(read_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)
 }

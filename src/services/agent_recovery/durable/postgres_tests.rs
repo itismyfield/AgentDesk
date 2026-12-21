@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-use crate::services::agent_recovery::tests::{CHANNEL, enabled_runtime};
+use crate::services::agent_recovery::tests::{CHANNEL, acknowledge, enabled_runtime};
 
 fn runtime(pool: &PgPool) -> Arc<Coordinator> {
     Arc::new(Coordinator {
@@ -33,6 +33,11 @@ fn takeover(
         signal: DetectorSignal::StreamIdleTimeout,
     });
     Ok(outcome.spawn.is_some().then_some(outcome))
+}
+
+fn launch(runtime: &mut RecoveryRuntime) -> Result<Option<()>, RecoveryStoreError> {
+    acknowledge(runtime);
+    Ok(Some(()))
 }
 
 async fn seed_owner(coordinator: &Coordinator) {
@@ -147,10 +152,7 @@ async fn postgres_same_provider_error_takeover_pins_account_and_fences_owner() {
             .await
             .is_err()
     );
-    coordinator
-        .transition(CHANNEL, |runtime| runtime.acknowledge_start(&fallback))
-        .await
-        .unwrap();
+    coordinator.transition(CHANNEL, launch).await.unwrap();
     lock(&coordinator.runtime).clear_catalog();
     coordinator.refresh(CHANNEL).await.unwrap();
     assert_eq!(cached_state(&coordinator).context, state.context);
@@ -341,11 +343,7 @@ async fn postgres_stale_completion_cannot_claim_a_restarted_takeover() {
         .unwrap()
         .unwrap();
     assert_eq!(cached_state(&first).generation, 2);
-    let restore_lease = RecoveryLease::from_state(&cached_state(&first));
-    first
-        .transition(CHANNEL, |runtime| runtime.acknowledge_start(&restore_lease))
-        .await
-        .unwrap();
+    first.transition(CHANNEL, launch).await.unwrap();
     // Start with an empty cache, simulating a restart after a non-locked state.
     let restarted = runtime(&pool);
     restarted
@@ -500,10 +498,7 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         .await
         .unwrap(),
     );
-    coordinator
-        .transition(CHANNEL, |runtime| runtime.acknowledge_start(&fallback))
-        .await
-        .unwrap();
+    coordinator.transition(CHANNEL, launch).await.unwrap();
     drop(
         admit_on(
             &coordinator,
@@ -577,10 +572,7 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         .await
         .unwrap(),
     );
-    coordinator
-        .transition(CHANNEL, |runtime| runtime.acknowledge_start(&owner))
-        .await
-        .unwrap();
+    coordinator.transition(CHANNEL, launch).await.unwrap();
     assert_eq!(
         cached_state(&coordinator).status,
         ChannelRecoveryStatus::Restored
@@ -610,10 +602,7 @@ async fn postgres_restart_and_catalog_removal_preserve_the_frozen_recovery_fence
         .unwrap()
         .unwrap();
     let old = RecoveryLease::from_state(&cached_state(&first));
-    first
-        .transition(CHANNEL, |runtime| runtime.acknowledge_start(&old))
-        .await
-        .unwrap();
+    first.transition(CHANNEL, launch).await.unwrap();
     let restarted = runtime(&pool);
     lock(&restarted.runtime).clear_catalog();
     restarted
@@ -657,51 +646,6 @@ async fn postgres_restart_and_catalog_removal_preserve_the_frozen_recovery_fence
     assert_eq!(
         load_channel_state(&pool, CHANNEL).await.unwrap().unwrap(),
         state
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn postgres_failed_launch_ack_keeps_a_retryable_pending_intent() {
-    let (db, pool, coordinator) = fixture().await;
-    coordinator
-        .transition(CHANNEL, |runtime| takeover(runtime, "turn"))
-        .await
-        .unwrap()
-        .unwrap();
-    let before = cached_state(&coordinator);
-    let lease = RecoveryLease::from_state(&before);
-    sqlx::raw_sql(
-        "CREATE FUNCTION reject_launch_ack() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'injected acknowledgement failure'; END $$;
-         CREATE TRIGGER reject_launch_ack BEFORE INSERT ON agent_recovery_checkpoint_events
-         FOR EACH ROW WHEN (NEW.payload->>'progress' = 'runtime start acknowledged')
-         EXECUTE FUNCTION reject_launch_ack();",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(
-        coordinator
-            .transition(CHANNEL, |runtime| runtime.acknowledge_start(&lease))
-            .await
-            .is_err()
-    );
-    assert_eq!(cached_state(&coordinator), before);
-    assert_eq!(
-        load_channel_state(&pool, CHANNEL).await.unwrap().unwrap(),
-        before
-    );
-    coordinator
-        .transition(CHANNEL, |runtime| runtime.retry_interrupted_launch(CHANNEL))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(cached_state(&coordinator).generation > lease.generation);
-    assert_eq!(
-        cached_state(&coordinator).status,
-        ChannelRecoveryStatus::TakeoverPending
     );
     pool.close().await;
     db.drop().await;

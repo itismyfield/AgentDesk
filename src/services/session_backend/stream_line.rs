@@ -86,18 +86,13 @@ fn process_stream_line_with_body_policy(
         return true;
     }
 
-    match crate::services::task_completion_v1::admit_raw(line) {
-        crate::services::task_completion_v1::TaskCompletionV1Admission::Legacy => {}
-        crate::services::task_completion_v1::TaskCompletionV1Admission::TypedCandidate(_)
-        | crate::services::task_completion_v1::TaskCompletionV1Admission::Rejected(_) => {
-            return true;
-        }
-    }
-
     let json = match serde_json::from_str::<Value>(line) {
         Ok(json) => json,
         Err(_) => return true,
     };
+    if json["schema"] == "task_completion.v1" || json["subtype"] == "task_completion" {
+        return true;
+    }
 
     let row = ClaudeRecord::new(&json);
     if tui_transcript && let Some(prompt) = row.prompt_id() {

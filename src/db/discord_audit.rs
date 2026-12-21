@@ -1,11 +1,10 @@
 //! Durable custody of Discord audit metadata while the audit sink is unavailable.
 
-use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,6 @@ use serde_json::Value;
 use sqlx::{Acquire, PgPool};
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(1);
-const SPOOL_LOCK_TIMEOUT: Duration = Duration::from_millis(300);
 
 static FALLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -90,7 +88,8 @@ pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePos
 
 /// Writes directly to `audit_logs`, spilling to the durable local spool on failure.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
-    let first_error = match stage_once(pool, &event, None).await {
+    let record = make_spooled_event(&event);
+    let first_error = match stage_row(pool, &record, None).await {
         Ok(()) => return Ok(StageOutcome::Staged),
         Err(error) => error,
     };
@@ -100,7 +99,7 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         // The first statement may have committed before the connection failed.
         // Reuse the same event key so the retry cannot replace its actor or target.
         tracing::warn!(event_key = event.key, error = %first_error, "retrying Discord audit write");
-        match stage_once(pool, &event, None).await {
+        match stage_row(pool, &record, None).await {
             Ok(()) => return Ok(StageOutcome::Staged),
             Err(retry_error) => retry_error,
         }
@@ -110,21 +109,10 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         error = %final_error,
         "spilling Discord audit event to durable local spool"
     );
-    let record = make_spooled_event(&event);
-    spool_append_record(pool, &record)
+    spool_event(pool, &record)
         .await
         .map(|()| StageOutcome::Spooled)
         .map_err(|io_error| format!("pg={final_error}; spool={io_error}"))
-}
-
-struct StageRow<'a> {
-    key: &'a str,
-    entity_type: &'a str,
-    entity_id: &'a str,
-    action: &'a str,
-    actor: &'a str,
-    detail: &'a Value,
-    recorded_at: Option<DateTime<Utc>>,
 }
 
 const STAGE_ROW_SQL: &str = "INSERT INTO audit_logs (discord_event_key, entity_type, entity_id, action, actor, detail, timestamp)
@@ -155,43 +143,11 @@ const STAGE_ROW_SQL: &str = "INSERT INTO audit_logs (discord_event_key, entity_t
      AND COALESCE(EXCLUDED.detail->>'outcome', '') = 'discord_posted'
  )";
 
-async fn stage_once(
+async fn stage_row(
     pool: &PgPool,
-    event: &Event<'_>,
+    row: &SpooledEvent,
     recorded_at: Option<DateTime<Utc>>,
 ) -> Result<(), sqlx::Error> {
-    stage_row(
-        pool,
-        &StageRow {
-            key: event.key,
-            entity_type: event.entity_type,
-            entity_id: event.entity_id,
-            action: event.action,
-            actor: event.actor,
-            detail: &event.detail,
-            recorded_at,
-        },
-    )
-    .await
-}
-
-async fn stage_owned(pool: &PgPool, entry: &SpooledEvent) -> Result<(), sqlx::Error> {
-    stage_row(
-        pool,
-        &StageRow {
-            key: &entry.key,
-            entity_type: &entry.entity_type,
-            entity_id: &entry.entity_id,
-            action: &entry.action,
-            actor: &entry.actor,
-            detail: &entry.detail,
-            recorded_at: Some(entry.recorded_at),
-        },
-    )
-    .await
-}
-
-async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error> {
     let mut connection = None;
     let write = async {
         let mut tx = connection.insert(pool.acquire().await?).begin().await?;
@@ -202,13 +158,13 @@ async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error>
             .execute(&mut *tx)
             .await?;
         sqlx::query(STAGE_ROW_SQL)
-            .bind(row.key)
-            .bind(row.entity_type)
-            .bind(row.entity_id)
-            .bind(row.action)
-            .bind(row.actor)
-            .bind(row.detail)
-            .bind(row.recorded_at)
+            .bind(&row.key)
+            .bind(&row.entity_type)
+            .bind(&row.entity_id)
+            .bind(&row.action)
+            .bind(&row.actor)
+            .bind(&row.detail)
+            .bind(recorded_at)
             .execute(&mut *tx)
             .await?;
         tx.commit().await
@@ -227,7 +183,22 @@ async fn stage_row(pool: &PgPool, row: &StageRow<'_>) -> Result<(), sqlx::Error>
 
 /// Replays locally spooled Discord audit events and orphaned pre-post intents into `audit_logs`.
 pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
-    drain_spool(pool, key).await
+    let Ok(layout) = spool_layout(pool) else {
+        return Ok(());
+    };
+    let detach = layout.clone();
+    if let Ok(Err(error)) = tokio::task::spawn_blocking(move || detach_primary_spool(&detach)).await
+    {
+        tracing::warn!(%error, "could not detach primary Discord audit spool");
+    }
+    drain_atomic_files(
+        pool,
+        &layout,
+        format!("{:016x}.fallback.", layout.hash),
+        key,
+    )
+    .await?;
+    drain_atomic_files(pool, &layout, format!("{:016x}.intent.", layout.hash), key).await
 }
 
 fn spool_db_hash(pool: &PgPool) -> u64 {
@@ -244,6 +215,7 @@ fn spool_db_hash(pool: &PgPool) -> u64 {
     hash
 }
 
+#[derive(Clone)]
 struct SpoolLayout {
     dir: PathBuf,
     hash: u64,
@@ -266,42 +238,28 @@ fn spool_layout(pool: &PgPool) -> io::Result<SpoolLayout> {
     })
 }
 
-fn try_lock_bounded(file: &fs::File, timeout: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "timed out waiting for Discord audit spool lock",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
-        }
+fn detach_primary_spool(layout: &SpoolLayout) -> io::Result<()> {
+    if !layout.data_path.is_file() {
+        return Ok(());
     }
-}
-
-fn append_primary_spool(layout: &SpoolLayout, line: &str) -> io::Result<()> {
-    fs::create_dir_all(&layout.dir)?;
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(&layout.lock_path)?;
-    try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&layout.data_path)?;
-    // Leading newline isolates this record if a prior crash left a truncated line.
-    writeln!(file, "\n{line}")?;
-    file.sync_all()?;
-    crate::domain::file_sync::fsync_parent_dir(&layout.data_path)?;
-    Ok(())
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    let detached = layout.dir.join(format!(
+        "{:016x}.fallback.{:020}.{}.jsonl",
+        layout.hash,
+        0,
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::rename(&layout.data_path, &detached)?;
+    crate::domain::file_sync::fsync_parent_dir(&detached)
 }
 
 fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(PathBuf, fs::File)> {
@@ -325,14 +283,22 @@ fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(Pa
     Ok((final_path, tmp))
 }
 
-fn append_atomic_fallback(dir: &Path, hash: u64, line: &str) -> io::Result<()> {
+async fn spool_event(pool: &PgPool, record: &SpooledEvent) -> io::Result<()> {
+    let layout = spool_layout(pool)?;
+    let line = serde_json::to_string(record).map_err(io::Error::other)?;
     let ts_ms = Utc::now().timestamp_millis().max(0) as u64;
     let seq = FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let nonce = uuid::Uuid::new_v4().simple();
-    let stem = format!("{hash:016x}.fallback.{ts_ms:020}.{seq:08}.{pid}.{nonce}");
-    write_atomic_spool_file(dir, &stem, line)?;
-    Ok(())
+    let stem = format!(
+        "{:016x}.fallback.{ts_ms:020}.{seq:08}.{pid}.{nonce}",
+        layout.hash
+    );
+    tokio::task::spawn_blocking(move || {
+        write_atomic_spool_file(&layout.dir, &stem, &line).map(drop)
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 fn make_spooled_event(event: &Event<'_>) -> SpooledEvent {
@@ -346,32 +312,6 @@ fn make_spooled_event(event: &Event<'_>) -> SpooledEvent {
         detail: event.detail.clone(),
         recorded_at: Utc::now(),
     }
-}
-
-async fn spool_append_record(pool: &PgPool, record: &SpooledEvent) -> io::Result<()> {
-    let layout = spool_layout(pool)?;
-    let line = serde_json::to_string(record).map_err(io::Error::other)?;
-    let key = record.key.clone();
-    tokio::task::spawn_blocking(move || -> io::Result<()> {
-        match append_primary_spool(&layout, &line) {
-            Ok(()) => Ok(()),
-            Err(primary_error) => {
-                // An atomic fallback file can be written independently of the primary spool.
-                tracing::warn!(
-                    event_key = key,
-                    error = %primary_error,
-                    "primary Discord audit spool unavailable; writing atomic fallback file"
-                );
-                append_atomic_fallback(&layout.dir, layout.hash, &line).map_err(|fallback_error| {
-                    io::Error::other(format!(
-                        "primary={primary_error}; fallback={fallback_error}"
-                    ))
-                })
-            }
-        }
-    })
-    .await
-    .map_err(io::Error::other)?
 }
 
 fn list_prefixed_jsonl_files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
@@ -427,114 +367,6 @@ fn retire_spool_file(file: &fs::File, path: &Path, drained_path: &Path) -> io::R
     Ok(())
 }
 
-async fn drain_primary_spool(
-    pool: &PgPool,
-    layout: &SpoolLayout,
-    key: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    let read_data = layout.data_path.clone();
-    let read_lock = layout.lock_path.clone();
-    let entries = match tokio::task::spawn_blocking(move || -> io::Result<Vec<SpooledEvent>> {
-        if !read_data.is_file() {
-            return Ok(Vec::new());
-        }
-        let lock = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&read_lock)?;
-        try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
-        let content = fs::read(&read_data)?;
-        Ok(parse_spooled_lines(&content))
-    })
-    .await
-    {
-        Ok(Ok(entries)) if !entries.is_empty() => entries,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "could not read primary Discord audit spool");
-            return Ok(());
-        }
-        _ => return Ok(()),
-    };
-
-    let mut flushed_ids = HashSet::new();
-    let mut timeout_error = None;
-    for entry in entries {
-        if key.is_some_and(|wanted| wanted != entry.key) {
-            continue;
-        }
-        match stage_owned(pool, &entry).await {
-            Ok(()) => {
-                flushed_ids.insert(entry.spool_id);
-            }
-            Err(error) => {
-                let timed_out = should_spill_without_retry(&error);
-                tracing::warn!(
-                    event_key = entry.key,
-                    %error,
-                    "deferred Discord audit spool entry still blocked"
-                );
-                if timed_out {
-                    timeout_error = Some(error);
-                    break;
-                }
-            }
-        }
-    }
-
-    if !flushed_ids.is_empty() {
-        let data_path = layout.data_path.clone();
-        let lock_path = layout.lock_path.clone();
-        let compacted = tokio::task::spawn_blocking(move || -> io::Result<()> {
-            let lock = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock_path)?;
-            try_lock_bounded(&lock, SPOOL_LOCK_TIMEOUT)?;
-            // Abort compaction on any re-read error so unflushed records are never overwritten.
-            let content = fs::read(&data_path)?;
-            let mut remaining = Vec::new();
-            for raw_line in content.split(|&byte| byte == b'\n') {
-                let line = raw_line.trim_ascii();
-                if line.is_empty() {
-                    continue;
-                }
-                let keep_line = serde_json::from_slice::<SpooledEvent>(line)
-                    .is_ok_and(|entry| !flushed_ids.contains(&entry.spool_id));
-                if keep_line {
-                    remaining.extend_from_slice(line);
-                    remaining.push(b'\n');
-                }
-            }
-            let tmp_path = data_path.with_extension("jsonl.tmp");
-            let mut tmp = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&tmp_path)?;
-            tmp.write_all(&remaining)?;
-            tmp.sync_all()?;
-            drop(tmp);
-            fs::rename(&tmp_path, &data_path)?;
-            crate::domain::file_sync::fsync_parent_dir(&data_path)?;
-            Ok(())
-        })
-        .await;
-        if let Ok(Err(error)) = compacted {
-            tracing::warn!(
-                %error,
-                "could not compact Discord audit spool; preserving original spool file"
-            );
-        }
-    }
-
-    if let Some(error) = timeout_error {
-        return Err(error);
-    }
-    Ok(())
-}
-
 async fn drain_atomic_files(
     pool: &PgPool,
     layout: &SpoolLayout,
@@ -570,7 +402,7 @@ async fn drain_atomic_files(
                 all_flushed = false;
                 continue;
             }
-            match stage_owned(pool, &entry).await {
+            match stage_row(pool, &entry, Some(entry.recorded_at)).await {
                 Ok(()) => {}
                 Err(error) => {
                     all_flushed = false;
@@ -619,20 +451,4 @@ fn read_atomic_spool_file(path: &Path) -> io::Result<Option<(fs::File, Vec<Spool
     let mut content = Vec::new();
     file.read_to_end(&mut content)?;
     Ok(Some((file, parse_spooled_lines(&content))))
-}
-
-async fn drain_spool(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
-    let Ok(layout) = spool_layout(pool) else {
-        return Ok(());
-    };
-    drain_primary_spool(pool, &layout, key).await?;
-    drain_atomic_files(
-        pool,
-        &layout,
-        format!("{:016x}.fallback.", layout.hash),
-        key,
-    )
-    .await?;
-    drain_atomic_files(pool, &layout, format!("{:016x}.intent.", layout.hash), key).await?;
-    Ok(())
 }

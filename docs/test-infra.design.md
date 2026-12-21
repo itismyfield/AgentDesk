@@ -68,8 +68,8 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | root | `src/config/runtime_root_guard.rs:3`은 `AGENTDESK_ROOT_DIR` 우선, `:10`은 test temp, `:34`는 release 기본 | 신규 test-instance startup은 canonical dev root를 필수로 받고 기본값을 거부 |
 | config 선택 | `src/config/config_path/selection.rs`의 `resolve_with`는 runtime/cwd/release의 정본을 탐색하고, 명시 경로를 다른 파일로 바꾸지 않는다 | test mode에서 정확한 manifest config 파일만 허용. 파일 없음도 오류, config load 전에 검사 |
 | 파일 경로 | `src/config.rs`의 절대경로는 root 재귀속 없이 그대로 사용 | data·prompt·workspace·policy·routine·o_store·provider output 경로 전수표를 만들고 생성/열기 경계에 동일 root 검사 |
-| API | `src/config.rs:164`의 `server.port`; `src/cli/dcserver.rs:1147`, `:1183`의 HTTP/self API | endpoint를 receipt에서만 공급하고 health에서 실제 bound port·instance·head를 read-back |
-| DB | `src/config.rs:707`의 database 설정; `src/db/postgres.rs:190`에서 `DATABASE_URL`이 config보다 우선 | DB 접속 전에 test manifest endpoint/DB/user와 실제 connect options 일치. 독립 PG 권한으로 운영 DB 연결 자체가 불가능해야 함 |
+| API | `src/config.rs:164`의 `server.port`; `src/cli/dcserver.rs`의 HTTP/self API | endpoint를 receipt에서만 공급하고 health에서 실제 bound port·instance·head를 read-back |
+| DB | `src/config.rs:704`의 database 설정; `src/db/postgres.rs:190`에서 `DATABASE_URL`이 config보다 우선 | DB 접속 전에 test manifest endpoint/DB/user와 실제 connect options 일치. 독립 PG 권한으로 운영 DB 연결 자체가 불가능해야 함 |
 | bot token | `src/services/discord/agentdesk_config.rs:141`은 inline/credential fallback; `src/credential.rs:46`은 runtime root 기준; `src/runtime_layout/paths.rs:10`은 `<bot>_bot_token` 경로 | 신규 token_env를 만들지 않음. root credential만 허용, inline/단일 AGENTDESK_TOKEN 상속 금지. canonical ancestor·파일/권한은 별도 검증 |
 | tmux | `src/domain/provider/naming.rs:6`의 고정 `AgentDesk` prefix; `src/services/platform/tmux.rs:30`은 `-u`만 지정 | 공통 command 생성과 raw tmux 진입점 전수 확인. socket·prefix를 launch/scan/attach/cancel/clear/recovery 모두에 전달 |
 | Herdr | `src/services/herdr_launch.rs:59`, `src/config/session_hosts.rs:158`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
@@ -93,7 +93,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
 | `src/services/session_backend.rs:445` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
 | `src/services/discord/turn_stop/process_table.rs:200` | 전체 command 조회 후 pane descendant 선택 | 시험 socket pane identity 선확인, receipt 자식 PID만 조회·선택 |
-| `src/services/process.rs:611` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
+| `src/services/process.rs:609` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 
 main의 전역 스캔/정리 동작은 이 조각에서 확대하지 않는다. test 진입점의 차단·범위 제한만 수용하며, 일반 경로의 기존 결함은 후속으로 남긴다.
 
@@ -217,7 +217,7 @@ test mode의 직접 launchd/tmux restart fallback은 금지한다.
 
 `reap`는 고정 lease 파일의 device/inode를 지정한 `lsof`로 **정확한 FD 보유 후보**를 식별한다.
 lsof 결과만으로 kill하거나 잠금 해제를 판정하지 않는다. 배타권은 비차단 flock 재획득, 정리 권한은 receipt의 PID·시작 baseline·root·socket/endpoint 일치로 판정한다.
-`src/services/process.rs:184`의 baseline 없는 matches=true 경로를 쓰지 않고 baseline 필수 검사/tri-state probe를 사용한다.
+`src/services/process.rs:182`의 baseline 없는 matches=true 경로를 쓰지 않고 baseline 필수 검사/tri-state probe를 사용한다.
 probe 오류·receipt 불일치는 HOLD이며 임의 PID 종료 권한을 추가하지 않는다.
 `down`/`reap`는 자기 dcserver·provider·PG·tmux socket·Herdr receipt 자원만 종료하고 credential을 제거한다.
 daemon이 lease FD를 보유한다고 기대하지 않으므로 lock 재획득 뒤 남은 receipt 자원을 정리하기 전에는 새 Gateway를 시작하지 않는다.

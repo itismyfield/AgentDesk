@@ -1,11 +1,9 @@
 mod bind_security_diagnostics;
 mod campaign_deploy_checks;
-pub(crate) mod cron_catalog;
 mod dashboard_auth;
 mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
-pub mod dto;
 mod github_sync;
 pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
@@ -13,24 +11,19 @@ mod maintenance_tick;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
-mod outbox_retry_policy;
-mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
-mod policy_tick;
-use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
-mod rate_limit_fetch;
-mod rate_limit_headers;
+use outbox_worker::settle::{
+    self, MessageOutboxFailureAction, PendingMessageOutboxRow, message_outbox_failure_action,
+};
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
 pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
-mod routine_script_audit;
 mod startup_preflight;
 pub(crate) mod test_phase_runs;
-mod validation;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -175,7 +168,7 @@ pub(crate) async fn run(
             ))
         };
     }
-    worker_registry.run_boot_only_steps().await?;
+    refresh_memory_health_for_startup().await;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
     if let Some(pool) = pg_pool.clone() {
@@ -366,158 +359,21 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 }
 
 /// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
-/// This only warms the leader; followers refresh lazily via `refresh_snapshots_if_stale`.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
-    let now = chrono::Utc::now().timestamp();
-    crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool, now).await;
-}
-
-#[cfg(test)]
-mod rate_limit_header_tests {
-    use super::rate_limit_headers::{
-        parse_rate_limit_duration_seconds, parse_rate_limit_reset_value,
-    };
-
-    #[test]
-    fn parses_openai_relative_reset_duration() {
-        assert_eq!(parse_rate_limit_duration_seconds("6m0s"), Some(360));
-        assert_eq!(parse_rate_limit_duration_seconds("1s"), Some(1));
-        assert_eq!(parse_rate_limit_reset_value("500ms", 1_000), Some(1_001));
-    }
-
-    #[test]
-    fn parses_rfc3339_reset_timestamp() {
-        assert_eq!(
-            parse_rate_limit_reset_value("2026-06-17T00:00:00Z", 1_000),
-            Some(1_781_654_400)
-        );
-    }
-}
-
-#[cfg(test)]
-mod claude_oauth_usage_tests {
-    use super::rate_limit_fetch::parse_claude_oauth_usage_buckets;
-
-    #[test]
-    fn maps_fable_weekly_scoped_limit_without_synthesizing_missing_sonnet() {
-        let data = serde_json::json!({
-            "five_hour": {"utilization": 5.0, "resets_at": "2026-07-24T00:00:00Z"},
-            "seven_day": {"utilization": 58.0, "resets_at": "2026-07-28T00:00:00Z"},
-            "seven_day_sonnet": null,
-            "limits": [{
-                "kind": "weekly_scoped",
-                "percent": 55.0,
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            }]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 3);
-        assert_eq!(buckets[2]["name"], "7d Fable");
-        assert_eq!(buckets[2]["used"], 55);
-        assert_eq!(buckets[2]["limit"], 100);
-        assert_eq!(buckets[2]["remaining"], 45);
-        assert_eq!(buckets[2]["reset"], 1_785_196_800);
-    }
-
-    #[test]
-    fn omits_fable_bucket_when_percent_is_missing_null_or_non_numeric() {
-        for invalid_percent in [
-            serde_json::Value::Null,
-            serde_json::json!("55"),
-            serde_json::json!({"renamed": 55.0}),
-        ] {
-            let mut fable = serde_json::json!({
-                "kind": "weekly_scoped",
-                "resets_at": "2026-07-28T00:00:00Z",
-                "scope": {"model": {"display_name": "Fable"}}
-            });
-            if !invalid_percent.is_object() {
-                fable["percent"] = invalid_percent;
-            }
-            let data = serde_json::json!({"limits": [fable]});
-
-            assert!(
-                parse_claude_oauth_usage_buckets(&data).is_empty(),
-                "invalid Fable usage must not synthesize 0%: {data}"
-            );
-        }
-    }
-
-    #[test]
-    fn selects_numeric_fable_from_multiple_scoped_limits() {
-        let data = serde_json::json!({
-            "limits": [
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 73.0,
-                    "scope": {"model": {"display_name": "Sonnet"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": null,
-                    "scope": {"model": {"display_name": "Fable"}}
-                },
-                {
-                    "kind": "weekly_scoped",
-                    "percent": 41.5,
-                    "scope": {"model": {"display_name": "Fable"}}
-                }
-            ]
-        });
-
-        let buckets = parse_claude_oauth_usage_buckets(&data);
-        assert_eq!(buckets.len(), 1);
-        assert_eq!(buckets[0]["name"], "7d Fable");
-        assert_eq!(buckets[0]["utilization"], 41.5);
-        assert_eq!(buckets[0]["used"], 41);
-    }
+    crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(pg_pool).await;
 }
 
 fn measured_quota_percent(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-/// A `message_outbox` row claimed (up to 10 per batch) for in-process Discord delivery.
-#[derive(Clone, Debug)]
-struct PendingMessageOutboxRow {
-    id: i64,
-    target: String,
-    content: String,
-    bot: String,
-    source: String,
-    reason_code: Option<String>,
-    session_key: Option<String>,
-    retry_count: i64,
-    attachment:
-        Result<Option<Arc<crate::services::message_outbox::StoredOutboxAttachment>>, &'static str>,
-    claim_owner: String,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-}
-
-// reason: callers branch on the variant only; the fields are kept for `Debug` diagnostics.
-#[allow(dead_code)]
-#[derive(Debug)]
-enum MessageOutboxLeaseUpdateError {
-    Db(sqlx::Error),
-    StaleLeaseLost {
-        outbox_id: i64,
-        claim_owner: String,
-        claimed_at: chrono::DateTime<chrono::Utc>,
-    },
-}
-
 #[cfg(test)]
 mod message_outbox_retry_tests {
+    use super::drain_message_outbox_batch_once;
     use super::outbox_delivery_alert::outbox_alert_snippet;
-    use super::outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
-    use super::outbox_terminal_release::{
-        is_terminal_turn_delivery_outbox_source,
-        session_can_be_released_for_terminal_outbox_failure,
-    };
-    use super::{
-        MessageOutboxLeaseUpdateError, drain_message_outbox_batch_once, mark_message_outbox_sent_pg,
+    use super::outbox_worker::settle::{
+        MessageOutboxFailureAction, is_terminal_turn_delivery_outbox_source,
+        message_outbox_failure_action, settle_outbox_lease_pg,
     };
     use sqlx::Row as _;
 
@@ -611,50 +467,6 @@ mod message_outbox_retry_tests {
         assert!(!is_terminal_turn_delivery_outbox_source("system"));
     }
 
-    #[test]
-    fn session_release_requires_same_failed_outbox_session_when_present() {
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(42),
-            42,
-        ));
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-old"),
-            Some(42),
-            42,
-        ));
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("  "),
-            Some(42),
-            42,
-        ));
-    }
-
-    #[test]
-    fn session_release_requires_matching_terminal_delivery_outbox_marker() {
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            None,
-            42,
-        ));
-        assert!(!session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(41),
-            42,
-        ));
-        assert!(session_can_be_released_for_terminal_outbox_failure(
-            Some("session-current"),
-            Some("session-current"),
-            Some(42),
-            42,
-        ));
-    }
-
     #[tokio::test]
     async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -667,20 +479,22 @@ mod message_outbox_retry_tests {
         };
         let pool = pg_db.connect_and_migrate().await;
 
-        let row = sqlx::query(
-            "INSERT INTO message_outbox (
-                target, content, bot, source, status, retry_count, claimed_at, claim_owner
-             ) VALUES (
-                'channel:123', 'hello', 'notify', 'system', 'processing', 0,
-                NOW() - INTERVAL '10 minutes', 'old-owner'
-             )
-             RETURNING id, claimed_at",
+        let outbox_id = crate::services::message_outbox::enqueue_outbox_pg_returning_id(
+            &pool,
+            crate::services::message_outbox::OutboxMessage {
+                target: "channel:123",
+                content: "hello",
+                bot: "notify",
+                source: "system",
+                reason_code: None,
+                session_key: None,
+            },
         )
-        .fetch_one(&pool)
         .await
-        .expect("seed claimed message outbox row");
-        let outbox_id: i64 = row.try_get("id").unwrap();
-        let old_claimed_at: chrono::DateTime<chrono::Utc> = row.try_get("claimed_at").unwrap();
+        .expect("enqueue message outbox row")
+        .expect("new message outbox row");
+        let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
+        assert_eq!(claimed.len(), 1);
 
         sqlx::query(
             "UPDATE message_outbox
@@ -693,12 +507,7 @@ mod message_outbox_retry_tests {
         .await
         .expect("reclaim message outbox row");
 
-        let result =
-            mark_message_outbox_sent_pg(&pool, outbox_id, "old-owner", old_claimed_at).await;
-        assert!(matches!(
-            result,
-            Err(MessageOutboxLeaseUpdateError::StaleLeaseLost { .. })
-        ));
+        assert!(!settle_outbox_lease_pg(&pool, &claimed[0], None).await);
 
         let state = sqlx::query(
             "SELECT status, claim_owner, sent_at
@@ -893,164 +702,6 @@ mod message_outbox_retry_tests {
     }
 }
 
-async fn mark_message_outbox_sent_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'sent',
-                sent_at = NOW(),
-                error = NULL, attachment_filename = NULL, attachment_content_type = NULL, attachment_data = NULL,
-                retry_count = 0,
-                next_attempt_at = NULL,
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $1
-            AND claim_owner = $2
-            AND claimed_at = $3",
-    )
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while marking message_outbox row sent"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while marking message_outbox row sent"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
-
-async fn mark_message_outbox_failed_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    error_text: &str,
-    retry_count: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'failed',
-                error = $1,
-                retry_count = $2,
-                next_attempt_at = NULL,
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $3
-            AND claim_owner = $4
-            AND claimed_at = $5",
-    )
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while marking message_outbox row failed"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while marking message_outbox row failed"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
-
-async fn schedule_message_outbox_retry_pg(
-    pool: &PgPool,
-    outbox_id: i64,
-    error_text: &str,
-    retry_count: i64,
-    backoff_secs: i64,
-    claim_owner: &str,
-    claimed_at: chrono::DateTime<chrono::Utc>,
-) -> std::result::Result<(), MessageOutboxLeaseUpdateError> {
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = 'pending',
-                error = $1,
-                retry_count = $2,
-                next_attempt_at = NOW() + ($3::bigint * INTERVAL '1 second'),
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $4
-            AND claim_owner = $5
-            AND claimed_at = $6",
-    )
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(backoff_secs)
-    .bind(outbox_id)
-    .bind(claim_owner)
-    .bind(claimed_at)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            %error,
-            "[outbox] db failure while scheduling message_outbox row retry"
-        );
-        MessageOutboxLeaseUpdateError::Db(error)
-    })?;
-    if result.rows_affected() == 0 {
-        tracing::warn!(
-            outbox_id,
-            claim_owner,
-            %claimed_at,
-            "[outbox] stale lease no-op while scheduling message_outbox row retry"
-        );
-        return Err(MessageOutboxLeaseUpdateError::StaleLeaseLost {
-            outbox_id,
-            claim_owner: claim_owner.to_string(),
-            claimed_at,
-        });
-    }
-    Ok(())
-}
-
 use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
 
 async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
@@ -1131,10 +782,7 @@ where
             }
         };
         if status == "200 OK" {
-            if mark_message_outbox_sent_pg(pg_pool, row.id, &row.claim_owner, row.claimed_at)
-                .await
-                .is_ok()
-            {
+            if settle::settle_outbox_lease_pg(pg_pool, row, None).await {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::debug!(
                     "[{ts}] [outbox] ✅ delivered msg {} → {}",
@@ -1145,42 +793,13 @@ where
         } else {
             let error_text = format!("{status}: {err_text}");
             let action = outbox_actionable_delivery::failure_action(row, &status);
-            match action {
-                MessageOutboxFailureAction::Fail { retry_count } => {
-                    let failed_update = mark_message_outbox_failed_pg(
-                        pg_pool,
-                        row.id,
-                        &error_text,
-                        retry_count,
-                        &row.claim_owner,
-                        row.claimed_at,
-                    )
-                    .await;
-                    if failed_update.is_ok() {
-                        outbox_terminal_release::release_session(pg_pool, row, &error_text).await;
-                        // After the release, so reporting never delays freeing the channel. The
-                        // destination is never notified: it may be the failing target itself.
-                        outbox_delivery_alert::note_terminal_outbox_delivery_failure(
-                            row,
-                            &error_text,
-                        );
-                    }
-                }
-                MessageOutboxFailureAction::Retry {
-                    retry_count,
-                    backoff_secs,
-                } => {
-                    let _ = schedule_message_outbox_retry_pg(
-                        pg_pool,
-                        row.id,
-                        &error_text,
-                        retry_count,
-                        backoff_secs,
-                        &row.claim_owner,
-                        row.claimed_at,
-                    )
-                    .await;
-                }
+            let settled =
+                settle::settle_outbox_lease_pg(pg_pool, row, Some((&error_text, action))).await;
+            if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
+                settle::release_session(pg_pool, row, &error_text).await;
+                // After the release, so reporting never delays freeing the channel. The
+                // destination is never notified: it may be the failing target itself.
+                outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
             }
             tracing::warn!(
                 "[outbox] ❌ msg {} → {} failed: {status} ({action:?})",
