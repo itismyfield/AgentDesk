@@ -576,7 +576,7 @@ pub fn not_held(nonce: &str) -> Result<(), String> {
 pub(crate) fn check_input_hold(
     owner: &HostedOwner,
     record: &HostedExecution,
-    receipt: fn(&hold_record::HoldRecord) -> bool,
+    receipt: hold_resolve::DeliveryCheck,
 ) -> Result<(), String> {
     let nonce = &record.execution_nonce;
     if !input_held(nonce)? {

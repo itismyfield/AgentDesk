@@ -111,6 +111,8 @@ fn receipt_elapsed(record: &HoldRecord) -> bool {
     since(record.outcome_at.as_ref().unwrap_or(&record.recorded_at)) >= RECEIPT
 }
 
+pub(crate) type DeliveryCheck = fn(&HoldRecord) -> bool;
+
 /// One pass over execution `nonce`'s hold; the caller holds the composer lock.
 pub(crate) fn resolve(logical: &str, nonce: &str, ports: &dyn Ports) -> Result<Verdict, String> {
     judge(logical, nonce, ports, &mut None, delivered)
@@ -122,7 +124,7 @@ pub(crate) fn judge(
     nonce: &str,
     ports: &dyn Ports,
     seen: &mut Option<Basis>,
-    receipt: fn(&HoldRecord) -> bool,
+    receipt: DeliveryCheck,
 ) -> Result<Verdict, String> {
     if memory().unsynced.contains_key(nonce) {
         hold_record::ensure_absent_durable(nonce).map_err(|error| {
