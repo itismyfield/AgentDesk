@@ -183,11 +183,6 @@ fn replace_turn<T>(
                 fx.session_hook(&context_of(&nonce), &id, &path, source),
                 202
             );
-            eprintln!(
-                "replacement resume={} hook={source} history={}",
-                exec.contains("'resume'"),
-                history.is_some()
-            );
             let reply = recall_reply(&path);
             append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
@@ -742,20 +737,17 @@ fn after_child_close_refusal(revert: bool) {
     let HostedRecord::Known(child) = &predecessor else {
         panic!("missing bound child")
     };
-    let marker =
-        crate::services::herdr_launch::workspace_marker(fx.logical(), &child.execution_nonce);
-    let show_workspace = |with_parent: bool| {
-        let mut tabs =
-            vec![json!({"workspace_id":"w1","tab_id":"w1:1","label":marker,"pane_count":1})];
+    let show_workspace = |nonce: &str| {
+        let marker = crate::services::herdr_launch::workspace_marker(fx.logical(), nonce);
+        let tabs = [
+            json!({"workspace_id":"w1","tab_id":"w1:1","label":marker,"pane_count":1}),
+            json!({"workspace_id":"w1","tab_id":"w1:2","label":"1","pane_count":1}),
+        ];
         let pane = |id: &str, tab: &str| {
             json!({"pane_id":id,"terminal_id":id,"workspace_id":"w1",
             "tab_id":tab,"focused":false,"agent_status":"idle","revision":7})
         };
-        let mut panes = vec![pane(PANE, "w1:1")];
-        if with_parent {
-            tabs.push(json!({"workspace_id":"w1","tab_id":"w1:2","label":"1","pane_count":1}));
-            panes.push(pane("parent-pane", "w1:2"));
-        }
+        let panes = [pane(PANE, "w1:1"), pane("parent-pane", "w1:2")];
         fx.rig.answer("session.snapshot", json!({"type":"session_snapshot","snapshot":{
             "version":"0.9.3","protocol":22,"workspaces":[{"workspace_id":"w1","label":"parent",
             "pane_count":panes.len(),"tab_count":tabs.len()}],"tabs":tabs,"panes":panes,"layouts":[],"agents":[]
@@ -768,14 +760,14 @@ fn after_child_close_refusal(revert: bool) {
                 .is_some_and(|method| method.ends_with(".close"))
         })
     };
-    show_workspace(false);
+    show_workspace(&bound.execution_nonce);
     let sends = fx.rig.sends();
     assert!(replace(&fx, &ports).is_err());
     assert_eq!(fx.rig.sends(), sends);
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     assert_eq!(fx.record(), predecessor);
     assert!(close_targets().next().is_none());
-    show_workspace(true);
+    show_workspace(&child.execution_nonce);
     if revert {
         select_model(&fx, &shared, "gpt-6-luna");
         reuse(&fx, &ports, &path, "after-revert");
