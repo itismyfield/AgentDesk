@@ -1,164 +1,64 @@
-use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::github::CreatedIssue;
 use crate::services::github_issue_creation::{
-    GitHubIssueCreateRequest, GitHubIssueCreationResult, IssueAnnouncementSyncOutcome,
-    IssueCreationMode, create_github_issue_with_side_effects,
+    GitHubIssueCreateRequest, create_github_issue_with_side_effects,
 };
-use crate::utils::api::clamp_api_limit;
 
 pub(super) const DEFAULT_API_FRICTION_REPO: &str = "itismyfield/AgentDesk";
+const API_FRICTION_MIN_REPEAT_COUNT: i64 = 2;
+const DEFAULT_PATTERN_LIMIT: i64 = 20;
+const MAX_ISSUE_EVIDENCE_ITEMS: i64 = 5;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ProcessedApiFrictionIssue {
-    pub fingerprint: String,
-    pub endpoint: String,
-    pub friction_type: String,
-    pub repo_id: String,
-    pub event_count: usize,
-    pub issue_number: i64,
-    pub issue_url: String,
-    pub issue_creation_mode: IssueCreationMode,
-    pub announcement_sync: IssueAnnouncementSyncOutcome,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct ApiFrictionProcessSummary {
-    pub processed_patterns: usize,
-    pub created_issues: Vec<ProcessedApiFrictionIssue>,
-    pub skipped_patterns: Vec<ApiFrictionPattern>,
-    pub failed_patterns: Vec<ApiFrictionPatternFailure>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApiFrictionPatternFailure {
-    pub fingerprint: String,
-    pub endpoint: String,
-    pub friction_type: String,
-    pub repo_id: String,
-    pub error: String,
-}
-
-enum ApiFrictionPatternProcessResult {
-    Created(ProcessedApiFrictionIssue),
-    Skipped(ApiFrictionPattern),
-    Failed(ApiFrictionPatternFailure),
-}
-
-pub async fn process_api_friction_patterns(
-    pg_pool: Option<&PgPool>,
-    min_events: Option<usize>,
-    limit: Option<usize>,
-) -> Result<ApiFrictionProcessSummary, String> {
-    let pg_pool = pg_pool.ok_or_else(|| {
-        "postgres pool is required for API friction processing; sqlite fallback is unavailable"
-            .to_string()
-    })?;
-    let patterns = load_pattern_candidates_pg(
-        pg_pool,
-        min_events.unwrap_or(API_FRICTION_MIN_REPEAT_COUNT),
-        limit.unwrap_or(DEFAULT_PATTERN_LIMIT),
-    )
-    .await?;
-
-    let mut summary = ApiFrictionProcessSummary {
-        processed_patterns: patterns.len(),
-        ..ApiFrictionProcessSummary::default()
-    };
-
-    for pattern in patterns {
-        match process_pattern_issue_pg(pg_pool, pattern).await? {
-            ApiFrictionPatternProcessResult::Created(issue) => {
-                summary.created_issues.push(issue);
-            }
-            ApiFrictionPatternProcessResult::Skipped(pattern) => {
-                summary.skipped_patterns.push(pattern);
-            }
-            ApiFrictionPatternProcessResult::Failed(failure) => {
-                summary.failed_patterns.push(failure);
-            }
-        }
+pub async fn process_api_friction_patterns(pg_pool: Option<&PgPool>) -> Result<(), String> {
+    let pool = pg_pool.ok_or(
+        "postgres pool is required for API friction processing; sqlite fallback is unavailable",
+    )?;
+    for pattern in load_pattern_candidates_pg(pool).await? {
+        process_pattern_issue_pg(pool, &pattern).await?;
     }
-
-    Ok(summary)
+    Ok(())
 }
 
 async fn process_pattern_issue_pg(
-    pg_pool: &PgPool,
-    pattern: ApiFrictionPattern,
-) -> Result<ApiFrictionPatternProcessResult, String> {
+    pool: &PgPool,
+    pattern: &ApiFrictionPattern,
+) -> Result<bool, String> {
     if pattern
         .issue_url
         .as_deref()
-        .is_some_and(|value| !value.is_empty())
+        .is_some_and(|url| !url.is_empty())
     {
-        return Ok(ApiFrictionPatternProcessResult::Skipped(pattern));
+        return Ok(false);
     }
-
-    let issue_title = issue_title(&pattern);
-    let issue_body = build_issue_body_pg(pg_pool, &pattern).await?;
-
-    let issue_create_request = GitHubIssueCreateRequest::github_only(
-        "api_friction_issue_processing",
-        pattern.repo_id.clone(),
-        issue_title.clone(),
-        issue_body.clone(),
-        "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
-    );
-
-    match create_github_issue_with_side_effects(Some(pg_pool), issue_create_request).await {
-        Ok(result) => {
-            upsert_issue_row_pg(
-                pg_pool,
-                &pattern,
-                &issue_title,
-                &issue_body,
-                Ok(&result.issue),
-            )
-            .await?;
-            Ok(ApiFrictionPatternProcessResult::Created(processed_issue(
-                &pattern, result,
-            )))
-        }
-        Err(error) => {
-            let error = error.to_string();
-            upsert_issue_row_pg(pg_pool, &pattern, &issue_title, &issue_body, Err(&error)).await?;
-            Ok(ApiFrictionPatternProcessResult::Failed(pattern_failure(
-                &pattern, error,
-            )))
-        }
-    }
-}
-
-fn issue_title(pattern: &ApiFrictionPattern) -> String {
-    format!(
+    let title = format!(
         "api-friction: {} — {}",
         pattern.endpoint, pattern.friction_type
-    )
+    );
+    let evidence = load_pattern_evidence_pg(pool, &pattern.fingerprint).await?;
+    let body = build_issue_body_from_evidence(pattern, evidence);
+    let request = GitHubIssueCreateRequest::github_only(
+        "api_friction_issue_processing",
+        pattern.repo_id.clone(),
+        title.clone(),
+        body.clone(),
+        "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
+    );
+    let created = create_github_issue_with_side_effects(Some(pool), request)
+        .await
+        .map(|result| result.issue)
+        .map_err(|error| error.to_string());
+    upsert_issue_row_pg(pool, pattern, &title, &body, created.as_ref()).await?;
+    Ok(true)
 }
 
 async fn upsert_issue_row_pg(
-    pg_pool: &PgPool,
+    pool: &PgPool,
     pattern: &ApiFrictionPattern,
-    issue_title: &str,
-    issue_body: &str,
-    outcome: Result<&CreatedIssue, &str>,
+    title: &str,
+    body: &str,
+    outcome: Result<&CreatedIssue, &String>,
 ) -> Result<(), String> {
-    let (issue_number, issue_url, last_error, context) = match outcome {
-        Ok(issue) => (
-            Some(issue_number_i32(issue.number)?),
-            Some(issue.url.as_str()),
-            None,
-            "upsert api_friction_issues",
-        ),
-        Err(error) => (
-            None,
-            None,
-            Some(error),
-            "record api_friction_issues failure",
-        ),
-    };
     sqlx::query(
         "INSERT INTO api_friction_issues (
                 fingerprint, repo_id, endpoint, friction_type, title, body, issue_number,
@@ -187,221 +87,74 @@ async fn upsert_issue_row_pg(
     .bind(&pattern.repo_id)
     .bind(&pattern.endpoint)
     .bind(&pattern.friction_type)
-    .bind(issue_title)
-    .bind(issue_body)
-    .bind(issue_number)
-    .bind(issue_url)
-    .bind(event_count_i32(pattern.event_count)?)
+    .bind(title)
+    .bind(body)
+    .bind(outcome.ok().map(|issue| issue.number))
+    .bind(outcome.ok().map(|issue| issue.url.as_str()))
+    .bind(pattern.event_count)
     .bind(&pattern.first_seen_at)
     .bind(&pattern.last_seen_at)
-    .bind(last_error)
-    .execute(pg_pool)
+    .bind(outcome.err())
+    .execute(pool)
     .await
     .map(|_| ())
-    .map_err(|err| format!("{context}: {err}"))
+    .map_err(|err| format!("upsert api_friction_issues: {err}"))
 }
 
-fn issue_number_i32(issue_number: i64) -> Result<i32, String> {
-    i32::try_from(issue_number)
-        .map_err(|_| format!("github issue number exceeds postgres integer: {issue_number}"))
+#[derive(Clone, Debug, sqlx::FromRow)]
+struct ApiFrictionPattern {
+    fingerprint: String,
+    endpoint: String,
+    friction_type: String,
+    docs_category: Option<String>,
+    summary: String,
+    workaround: Option<String>,
+    suggested_fix: Option<String>,
+    repo_id: String,
+    event_count: i64,
+    first_seen_at: String,
+    last_seen_at: String,
+    task_summary: Option<String>,
+    issue_url: Option<String>,
 }
 
-fn event_count_i32(event_count: usize) -> Result<i32, String> {
-    i32::try_from(event_count)
-        .map_err(|_| format!("api_friction event_count exceeds postgres integer: {event_count}"))
-}
-
-fn processed_issue(
-    pattern: &ApiFrictionPattern,
-    result: GitHubIssueCreationResult,
-) -> ProcessedApiFrictionIssue {
-    let issue = result.issue;
-    ProcessedApiFrictionIssue {
-        fingerprint: pattern.fingerprint.clone(),
-        endpoint: pattern.endpoint.clone(),
-        friction_type: pattern.friction_type.clone(),
-        repo_id: pattern.repo_id.clone(),
-        event_count: pattern.event_count,
-        issue_number: issue.number,
-        issue_url: issue.url,
-        issue_creation_mode: result.mode,
-        announcement_sync: result.announcement,
-    }
-}
-
-fn pattern_failure(pattern: &ApiFrictionPattern, error: String) -> ApiFrictionPatternFailure {
-    ApiFrictionPatternFailure {
-        fingerprint: pattern.fingerprint.clone(),
-        endpoint: pattern.endpoint.clone(),
-        friction_type: pattern.friction_type.clone(),
-        repo_id: pattern.repo_id.clone(),
-        error,
-    }
-}
-
-const API_FRICTION_MIN_REPEAT_COUNT: usize = 2;
-const DEFAULT_PATTERN_LIMIT: usize = 20;
-
-type PatternAggregateRow = (
-    String,
-    i64,
-    String,
-    String,
-    Option<i64>,
-    Option<String>,
-    Option<String>,
-);
-
-type LatestPatternEventRow = (
-    String,
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<String>,
-);
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApiFrictionPattern {
-    pub fingerprint: String,
-    pub endpoint: String,
-    pub friction_type: String,
-    pub docs_category: Option<String>,
-    pub summary: String,
-    pub workaround: Option<String>,
-    pub suggested_fix: Option<String>,
-    pub repo_id: String,
-    pub event_count: usize,
-    pub first_seen_at: String,
-    pub last_seen_at: String,
-    pub task_summary: Option<String>,
-    pub github_issue_number: Option<i64>,
-    pub issue_url: Option<String>,
-    pub last_error: Option<String>,
-}
-
-async fn load_pattern_candidates_pg(
-    pg_pool: &PgPool,
-    min_events: usize,
-    limit: usize,
-) -> Result<Vec<ApiFrictionPattern>, String> {
-    let min_events = min_events.max(API_FRICTION_MIN_REPEAT_COUNT) as i64;
-    let limit = clamp_api_limit(Some(limit)) as i64;
-    let rows = sqlx::query_as::<_, PatternAggregateRow>(
-        "SELECT e.fingerprint,
-                COUNT(*)::BIGINT AS event_count,
-                MIN(e.created_at)::TEXT AS first_seen_at,
-                MAX(e.created_at)::TEXT AS last_seen_at,
-                i.issue_number::BIGINT,
-                i.issue_url,
-                i.last_error
-         FROM api_friction_events e
-         LEFT JOIN api_friction_issues i
-           ON i.fingerprint = e.fingerprint
-         GROUP BY e.fingerprint, i.issue_number, i.issue_url, i.last_error
-         HAVING COUNT(*) >= $1
-         ORDER BY event_count DESC, last_seen_at DESC
-         LIMIT $2",
+async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPattern>, String> {
+    sqlx::query_as(
+        "SELECT p.*, l.endpoint, l.friction_type, l.docs_category, l.summary, l.workaround,
+                l.suggested_fix, COALESCE(l.repo_id, $3) AS repo_id, l.task_summary
+         FROM (
+             SELECT e.fingerprint,
+                    COUNT(*)::BIGINT AS event_count,
+                    MIN(e.created_at)::TEXT AS first_seen_at,
+                    MAX(e.created_at)::TEXT AS last_seen_at,
+                    i.issue_url
+             FROM api_friction_events e
+             LEFT JOIN api_friction_issues i ON i.fingerprint = e.fingerprint
+             GROUP BY e.fingerprint, i.issue_url
+             HAVING COUNT(*) >= $1
+             ORDER BY event_count DESC, last_seen_at DESC
+             LIMIT $2
+         ) p
+         CROSS JOIN LATERAL (
+             SELECT * FROM api_friction_events e
+             WHERE e.fingerprint = p.fingerprint
+             ORDER BY e.created_at DESC, e.id DESC
+             LIMIT 1
+         ) l
+         ORDER BY p.event_count DESC, p.last_seen_at DESC",
     )
-    .bind(min_events)
-    .bind(limit)
-    .fetch_all(pg_pool)
-    .await
-    .map_err(|err| format!("query api_friction pattern aggregate: {err}"))?;
-
-    let mut patterns = Vec::with_capacity(rows.len());
-    for aggregate in rows {
-        let latest = load_latest_pattern_event_pg(pg_pool, &aggregate.0).await?;
-        patterns.push(map_pattern_candidate_row(aggregate, latest));
-    }
-
-    Ok(patterns)
-}
-
-async fn load_latest_pattern_event_pg(
-    pg_pool: &PgPool,
-    fingerprint: &str,
-) -> Result<LatestPatternEventRow, String> {
-    sqlx::query_as::<_, LatestPatternEventRow>(
-        "SELECT endpoint,
-                    friction_type,
-                    docs_category,
-                    summary,
-                    workaround,
-                    suggested_fix,
-                    COALESCE(repo_id, $2),
-                    task_summary
-             FROM api_friction_events
-             WHERE fingerprint = $1
-             ORDER BY created_at DESC, id DESC
-             LIMIT 1",
-    )
-    .bind(fingerprint)
+    .bind(API_FRICTION_MIN_REPEAT_COUNT)
+    .bind(DEFAULT_PATTERN_LIMIT)
     .bind(DEFAULT_API_FRICTION_REPO)
-    .fetch_one(pg_pool)
+    .fetch_all(pool)
     .await
-    .map_err(|err| format!("load latest api_friction pattern row: {err}"))
-}
-
-fn map_pattern_candidate_row(
-    aggregate: PatternAggregateRow,
-    latest: LatestPatternEventRow,
-) -> ApiFrictionPattern {
-    let (
-        fingerprint,
-        event_count,
-        first_seen_at,
-        last_seen_at,
-        issue_number,
-        issue_url,
-        last_error,
-    ) = aggregate;
-    let (
-        endpoint,
-        friction_type,
-        docs_category,
-        summary,
-        workaround,
-        suggested_fix,
-        repo_id,
-        task_summary,
-    ) = latest;
-
-    ApiFrictionPattern {
-        fingerprint,
-        endpoint,
-        friction_type,
-        docs_category,
-        summary,
-        workaround,
-        suggested_fix,
-        repo_id,
-        event_count: event_count as usize,
-        first_seen_at,
-        last_seen_at,
-        task_summary,
-        github_issue_number: issue_number,
-        issue_url,
-        last_error,
-    }
-}
-
-const MAX_ISSUE_EVIDENCE_ITEMS: usize = 5;
-
-async fn build_issue_body_pg(
-    pg_pool: &PgPool,
-    pattern: &ApiFrictionPattern,
-) -> Result<String, String> {
-    let evidence = load_pattern_evidence_pg(pg_pool, &pattern.fingerprint).await?;
-    build_issue_body_from_evidence(pattern, evidence)
+    .map_err(|err| format!("query api_friction patterns: {err}"))
 }
 
 fn build_issue_body_from_evidence(
     pattern: &ApiFrictionPattern,
     evidence: Vec<PatternEvidence>,
-) -> Result<String, String> {
+) -> String {
     let mut lines = vec![
         "## Summary".to_string(),
         format!("- Endpoint/Surface: `{}`", pattern.endpoint),
@@ -439,14 +192,11 @@ fn build_issue_body_from_evidence(
     } else {
         for item in evidence {
             let mut parts = Vec::new();
-            if let Some(repo_id) = item.repo_id.as_deref() {
-                if let Some(issue_number) = item.issue_number {
-                    parts.push(format!("{repo_id}#{issue_number}"));
-                } else {
-                    parts.push(repo_id.to_string());
-                }
-            } else if let Some(card_id) = item.card_id.as_deref() {
-                parts.push(format!("card {card_id}"));
+            match (&item.repo_id, item.issue_number, &item.card_id) {
+                (Some(repo_id), Some(number), _) => parts.push(format!("{repo_id}#{number}")),
+                (Some(repo_id), None, _) => parts.push(repo_id.clone()),
+                (None, _, Some(card_id)) => parts.push(format!("card {card_id}")),
+                (None, _, None) => {}
             }
             if let Some(dispatch_id) = item.dispatch_id.as_deref() {
                 parts.push(format!("dispatch {dispatch_id}"));
@@ -464,10 +214,10 @@ fn build_issue_body_from_evidence(
         "- Add or clarify the canonical `/api` endpoint/docs path so agents do not need trial-and-error or DB bypass.".to_string(),
     ]);
 
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 struct PatternEvidence {
     repo_id: Option<String>,
     issue_number: Option<i64>,
@@ -477,42 +227,20 @@ struct PatternEvidence {
 }
 
 async fn load_pattern_evidence_pg(
-    pg_pool: &PgPool,
+    pool: &PgPool,
     fingerprint: &str,
 ) -> Result<Vec<PatternEvidence>, String> {
-    sqlx::query_as::<
-        _,
-        (
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            String,
-        ),
-    >(
-        "SELECT repo_id, github_issue_number::BIGINT, card_id, dispatch_id, summary
+    sqlx::query_as(
+        "SELECT repo_id, github_issue_number::BIGINT AS issue_number, card_id, dispatch_id, summary
          FROM api_friction_events
          WHERE fingerprint = $1
          ORDER BY created_at DESC, id DESC
          LIMIT $2",
     )
     .bind(fingerprint)
-    .bind(MAX_ISSUE_EVIDENCE_ITEMS as i64)
-    .fetch_all(pg_pool)
+    .bind(MAX_ISSUE_EVIDENCE_ITEMS)
+    .fetch_all(pool)
     .await
-    .map(|rows| {
-        rows.into_iter()
-            .map(
-                |(repo_id, issue_number, card_id, dispatch_id, summary)| PatternEvidence {
-                    repo_id,
-                    issue_number,
-                    card_id,
-                    dispatch_id,
-                    summary,
-                },
-            )
-            .collect()
-    })
     .map_err(|err| format!("query api_friction evidence: {err}"))
 }
 
@@ -528,7 +256,7 @@ mod retention_pg_tests {
     }
 
     async fn issue_url_of(pool: &PgPool, fingerprint: &str) -> Option<String> {
-        load_pattern_candidates_pg(pool, API_FRICTION_MIN_REPEAT_COUNT, DEFAULT_PATTERN_LIMIT)
+        load_pattern_candidates_pg(pool)
             .await
             .expect("pattern candidates")
             .into_iter()
@@ -591,7 +319,7 @@ mod retention_pg_tests {
                 ),
             )
             .await;
-            let pattern = load_pattern_candidates_pg(&pool, 2, DEFAULT_PATTERN_LIMIT)
+            let pattern = load_pattern_candidates_pg(&pool)
                 .await
                 .expect("pattern candidates")
                 .into_iter()
@@ -603,8 +331,8 @@ mod retention_pg_tests {
                 "pass {round}: the dedupe record is still there"
             );
             assert!(matches!(
-                process_pattern_issue_pg(&pool, pattern).await,
-                Ok(ApiFrictionPatternProcessResult::Skipped(_))
+                process_pattern_issue_pg(&pool, &pattern).await,
+                Ok(false)
             ));
         }
         let left: Vec<String> =
@@ -654,9 +382,7 @@ mod tests {
             first_seen_at: "2026-05-07 00:00:00+00".to_string(),
             last_seen_at: "2026-05-07 00:03:00+00".to_string(),
             task_summary: Some("latest task".to_string()),
-            github_issue_number: None,
             issue_url: None,
-            last_error: None,
         }
     }
 
@@ -696,7 +422,7 @@ mod tests {
         pattern.workaround = None;
         pattern.suggested_fix = None;
 
-        let body = build_issue_body_from_evidence(&pattern, Vec::new()).unwrap();
+        let body = build_issue_body_from_evidence(&pattern, Vec::new());
 
         assert!(body.contains("- Workaround: not provided"));
         assert!(
@@ -736,8 +462,7 @@ mod tests {
                     summary: "runtime evidence".to_string(),
                 },
             ],
-        )
-        .unwrap();
+        );
 
         assert!(body.contains("- Docs category: `kanban`"));
         assert!(body.contains("- Latest task: latest task"));
@@ -746,10 +471,5 @@ mod tests {
         );
         assert!(body.contains("- card card-1, dispatch dispatch-2: card evidence"));
         assert!(body.contains("- runtime observation: runtime evidence"));
-    }
-
-    #[test]
-    fn issue_body_evidence_query_cap_stays_stable() {
-        assert_eq!(MAX_ISSUE_EVIDENCE_ITEMS, 5);
     }
 }

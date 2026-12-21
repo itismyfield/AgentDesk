@@ -16,9 +16,7 @@ pub(in crate::server) async fn run_slo_api_friction_aggregation_tick(
 ) {
     tracing::debug!(target: LOG_TARGET, reason, "[policy-tick] running SLO/api-friction aggregation");
 
-    if let Err(error) =
-        crate::services::api_friction::process_api_friction_patterns(pool, None, None).await
-    {
+    if let Err(error) = crate::services::api_friction::process_api_friction_patterns(pool).await {
         tracing::warn!(target: LOG_TARGET,
             reason,
             "[policy-tick] api-friction aggregation failed: {error}"
