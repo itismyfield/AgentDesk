@@ -897,16 +897,16 @@ fn standard_fallback_dirs() -> Vec<PathBuf> {
             ".local/share/rtx/shims",
         ]));
     }
-    for (name, suffix) in [
-        ("PNPM_HOME", ""),
-        ("VOLTA_HOME", "bin"),
-        ("BUN_INSTALL", "bin"),
-        ("ASDF_DATA_DIR", "shims"),
-        ("MISE_DATA_DIR", "shims"),
-        ("RTX_DATA_DIR", "shims"),
-        ("N_PREFIX", "bin"),
+    for (value, suffix) in [
+        (std::env::var_os("PNPM_HOME"), ""),
+        (std::env::var_os("VOLTA_HOME"), "bin"),
+        (std::env::var_os("BUN_INSTALL"), "bin"),
+        (std::env::var_os("ASDF_DATA_DIR"), "shims"),
+        (std::env::var_os("MISE_DATA_DIR"), "shims"),
+        (std::env::var_os("RTX_DATA_DIR"), "shims"),
+        (std::env::var_os("N_PREFIX"), "bin"),
     ] {
-        let Some(value) = std::env::var_os(name).filter(|value| !os_value_is_empty(value)) else {
+        let Some(value) = value.filter(|value| !os_value_is_empty(value)) else {
             continue;
         };
         let dir =
@@ -919,12 +919,15 @@ fn standard_fallback_dirs() -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     {
-        for (name, suffixes) in [
-            ("APPDATA", &["npm"][..]),
-            ("LOCALAPPDATA", &["Volta/bin", "Programs"][..]),
-            ("USERPROFILE", &["scoop/shims"][..]),
+        for (root, suffixes) in [
+            (std::env::var_os("APPDATA"), &["npm"][..]),
+            (
+                std::env::var_os("LOCALAPPDATA"),
+                &["Volta/bin", "Programs"][..],
+            ),
+            (std::env::var_os("USERPROFILE"), &["scoop/shims"][..]),
         ] {
-            if let Some(root) = std::env::var_os(name).map(PathBuf::from) {
+            if let Some(root) = root.map(PathBuf::from) {
                 dirs.extend(suffixes.iter().map(|suffix| root.join(suffix)));
             }
         }
