@@ -2,7 +2,7 @@ use super::NotDurableReason;
 use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use crate::services::tui_prompt_dedupe::binding_events::{
-    CauseSource, Committed, HookSignal, Proposal, herdr_launch, logged_by, record_source,
+    CauseSource, Committed, HookSignal, Proposal, herdr_launch, record_source, start_log_read,
 };
 
 pub(super) fn record(
@@ -53,7 +53,11 @@ pub(super) fn record(
     // Only a record of this execution's start answers the hook; anything else is retried.
     let logged = match committed {
         Ok(Committed::Appended) => Ok(()),
-        Ok(Committed::Unchanged) if logged_by(channel_id, tmux, nonce, payload_session) => Ok(()),
+        Ok(Committed::Unchanged)
+            if start_log_read(channel_id, tmux, nonce, payload_session).unwrap_or(false) =>
+        {
+            Ok(())
+        }
         Ok(other) => Err(format!("{other:?}")),
         Err(error) => Err(error.to_string()),
     };

@@ -333,12 +333,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertIn("main", main[True]["push"]["branches"])
         self.assertEqual(main["jobs"].get("fake_e2e"), {"uses": "./.github/workflows/fake-e2e.yml"})
         jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        self.assertNotIn("needs", jobs["build"])
-        self.assertEqual(jobs["test"]["needs"], "build")
-        for job in jobs.values():
-            self.assertNotIn("if", job)
-            self.assertNotIn("continue-on-error", job)
-        self.assertTrue(any("smoke_test::fake_discord::" in step.get("run", "") for step in jobs["test"]["steps"]))
+        self.assertEqual(list(jobs), ["test"])
+        job = jobs["test"]
+        for key in ("needs", "if", "continue-on-error"):
+            self.assertNotIn(key, job)
+        steps = job["steps"]
+        self.assertFalse([step for step in steps if "artifact" in step.get("uses", "") and "download" in step["uses"]])
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        run = next(i for i, step in enumerate(steps) if "smoke_test::fake_discord::" in step.get("run", ""))
+        self.assertLess(built, run)
+        self.assertEqual(steps[run]["timeout-minutes"], 5)
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]

@@ -1669,11 +1669,7 @@ mod fake_discord {
                 t.visible("next-ok9379").await;
                 t.completed(&next).await;
                 t.until("follow-up settled", || t.summaries() == 2 && !t.inflight_path().exists()).await;
-                let inputs = t.receipts("inputs");
-                let bodies: Vec<_> = inputs.iter().map(|i| i["current"].as_str().unwrap_or_default()).collect();
-                assert!(matches!(bodies.as_slice(), [a, b] if a.contains("first9379") && b.contains("next9379")), "{inputs:?}");
-                let first: chrono::DateTime<chrono::Utc> = serde_json::from_value(inputs[0]["at"].clone()).unwrap();
-                assert!((first - released).num_milliseconds() <= 10_000, "{inputs:?}");
+                t.assert_inputs_due(&["first9379", "next9379"], Some(released));
                 assert_eq!((t.count("first-ok9379"), t.count("next-ok9379")), (1, 1));
             },
             WAIT_CAP,
