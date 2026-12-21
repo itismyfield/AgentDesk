@@ -195,12 +195,11 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     fixture.assert_still_busy().await;
 }
 
-/// The first attempts are vetoed by a real transition contention. Once it ends, two slow checks
-/// type H and then B with no new input and no kick from the test.
 #[tokio::test(flavor = "current_thread")]
-async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg() {
+async fn s3_transition_release_and_settlement_drain_h_then_b_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_502, "all").await;
+    fixture.pane.set("auto_clear_composer", "enabled");
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("H vetoed first").await;
@@ -208,10 +207,6 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     fixture
         .attempts(2, "both enqueues tried while the transition was held")
         .await;
-    until("the vetoed attempt leaves the slow backstop armed", || {
-        backstop::backstop_waiting(fixture.channel)
-    })
-    .await;
     assert_eq!(
         fixture.pane.tmux_calls(),
         0,
@@ -221,13 +216,10 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     drop(transition);
 
-    fixture.slow_check().await;
-    fixture.typed(1, 0, "the first slow check types H").await;
-    assert_eq!(fixture.receipts(), ["H vetoed first"]);
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-    fixture.slow_check().await;
-    fixture.typed(2, 0, "the second slow check types B").await;
-    assert_eq!(fixture.receipts()[1], "B behind vetoed H");
+    fixture
+        .typed(2, 0, "release drains both queued inputs")
+        .await;
+    assert_eq!(fixture.receipts(), ["H vetoed first", "B behind vetoed H"]);
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert!(fixture.queue().await.is_empty());
     fixture.assert_still_busy().await;

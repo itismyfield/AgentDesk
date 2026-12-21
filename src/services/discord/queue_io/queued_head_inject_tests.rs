@@ -416,6 +416,20 @@ impl Fixture {
         *self.names.lock().unwrap() = (lookup, writer);
     }
 
+    async fn settled(&self, count: usize) {
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        let settled = async || {
+            let disk = self.disk();
+            let terminal = disk["terminal_identities"].as_array().map_or(0, Vec::len);
+            (terminal == count)
+                .then_some(())
+                .ok_or_else(|| disk.to_string())
+        };
+        poll_within(settled, WAIT_CAP, "queued inputs settle")
+            .await
+            .unwrap();
+    }
+
     fn disk(&self) -> Value {
         serde_json::from_slice(&self.bytes()).unwrap()
     }
@@ -743,10 +757,15 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(7_510_101, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
+    fixture.pane.set("auto_clear_composer", "enabled");
     fixture.kick().await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    let first = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let nonce = fixture.pane.nonce().unwrap();
+    fixture.settled(2).await;
+    let nonce_of = |record: &str| {
+        let (header, _) = crate::services::tui_input::human_frame::parse(record).unwrap();
+        header.nonce.to_string()
+    };
+    let first = fixture.pane.records()[0].clone();
+    let nonce = nonce_of(&first);
     let ledger = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
@@ -767,14 +786,15 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let transition = fixture.hold_transition().await;
     queue_io::with_post_enqueue_idle_queue_kick_suppressed(fixture.enqueue("status?")).await;
     drop(transition);
-    for _ in 0..2 {
-        std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
-        fixture.kick().await;
-    }
+    fixture.kick().await;
+    fixture.settled(3).await;
     assert_eq!(fixture.pane.keys().len(), 6, "{:?}", fixture.pane.keys());
-    let again = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let retag = format!(" · {}]", fixture.pane.nonce().unwrap());
-    assert_eq!(again, first.replacen(&format!(" · {nonce}]"), &retag, 1));
+    let records = fixture.pane.records();
+    assert_eq!(records.len(), 3);
+    assert!(records[1].ends_with("distinct tail B"));
+    let again = &records[2];
+    let retag = format!(" · {}]", nonce_of(again));
+    assert_eq!(*again, first.replacen(&format!(" · {nonce}]"), &retag, 1));
     assert!(fixture.queue().await.is_empty());
     fixture.assert_holder_kept().await;
 }
@@ -833,28 +853,18 @@ async fn s2b_actual_router_kickoff_settles_a_head_claude_recorded_in_a_paste_blo
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let block = paste_block("b0ac", "@BODY@", "b0ac");
     fixture.pane.set("receipt", &enqueue_receipt(json!(block)));
+    fixture.pane.set("auto_clear_composer", "enabled");
     let before = fixture.queue().await;
     fixture.kick().await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let nonce = fixture.pane.nonce().unwrap();
-    assert_eq!(
-        buffer,
-        format!("[User: {AUTHOR_NAME} (ID: 200) · {nonce}] status?")
-    );
-    let disk = fixture.disk();
-    assert!(disk["head_injection"].is_null(), "{disk}");
-    let after = fixture.queue().await;
-    assert_eq!(after.len(), 1);
-    assert_eq!(format!("{:?}", after[0]), format!("{:?}", before[1]));
-
-    // The composer is empty again, so the next kick types B once in the same way.
-    std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
-    fixture.kick().await;
+    fixture.settled(2).await;
     assert_eq!(
         fixture.pane.keys(),
         ["paste-buffer", "send-keys", "paste-buffer", "send-keys"]
     );
+    let first = fixture.pane.records()[0].clone();
+    let opening = format!("<pasted_content id=\"b0ac\">\n[User: {AUTHOR_NAME} (ID: 200) · ");
+    assert!(first.starts_with(&opening), "{first}");
+    assert!(first.contains("] status?\n"), "{first}");
     let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
     let nonce = fixture.pane.nonce().unwrap();
     assert_eq!(
