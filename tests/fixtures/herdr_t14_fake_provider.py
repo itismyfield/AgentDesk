@@ -336,6 +336,8 @@ try:
     if scripted and PROVIDER == "codex":
         startup()
     elif scripted:
+        if (CASE / "hold-session-start").is_file():
+            wait_dialog_release(CASE / "release")
         hook("SessionStart", {"source": "resume" if flag == "--resume" else "startup"})
     elif PROVIDER == "claude":
         startup()

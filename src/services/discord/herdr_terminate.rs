@@ -246,9 +246,27 @@ pub async fn capture_turn(
         dispatch_id,
     }))
 }
+const PROVIDER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const PROVIDER_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
 pub(super) async fn read_end(
     target: HerdrTarget,
     record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    read_end_within(target, record, std::time::Duration::ZERO).await
+}
+
+async fn read_end_after_close(
+    target: HerdrTarget,
+    record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    read_end_within(target, record, PROVIDER_EXIT_WAIT).await
+}
+
+async fn read_end_within(
+    target: HerdrTarget,
+    record: HostedExecution,
+    exit_wait: std::time::Duration,
 ) -> Result<&'static str, TerminationResult> {
     use crate::services::session_host::PaneReading;
     // The close may have been applied, so a lost endpoint leaves the outcome open.
@@ -260,7 +278,13 @@ pub(super) async fn read_end(
         if !target.ended_reading(&record, &pane) {
             return Err(TerminationResult::Indeterminate(format!("pane: {pane:?}")));
         }
-        match target.provider_absent() {
+        let waited = std::time::Instant::now();
+        let mut absent = target.provider_absent();
+        while matches!(absent, Ok(false)) && waited.elapsed() < exit_wait {
+            std::thread::sleep(PROVIDER_EXIT_POLL);
+            absent = target.provider_absent();
+        }
+        match absent {
             Ok(true) => Ok(match &pane {
                 PaneReading::Missing => "pane_missing",
                 PaneReading::Present { root, .. }
@@ -1040,7 +1064,7 @@ where
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
-    read_end(target, record.clone()).await?;
+    read_end_after_close(target, record.clone()).await?;
     if let Some(unsent) = unsent {
         if let Some(idle) = idle {
             idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied)
@@ -1162,7 +1186,7 @@ async fn close_target_execution(
     }
     unsent.disarm();
     close_fenced(&target, authority, &fence).await?;
-    read_end(target, record.clone()).await?;
+    read_end_after_close(target, record.clone()).await?;
     Ok(fence)
 }
 pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {

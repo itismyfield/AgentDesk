@@ -143,8 +143,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on non-drafts" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "build" => "03b2f4409ed32ebb96e3c5d0b01a1424fe14a3c1897d05d5787f9fa009e0c568",
-      "test" => "596ecabf052cc651002e2da97daffbe2cae42b991649e4c0ef920a37b7501a30",
+      "test" => "9d020aadf2c60fe0760be77499fa1ec6e31ab92b47c04fa0aa218c12ede23d61",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end

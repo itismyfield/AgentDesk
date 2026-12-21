@@ -186,7 +186,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
                       event.preventDefault();
                       event.currentTarget.parentElement?.querySelectorAll("button")[i + offset]?.focus();
                     }}
-                    className="flex min-h-14 min-w-0 flex-col items-center gap-1 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-0.5 py-1 hover:bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--bg-3)] sm:min-h-16"
+                    className="flex min-h-14 min-w-0 flex-col items-center gap-1 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-0.5 py-1 hover:bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--bg-3)] sm:min-h-16"
                   >
                     <span className={today === day.date ? "font-bold text-[var(--accent-fg)] underline underline-offset-2" : day.total ? "font-medium" : "text-[var(--fg-muted)]"}>
                       {Number(day.date.slice(-2))}

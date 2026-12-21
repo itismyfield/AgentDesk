@@ -56,6 +56,10 @@ end''',
 class WriterGateCiWiringTests(unittest.TestCase):
     def test_required_jobs_reject_inline_script_checks(self) -> None:
         jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        reusable = {
+            job["uses"]: yaml.safe_load((REPO_ROOT / job["uses"]).read_text())
+            for job in jobs.values() if "uses" in job
+        }
 
         def outside_registry():
             plumbing = re.compile(
@@ -64,7 +68,8 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 r"|python3? scripts/ci/rust_test_sources\.py compare |python3 scripts/check_relay_authority_contract\.py --nextest-list "
                 r"|python3 scripts/run_test_lane\.py |python3 scripts/relay_mutation_wiring_digest\.py$"
                 r"|python3 -c 'import yaml' |python3 -m pip install |bash scripts/run_relay_authority_mutations\.sh$"
-                r"|\./scripts/ci/(?:postgres-service|run-writer-namespace-windows-targets)\.sh\b)"
+                r"|\./scripts/ci/(?:postgres-service|run-writer-namespace-windows-targets)\.sh\b"
+                r"|bash scripts/ci/prepare-fake-e2e\.sh$)"
             )
             prefetch = {
                 'source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"',
@@ -82,7 +87,12 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 pending.extend(unseen)
                 required.update(unseen)
             for job in required - {"lint"}:
-                for step in jobs[job]["steps"]:
+                if "steps" in jobs[job]:
+                    steps = jobs[job]["steps"]
+                else:
+                    self.assertRegex(jobs[job]["uses"], r"^\./\.github/workflows/[\w-]+\.yml$")
+                    steps = [step for called in reusable[jobs[job]["uses"]]["jobs"].values() for step in called["steps"]]
+                for step in steps:
                     run = step.get("run", "").strip()
                     if not run or re.fullmatch(r'\./scripts/ci-script-checks\.sh(?: --check "[^"]+")?', run):
                         continue
@@ -99,7 +109,8 @@ class WriterGateCiWiringTests(unittest.TestCase):
                         (job == "rust_build" and step.get("id") == "plan" and line.strip() in prefetch)
                         for line in run.splitlines()
                     ) and not run.startswith(("deferred=false", "single_wave=0", "printf 'RUSTC_WRAPPER=",
-                                              "cargo ", 'version="$(docker exec ', "{\n", "sccache ")):
+                                              "cargo ", 'version="$(docker exec ', "{\n", "sccache ",
+                                              'set -euo pipefail\nbin="$RUNNER_TEMP/fake-e2e-bin"')):
                         yield job, step.get("name")
 
         self.assertEqual(list(outside_registry()), [])
@@ -112,6 +123,9 @@ class WriterGateCiWiringTests(unittest.TestCase):
             jobs[job]["steps"].append({"run": command})
             self.assertIn((job, command), list(outside_registry()))
             jobs[job]["steps"].pop()
+        called = reusable[jobs["fake_e2e"]["uses"]]["jobs"]["test"]["steps"]
+        called.append({"run": "bash scripts/guard.sh"})
+        self.assertIn(("fake_e2e", "bash scripts/guard.sh"), list(outside_registry()))
 
     def test_gate_inventory_matches_all_ci_shards(self) -> None:
         from tests.test_ci_script_checks_registry import listed, run_runner

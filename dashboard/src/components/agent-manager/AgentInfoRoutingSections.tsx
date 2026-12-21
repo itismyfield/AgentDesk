@@ -59,7 +59,7 @@ function ConnectionSummaryLabel({
   return (
     <a
       href={href}
-      className="block min-w-0 flex-1 truncate rounded-sm font-mono text-xs leading-11 text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
+      className="block min-w-0 flex-1 truncate rounded-sm font-mono text-xs leading-11 text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
       title={rawId}
     >
       {text}

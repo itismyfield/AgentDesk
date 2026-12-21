@@ -358,7 +358,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                       <ChevronRight size={16} aria-hidden className={`shrink-0 text-[var(--fg-muted)] transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`} />
                     </RowButton>
                     {section.source === "memento" ? (
-                      <button type="button" onClick={onOpenAnchors} data-testid="audit-open-anchors" className="mr-2 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[var(--r-sm)] px-2.5 text-xs leading-4 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]">
+                      <button type="button" onClick={onOpenAnchors} data-testid="audit-open-anchors" className="mr-2 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-[var(--r-sm)] px-2.5 text-xs leading-4 font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]">
                         {tr("앵커 감사", "Audit anchors")}
                       </button>
                     ) : null}
@@ -421,7 +421,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                         key={idx}
                         type="button"
                         onClick={() => jumpToNode(`sec-${idx}`)}
-                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-2)] px-2.5 text-xs font-medium text-[var(--fg)] hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
+                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-2)] px-2.5 text-xs font-medium text-[var(--fg)] hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
                       >
                         {label} · {tr(`가림 ${section.masked_count}`, `${section.masked_count} masked`)}
                       </button>
