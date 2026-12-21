@@ -195,10 +195,14 @@ mod scenario {
         }
 
         pub(crate) async fn new(name: &str) -> Self {
-            Self::configured(name, "claude").await
+            Self::configured(name, "claude", None).await
         }
 
-        pub(crate) async fn configured(name: &str, kind: &'static str) -> Self {
+        pub(crate) async fn configured(
+            name: &str,
+            kind: &'static str,
+            thinking_translate_endpoint: Option<std::net::SocketAddr>,
+        ) -> Self {
             let started = std::time::Instant::now();
             assert!(fs::read_dir("/sys/class/net").is_ok());
             let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
@@ -297,6 +301,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
+                if let Some(endpoint) = thinking_translate_endpoint {
+                    config["agy_acp"]["thinking_translate_endpoint"] =
+                        json!(format!("http://{endpoint}"));
+                }
             }
             if name == "clear" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
@@ -334,6 +342,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     | "missing-workspace"
                     | "agy-owner-restart"
                     | "agy-clear"
+                    | "agy-thinking-translate"
             ) {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
@@ -1273,7 +1282,31 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             script: Value,
             binary: PathBuf,
         ) -> Self {
-            let mut test = Self::configured(name, kind).await;
+            Self::start_configured(kind, name, script, binary, None).await
+        }
+
+        pub(crate) async fn start_agy_translation(
+            script: Value,
+            endpoint: std::net::SocketAddr,
+        ) -> Self {
+            Self::start_configured(
+                "antigravity",
+                "agy-thinking-translate",
+                script,
+                executable(),
+                Some(endpoint),
+            )
+            .await
+        }
+
+        async fn start_configured(
+            kind: &'static str,
+            name: &str,
+            script: Value,
+            binary: PathBuf,
+            endpoint: Option<std::net::SocketAddr>,
+        ) -> Self {
+            let mut test = Self::configured(name, kind, endpoint).await;
             let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
             {
                 "TMUX_PANE"
@@ -1641,7 +1674,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) async fn restart_with_changed_worktree() {
             use sqlx::Connection;
 
-            let mut test = Self::configured("changed-worktree", "claude").await;
+            let mut test = Self::configured("changed-worktree", "claude", None).await;
             let base = test.root.path().join("work");
             let relative = "worktrees/i9804-live";
             let live = test.root.path().join(relative);
