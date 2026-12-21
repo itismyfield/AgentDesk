@@ -391,7 +391,7 @@ mod work_dispatch {
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..11 {
+        for variant in 0..13 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 11).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 13).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -468,8 +468,8 @@ mod work_dispatch {
         let variant = channel - T2_CHANNEL;
         let executed = matches!(variant, 7 | 8);
         let idle_primary = matches!(variant, 4 | 7..=9);
-        let live_tmux = variant == 10;
-        let _switches = if live_tmux {
+        let live_tmux = matches!(variant, 10..=12);
+        let _switches = if matches!(variant, 10 | 11) {
             rig.bind_legacy(&fixture.pool, &shared.token_hash, &locator)
                 .await
         } else {
@@ -477,7 +477,7 @@ mod work_dispatch {
                 &fixture.pool,
                 &shared.token_hash,
                 &locator,
-                if idle_primary || variant == 6 {
+                if idle_primary || matches!(variant, 6 | 12) {
                     herdr::HostedState::Retired
                 } else {
                     herdr::HostedState::Bound
@@ -559,7 +559,7 @@ mod work_dispatch {
         };
         use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
         use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
-        let retry = async || {
+        let retry = async |shared: &Arc<SharedData>| {
             let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
             port_for_tests(channel, shared.clone(), bindings)
                 .inner
@@ -599,7 +599,7 @@ mod work_dispatch {
                 .unwrap();
             drop(state);
             if channel == T2_CHANNEL + 6 {
-                retry().await;
+                retry(&shared).await;
                 let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
                     .fetch_one(&fixture.pool)
                     .await
@@ -672,6 +672,42 @@ mod work_dispatch {
         r3_keyed(&shared, channel, &attempt, &reservation).await;
         if live_tmux {
             use crate::services::tui_input::human_frame::history::v2::Registry;
+            let tmux = crate::services::provider_teardown::test_support::FakeTmux::install(logical);
+            let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
+            std::fs::write(&marker, "live-tmux").unwrap();
+            if variant == 11 {
+                drop(shared);
+                let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
+                let owner = restarted
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .unwrap()
+                    .channel(channel)
+                    .await
+                    .unwrap();
+                for nonce in ["live-tmux", ""] {
+                    std::fs::write(&marker, nonce).unwrap();
+                    retry(&restarted).await;
+                    let state = owner.lock().await;
+                    assert!(
+                        matches!(
+                            state.settlement().attempt(&attempt).unwrap().phase,
+                            AttemptPhase::Keyed { .. }
+                        ),
+                        "marker={nonce:?}"
+                    );
+                }
+                std::fs::write(marker, "successor-tmux").unwrap();
+                retry(&restarted).await;
+                let state = owner.lock().await;
+                assert!(matches!(
+                    state.settlement().attempt(&attempt).unwrap().phase,
+                    AttemptPhase::Retired { .. }
+                ));
+                assert!(!state.settlement().queue_eligible(&attempt));
+                return;
+            }
             let owner = owners.channel(channel).await.unwrap();
             let entry = Fixture {
                 ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
@@ -680,7 +716,7 @@ mod work_dispatch {
             };
             let (key, actor) = b2b_active(&entry, &shared).await;
             assert_eq!(key.generation, shared.restart.current_generation);
-            retry().await;
+            retry(&shared).await;
             let current = shared.mailbox(key.channel_id).try_snapshot().await.unwrap();
             assert!(
                 current
@@ -697,6 +733,16 @@ mod work_dispatch {
                 state.settlement().attempt(&old).unwrap().phase,
                 AttemptPhase::Retired { .. }
             ));
+            drop(state);
+            if variant == 12 {
+                tmux.mark_dead_pane();
+                retry(&shared).await;
+                let state = owner.lock().await;
+                assert!(matches!(
+                    state.settlement().attempt(&attempt).unwrap().phase,
+                    AttemptPhase::Retired { .. }
+                ));
+            }
             return;
         }
         if executed {
