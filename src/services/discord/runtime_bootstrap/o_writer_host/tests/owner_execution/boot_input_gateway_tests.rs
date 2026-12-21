@@ -90,25 +90,34 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
     .unwrap();
 }
 
+async fn resumed_unpublished_home(
+    f: &Fixture,
+) -> (tokio::sync::oneshot::Sender<()>, impl Sized + use<>) {
+    prepare_gateway(f).await;
+    let (resumed, publish) = host::process_readiness().pause_publication_for_test(f.channel);
+    f.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), resumed)
+        .await
+        .unwrap()
+        .unwrap();
+    let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+    let boot = cutover::boot_snapshot()
+        .unwrap()
+        .adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
+    (publish, (cutover::test_override::force_boot(boot), home))
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg() {
     scenario("boot_input_gateway_tests::first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg",
         73_369_879, "mac-a", |f| Box::pin(async move {
-            prepare_gateway(f).await;
             use crate::services::tui_o::cutover::intake_route;
-            let readiness = host::process_readiness();
-            let (resumed, publish) = readiness.pause_publication_for_test(f.channel);
-            f.release.add_permits(1);
-            tokio::time::timeout(Duration::from_secs(5), resumed).await.unwrap().unwrap();
-            let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
-            let boot = cutover::boot_snapshot().unwrap().adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
-            let adopted = cutover::test_override::force_boot(boot);
+            let (publish, home) = resumed_unpublished_home(f).await;
             let observed = intake_route::observe_input_placement("claude", f.channel).await.unwrap();
             let event = gateway_message(f);
             assert_route_reason(f.message, "transient", "WriterStarting", deliver_gateway(f, &event)).await;
             assert_one_custody(f);
             assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
-            drop(adopted);
             drop(home);
             publish.send(()).unwrap();
             release_and_assert_one_effect(f).await;
@@ -125,15 +134,7 @@ async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
         "mac-a",
         |f| {
             Box::pin(async move {
-                prepare_gateway(f).await;
-                let (resumed, publish) =
-                    host::process_readiness().pause_publication_for_test(f.channel);
-                f.release.add_permits(1);
-                tokio::time::timeout(Duration::from_secs(5), resumed)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+                let (publish, home) = resumed_unpublished_home(f).await;
                 let stopped = f.handles.pop().unwrap().stop_and_join();
                 let event = gateway_message(f);
                 assert_route_reason(
