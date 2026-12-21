@@ -64,75 +64,52 @@ impl AgentChannel {
         }
     }
 
-    pub fn prompt_file(&self) -> Option<String> {
+    fn detailed(&self) -> Option<&AgentChannelConfig> {
         match self {
             Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.prompt_file.clone()),
+            Self::Detailed(config) => Some(&**config),
         }
+    }
+
+    pub fn prompt_file(&self) -> Option<String> {
+        normalized_channel_value(self.detailed()?.prompt_file.clone())
     }
 
     pub fn workspace(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.workspace.clone()),
-        }
+        normalized_channel_value(self.detailed()?.workspace.clone())
     }
 
     pub fn provider(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.provider.clone()),
-        }
+        normalized_channel_value(self.detailed()?.provider.clone())
     }
 
     pub fn tui_hosting(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.tui_hosting,
-        }
+        self.detailed()?.tui_hosting
     }
 
     /// Raw runtime override for validation and supported runtime selection.
     pub fn runtime_mode_raw(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.runtime.clone()),
-        }
+        normalized_channel_value(self.detailed()?.runtime.clone())
     }
 
     pub fn model(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.model.clone()),
-        }
+        normalized_channel_value(self.detailed()?.model.clone())
     }
 
     pub fn reasoning_effort(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalized_channel_value(config.reasoning_effort.clone()),
-        }
+        normalized_channel_value(self.detailed()?.reasoning_effort.clone())
     }
 
     pub fn peer_agents(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.peer_agents,
-        }
+        self.detailed()?.peer_agents
     }
 
     pub fn dispatch_profile(&self) -> Option<String> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_dispatch_profile(config.dispatch_profile.clone()),
-        }
+        normalize_dispatch_profile(self.detailed()?.dispatch_profile.clone())
     }
 
     pub fn isolate_override(&self) -> Option<bool> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => config.isolate_override,
-        }
+        self.detailed()?.isolate_override
     }
 }
 
@@ -332,6 +309,10 @@ pub(super) fn default_true() -> bool {
 
 pub(super) fn is_true(value: &bool) -> bool {
     *value
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 pub(super) fn normalized_channel_value(value: Option<String>) -> Option<String> {

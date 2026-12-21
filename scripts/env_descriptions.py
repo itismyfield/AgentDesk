@@ -6,7 +6,6 @@ DESCRIPTIONS = {
     'ADK_HERDR_ADMISSION': 'Herdr admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
     'ADK_OBSERVABILITY_EVENTS_PATH': 'Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests.',
     'ADK_QUEUED_HEAD_INJECT': '`ADK_QUEUED_HEAD_INJECT=1` opts into queued-head injection; absent values keep it off.',
-    'ADK_SLO_ALERT_CHANNEL': 'Fallback alert channel (adk-cc) used when `ADK_SLO_ALERT_CHANNEL` is unset.',
     'AGENTDESK_AGY_ACP_RELAY_SPEC': 'The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia…',
     'AGENTDESK_API_URL': "`env_hint` names the environment variable(s) the *caller's* `api_base()` actually honors — client.rs resolves `AGENTDESK_API_URL` only, while monitoring.rs pre…",
     'AGENTDESK_BINDING_CONTEXT': 'Hook capture reads this value without consulting mutable markers.',

@@ -23,8 +23,8 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::logging::observation::{Change, Observations};
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::session_forwarding::{
-    ForwardCallerContext, ForwardResolution, enforce_receiver_fence, is_forwarded_request,
-    resolve_forward_target, trusted_request,
+    ForwardCallerContext, ForwardResolution, enforce_receiver_fence, forward_kill_tmux,
+    is_forwarded_request, resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::herdr_host::{
     CleanupHostRefusal, HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg,
@@ -32,13 +32,15 @@ use crate::services::session_host::herdr_host::{
 };
 use crate::services::session_host::operation_policy::terminate_enabled;
 
-use super::now_unix_nanos;
+use super::{
+    error_reply, found_session, malformed_session_key, now_unix_nanos, resolve_forwarded_session,
+};
 
 const PAGE_KEYS: usize = 64;
 const ENDPOINT: &str = "/api/sessions/idle-cleanup-candidates";
 type DecisionMap = BTreeMap<String, Decision>;
 type PageRows = Vec<(CleanupRow, Option<String>)>;
-type Error = (StatusCode, Json<serde_json::Value>);
+type Error = super::Reply;
 
 #[derive(Serialize, Deserialize)]
 pub struct CandidatePage {
@@ -85,9 +87,9 @@ pub async fn idle_cleanup_candidates<R>(
     Json(page): Json<CandidatePage>,
 ) -> Result<Json<CandidateReply>, Error> {
     if page.keys.len() > PAGE_KEYS || page.keys.iter().any(|key| key.trim().is_empty()) {
-        return Err((
+        return Err(error_reply(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid candidate page"})),
+            "invalid candidate page",
         ));
     }
     let Some(pool) = state.pg_pool_ref() else {
@@ -228,10 +230,7 @@ async fn remote_decisions(
 }
 
 fn unavailable(message: &str) -> Error {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({"error": message})),
-    )
+    error_reply(StatusCode::SERVICE_UNAVAILABLE, message)
 }
 
 const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
@@ -268,42 +267,26 @@ async fn cleanup_with_context(
     reason: &str,
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let malformed = || {
-        let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
-        (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
-    };
     if tmux_name_from_session_key(session_key).is_none() {
-        return malformed();
+        return malformed_session_key();
     }
 
     let Some(pool) = forward_context.pg_pool.as_ref() else {
-        return (
+        return error_reply(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "postgres pool unavailable"})),
+            "postgres pool unavailable",
         );
     };
-    let (current_key, session) =
-        match dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key)
-            .await
-        {
-            Ok(Some(selected)) => selected,
-            Ok(None) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": "session not found"})),
-                );
-            }
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": error})),
-                );
-            }
-        };
+    let loaded =
+        dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key).await;
+    let (current_key, session) = match found_session(loaded) {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
     let primary = current_key == session_key;
     let session_key = current_key.as_str();
     let Some(tmux_name) = tmux_name_from_session_key(session_key) else {
-        return malformed();
+        return malformed_session_key();
     };
     let (active_dispatch_id, _, runtime_channel_id, session_provider, owner_instance_id) = session;
     let provider = crate::services::provider::session_source::session_provider(
@@ -312,39 +295,20 @@ async fn cleanup_with_context(
         &tmux_name,
     );
 
-    if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
-        headers,
-        owner_instance_id.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        return response;
-    }
-    if !crate::services::session_forwarding::is_forwarded_request(headers) {
-        match crate::services::session_forwarding::resolve_forward_target(
-            forward_context,
-            owner_instance_id.as_deref(),
-            pool,
-        )
-        .await
-        {
-            crate::services::session_forwarding::ForwardResolution::Local => {}
-            crate::services::session_forwarding::ForwardResolution::Forward(target) => {
-                return crate::services::session_forwarding::forward_kill_tmux(
-                    forward_context,
-                    &target,
-                    session_key,
-                    reason,
-                    minimum_idle_minutes,
-                )
-                .await;
-            }
-            crate::services::session_forwarding::ForwardResolution::Unavailable {
-                status,
-                body,
-            } => {
-                return (status, Json(body));
-            }
+    let owner = owner_instance_id.as_deref();
+    match resolve_forwarded_session(forward_context, headers, owner, pool).await {
+        Ok(ForwardResolution::Forward(target)) => {
+            return forward_kill_tmux(
+                forward_context,
+                &target,
+                session_key,
+                reason,
+                minimum_idle_minutes,
+            )
+            .await;
         }
+        Ok(_) => {}
+        Err(reply) => return reply,
     }
     let effective_provider_name =
         (provider.as_ref().map(|provider| provider.as_str())).or(session_provider.as_deref());

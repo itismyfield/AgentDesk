@@ -971,7 +971,6 @@ class ManagedTmuxKillTests(unittest.TestCase):
 
     def test_fixed_non_managed_limits_allow_decreases_and_refuse_growth(self) -> None:
         allowed = {
-            "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,
         }
         self.assertEqual(ratchet.MANAGED_TMUX_KILL_ALLOWED, allowed)
@@ -1005,10 +1004,9 @@ class ManagedTmuxKillTests(unittest.TestCase):
                     self.assertEqual(ratchet.main(["--check"], repo_root=root), 1)
                 self.assertIn(f"{self.CATEGORY}: {rel} has 1x", stderr.getvalue())
 
-    def test_current_tree_contains_only_the_three_non_managed_calls(self) -> None:
+    def test_current_tree_contains_only_the_two_non_managed_calls(self) -> None:
         actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual[self.CATEGORY], {
-            "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,
         })
         self.assertEqual(ratchet.managed_tmux_kill_errors(actual), [])

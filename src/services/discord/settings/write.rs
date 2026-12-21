@@ -668,11 +668,6 @@ mod yaml_write_back_secret_tests {
     /// the dial's own shape rather than inferring it from the top-level case.
     ///
     /// The fixture MUST carry a modelled `runtime` key beside the unknown one.
-    /// `Config::runtime` is `skip_serializing_if = "RuntimeSettingsConfig::is_empty"`,
-    /// so a `runtime` section holding only the unknown key parses to all-defaults,
-    /// is omitted from `typed_document`, and reaches the write-back as an UNMATCHED
-    /// top-level key — preserved by the same branch as `unmodelled_section` above,
-    /// which would make this test a duplicate of it rather than the nested case.
     #[test]
     fn bot_settings_write_back_preserves_unknown_keys_inside_modelled_sections() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -825,6 +820,40 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_scope_accepts_config_saved_after_clear() {
+        use crate::config::test_instance::{load_instance_declaration_for_test, test_support};
+
+        let (_temp, root) = test_support::fixture();
+        let path = root.join("config/agentdesk.yaml");
+        let manifest = root.join("manifest.json");
+        let mut config = crate::config::test_instance::read_json_for_test(&path).unwrap();
+        config["discord"] = serde_json::json!({"bots": {"claude": {"provider": "claude"}}});
+        let original = config.to_string();
+        let settings = DiscordBotSettings {
+            agent: Some("claude".into()),
+            allowed_channel_ids: vec![900004, 900005],
+            allowed_bot_ids: vec![900003],
+            ..DiscordBotSettings::default()
+        };
+        let patched = patch_bot_settings_yaml(
+            &original,
+            serde_yaml::from_str(&original).unwrap(),
+            "claude",
+            None,
+            &settings,
+        )
+        .unwrap();
+        fs::write(&path, &patched).unwrap();
+        load_instance_declaration_for_test(&manifest, &root, &path).unwrap();
+
+        let mut changed: serde_yaml::Value = serde_yaml::from_str(&patched).unwrap();
+        yaml_remove(&mut changed, "mcp_servers");
+        fs::write(&path, serde_yaml::to_string(&changed).unwrap()).unwrap();
+        assert!(load_instance_declaration_for_test(&manifest, &root, &path).is_err());
     }
 
     #[test]

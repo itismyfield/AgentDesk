@@ -1,35 +1,12 @@
-use crate::services::provider::ProviderKind;
-
 use super::checkpoint::{CheckpointEvent, CheckpointPayload};
 use super::handoff::RecoveryIntake;
 use super::policy::ChannelRecoveryBinding;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RestoreSessionMode {
-    Resume,
-    Fresh,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestorePlan {
-    pub channel_id: String,
-    pub owner_agent_id: String,
-    pub fallback_agent_id: String,
-    pub session_mode: RestoreSessionMode,
     pub packet: String,
     pub owner_intake: Option<RecoveryIntake>,
     pub fallback_intake: Option<RecoveryIntake>,
-}
-
-pub fn session_mode_for_provider(provider: &ProviderKind) -> RestoreSessionMode {
-    if provider
-        .capabilities()
-        .is_some_and(|capabilities| capabilities.supports_resume)
-    {
-        RestoreSessionMode::Resume
-    } else {
-        RestoreSessionMode::Fresh
-    }
 }
 
 pub fn latest_progress_or_complete(events: &[CheckpointEvent]) -> Option<&CheckpointEvent> {
@@ -104,10 +81,6 @@ pub fn build_restore_plan(
         });
     let checkpoint_id = source.map(|event| event.id.as_str()).unwrap_or("arc_none");
     RestorePlan {
-        channel_id: binding.channel_id.clone(),
-        owner_agent_id: binding.owner_agent_id.clone(),
-        fallback_agent_id: fallback_agent_id.clone(),
-        session_mode: session_mode_for_provider(&binding.owner_provider),
         packet: format_restore_packet(
             checkpoint_id,
             &fallback_agent_id,

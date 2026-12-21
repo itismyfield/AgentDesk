@@ -1438,9 +1438,7 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
 - do_not_edit_without_migration_plan (giant-file):
   - `src/receipt.rs` (giant review surface).
   - `src/server/maintenance.rs` (removed) decomposed in #4710 into
-    `src/server/maintenance/mod.rs` (registry + scheduler loop, now below the
-    1000-line giant threshold) and `src/server/maintenance/storage_jobs.rs`
-    (the storage/voice `MaintenanceJob` impl cluster). No longer a giant.
+    `src/server/maintenance/mod.rs` (one job table + scheduler loop). No longer a giant.
 - active_callsite_coverage: n/a.
 - invariants: config precedence, runtime path generation, receipt
   persistence, and GitHub sync must keep their existing owner-specific
@@ -1651,7 +1649,6 @@ Measured giant paths (planning metadata remains manual):
 
 - `src/cli/client.rs`
 - `src/cli/dcserver.rs`
-- `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`

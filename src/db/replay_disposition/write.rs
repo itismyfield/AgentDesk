@@ -1,13 +1,12 @@
 //! Replay receipt transitions; every acknowledgement is returned only after its commit succeeded.
 
 mod hold_notice;
-mod settle;
 mod start;
 pub use hold_notice::recover_hold_notice;
 pub(crate) use hold_notice::withhold_and_notify;
 pub use start::{
-    BeginAck, BeginFrom, CanonicalInput, EffectProjection, begin, bind_session,
-    ensure_same_request, register_or_reuse, register_or_reuse_on_tx,
+    BeginAck, BeginFrom, CanonicalInput, EffectProjection, begin, ensure_same_request,
+    register_or_reuse, register_or_reuse_on_tx,
 };
 
 use crate::domain::replay_evidence::live::{NoEffectEvidence, TerminalEvidence};
@@ -86,8 +85,54 @@ async fn settle(
     hold: Option<(&str, &serde_json::Value)>,
 ) -> Result<(), WriteError> {
     let mut tx = pool.begin().await.map_err(WriteError::Storage)?;
-    settle::on_tx(&mut tx, attempt, disposition, hold).await?;
+    settle_on_tx(&mut tx, attempt, disposition, hold).await?;
     commit(tx).await
+}
+
+async fn settle_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    attempt: &ExactAttempt,
+    disposition: &str,
+    hold: Option<(&str, &serde_json::Value)>,
+) -> Result<(), WriteError> {
+    let settled = sqlx::query(
+        "UPDATE intake_outbox
+            SET replay_disposition = $4, replay_hold_reason = COALESCE($5, replay_hold_reason),
+                replay_preserved = COALESCE(replay_preserved, '{}'::jsonb) || COALESCE($6, '{}'::jsonb)
+          WHERE id = $1 AND replay_episode_nonce = $2 AND replay_owner_incarnation = $3
+            AND (replay_disposition = 'started_unclassified'
+                 OR (replay_disposition = 'startup_failed_no_effect' AND $4 = 'withheld'))",
+    )
+    .bind(attempt.receipt_id)
+    .bind(&attempt.nonce)
+    .bind(&attempt.incarnation)
+    .bind(disposition)
+    .bind(hold.map(|(reason, _)| reason))
+    .bind(hold.map(|(_, preserved)| preserved))
+    .execute(&mut **tx)
+    .await
+    .map_err(refused)?;
+    if settled.rows_affected() != 1 {
+        return Err(WriteError::CasMiss);
+    }
+    if disposition == "classified_normal" && attempt.retry_of().is_some() {
+        sqlx::query(
+            "UPDATE sessions s
+                SET active_turn_nonce = r.replay_preserved #>> '{projection,binding,turn_nonce}',
+                    dispatched_origin_turn_nonce = NULL
+               FROM intake_outbox r
+              WHERE r.id = $1 AND s.current_replay_receipt_id = r.id
+                AND s.replay_episode_nonce = r.replay_episode_nonce
+                AND s.channel_id = r.channel_id AND lower(btrim(s.provider)) = lower(btrim(r.provider))
+                AND s.active_dispatch_id IS NULL
+                AND NULLIF(r.replay_preserved #>> '{projection,binding,turn_nonce}', '') IS NOT NULL",
+        )
+        .bind(attempt.receipt_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(refused)?;
+    }
+    Ok(())
 }
 
 /// Classifies the attempt as an ordinary terminal; only then may ordinary completion or retry run.

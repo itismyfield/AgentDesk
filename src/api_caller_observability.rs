@@ -105,20 +105,6 @@ pub(crate) fn identity_consumption_fields(
     }
 }
 
-pub fn log_identity_consumption(
-    endpoint: &'static str,
-    principal: Option<&RequestPrincipal>,
-    consumed_agent_id: Option<&str>,
-    manager_channel_check_relied_on_claimed_header: bool,
-) {
-    emit_identity_consumption(identity_consumption_fields(
-        endpoint,
-        principal,
-        consumed_agent_id,
-        manager_channel_check_relied_on_claimed_header,
-    ));
-}
-
 pub(crate) fn emit_identity_consumption(fields: IdentityConsumptionFields) {
     tracing::info!(
         target: LOG_TARGET,

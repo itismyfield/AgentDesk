@@ -2,7 +2,7 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::pg_required_response;
+use super::super::respond::pool_unavailable;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::services::discord::agent_handoff::{AgentAnnounceRequest, send_agent_handoff};
@@ -41,7 +41,7 @@ pub async fn agent_message(
         Err(error) => return bad_request(error),
     };
     let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
+        return pool_unavailable();
     };
     let Some(registry) = state.health_registry.as_ref() else {
         return (

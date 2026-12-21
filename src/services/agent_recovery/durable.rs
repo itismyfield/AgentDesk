@@ -17,12 +17,7 @@ use super::checkpoint::{
 };
 use super::*;
 
-mod operations;
 mod provider_errors;
-pub use operations::{
-    OperationPlan, PendingOperation, acknowledge_start_durable, active_channels, owner_provider,
-    pending_operation, recovery_state, retry_interrupted_durable, try_execution,
-};
 pub use provider_errors::observe_provider_error;
 
 #[cfg(test)]
@@ -368,79 +363,6 @@ fn apply_completion(
             .retain(|(channel, _)| channel != &lease.channel_id);
     }
     Ok(event.map(|_| ()))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn observe_durable(input: ObserveInput) -> ObserveOutcome {
-    observe_with_checkpoint_durable(input, None, None).await
-}
-pub async fn observe_with_checkpoint_durable(
-    input: ObserveInput,
-    checkpoint: Option<CheckpointPayload>,
-    workspace: Option<String>,
-) -> ObserveOutcome {
-    if !recovery_enabled(&input.channel_id) {
-        return ObserveOutcome::default();
-    }
-    let result = coordinator()
-        .transition(&input.channel_id, |runtime| {
-            if let Some(payload) = checkpoint {
-                runtime
-                    .note_owner_progress(&input.channel_id, payload)
-                    .map_err(|error| conflict(error.message()))?;
-            }
-            let mut outcome = runtime.observe(input.clone());
-            if let (Some(spawn), Some(workspace)) = (outcome.spawn.as_mut(), workspace) {
-                spawn.cwd = workspace.clone();
-                if let Some(context) = runtime
-                    .states
-                    .get_mut(&input.channel_id)
-                    .and_then(|state| state.context.as_mut())
-                {
-                    context.workspace = workspace;
-                }
-            }
-            Ok(outcome.spawn.is_some().then_some(outcome))
-        })
-        .await;
-    match result {
-        Ok(Some(outcome)) => outcome,
-        Ok(None) => ObserveOutcome::default(),
-        Err(error) => {
-            tracing::warn!(channel_id = %input.channel_id, error = %error,
-                "recovery takeover did not commit; suppressing fallback spawn");
-            ObserveOutcome::default()
-        }
-    }
-}
-
-pub async fn try_restore_owner_durable(
-    channel_id: &str,
-    observing_provider: &ProviderKind,
-    owner_healthy: bool,
-    fallback_inflight: bool,
-) -> Option<RestorePlan> {
-    if !owner_healthy || fallback_inflight {
-        return None;
-    }
-    match coordinator()
-        .transition(channel_id, |runtime| {
-            Ok(runtime.try_restore_owner(
-                channel_id,
-                observing_provider,
-                owner_healthy,
-                fallback_inflight,
-            ))
-        })
-        .await
-    {
-        Ok(plan) => plan,
-        Err(error) => {
-            tracing::warn!(channel_id, error = %error,
-                "recovery restore did not commit; owner remains fenced");
-            None
-        }
-    }
 }
 
 pub async fn hydrate_from_pg(pool: &PgPool) {

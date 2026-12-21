@@ -145,7 +145,7 @@ stateDiagram-v2
 
 | 운영 진입점 | 승인 투영을 선택하는 경로 |
 |---|---|
-| `dcserver` 정상 부팅 | `src/cli/dcserver.rs:1175` → `src/bootstrap.rs:123`, `:106`, `:86` → `select` 쓰기 허용, PG 행 및 consent hold 조회 → `src/bootstrap.rs:73` 적용 |
+| `dcserver` 정상 부팅 | `src/cli/dcserver.rs` → `src/bootstrap.rs:123`, `:106`, `:86` → `select` 쓰기 허용, PG 행 및 consent hold 조회 → `src/bootstrap.rs:73` 적용 |
 | `runserver` 정상 부팅 | `src/launch.rs:52`, `:76` → `src/bootstrap.rs:106`, `:86` → `dcserver`와 같은 쓰기 허용 경로 |
 | `herdr status`, `herdr retire` | `src/cli/herdr.rs:137`, `:104` → `select` 읽기 전용 → `:112`에서 관측용 투영 설치. `retire`의 실행 행 처리는 별도로 `:140`에서 시작한다. |
 | `herdr terminate`, `herdr probe-user-default` | `src/cli/herdr.rs:63`, `:67`에서 각각 서버 API와 서버 소켓 검사로 분기한다. 프로세스의 승인 투영을 이 경로에서 새로 선택하는 일은 없다. |

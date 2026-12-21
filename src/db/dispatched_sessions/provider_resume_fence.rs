@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 #[cfg(unix)]
@@ -216,15 +216,12 @@ pub async fn load_by_resolved_key_pg(
     pool: &PgPool,
     resolved_key: &str,
 ) -> Result<Option<ResumeFence>, String> {
-    let row = sqlx::query("SELECT id, provider_resume_fence FROM sessions WHERE session_key = $1")
-        .bind(resolved_key)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("load selector provider resume fence: {error}"))?;
-    let id = row.try_get("id").map_err(|error| error.to_string())?;
-    let raw = row
-        .try_get("provider_resume_fence")
-        .map_err(|error| error.to_string())?;
+    let (id, raw): (i64, Option<Value>) =
+        sqlx::query_as("SELECT id, provider_resume_fence FROM sessions WHERE session_key = $1")
+            .bind(resolved_key)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| format!("load selector provider resume fence: {error}"))?;
     decode(id, raw)
 }
 

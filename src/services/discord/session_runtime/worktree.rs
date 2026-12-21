@@ -90,7 +90,7 @@ pub fn create_git_worktree(
 }
 
 fn git_upstream_base_ref(repo_path: &str) -> String {
-    if let Some(branch) = crate::services::git::commit_resolver::origin_default_branch(repo_path) {
+    if let Some(branch) = crate::services::git::origin_default_branch(repo_path) {
         return format!("origin/{branch}");
     }
     if GitCommand::new()

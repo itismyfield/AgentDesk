@@ -63,6 +63,14 @@ impl AppError {
         )
     }
 
+    pub fn database(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Database,
+            message,
+        )
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, message)
     }
@@ -115,18 +123,6 @@ impl AppError {
         let status = self.status;
         let body = self.to_json_value();
         (status, Json(body))
-    }
-
-    pub fn to_policy_json_value(&self) -> Value {
-        let mut value = self.to_json_value();
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert("ok".to_string(), Value::Bool(false));
-        }
-        value
-    }
-
-    pub fn into_policy_json_string(self) -> String {
-        self.to_policy_json_value().to_string()
     }
 }
 

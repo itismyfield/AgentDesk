@@ -140,63 +140,7 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/cli/dcserver.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/direct.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/doctor/orchestrator.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
 file = "src/cli/init.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/migrate/apply.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/migrate/plan.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/migrate/source.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/provider_cli/mod.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/config.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"
@@ -210,32 +154,11 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/github/sync.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
 file = "src/receipt.rs"
 decision = "shrink"
 owner = "automation-pipeline"
 deadline = "2027-01-31"
 decompose_issue = "#4711"
-
-[[entry]]
-file = "src/server/mod.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/agents.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
 
 [[entry]]
 file = "src/services/claude.rs"
@@ -288,13 +211,6 @@ owner = "discord-relay"
 keep_reason = "Headless turn admission, provider/session selection, dispatch, and completion handoff share the same turn lifecycle and identity; keeping their orchestration together makes early-return and cleanup ordering reviewable. Existing helpers already own separate concerns, so split only for an independent responsibility rather than to meet a line count."
 
 [[entry]]
-file = "src/services/dispatched_sessions.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
 file = "src/services/onboarding/mod.rs"
 decision = "shrink"
 owner = "server-runtime"
@@ -335,13 +251,6 @@ decision = "shrink"
 owner = "automation-pipeline"
 deadline = "2027-01-31"
 decompose_issue = "#4711"
-
-[[entry]]
-file = "src/services/settings.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
 
 # RETIRED 2026-07-24 (#4712): tui_prompt_dedupe.rs dropped below the production
 # giant threshold after runtime bindings, observation/lease handling, extraction,

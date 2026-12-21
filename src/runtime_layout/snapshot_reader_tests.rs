@@ -4,6 +4,13 @@ use crate::config::snapshot_reader_support::{Fixture, isolated};
 const INITIAL: &str = "memory: {backend: memento, file: {sak_path: snapshot/sak}}";
 const DISK: &str = "memory: {backend: file, file: {sak_path: disk/sak}}";
 
+fn default_memory() -> MemoryConfig {
+    MemoryConfig {
+        backend: "auto".to_string(),
+        ..MemoryConfig::default()
+    }
+}
+
 #[test]
 fn memory_backend_uses_same_root_snapshot_until_reload() {
     isolated(|| {
@@ -48,7 +55,7 @@ fn memory_backend_snapshot_without_memory_keeps_json_fallback() {
         .unwrap();
         assert_eq!(
             load_memory_backend(fixture.root()).file,
-            FileMemoryBackendConfig::default()
+            FileMemoryConfig::default()
         );
         for invalid in [true, false] {
             if invalid {
@@ -56,10 +63,7 @@ fn memory_backend_snapshot_without_memory_keeps_json_fallback() {
             } else {
                 std::fs::remove_file(&canonical).unwrap();
             }
-            assert_eq!(
-                load_memory_backend(fixture.root()),
-                MemoryBackendConfig::default()
-            );
+            assert_eq!(load_memory_backend(fixture.root()), default_memory());
         }
     });
 }
@@ -103,9 +107,6 @@ fn memory_backend_without_snapshot_preserves_invalid_yaml_json_and_defaults() {
         assert_eq!(loaded.backend, "file");
         assert_eq!(loaded.file.sak_path, "json/sak");
         std::fs::write(&fallback, "not JSON").unwrap();
-        assert_eq!(
-            load_memory_backend(fixture.root()),
-            MemoryBackendConfig::default()
-        );
+        assert_eq!(load_memory_backend(fixture.root()), default_memory());
     });
 }
