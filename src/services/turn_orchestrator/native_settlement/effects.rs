@@ -210,6 +210,12 @@ fn capture_digest(capture: &EffectCapture) -> Result<String, Refusal> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EffectEvent {
+    Run {
+        attempt: AttemptId,
+        command: Command,
+        capture: Box<EffectCapture>,
+        peers: Vec<(AttemptId, Command, EffectCapture)>,
+    },
     Outcome {
         attempt: AttemptId,
         command: Command,
@@ -222,7 +228,9 @@ pub enum EffectEvent {
 impl EffectEvent {
     pub(super) fn attempt(&self) -> &AttemptId {
         match self {
-            Self::Outcome { attempt, .. } | Self::Claim(attempt) => attempt,
+            Self::Run { attempt, .. } | Self::Outcome { attempt, .. } | Self::Claim(attempt) => {
+                attempt
+            }
             Self::Ack(claim, _) => claim.attempt(),
         }
     }
@@ -243,6 +251,35 @@ impl ChannelSettlement {
     ) -> Result<bool, Refusal> {
         let revision = self.issued.checked_add(1).ok_or(Refusal::OverBudget)?;
         match event {
+            EffectEvent::Run {
+                attempt,
+                command,
+                capture,
+                peers,
+            } => {
+                if !capture.joined.iter().eq(peers.iter().map(|(id, _, _)| id)) {
+                    return Err(Refusal::EffectMismatch);
+                }
+                let mut changed = self.apply_effect(
+                    next,
+                    EffectEvent::Outcome {
+                        attempt,
+                        command,
+                        capture,
+                    },
+                )?;
+                for (attempt, command, capture) in peers {
+                    changed |= self.apply_effect(
+                        next,
+                        EffectEvent::Outcome {
+                            attempt,
+                            command,
+                            capture: Box::new(capture),
+                        },
+                    )?;
+                }
+                Ok(changed)
+            }
             EffectEvent::Outcome {
                 attempt,
                 command,
@@ -526,6 +563,23 @@ impl ChannelSettlement {
 }
 
 impl ChannelStore {
+    pub async fn publish_run(
+        &mut self,
+        attempt: AttemptId,
+        command: Command,
+        capture: EffectCapture,
+        peers: Vec<(AttemptId, Command, EffectCapture)>,
+    ) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::Effect(EffectEvent::Run {
+            attempt,
+            command,
+            capture: Box::new(capture),
+            peers,
+        }))
+        .await
+        .map(drop)
+    }
+
     pub async fn publish_effect(
         &mut self,
         attempt: AttemptId,
