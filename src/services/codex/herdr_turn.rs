@@ -524,11 +524,18 @@ fn logged_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
 }
 
 pub(crate) fn hold_source(record: &hold_record::HoldRecord) -> Option<(SourceId, u64)> {
+    use crate::services::tui_prompt_dedupe::{binding_context, binding_events::codex::settled};
+
     let nonce = &record.execution_nonce;
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
-            .ok()?;
-    verified_start(context.channel_id?, &record.logical_key, nonce).ok()
+    let context = binding_context::execution_context("codex", nonce).ok()?;
+    if context.tmux_session != record.logical_key {
+        return None;
+    }
+    let source = settled::read_herdr(context.channel_id?, &record.logical_key, nonce)
+        .ok()??
+        .source;
+    let offset = binding_context::herdr_resume::start_offset(&context, &source).ok()?;
+    Some((source, offset))
 }
 
 fn record_hold(
