@@ -4,6 +4,7 @@
 <dict>
     <key>Label</key>
     <string>com.agentdesk.tracker-usage-ingest</string>
+    <!-- macOS TCC: grant Full Disk Access to a dedicated fixed-argument runner binary (not python3 itself) and invoke it here. -->
     <key>ProgramArguments</key>
     <array>
         <string>/absolute/path/to/python3</string>
