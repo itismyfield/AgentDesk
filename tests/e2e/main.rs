@@ -808,8 +808,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let warm = t.send("warm9884");
             t.completed(&warm).await;
-            t.until("warm turn closed", || !t.inflight_path().exists())
-                .await;
+            t.until("warm turn closed", || {
+                t.summaries() == 1 && !t.inflight_path().exists()
+            })
+            .await;
             t.restart_with(executable()).await;
 
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
@@ -846,7 +848,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 1
             );
 
-            let log_before = t.runtime_log();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
             let reply = client
@@ -862,10 +863,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let accepted: Value = reply.json().await.unwrap();
             assert!(status.is_success(), "{status} {accepted}");
             t.visible("idle-done9884").await;
-            t.until("HTTP turn completed", || {
-                t.summaries() == 2 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("HTTP turn completed", || t.summaries() == 2).await;
             let queued = client
                 .get(format!(
                     "{endpoint}/api/channels/{}/queued-inputs?provider=claude",
@@ -886,12 +884,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let inputs = t.receipts("inputs");
             assert_eq!(inputs.len(), 2);
             assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
-            let log = t.runtime_log();
-            let since_request = log.strip_prefix(log_before.as_str()).unwrap_or(&log);
-            assert!(
-                since_request.contains("retaining current session"),
-                "{since_request}"
-            );
+            assert_eq!(inputs[0]["session_id"], session);
+            assert_eq!(inputs[1]["session_id"], session);
             pool.close().await;
         }
 

@@ -176,6 +176,12 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
+pub(super) struct StaleProgress {
+    pub(super) suspension: super::suspension::Suspension,
+    pub(super) closed_through: HashMap<SourceId, u64>,
+    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
+}
+
 pub struct ChannelWriter<P, L, A> {
     pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
@@ -184,6 +190,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
+    pub(super) stale_backlog: Option<StaleProgress>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
     store: ChannelStore,
@@ -247,6 +254,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             notice_pending: HashMap::new(),
             notice_missing: Default::default(),
             boot: super::boot::Trace::new(channel, None, 0, 0),
+            stale_backlog: None,
             suspension: super::suspension::Suspension::default(),
             channel,
             store,
@@ -325,6 +333,25 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 })
                 .map(|cursor| cursor.source.clone()),
         )
+    }
+
+    pub(super) fn boot_capture_ready(&self) -> bool {
+        self.stale_backlog
+            .as_ref()
+            .is_some_and(|boot| boot.caught_up(&self.store))
+    }
+
+    pub(super) fn record_stale_piece(
+        &mut self,
+        piece: &PieceWork,
+        coord: Option<SettledCoord>,
+    ) -> Step {
+        self.record(LedgerEntry::Excluded {
+            unit_key: piece.unit_key.clone(),
+            reason: crate::services::tui_o::store::ledger::exclusion_reason::STALE_BACKLOG.into(),
+            settled_coord: coord,
+        })
+        .map_or_else(|step| step, |()| Step::Done)
     }
 
     pub fn store(&mut self) -> &mut ChannelStore {
