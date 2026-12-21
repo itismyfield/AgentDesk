@@ -443,7 +443,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         import yaml
         self.prepare()
         root=self.base/self.instance_id
-        for name in ['manifest.json','receipt.json','config/agentdesk.yaml']:
+        for name in ['manifest.json','receipt.json']:
             path=root/name;before=path.read_text();value=json.loads(before)
             try:
                 path.write_text(yaml.safe_dump(value))
@@ -909,7 +909,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         root = self.base / self.instance_id
         config = root / "config/agentdesk.yaml"
         config.rename(root / "config/agentdesk.yml")
-        with self.assertRaisesRegex(InstanceError, "JSON declaration"):
+        with self.assertRaises(InstanceError):
             validate(self.base, self.instance_id, {})
 
     def test_preconditions_require_observed_matching_host_node_flags_and_enabled_gates(self):

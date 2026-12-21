@@ -42,9 +42,9 @@ impl Environment {
             || manifest["api"]["self_url"] != api
             || config["server"]["host"] != "127.0.0.1"
             || config["server"]["port"] != port
-            || config["mcp_servers"]
-                .as_object()
-                .is_none_or(|map| !map.is_empty())
+            || config
+                .get("mcp_servers")
+                .is_some_and(|servers| servers.as_object().is_none_or(|map| !map.is_empty()))
             || config["memory"]["backend"] != "file"
             || config["memory"]["mcp"]["endpoint"] != ""
         {
@@ -120,18 +120,7 @@ impl Environment {
                 login.cli.to_string_lossy().into_owned(),
             );
         }
-        let org_path = root.join("config/org.yaml");
-        checked_path(&org_path)?;
-        if !std::fs::metadata(&org_path)
-            .map_err(|_| rejected("environment.org_metadata"))?
-            .is_file()
-        {
-            return Err(rejected("environment.org_file"));
-        }
-        let org: Value = serde_yaml::from_slice(
-            &std::fs::read(&org_path).map_err(|_| rejected("environment.org_read"))?,
-        )
-        .map_err(|_| rejected("environment.org_parse"))?;
+        let org = super::read_yaml(&root.join("config/org.yaml"))?;
         if org["provider_auth_profiles"]
             .as_object()
             .is_none_or(|map| map.len() != profile.providers.len())
