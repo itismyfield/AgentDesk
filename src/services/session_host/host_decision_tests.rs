@@ -211,7 +211,7 @@ async fn thread_launch_decision_table_pg() {
             rig.show_panes(&["pane-1"]);
         }
         assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
-        assert_eq!(thread_host::next_is_herdr(channel), parent == herdr_parent);
+        assert!(!thread_host::legacy_handoff_target(channel));
         assert_eq!(
             admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
             want == ChildFresh,
@@ -236,7 +236,7 @@ async fn thread_launch_decision_table_pg() {
                 host_decision_for_key(Some(&pool), &key, Some(&provider), herdr_parent).await,
                 HostDecision::herdr(endpoint.clone()),
             );
-            assert!(thread_host::next_is_herdr(herdr_parent));
+            assert!(thread_host::legacy_handoff_target(herdr_parent));
             assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, herdr_parent).await);
         }
     }

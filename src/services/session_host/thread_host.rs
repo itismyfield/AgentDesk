@@ -197,8 +197,14 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
     }
 }
 
-pub fn next_is_herdr(channel: u64) -> bool {
-    matches!(parent_policy(channel), PolicyHost::Herdr { .. })
+pub fn legacy_handoff_target(channel: u64) -> bool {
+    matches!(
+        parent_policy(channel),
+        PolicyHost::Herdr {
+            via_parent: None,
+            ..
+        }
+    )
 }
 
 /// Whether the execution a synchronous reader acts on runs on Herdr.
