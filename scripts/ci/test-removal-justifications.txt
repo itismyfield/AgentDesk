@@ -193,3 +193,9 @@ agentdesk services::transcript_rotation::rotation_tests::rotation_receipt_replay
 agentdesk services::transcript_rotation::rotation_tests::rotation_seed_turn_never_triggers | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
 agentdesk services::transcript_rotation::rotation_tests::rotation_snapshot_restores_exact_effects | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
 agentdesk services::transcript_rotation::rotation_tests::rotation_ticket_single_use_and_bound | removed | #9307: 시험에서만 컴파일되던 transcript_rotation 모듈을 지웠다.
+adk-runtime services::tui_turn_state::tests::streaming_is_never_reclaimed_even_when_old_and_marker_present | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.
+adk-runtime services::tui_turn_state::tests::user_submitted_old_with_marker_is_stale | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.
+adk-runtime services::tui_turn_state::tests::user_submitted_recent_with_marker_is_live | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.
+adk-runtime services::tui_turn_state::tests::user_submitted_old_without_marker_is_live | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.
+adk-runtime services::tui_turn_state::tests::idle_and_unknown_are_not_reclaimed | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.
+adk-runtime services::tui_turn_state::tests::reclaim_floor_aligns_with_dead_watcher_precedent | removed | #8997 화면 표지와 시간으로 입력을 회수하는 판정 삭제. queued_claude_submission_stays_held_until_transcript_end_regardless_of_prompt_marker에서 보류와 종료를 검증한다.

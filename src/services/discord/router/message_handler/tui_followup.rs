@@ -91,29 +91,7 @@ pub(super) fn classify_inflight_diagnostic_state(
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct HostedTuiPromptReadinessSnapshot {
-    pub(super) prompt_marker_detected: bool,
-    pub(super) tmux_pane_alive: bool,
-    pub(super) capture_available: bool,
-    pub(super) pane_tail: String,
-}
-
-#[cfg(unix)]
-impl HostedTuiPromptReadinessSnapshot {
-    pub(super) fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
-        Self {
-            prompt_marker_detected: false,
-            tmux_pane_alive,
-            capture_available: false,
-            pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
-        }
-    }
-}
-
-#[cfg(unix)]
 pub(super) fn classify_claude_tui_followup_submission(
-    snapshot: &HostedTuiPromptReadinessSnapshot,
     watcher_state: &'static str,
     watcher_owner_channel_id: Option<u64>,
     inflight_state: &'static str,
@@ -126,15 +104,15 @@ pub(super) fn classify_claude_tui_followup_submission(
     }
     Some(ClaudeTuiBusyFollowupDiagnostic {
         tmux_session_name: tmux_session_name.to_string(),
-        prompt_marker_detected: snapshot.prompt_marker_detected,
+        prompt_marker_detected: false,
         previous_tui_turn_still_running: structured_turn_busy,
-        tmux_pane_alive: snapshot.tmux_pane_alive,
-        capture_available: snapshot.capture_available,
+        tmux_pane_alive: true,
+        capture_available: false,
         watcher_state,
         watcher_owner_channel_id,
         inflight_state,
         transcript_turn_state,
-        pane_tail: snapshot.pane_tail.clone(),
+        pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
     })
 }
 
@@ -288,12 +266,8 @@ pub(super) fn claude_followup_busy_state(
     let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(path);
     if !state.is_busy()
         || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
-            && crate::services::tui_turn_state::user_submitted_is_stale_stranded(
-                state,
-                crate::services::tui_turn_state::runtime_activity_age_secs(tmux_session_name),
-                crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_session_name)
-                    .prompt_marker_detected,
-            )
+            && crate::services::claude_tui::readiness::observe(tmux_session_name, Some(path))
+                .is_some()
     {
         return None;
     }
@@ -380,30 +354,7 @@ pub(super) fn tui_busy_followup_diagnostic(
             None => legacy(),
         },
     };
-    if transcript_turn_state == crate::services::tui_turn_state::TuiTurnState::Idle {
-        return None;
-    }
-    if transcript_turn_state.is_busy() {
-        let snapshot = HostedTuiPromptReadinessSnapshot::jsonl_authoritative(true);
-        return classify_claude_tui_followup_submission(
-            &snapshot,
-            watcher_state,
-            watcher_owner_channel_id,
-            inflight_state,
-            transcript_turn_state,
-            tmux_session_name,
-        );
-    }
-
-    let snapshot = crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_session_name);
-    let snapshot = HostedTuiPromptReadinessSnapshot {
-        prompt_marker_detected: snapshot.composer_marker_detected,
-        tmux_pane_alive: snapshot.tmux_pane_alive,
-        capture_available: snapshot.capture_available,
-        pane_tail: snapshot.pane_tail,
-    };
     classify_claude_tui_followup_submission(
-        &snapshot,
         watcher_state,
         watcher_owner_channel_id,
         inflight_state,

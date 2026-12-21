@@ -16,9 +16,7 @@ fn claude_busy_followup_defers_to_queue_without_readiness_poll() {
             busy.is_busy(),
             "{busy:?} must be the gate that skips the 45s readiness poll"
         );
-        let snapshot = HostedTuiPromptReadinessSnapshot::jsonl_authoritative(true);
         let diagnostic = classify_claude_tui_followup_submission(
-            &snapshot,
             "attached",
             None,
             "missing",
