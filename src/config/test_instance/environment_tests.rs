@@ -1575,7 +1575,6 @@ fn check_combined_codex_slot(name: &str) {
     use crate::services::platform::binary_resolver::resolve_provider_binary;
     use crate::services::provider::ProviderKind;
     use crate::services::provider_auth_profile::ProviderAuthOverlay;
-    use std::os::unix::fs::PermissionsExt;
 
     const CHILD: &str = "ADK_TEST_COMBINED_SLOT_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -1618,6 +1617,18 @@ fn check_combined_codex_slot(name: &str) {
     }
     let (_temp, root, host) = claude_login_fixture(false);
     bind_claude_login(&root, &host);
+    bind_codex_slot(&root, &host);
+    let out = tests::command(&root)
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    tests::assert_single_test_passed(&out, name);
+}
+
+fn bind_codex_slot(root: &Path, host: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
     let login_home = host.join(".adk/dev/codex-login/slot-1");
     let codex_home = root.join("home/.adk/profiles/codex/test-codex");
     for dir in [&login_home, &codex_home] {
@@ -1637,10 +1648,88 @@ fn check_combined_codex_slot(name: &str) {
             "login_home":login_home,"codex_home":codex_home,"cli":cli});
         std::fs::write(path, doc.to_string()).unwrap();
     }
-    let out = tests::command(&root)
-        .args(["--exact", name, "--nocapture"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    tests::assert_single_test_passed(&out, name);
+}
+
+#[test]
+fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
+    use crate::services::claude_tui::hook_bundle::{HookBundleConfig, render_codex_hook_config_override};
+    use std::os::unix::fs::PermissionsExt;
+
+    const MODE: &str = "ADK_RELAY_ENV_TEST_CHILD";
+    const NAME: &str = "krx_config_unix_tests::environment_tests::codex_hook_relay_restores_scoped_environment_after_provider_path_change";
+    let command = |cfg: &HookBundleConfig| {
+        let doc: toml_edit::DocumentMut = render_codex_hook_config_override(cfg).parse().unwrap();
+        doc["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().to_owned()
+    };
+    if let Ok(mode) = std::env::var(MODE) {
+        let mut cfg = HookBundleConfig {
+            endpoint: "http://127.0.0.1:18791".into(),
+            provider: "codex".into(),
+            session_id: "ephemeral-session".into(),
+            agentdesk_exe: "/fixture/agent desk".into(),
+        };
+        if mode == "invalid" {
+            assert!(initialize().is_err());
+            assert_eq!(command(&cfg), "/usr/bin/false");
+            return;
+        }
+        initialize().unwrap();
+        if mode == "verify" {
+            assert!(current().unwrap().is_some());
+            assert_eq!(std::env::var("ADK_BUSY_INJECT").as_deref(), Ok("1"));
+            assert_eq!(std::env::var("AGENTDESK_BINDING_CONTEXT").as_deref(), Ok("fixture binding"));
+            return;
+        }
+        if mode != "enabled" {
+            assert_eq!(command(&cfg), "'/fixture/agent desk' codex-hook-relay --endpoint http://127.0.0.1:18791 --provider codex --event SessionStart --session-id agentdesk-codex-hook-relay");
+            return;
+        }
+        let root = &current().unwrap().unwrap().root;
+        let probe = root.join("runtime/relay probe");
+        std::fs::write(&probe, format!("#!/bin/sh\nexec \"$ADK_RELAY_TEST_EXE\" --exact {NAME} --nocapture\n")).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cfg.agentdesk_exe = probe.to_str().unwrap().into();
+        let path = format!("{}/tmp/arg0-macos/codex-arg0fixture:{}", std::env::var("CODEX_HOME").unwrap(), std::env::var("PATH").unwrap());
+        let relay = command(&cfg);
+        for change_other in [false, true] {
+            let mut child = Command::new("/bin/sh");
+            child.args(["-c", &relay])
+                .env(MODE, "verify")
+                .env("ADK_RELAY_TEST_EXE", std::env::current_exe().unwrap())
+                .env("PATH", &path)
+                .env("AGENTDESK_BINDING_CONTEXT", "fixture binding");
+            if change_other {
+                child.env_remove("CODEX_HOME")
+                    .env_remove("AGENTDESK_ROOT_DIR")
+                    .env_remove("ADK_BUSY_INJECT");
+            }
+            tests::assert_single_test_passed(&child.output().unwrap(), NAME);
+        }
+        let mut other = cfg.clone();
+        other.provider = "claude".into();
+        assert_eq!(command(&other), "/usr/bin/false");
+        cfg.endpoint = "http://127.0.0.1:8791".into();
+        assert_eq!(command(&cfg), "/usr/bin/false");
+        return;
+    }
+    let (_temp, root, host) = claude_login_fixture(true);
+    for mode in ["operating", "disabled", "enabled", "invalid"] {
+        if mode == "enabled" {
+            bind_codex_slot(&root, &host);
+            for name in ["manifest.json", "receipt.json"] {
+                let path = root.join(name);
+                let mut doc = read_json(&path).unwrap();
+                doc["applied_env"]["ADK_BUSY_INJECT"] = serde_json::json!("1");
+                std::fs::write(path, doc.to_string()).unwrap();
+            }
+        }
+        let mut child = tests::command(&root);
+        if mode == "operating" {
+            child.env_remove(MARKER);
+        } else if mode == "invalid" {
+            child.env("PATH", "/foreign/path");
+        }
+        let out = child.args(["--exact", NAME, "--nocapture"]).env(MODE, mode).output().unwrap();
+        tests::assert_single_test_passed(&out, NAME);
+    }
 }
