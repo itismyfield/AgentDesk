@@ -39,49 +39,50 @@ def read_json(path):
         raise InstanceError("invalid JSON declaration file") from None
 
 
-class _DeclarationLoader(yaml.SafeLoader):
+class _OrgLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), 'anchor', None) is not None:
-            raise yaml.YAMLError('YAML anchors and aliases are not allowed')
+            raise yaml.YAMLError('org anchors and aliases are not allowed')
         return super().compose_node(parent, index)
 
     def construct_mapping(self, node, deep=False):
         keys = set()
         for key_node, _ in node.value:
             if key_node.tag != 'tag:yaml.org,2002:str':
-                raise yaml.YAMLError('YAML keys must be strings without merges')
+                raise yaml.YAMLError('org keys must be strings without merges')
             key = self.construct_object(key_node, deep=deep)
             if key in keys:
-                raise yaml.YAMLError('duplicate YAML key')
+                raise yaml.YAMLError('duplicate org key')
             keys.add(key)
         return super().construct_mapping(node, deep=deep)
 
     def construct_yaml_bool(self, node):
         if not re.fullmatch(r'true|True|TRUE|false|False|FALSE', node.value):
-            raise yaml.YAMLError('unsupported YAML boolean')
+            raise yaml.YAMLError('unsupported org boolean')
         return node.value.lower() == 'true'
 
 
-_DeclarationLoader.yaml_implicit_resolvers = {
+# Keep this dialect local to org; Native uses YAML 1.2 boolean spellings.
+_OrgLoader.yaml_implicit_resolvers = {
     key: [(tag, pattern) for tag, pattern in rules if tag != 'tag:yaml.org,2002:bool']
     for key, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
-_DeclarationLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
-_DeclarationLoader.add_constructor('tag:yaml.org,2002:bool', _DeclarationLoader.construct_yaml_bool)
+_OrgLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|True|TRUE|false|False|FALSE)$'), list('tTfF'))
+_OrgLoader.add_constructor('tag:yaml.org,2002:bool', _OrgLoader.construct_yaml_bool)
 
 
-def read_yaml(path):
+def read_org(path):
     try:
         text = read_regular_text(path)
         try:
             value = json.loads(text, object_pairs_hook=_unique_object)
         except json.JSONDecodeError:
-            value = yaml.load(text, Loader=_DeclarationLoader)
+            value = yaml.load(text, Loader=_OrgLoader)
         if type(value) is not dict:
-            raise InstanceError('YAML declaration must be a mapping')
+            raise InstanceError('org declaration must be a mapping')
         return value
     except (OSError, ValueError, yaml.YAMLError):
-        raise InstanceError('invalid YAML declaration file') from None
+        raise InstanceError('invalid org declaration file') from None
 
 
 def _unique_object(pairs):
@@ -342,11 +343,11 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
         if not teardown:
             if "codex_login" in manifest:
                 _check_codex_runtime(manifest["codex_login"])
-            config = read_yaml(root / "config/agentdesk.yaml")
+            config = read_json(root / "config/agentdesk.yaml")
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
-            if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
+            if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                            manifest.get("agy_login"))):
                 raise InstanceError("org catalog differs from its declaration")
         if require_credentials:
