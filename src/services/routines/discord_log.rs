@@ -197,8 +197,6 @@ impl RoutineDiscordLogger {
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
     ) -> RoutineDiscordLogStatus {
-        let message = stale_paused_message(routine, paused_for_secs);
-        let session_key = stale_paused_session_key(&routine.id);
         match self.routine_attention_in_thread(store, routine).await {
             Ok(true) => {}
             Ok(false) => return RoutineDiscordLogStatus::skipped(),
@@ -212,17 +210,7 @@ impl RoutineDiscordLogger {
             .is_some()
         {
             return self
-                .log_to_routine_target(
-                    Some(store),
-                    &routine.id,
-                    &routine.name,
-                    routine.agent_id.as_deref(),
-                    routine.discord_thread_id.as_deref(),
-                    STALE_PAUSED_REASON_CODE,
-                    &session_key,
-                    &message,
-                    Some(dedupe_ttl_secs),
-                )
+                .log_actionable_to_routine_target_with_ttl(store, routine, paused_for_secs, dedupe_ttl_secs)
                 .await;
         }
 
@@ -234,6 +222,28 @@ impl RoutineDiscordLogger {
             "routine paused stall has no discord thread; logging instead of alerting"
         );
         RoutineDiscordLogStatus::skipped()
+    }
+
+    async fn log_actionable_to_routine_target_with_ttl(
+        &self,
+        store: &RoutineStore,
+        routine: &RoutineRecord,
+        paused_for_secs: i64,
+        dedupe_ttl_secs: i64,
+    ) -> RoutineDiscordLogStatus {
+        let message = stale_paused_message(routine, paused_for_secs);
+        let session_key = stale_paused_session_key(&routine.id);
+        self.log_to_routine_target(
+                    Some(store),
+                    &routine.id,
+                    &routine.name,
+                    routine.agent_id.as_deref(),
+                    routine.discord_thread_id.as_deref(),
+                    STALE_PAUSED_REASON_CODE,
+                    &session_key,
+                    &message,
+                    Some(dedupe_ttl_secs),
+                ).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -265,13 +275,13 @@ impl RoutineDiscordLogger {
         };
 
         use crate::services::message_outbox::{
-            ACTIONABLE_OPS_ALERT_BOT, OutboxMessage, enqueue_outbox_pg, enqueue_outbox_pg_with_ttl,
+            OutboxMessage, enqueue_outbox_pg, enqueue_outbox_pg_with_ttl,
         };
         let message = OutboxMessage {
             target: &target.target,
             content,
             bot: if alert_ttl.is_some() {
-                ACTIONABLE_OPS_ALERT_BOT
+                crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
             } else {
                 &target.bot
             },

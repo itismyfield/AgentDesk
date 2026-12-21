@@ -3,10 +3,12 @@ use super::{ExecutionRequirements, IntakeBlockedReason, IntakeRoutingMode};
 use serde_json::Value;
 use sqlx::PgPool;
 
+pub(super) type AgentLabels = (String, String, Vec<String>);
+
 type AdmissionPolicyRow = (Option<String>, Value, Option<String>, String, Value);
 
 pub(super) struct AdmissionPolicy {
-    pub(super) agent: Option<Option<super::AgentLabels>>,
+    pub(super) agent: Option<Option<AgentLabels>>,
     pub(super) agent_id: Option<String>,
     pub(super) requirements: ExecutionRequirements,
     pub(super) agent_default: Option<String>,

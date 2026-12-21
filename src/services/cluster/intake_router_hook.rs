@@ -132,7 +132,7 @@ pub async fn try_route_intake(
     o_input::route(pool, ctx).await
 }
 
-type AgentLabels = (String, String, Vec<String>);
+use admission_policy::AgentLabels;
 struct Placement<'a> {
     nodes: tokio::sync::OnceCell<Vec<serde_json::Value>>,
     agent: tokio::sync::OnceCell<Option<AgentLabels>>,
