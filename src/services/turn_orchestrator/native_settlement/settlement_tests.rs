@@ -1012,13 +1012,58 @@ mod store {
     fn passive_and_debt_within_their_own_budgets_still_admit() {
         let (_dir, root, _file) = owned_root();
         let mut store = open(&root, Budget::default()).unwrap();
-        let passive = "p".repeat(3 << 20);
+        let passive = "p".repeat(64 << 10);
         commit(&mut store, planned(&passive, 1)).unwrap();
         commit(&mut store, on(&passive, MarkNotSent)).unwrap();
         commit(&mut store, planned(&"d".repeat(6 << 20), 2)).unwrap();
 
         commit(&mut store, planned("small", 3)).unwrap();
         assert_eq!(phase(&store, &passive), Some("NotSent"));
+    }
+
+    #[test]
+    fn activation_compacts_old_passive_count_and_bytes_without_losing_debt() {
+        const NAMESPACE: &str = "codex/passive-fixture";
+        for (names, kept) in [
+            ((0..65).map(|i| format!("passive-{i:02}")).collect::<Vec<_>>(), 64),
+            (vec!["wide".repeat(36 << 10)], 0),
+        ] {
+            let (_dir, root, _) = owned_root();
+            let active = super::super::boot::ActivationRoot::activate(&root.0, &root.1, NAMESPACE, || Ok(())).unwrap();
+            drop(active.open(CHANNEL).unwrap());
+            let file = root.1.join(format!("runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"));
+            let mut envelope: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+
+            let budget = Budget { passive: 1024, passive_bytes: 4 << 20, ..Budget::default() };
+            let mut old = ChannelSettlement::new(CHANNEL, EPOCH, budget);
+            durable(&mut old, planned("a", 1)).unwrap();
+            run(&mut old, "a", MarkKeyed).unwrap();
+            durable(&mut old, planned("unsettled", 2)).unwrap();
+            for (i, name) in names.iter().enumerate() {
+                durable(&mut old, planned(name, (i + 3) as u64)).unwrap();
+                if i == 0 && names.len() > 1 {
+                    settle_to_retired(&mut old, name, 1, 20);
+                    durable(&mut old, close(1)).unwrap();
+                } else {
+                    run(&mut old, name, MarkNotSent).unwrap();
+                }
+            }
+            let lineage = serde_json::from_value(envelope["lineage"].clone()).unwrap();
+            let digest = super::super::store::scoped_digest(&old.committed, Some(lineage)).unwrap();
+            envelope["digest"] = digest.into();
+            envelope["state"] = serde_json::to_value(&old.committed).unwrap();
+            std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+
+            let mut store = active.open(CHANNEL).unwrap();
+            assert_eq!(names.iter().filter(|name| phase(&store, name).is_some()).count(), kept);
+            assert!(std::fs::metadata(&file).unwrap().len() <= 128 << 10);
+            assert_eq!(phase(&store, "a"), Some("Keyed"));
+            assert_eq!(phase(&store, "unsettled"), Some("Planned"));
+            commit(&mut store, planned("new", 100)).unwrap();
+            drop(store);
+            let reopened = active.open(CHANNEL).unwrap();
+            assert_eq!(phase(&reopened, "new"), Some("Planned"));
+        }
     }
 
     #[test]
