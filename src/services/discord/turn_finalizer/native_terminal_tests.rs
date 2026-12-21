@@ -41,7 +41,11 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
     ].map(|row| format!("{row}\n"));
     std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, rows.concat()).unwrap();
     b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    use crate::services::discord::{admin_host_guard::tests as api, inflight};
+    let mut row = b2b_row(&f);
+    row.session_key = Some("fixture-host:interrupt".into());
+    inflight::save_inflight_state(&row).unwrap();
+    let key = api::start_writer_session(&shared, &row).await;
     let (own, end) = (rows[0].len() as u64, rows.concat().len() as u64);
     exact_member(&owner, &id, &f, own, end).await;
     let hashes = crate::services::tui_input::human_frame::history::v2::native::frame_hashes(mark);
@@ -101,6 +105,7 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
         "stop",
     );
     assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+    api::assert_writer_idle(&pool, &key).await;
     assert!(
         crate::services::discord::inflight::load_inflight_state_read_only(
             &ProviderKind::Claude,
@@ -114,6 +119,12 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
 
 #[tokio::test]
 async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg() {
+    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg"
+    )) {
+        return;
+    }
     stored_interrupt_barrier_replays(false).await;
     stored_interrupt_barrier_replays(true).await;
 }

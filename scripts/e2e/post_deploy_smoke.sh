@@ -416,6 +416,25 @@ post_deploy_smoke_run_driver() (
         --required-agent-mode real_live --required-coverage-class live
 )
 
+_post_deploy_smoke_cell_result() {
+    local scenario=$1 cell=$2 channel_id=$3 outcome=$4 reason=${5:-} idle_reason=${6:-} count rc=0
+    count=$(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" \
+        --scenario "$scenario" --cell "$cell" "$outcome" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -ne 3 ]; then reason="skip streak unavailable"; fi
+        _post_deploy_smoke_fail "relay $scenario cell=$cell result=FAIL $reason consecutive=${count:-unknown}" || true
+        if [[ "$scenario" = E-5[01] ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=FAIL"; fi
+        return 1
+    fi
+    if [ "$outcome" = skipped ]; then
+        _post_deploy_smoke_note "relay $scenario=skipped: $reason${idle_reason:+ consecutive=$count}" || return 1
+        if [[ "$scenario" = E-5[01] ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"; fi
+        if [ "$count" = 2 ] && [ -n "$idle_reason" ]; then
+            _notify_channel "⚠ 배포 스모크 ${scenario}: ${cell} 셀(채널 ${channel_id})이 배포 ${count}회 연속 idle 미증명으로 건너뛰어졌습니다. 셀 점검이 필요합니다. 마지막 사유: ${idle_reason//$'\n'/ }"
+        fi
+    fi
+}
+
 _post_deploy_smoke_check_relay_round_trip() {
     local cluster_standby gateway channel_id relay_output relay_log campaign_relay
     local resolve_rc cell_busy cell_guard_rc rc=0
@@ -483,21 +502,35 @@ _post_deploy_smoke_check_relay_round_trip() {
     fi
 
     POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$channel_id"
-    python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-reset --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --config "$config_path" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --queue-runtime-root "$ADK_REL/runtime" --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || { rc=$?; if [ "$rc" -eq 3 ]; then _post_deploy_smoke_note "relay E-1=skipped: foreign active turn on cell" || return 1; return 0; fi; _post_deploy_smoke_fail "relay E-1: cell-reset refused (see smoke evidence)" || true; return 1; }
-
-    # Reuse the E2E driver's mailbox/session busy predicates before sending E-1.
-    # An unreadable snapshot skips injection; existing API findings remain the smoke result.
-    if cell_busy=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-guard --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
-        _post_deploy_smoke_note "relay E-1=skipped: foreign active turn on cell" || return 1
-        _post_deploy_smoke_note "relay E-1 cell-busy evidence=${cell_busy}" || return 1
-        return 0
-    else
-        cell_guard_rc=$?
-        if [ "$cell_guard_rc" -ne 1 ]; then
-            _post_deploy_smoke_note "relay E-1=skipped: could not verify E2E cell is idle" || return 1
-            return 0
-        fi
+    local cell="$POST_DEPLOY_SMOKE_RELAY_CELL" base_url="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"
+    local smoke="$REPO/scripts/e2e/post_deploy_turn_smoke.py"
+    python3 "$smoke" cell-reset --base-url "$base_url" --config "$config_path" --cell "$cell" \
+        --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --queue-runtime-root "$ADK_REL/runtime" \
+        --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
+        --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || rc=$?
+    if [ "$rc" -eq 3 ]; then
+        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign active turn on cell"
+        return $?
+    elif [ "$rc" -ne 0 ]; then
+        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
+        _post_deploy_smoke_fail "relay E-1: cell-reset refused (see smoke evidence)" || true
+        return 1
     fi
+    cell_guard_rc=0
+    cell_busy=$(python3 "$smoke" cell-guard --base-url "$base_url" --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
+        --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || cell_guard_rc=$?
+    case "$cell_guard_rc" in
+        1) ;;
+        4) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
+           _post_deploy_smoke_fail "relay E-1 result=FAIL $cell_busy" || true
+           return 1 ;;
+        0) _post_deploy_smoke_note "relay E-1 cell-busy evidence=${cell_busy}" || return 1
+           _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign active turn on cell"
+           return $? ;;
+        *) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "could not verify E2E cell is idle"
+           return $? ;;
+    esac
+    _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
     if [ "$POST_DEPLOY_SMOKE_RELAY_PATH" = herdr ]; then
         _post_deploy_smoke_note "relay E-1=not applicable path=herdr: headless turn/start never runs a Herdr-configured channel (executor_not_wired); the cell is idle and its Discord intake is judged by the turn scenarios" || return 1
         return 0
@@ -546,7 +579,15 @@ _post_deploy_smoke_check_durable_record() {
         _post_deploy_smoke_note "durable_record_probe=${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}" || return 1
         return 0
     fi
-    python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" reset-status --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || { POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: cell-reset blocked E-35"; _post_deploy_smoke_note "durable_record_probe=skipped: cell-reset blocked E-35" || return 1; return 0; }
+    local cell="$POST_DEPLOY_SMOKE_RELAY_CELL" channel_id="$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID"
+    if ! python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" reset-status --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" \
+        --cell "$cell" --channel-id "$channel_id" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
+        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: cell-reset blocked E-35"
+        _post_deploy_smoke_note "durable_record_probe=skipped: cell-reset blocked E-35" || return 1
+        _post_deploy_smoke_cell_result E-35 "$cell" "$channel_id" skipped "cell-reset blocked E-35"
+        return $?
+    fi
+    _post_deploy_smoke_cell_result E-35 "$cell" "$channel_id" evaluated || return 1
     output="$ADK_REL/logs/post-deploy-smoke-durable-${POST_DEPLOY_SMOKE_STAMP}"
     log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e35.log"
     post_deploy_smoke_run_driver E-35 "$POST_DEPLOY_SMOKE_RELAY_CELL" "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$output" \
@@ -612,45 +653,39 @@ _post_deploy_smoke_turn_attempt() {
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}${suffix}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}${suffix}.log"
     local idle start_stat start_size="" head_bytes=0 start_head=""
-    local verdict rc=0 judge_rc=0 streak quota quota_rc=0 log_attempt=""
+    local verdict rc=0 judge_rc=0 quota quota_rc=0 log_attempt=""
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}${suffix}"
-    # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
-    local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
+    local result=(_post_deploy_smoke_cell_result "$scenario" "$cell" "$channel_id")
     quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || quota_rc=$?
     if [ -n "$suffix" ] && [ "$quota_rc" -ne 1 ]; then
         _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry quota gate: $quota (rc=$quota_rc)"
         return 1
     fi
-    if [ "$quota_rc" -eq 0 ]; then
-        _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
-        return 0
-    fi
-    # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
-    if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
+    idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
-        rc=$?
-        if [ "$rc" -eq 4 ] || [ -n "$suffix" ]; then
-            "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true
-            _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL ${suffix:+retry preflight: }$idle"
-            return 1
-        fi
-        if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
-            _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
-        else
-            streak=$("${streak_cmd[@]}" skipped 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || streak=unknown
-            _post_deploy_smoke_note "relay ${scenario}=skipped: ${cell} not proven idle (${idle}) consecutive=${streak}" || return 1
-            # Alert only; the deploy outcome stays as before.
-            if [[ "$streak" =~ ^[0-9]+$ ]] && [ "$streak" -ge 2 ]; then
-                _notify_channel "⚠ 배포 스모크 ${scenario}: ${cell} 셀(채널 ${channel_id})이 배포 ${streak}회 연속 idle 미증명으로 건너뛰어졌습니다. 셀 점검이 필요합니다. 마지막 사유: ${idle//$'\n'/ }"
-            fi
-        fi
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
-        return 0
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
+    if [ "$rc" -eq 4 ] || { [ "$rc" -ne 0 ] && [ -n "$suffix" ]; }; then
+        "${result[@]}" evaluated || return 1
+        _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL ${suffix:+retry preflight: }$idle"
+        return 1
     fi
-    "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true
+    if [ "$quota_rc" -eq 0 ]; then
+        local reason="provider quota exhausted (${quota})"
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"
+        quota_skips+=" $scenario: $reason"
+        _post_deploy_smoke_note "relay $scenario=skipped: $reason"
+        return $?
+    fi
+    if [ "$rc" -ne 0 ]; then
+        if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
+            "${result[@]}" skipped "${idle#skipped: }"
+        else
+            "${result[@]}" skipped "${cell} not proven idle (${idle})" "$idle"
+        fi
+        return $?
+    fi
+    "${result[@]}" evaluated || return 1
     local config_path
     if [ -n "$suffix" ] && ! {
         config_path=$(_release_config_path) && [ -n "$config_path" ] &&
@@ -705,7 +740,7 @@ _post_deploy_smoke_turn_attempt() {
 }
 
 _post_deploy_smoke_check_turn_scenarios() {
-    local failed=0 codex_channel resolve_rc
+    local failed=0 codex_channel resolve_rc quota_skips=""
     local config_path
     POST_DEPLOY_SMOKE_TURN_COVERAGE=""
     # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
@@ -743,7 +778,7 @@ _post_deploy_smoke_check_turn_scenarios() {
             failed=1
         fi
     fi
-    POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }"
+    POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }${quota_skips}"
     [ "$failed" -eq 0 ]
 }
 
