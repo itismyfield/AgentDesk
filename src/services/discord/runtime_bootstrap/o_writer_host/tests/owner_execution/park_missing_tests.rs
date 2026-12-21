@@ -462,6 +462,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
                 epoch: 1,
                 reply_to: None,
                 notice_origin: None,
+                nonce: None,
                 local_retry: None,
             })
             .unwrap();

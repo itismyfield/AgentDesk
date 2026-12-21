@@ -407,6 +407,7 @@ fn scan_local(
                 payload,
                 anchor_id,
                 epoch,
+                nonce,
                 local_retry,
                 notice_origin,
                 ..
@@ -442,6 +443,7 @@ fn scan_local(
                             epoch,
                             prepared_at: parsed.at,
                             outcome: None,
+                            nonce,
                             local_retry,
                             notice_origin,
                             outcome_at: None,

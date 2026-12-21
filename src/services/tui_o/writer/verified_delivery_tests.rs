@@ -126,6 +126,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
                 unit_key,
                 piece_index: 0,
                 reply_to: Some(None),
+                nonce: None,
                 local_retry: None,
                 notice_origin: None,
                 anchor_id,

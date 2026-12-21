@@ -36,6 +36,7 @@ pub struct GatewayPort {
     agy_correlation: Option<agy::Correlation>,
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
+    nonce: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
@@ -50,6 +51,7 @@ impl GatewayPort {
             owner: None,
             agy_correlation: None,
             reply_to: None,
+            nonce: None,
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -161,6 +163,10 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    fn enforces_nonce(&self) -> bool {
+        self.agy_correlation.is_none()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (Duration, Duration) {
         self.settlement_look_delays
@@ -222,6 +228,7 @@ impl DiscordPort for GatewayPort {
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let http = Arc::clone(&self.http);
         let agy = self.agy_correlation.clone();
+        let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         async move {
             let message = serenity::CreateMessage::new()
@@ -237,9 +244,12 @@ impl DiscordPort for GatewayPort {
                 ),
                 None => message,
             };
-            let message = match &agy {
-                Some(correlation) => correlation.attach(message),
-                None => message,
+            let message = match (&agy, nonce) {
+                (Some(correlation), _) => correlation.attach(message),
+                (_, Some(nonce)) => message
+                    .nonce(serenity::Nonce::String(nonce))
+                    .enforce_nonce(true),
+                _ => message,
             };
             match ChannelId::new(channel).send_message(&*http, message).await {
                 Ok(message)
@@ -280,10 +290,12 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
+        nonce: Option<String>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
         let port = Self {
             reply_to,
+            nonce,
             ..self.clone()
         };
         async move { port.post_origin(channel, content, origin).await }

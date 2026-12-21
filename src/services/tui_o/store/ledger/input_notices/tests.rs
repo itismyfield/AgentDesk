@@ -507,6 +507,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
                 payload: input.payload.clone().unwrap(),
                 anchor_id: 0,
                 epoch: 1,
+                nonce: None,
                 local_retry: None,
                 notice_origin: input.origin.clone(),
             },
