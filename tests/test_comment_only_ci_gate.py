@@ -46,10 +46,11 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "pg15_owner_proof",
     "check_fast_cross_os",
     "check_fast_cross_os_targets",
+    "fake_e2e",
 )
-KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence", "fake_e2e")
+KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
-                          "relay_authority_mutations", "pg15_owner_proof"}
+                          "relay_authority_mutations", "pg15_owner_proof", "fake_e2e"}
 REQUIRED_CONTEXTS = (
     "Fake Discord E2E",
     "Lint",

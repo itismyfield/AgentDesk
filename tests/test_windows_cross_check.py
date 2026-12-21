@@ -19,7 +19,7 @@ class WindowsCrossCheck(unittest.TestCase):
         matching = [path for path in check_files(ROOT) if entry in path.read_text()]
         self.assertEqual(len(matching), 1)
         self.assertEqual(matching[0].read_text().splitlines(),
-                         ['if run_check cargo "Windows GNU workspace compile"; then', entry, 'fi'])
+                         ['if run_check windows "Windows GNU workspace compile"; then', entry, 'fi'])
         self.assertEqual(check.command(),
                          ["cargo", "check", "--workspace", "--all-targets", "--target", "x86_64-pc-windows-gnu"])
 
