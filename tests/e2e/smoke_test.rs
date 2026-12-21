@@ -315,8 +315,17 @@ fn next_channel_id() -> String {
 }
 
 pub(super) fn get_free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind for port");
-    listener.local_addr().unwrap().port()
+    const START: usize = 20000;
+    const COUNT: usize = 32000 - START;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    for _ in 0..COUNT {
+        let port = (START + NEXT.fetch_add(1, Ordering::Relaxed) % COUNT) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free smoke test port in 20000..32000")
 }
 
 #[test]

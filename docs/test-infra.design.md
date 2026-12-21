@@ -603,14 +603,14 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 python3 scripts/e2e/extract_replay_bundle.py --channel <채널 ID> \
   --since 2026-12-20T14:43:00Z --until 2026-12-20T14:55:00Z \
   --binding-events binding_events/<채널 ID>.log --transcript <세션>.jsonl --dcserver-log dcserver.log \
-  --incident "<사고 한 줄>" --tag <이슈 번호 4자리> --out tests/fixtures/e2e_replay/<이름>.json
+  --incident "<사고 한 줄>" --tag <이슈 번호 4자리 이상> --out tests/fixtures/e2e_replay/<이름>.json
 ```
 
 추출기는 구간 안 훅 발행 시각(`published_at`)과 transcript 줄 시각으로 사건 순서를 정한다.
 첫 사용자 입력 전 SessionStart 훅과 transcript 생성은 `startup`이고 각 사용자 입력부터 다음 입력 전까지가 한 단계다.
 UserPromptSubmit·Stop 훅은 그 턴의 Discord 입력 시각과 transcript 사용자 줄 중 이른 쪽부터 다음 턴의 같은 시각 전까지에 속한다. 그래서 사용자 줄보다 먼저 발행된 UserPromptSubmit도 자기 턴에서 `user` 앞에 재생된다. 가짜 프로바이더는 `absorbed`로 시작하지 않는 단계에 들어설 때 턴 ID를 먼저 정한다.
 transcript 생성 시각은 startup 구간 `resolved` 행의 기록 시각이고, 그런 행이 없으면 첫 transcript 줄 시각이다.
-Discord 입력은 dcserver 로그에서 그 채널 `msg_id`의 snowflake 생성 시각으로 잡는다.
+Discord 입력은 dcserver 로그에서 해당 채널의 `intake_stage` 중 `stage=hourglass`인 줄만 숫자 `msg_id`별로 한 번 센다. 구간 판정과 입력 시각에는 그 줄의 로그 기록 시각을 쓴다.
 2초 넘는 간격은 2초로 줄인다. 기록에 Stop 훅이 없으면 마지막 줄 뒤에 `synthesized`로 넣는다.
 입력 본문은 `in<n>-<tag>`, 마지막 답은 `out<n>-<tag>`, 나머지 글은 `note<n>-<tag>` 표식으로 바꾼다.
 도구 입력은 비우고 도구 결과와 다른 사용자 글은 `⟦redacted:…⟧`로 바꾼다. cwd·세션·경로 필드는 버린다.
