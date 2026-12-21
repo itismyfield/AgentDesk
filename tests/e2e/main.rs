@@ -1651,6 +1651,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) fn assert_inputs(&self, markers: &[&str]) {
+            self.assert_inputs_due(markers, None);
+        }
+
+        pub(crate) fn assert_inputs_due(
+            &self,
+            markers: &[&str],
+            due: Option<chrono::DateTime<chrono::Utc>>,
+        ) {
             assert!(
                 !self.evidence.join("early-inputs.jsonl").exists(),
                 "input before release"
@@ -1669,7 +1677,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             }
             assert_eq!(actual, markers, "{inputs:?}");
             if let Some(first) = inputs.first() {
-                let sent = *self.first_sent.get().unwrap();
+                let sent = due.unwrap_or_else(|| *self.first_sent.get().unwrap());
                 Self::check_delay(self.provider, "first", sent, first);
             }
             let starts = self.receipts("starts");
