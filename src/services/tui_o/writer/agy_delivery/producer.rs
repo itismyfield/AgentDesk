@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{LiveReplay, LiveTransport, Plan, TurnLease};
+use super::{LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -698,6 +698,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        translations: Translations::new(),
         heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
@@ -749,6 +750,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 }
 
 struct Writer<'a, 'b, P, L> {
+    translations: Translations,
     heartbeat_interval: std::time::Duration,
     root: &'a Path,
     handoff: Option<tokio::sync::oneshot::Sender<()>>,
@@ -875,13 +877,33 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         }
     }
 
+    async fn background_ready(&mut self) {
+        self.translations.ready().await;
+    }
+
+    async fn flush_background(&mut self) -> Result<(), String> {
+        if self.plan.is_none() && self.translations.stage(self.live).map_err(problem)? {
+            match self.live.drain_all(self.port, self.delivery).await {
+                Err(super::Error::Authority) => return Err(problem(super::Error::Authority)),
+                Ok(super::Progress::Complete) => {}
+                result => tracing::warn!(?result, "agy thinking edit remains in custody"),
+            }
+        }
+        Ok(())
+    }
+
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         if self.plan.is_some() {
             return Ok(());
         }
-        self.live
+        let thoughts = self
+            .live
             .capture(self.root, &prompt.output, prompt.terminal.as_ref())
             .map_err(problem)?;
+        if prompt.terminal.is_none() {
+            self.translations.start(thoughts);
+        }
+        self.translations.stage(self.live).map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
@@ -904,6 +926,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                 .live
                 .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
+            self.translations.abort();
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));
             }
