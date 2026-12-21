@@ -130,8 +130,7 @@ scripted = script_path.is_file()
 if scripted:
     script = json.loads(script_path.read_text())
     expected_pane_env = script["pane_env"]
-    if CASE.name.startswith((f"{PROVIDER}-new-thread-", f"{PROVIDER}-missing-workspace-")):
-        expected_pane_env = "HERDR_PANE_ID"
+    if expected_pane_env == "HERDR_PANE_ID":
         assert not os.environ.get("TMUX_PANE"), "new thread must not run in tmux"
     pane = os.environ[expected_pane_env]
     assert pane
