@@ -158,9 +158,10 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "861b57cdebd231a5e410185a1dd3dd6eeca8dd4f4e36140a85c0886437f079c6",
+    "rust_build" => "45323f4e47536e686624885720bb56ebaa0878917a5e046592e721fc7e662cc2",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
-    "test_evidence" => "f4ee85019b46c8c3b37b925f59a0e146245d6f32697ad121d307f02a25ba1355",
+    "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
+    "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",
@@ -178,7 +179,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "693d6bd59a51818c33b862658c81f0e8aabd1eb28ffb316ca6151fc9afcc0344",
+        "job_timeout_minutes" => 100, "job_sha256" => "9c5fac2f38c7e96ee4c2211b45dc7f5b530c75a78f951c128c896573c2303618",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -222,7 +223,7 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "d608b9ecb4468c520ea416fd05c679c2ab20dfa2c865a7dba87bd3b99d842756",
+        "job_timeout_minutes" => 60, "job_sha256" => "6b879dbf730b874ebae55bc2d905f104a94f1a0febf8b078160cb3b660a8bf67",
         "cargo_steps" => {
           # Dropping this step or changing its argv (a report-only diff) is rejected here.
           "Compare tests with the comparison base" => {
@@ -264,7 +265,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "68bb2b7cb0f4969ac9d8c00dcb97434fe0e3da0e7abbbe5660ff948ea7b14a84", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "1a97a53e7c56213b087f752a4bc9b0d1f97b7c9e75d237c9649605c0108dc9ea", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

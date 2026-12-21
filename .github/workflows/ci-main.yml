@@ -258,6 +258,15 @@ jobs:
           path: ${{ runner.temp }}/nextest
           if-no-files-found: error
           retention-days: 1
+      - name: Upload nextest plan metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nextest-plan-meta
+          path: |
+            ${{ runner.temp }}/nextest/plan/plan.json
+            ${{ runner.temp }}/nextest/universe.json
+          if-no-files-found: error
+          retention-days: 1
       # Pull requests compare their plan with this one; the plan alone carries IDs, scope and build identity.
       - name: Upload nextest baseline
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -419,6 +428,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  test_inventory:
+    name: Rust tests inventory
+    needs: rust_build
+    if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download nextest plan metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-plan-meta
+          path: ${{ runner.temp }}/nextest
+      - name: Verify compiled Rust test inventory
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+            --json-out "$NEXTEST_DIR/compare.json"
+
   # Planned == executed per worker, retry policy, and the targeted selectors; any gap is red.
   test_evidence:
     name: Rust tests evidence
@@ -439,10 +482,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Download nextest plan
+      - name: Download nextest plan metadata
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nextest-plan
+          name: nextest-plan-meta
           path: ${{ runner.temp }}/nextest
       - name: Download worker results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -465,15 +508,6 @@ jobs:
             --json-out "$RUNNER_TEMP/verdict.json" --summary-out "$RUNNER_TEMP/summary.md" || status=$?
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      - name: Verify compiled Rust test inventory
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: |
-          NEXTEST_DIR="$RUNNER_TEMP/nextest"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
         if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
