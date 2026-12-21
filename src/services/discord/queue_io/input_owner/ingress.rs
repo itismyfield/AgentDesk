@@ -580,12 +580,11 @@ async fn admit_raw(
                 .get(&channel)
                 .map(|value| value.get());
             let original = original(provider, channel, role, raw)?;
-            Ok(Some(
-                original.admit_first(&handle, history, custody.take()).await,
-            ))
+            let admitted = original.admit_first(&handle, history, custody.take()).await;
+            Ok(Some((admitted, handle)))
         })
         .await;
-    let (intake, queued, idle_head) = match admission {
+    let ((intake, queued, idle_head), mailbox) = match admission {
         Ok(Some(row)) => row,
         Ok(None) => {
             commit.finish("not_owned");
@@ -604,7 +603,7 @@ async fn admit_raw(
         Intake::Rejected(_) => "rejected",
     });
     #[cfg(not(unix))]
-    let _ = live;
+    let _ = (live, mailbox);
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
@@ -614,7 +613,10 @@ async fn admit_raw(
             super::early_pending::note(shared, channel, raw.message_id, generation, idle_head)
                 .await;
         }
-        (shared.router_ports.owner_wake)(shared, channel);
+        if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
+        {
+            (shared.router_ports.owner_wake)(shared, channel);
+        }
     }
     Some(intake)
 }

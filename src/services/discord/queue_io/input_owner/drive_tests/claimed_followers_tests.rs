@@ -147,3 +147,166 @@ async fn cancelling_a_late_arrival_preserves_the_claimed_unit() {
             .is_empty()
     );
 }
+
+#[test]
+fn follower_arrival_during_a_watched_modal_survives_restart_in_fifo_order() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let channel = 7_273_973;
+    let runtime = |paused| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(paused)
+            .build()
+            .unwrap()
+    };
+    let (queue, now) = runtime(true).block_on(watched_queue(channel));
+    runtime(false).block_on(deliver_after_restart(channel, queue, now));
+}
+
+async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::make_shared_data_for_tests;
+    use crate::services::discord::queue_io::input_owner::{held_watch, ingress};
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+    use crate::services::turn_orchestrator::queued_head::v2::actor::v2_queue;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+
+    test_clock::pin(channel, 10_000);
+    let id = ChannelId::new(channel);
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, id| {
+        let drive = lane(id.get()).request().as_ref().unwrap().drive.clone();
+        wake(drive);
+    };
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "1").unwrap();
+    let mailbox = shared.mailbox(id);
+    let (path, namespace) =
+        v2_queue(&shared.queue_persistence_context(&shared.provider, id), id).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    mailbox
+        .v2_adopt(path.clone(), namespace.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        admit(
+            &mailbox,
+            &super::original(channel, 0),
+            AdmissionTicket::new()
+        )
+        .await,
+        super::super::super::admission::Admission::Accepted(_)
+    ));
+
+    let cut = Arc::new(Mutex::new(None));
+    let follower = Arc::new(AtomicUsize::new(0));
+    let (reads, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let (during_retry, source, arrived) = (cut.clone(), path.clone(), follower.clone());
+    let answer = move |_: &str| {
+        if arrived.load(Ordering::SeqCst) > 0 {
+            during_retry
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| std::fs::read(&source).unwrap());
+        }
+        let (reads, arrived) = (reads.clone(), arrived.clone());
+        held_watch::arm(
+            channel,
+            Box::new(move || {
+                let _ = reads.send(arrived.load(Ordering::SeqCst));
+                Screen::Blocked
+            }),
+        );
+        Completion::Held(NoKey::new(Cause::Modal, MODAL))
+    };
+    wake(Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+        settled: None,
+        notice: None,
+    }));
+    await_within(observed.recv(), WAIT_CAP).await.unwrap();
+    follower.store(1, Ordering::SeqCst);
+    let mut arrival = super::original(channel, 1);
+    arrival.message_id = 1_500_000_000_000_006_731;
+    arrival.source_message_ids = vec![arrival.message_id];
+    let raw = pending_queue_item_to_intervention(
+        arrival,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    let outcome = ingress::enqueue(&shared, &shared.provider, id, &raw)
+        .await
+        .unwrap();
+    assert!(outcome.enqueued, "{:?}", outcome.persistence_error);
+    follower.store(2, Ordering::SeqCst);
+    await_within(
+        async {
+            for _ in 0..2 {
+                while observed.recv().await.expect("screen probe alive") != 2 {}
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+
+    let saved = cut.lock().unwrap().take();
+    let queue = if let Some(saved) = saved {
+        let copy = path.with_extension("crash.json");
+        std::fs::write(&copy, saved).unwrap();
+        copy
+    } else {
+        path
+    };
+    ((queue, namespace), wall_ms(channel))
+}
+
+async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String), now: u64) {
+    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+
+    test_clock::pin(channel, now);
+    let id = ChannelId::new(channel);
+    let registry = ChannelMailboxRegistry::default();
+    let restored = registry.handle(id);
+    recovery::recover_owner(&restored, queue, None, None, ("claude", channel, now))
+        .await
+        .unwrap();
+    let recovered = snapshot(&restored).await;
+    assert_eq!(recovered["head_injection"], json!(null), "{recovered}");
+    assert_eq!(
+        recovered["items"].as_array().unwrap().len(),
+        2,
+        "{recovered}"
+    );
+    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
+    wake(Arc::new(Drive {
+        mailbox: restored.clone(),
+        channel,
+        handoff: handoff(
+            restored.clone(),
+            channel,
+            |_| Box::pin(async {}),
+            move |frame| {
+                sent.send(frame.to_owned()).unwrap();
+                Completion::Submitted
+            },
+        ),
+        settled: None,
+        notice: None,
+    }));
+    for expected in ["input 0", "input 1"] {
+        assert_eq!(
+            await_within(delivered.recv(), WAIT_CAP).await.as_deref(),
+            Some(expected)
+        );
+    }
+    let state = settled(&restored).await;
+    assert_eq!(state["items"], json!([]));
+    assert_eq!(state["retained_inputs"], json!([]));
+    assert!(delivered.try_recv().is_err());
+}
