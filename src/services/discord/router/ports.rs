@@ -20,7 +20,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     promote_readiness_blocked,
     admit_and_finish_queued,
     start_exact_retry,
-    defer_promoted_dispatch,
     queued_head_inject_covers: super::queued_head_inject_covers,
     queued_head_ready: InjectOrigin::queued_head_ready,
     inject_queued_head,
@@ -133,22 +132,6 @@ fn start_exact_retry<'a>(
     retry: crate::services::discord::replay_policy::ExactRetry,
 ) -> PortFuture<'a, crate::services::discord::replay_policy::ExactHandoff> {
     Box::pin(super::start_exact_retry(http, shared, channel_id, retry))
-}
-
-fn defer_promoted_dispatch<'a>(
-    shared: &'a Arc<SharedData>,
-    provider: &'a ProviderKind,
-    channel_id: ChannelId,
-    intervention: &'a Intervention,
-    dispatch_lease: Arc<DispatchLease>,
-) -> PortFuture<'a, bool> {
-    Box::pin(super::defer_promoted_dispatch_if_hosted_tui_busy(
-        shared,
-        provider,
-        channel_id,
-        intervention,
-        dispatch_lease,
-    ))
 }
 
 #[cfg(unix)]

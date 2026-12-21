@@ -8,11 +8,11 @@ use crate::services::discord::turn_presence::supervisor::tests::{
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
-const RECOVERY_LIMIT: Duration = LiveSupervisor::SUPERVISOR_WAKE_EVERY
+const RECOVERY_LIMIT: Duration = LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER
     .saturating_mul(RECOVERY_WAKE_LIMIT as u32)
     .saturating_add(LiveSupervisor::SUPERVISOR_TICK.saturating_mul(2));
 const RECOVERY_SAFETY_LIMIT: Duration =
-    RECOVERY_LIMIT.saturating_add(LiveSupervisor::SUPERVISOR_WAKE_EVERY);
+    RECOVERY_LIMIT.saturating_add(LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER);
 // Count ticks up to the third-wake safety boundary, including the existing two-tick scheduling slack.
 const RECOVERY_TICK_LIMIT: usize =
     (RECOVERY_SAFETY_LIMIT.as_nanos() / LiveSupervisor::SUPERVISOR_TICK.as_nanos()) as usize + 1;
@@ -791,7 +791,7 @@ async fn supervisor_drains_pair(
     );
     eprintln!(
         "A2_S3_B_RECOVERY case={label} a_entered=1 no_early_b=1 wake_every_ms={} tick_ms={} bound_ms={} b_after_a_kick_ms={} b_entry_ms={} periodic_wake_ms={} a_cleared_to_b_ms={} recovery_wakes={recovery_wakes} recovery_wake_limit={RECOVERY_WAKE_LIMIT} superseded_holds={} recovery_superseded_holds={} wake_boundary_open=1 entry_ticks={entry_ticks} cleanup_ticks={cleanup_ticks} {dispatch_timing}",
-        LiveSupervisor::SUPERVISOR_WAKE_EVERY.as_millis(),
+        LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER.as_millis(),
         LiveSupervisor::SUPERVISOR_TICK.as_millis(),
         RECOVERY_SAFETY_LIMIT.as_millis(),
         b_after_a_kick.as_millis(),

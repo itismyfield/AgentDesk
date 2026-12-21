@@ -1,5 +1,7 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use super::inflight::InflightTurnState;
 use crate::services::provider::ProviderKind;
@@ -98,18 +100,48 @@ struct PlaceholderCleanupKey {
     message_id: MessageId,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct StoredPlaceholderCleanupRecord {
     record: PlaceholderCleanupRecord,
     recorded_at: Instant,
+    expiry: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for StoredPlaceholderCleanupRecord {
+    fn drop(&mut self) {
+        if let Some(expiry) = self.expiry.take() {
+            expiry.abort();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct PlaceholderCleanupRegistry {
     records: dashmap::DashMap<PlaceholderCleanupKey, StoredPlaceholderCleanupRecord>,
+    owner: OnceLock<(Weak<super::SharedData>, tokio::runtime::Handle)>,
 }
 
 impl PlaceholderCleanupRegistry {
+    pub fn attach(&self, shared: &Arc<super::SharedData>) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let _ = self.owner.set((Arc::downgrade(shared), runtime));
+        }
+    }
+
+    fn wake(&self, record: &PlaceholderCleanupRecord, reason: &'static str) {
+        if let Some((owner, runtime)) = self.owner.get()
+            && let Some(shared) = owner.upgrade()
+        {
+            let _runtime = runtime.enter();
+            super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared,
+                record.provider.clone(),
+                record.channel_id,
+                reason,
+            );
+        }
+    }
+
     pub fn record(&self, record: PlaceholderCleanupRecord) {
         self.prune_expired();
         let key = PlaceholderCleanupKey {
@@ -117,14 +149,51 @@ impl PlaceholderCleanupRegistry {
             channel_id: record.channel_id,
             message_id: record.message_id,
         };
-        self.records.insert(
-            key,
-            StoredPlaceholderCleanupRecord {
-                record,
-                recorded_at: Instant::now(),
-            },
+        let terminal = matches!(
+            record.operation,
+            PlaceholderCleanupOperation::DeleteTerminal | PlaceholderCleanupOperation::EditTerminal
         );
+        let recorded_at = Instant::now();
+        let mut entry = self
+            .records
+            .entry(key.clone())
+            .insert(StoredPlaceholderCleanupRecord {
+                record,
+                recorded_at,
+                expiry: None,
+            });
+        if terminal && !entry.record.outcome.is_committed() {
+            if let Some((owner, runtime)) = self.owner.get() {
+                let owner = owner.clone();
+                let deadline = recorded_at + PLACEHOLDER_CLEANUP_TTL;
+                entry.expiry = Some(
+                    runtime
+                        .spawn(async move {
+                            tokio::time::sleep_until(deadline).await;
+                            if let Some(shared) = owner.upgrade() {
+                                shared.ui.placeholder_cleanup.expire(&key, Instant::now());
+                            }
+                        })
+                        .abort_handle(),
+                );
+            }
+        }
+        let committed = terminal && entry.record.outcome.is_committed();
+        let release = committed.then(|| entry.record.clone());
+        drop(entry);
+        if let Some(record) = release {
+            self.wake(&record, "placeholder_cleanup_committed");
+        }
         self.prune_capacity();
+    }
+
+    fn expire(&self, key: &PlaceholderCleanupKey, now: Instant) {
+        if let Some((_, stored)) = self.records.remove_if(key, |_, stored| {
+            now >= stored.recorded_at + PLACEHOLDER_CLEANUP_TTL
+        }) && stored.expiry.is_some()
+        {
+            self.wake(&stored.record, "placeholder_cleanup_expired");
+        }
     }
 
     pub(super) fn terminal_cleanup_committed(
@@ -187,7 +256,7 @@ impl PlaceholderCleanupRegistry {
             message_id,
         };
         self.records.get(&key).is_some_and(|stored| {
-            stored.recorded_at.elapsed() <= PLACEHOLDER_CLEANUP_TTL
+            stored.recorded_at.elapsed() < PLACEHOLDER_CLEANUP_TTL
                 && matches!(
                     stored.record.operation,
                     PlaceholderCleanupOperation::DeleteTerminal
@@ -202,8 +271,15 @@ impl PlaceholderCleanupRegistry {
 
     fn prune_expired(&self) {
         let now = Instant::now();
-        self.records
-            .retain(|_, stored| now.duration_since(stored.recorded_at) <= PLACEHOLDER_CLEANUP_TTL);
+        let expired: Vec<_> = self
+            .records
+            .iter()
+            .filter(|entry| now >= entry.recorded_at + PLACEHOLDER_CLEANUP_TTL)
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in expired {
+            self.expire(&key, now);
+        }
     }
 
     fn prune_capacity(&self) {
@@ -221,8 +297,14 @@ impl PlaceholderCleanupRegistry {
             .map(|entry| (entry.key().clone(), entry.value().recorded_at))
             .collect();
         oldest.sort_by_key(|(_, recorded_at)| *recorded_at);
-        for (key, _) in oldest.into_iter().take(excess) {
-            self.records.remove(&key);
+        for (key, recorded_at) in oldest.into_iter().take(excess) {
+            if let Some((_, stored)) = self
+                .records
+                .remove_if(&key, |_, stored| stored.recorded_at == recorded_at)
+                && stored.expiry.is_some()
+            {
+                self.wake(&stored.record, "placeholder_cleanup_evicted");
+            }
         }
     }
 }

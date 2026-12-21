@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::services::discord::busy_followup_retry_store::{RetryClass, input_class};
-use crate::services::discord::queue_io::cancel_backstop_test_support as backstop;
 
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 
@@ -15,7 +14,6 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    // Far below the 60-second backstop: whatever this waits for did not come from that timer.
     tokio::time::timeout(Duration::from_secs(20), wait)
         .await
         .unwrap_or_else(|_| panic!("{what}"));
@@ -32,13 +30,13 @@ impl Fixture {
     async fn arrive_held(&self, text: &str) -> MessageId {
         let transition = self.hold_transition().await;
         self.enqueue(text).await;
+        let id = self.queue().await.last().unwrap().message_id;
         drop(transition);
-        self.queue().await.last().unwrap().message_id
+        id
     }
 
-    /// The pane's composer after it submitted a paste, as the real TUI leaves it.
-    fn submit_composer(&self) {
-        let _ = std::fs::remove_file(self.pane.path("pasted"));
+    fn auto_clear_composer(&self) {
+        self.pane.set("auto_clear_composer", "enabled");
     }
 
     /// Bodies the pane's transcript acknowledged, in order.
@@ -56,63 +54,28 @@ impl Fixture {
         self.pane.records().into_iter().map(body).collect()
     }
 
-    /// Waits for `count` receipts, clearing the composer after each as the TUI does. An input
-    /// a veto deferred may take up to `checks` real slow checks.
-    async fn typed(&self, count: usize, checks: usize, what: &str) {
-        for check in 0..=checks {
-            if check > 0 {
-                self.slow_check().await;
+    async fn typed(&self, count: usize, what: &str) {
+        let wait = async {
+            while self.pane.records().len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let mut seen = 0;
-            let wait = async {
-                loop {
-                    let now = self.pane.records().len();
-                    if now > seen {
-                        seen = now;
-                        self.submit_composer();
-                    }
-                    if now >= count {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            };
-            if tokio::time::timeout(Duration::from_secs(5), wait)
-                .await
-                .is_ok()
-            {
-                assert_eq!(self.pane.records().len(), count, "{what}");
-                return;
-            }
+        };
+        if tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .is_err()
+        {
+            panic!(
+                "{what}: {} of {count} typed; attempts {:?}",
+                self.pane.records().len(),
+                self.rows()
+            );
         }
-        let typed = self.pane.records().len();
-        panic!(
-            "{what}: {typed} of {count} typed; attempts {:?}",
-            self.rows()
-        );
+        assert_eq!(self.pane.records().len(), count, "{what}");
     }
 
     /// Waits until the channel's automatic attempts have reported `count` rows.
     async fn attempts(&self, count: usize, what: &str) {
         until(what, || self.rows().len() >= count).await;
-    }
-
-    /// One real slow-backstop check: its 60-second timer elapses, nothing wakes it by hand.
-    async fn slow_check(&self) {
-        let channel = self.channel;
-        until("the slow backstop is armed and waiting", || {
-            backstop::backstop_waiting(channel)
-        })
-        .await;
-        let cycles = backstop::completed_fires(channel);
-        tokio::time::pause();
-        let delay = queue_io::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY;
-        tokio::time::advance(delay + Duration::from_secs(1)).await;
-        tokio::time::resume();
-        until("the slow backstop finished its check", || {
-            backstop::completed_fires(channel) > cycles
-        })
-        .await;
     }
 
     fn terminal(&self) -> Vec<u64> {
@@ -139,23 +102,17 @@ impl Fixture {
     }
 }
 
-/// An enqueue alone reaches a busy pane before any 60-second timer, and inputs queued behind a
-/// ready one are typed after it, in order, each once.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_501, "all").await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let h = fixture.arrive_held("H waits for the pane").await;
     fixture
-        .typed(1, 0, "the enqueue alone must reach the busy pane")
+        .typed(1, "the enqueue alone must reach the busy pane")
         .await;
     assert_eq!(fixture.receipts(), ["H waits for the pane"]);
-    assert_eq!(
-        backstop::completed_fires(fixture.channel),
-        0,
-        "no slow check had run"
-    );
     until("H is settled", || fixture.terminal() == [h.get()]).await;
     assert!(fixture.queue().await.is_empty());
     fixture.assert_still_busy().await;
@@ -168,7 +125,7 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     let (b, c) = (queue[0].message_id, queue[1].message_id);
     drop(transition);
     fixture
-        .typed(3, 2, "the inputs behind a ready one follow it")
+        .typed(3, "the inputs behind a ready one follow it")
         .await;
     assert_eq!(
         fixture.receipts(),
@@ -195,12 +152,11 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     fixture.assert_still_busy().await;
 }
 
-/// The first attempts are vetoed by a real transition contention. Once it ends, two slow checks
-/// type H and then B with no new input and no kick from the test.
 #[tokio::test(flavor = "current_thread")]
-async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg() {
+async fn s3_a_vetoed_first_attempt_is_retried_by_transition_release_h_then_b_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_502, "all").await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("H vetoed first").await;
@@ -208,10 +164,6 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     fixture
         .attempts(2, "both enqueues tried while the transition was held")
         .await;
-    until("the vetoed attempt leaves the slow backstop armed", || {
-        backstop::backstop_waiting(fixture.channel)
-    })
-    .await;
     assert_eq!(
         fixture.pane.tmux_calls(),
         0,
@@ -221,12 +173,8 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     drop(transition);
 
-    fixture.slow_check().await;
-    fixture.typed(1, 0, "the first slow check types H").await;
-    assert_eq!(fixture.receipts(), ["H vetoed first"]);
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-    fixture.slow_check().await;
-    fixture.typed(2, 0, "the second slow check types B").await;
+    fixture.typed(2, "transition release drains H and B").await;
+    assert_eq!(fixture.receipts()[0], "H vetoed first");
     assert_eq!(fixture.receipts()[1], "B behind vetoed H");
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert!(fixture.queue().await.is_empty());
@@ -239,6 +187,7 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
 async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_505, "all").await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("P spent its retries").await;
@@ -253,9 +202,6 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     drop(transition);
     quiet().await;
     let parked = payloads(items(fixture.disk()));
-    if backstop::backstop_waiting(fixture.channel) {
-        fixture.slow_check().await;
-    }
     assert_eq!(
         fixture.pane.tmux_calls(),
         0,
@@ -270,11 +216,7 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     let (h, b) = (queue[1].message_id, queue[2].message_id);
     drop(transition);
     fixture
-        .typed(
-            2,
-            2,
-            "ready inputs behind a parked one are reached in order",
-        )
+        .typed(2, "ready inputs behind a parked one are reached in order")
         .await;
     assert_eq!(fixture.receipts(), ["H behind parked P", "B behind H"]);
     until("H and B are settled", || {
@@ -299,51 +241,41 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     fixture.assert_still_busy().await;
 }
 
-/// A slow check that fires while an enqueue's owner holds the reservation types nothing, and the
-/// tail that enqueue left is reached by the next slow check with no new input.
 #[tokio::test(flavor = "current_thread")]
-async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() {
+async fn s3_a_concurrent_enqueue_during_reservation_types_the_input_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_506, "all").await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let transition = fixture.hold_transition().await;
     fixture.enqueue("H raced by two workers").await;
     let h = fixture.queue().await[0].message_id;
-    until("the slow backstop is armed", || {
-        backstop::backstop_waiting(fixture.channel)
-    })
-    .await;
-    drop(transition);
+    fixture.attempts(1, "H is held by the transition").await;
     let (at_reserved, resume) = inject_hook::park_before_reserve(fixture.channel.get());
-    // B's enqueue starts the owner that reserves H and parks before the pane.
-    fixture.enqueue("B behind raced H").await;
+    drop(transition);
     reached(&at_reserved).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
     let offered = fixture.probe.offers().iter().filter(|id| **id == h).count();
-    fixture.slow_check().await;
-    let again = fixture.probe.offers().iter().filter(|id| **id == h).count();
-    assert!(again > offered, "the slow check did offer the same input");
+    fixture.enqueue("B behind raced H").await;
+    until("the concurrent enqueue offered the same input", || {
+        fixture.probe.offers().iter().filter(|id| **id == h).count() > offered
+    })
+    .await;
     assert_eq!(
         fixture.pane.tmux_calls(),
         0,
         "the second worker reached no pane"
     );
     assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
+    let b = fixture
+        .queue()
+        .await
+        .last()
+        .expect("the queued tail")
+        .message_id;
     resume.notify_one();
-    fixture.typed(1, 0, "the owner types H once").await;
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-    assert_eq!(fixture.receipts(), ["H raced by two workers"]);
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    until("H's owner finished reporting", || {
-        fixture.rows().iter().any(|row| row.outcome == "injected")
-    })
-    .await;
-
-    // B's own enqueue only typed H; nothing new arrives, and the backstop left armed reaches B.
-    let b = fixture.queue().await[0].message_id;
-    fixture.slow_check().await;
     fixture
-        .typed(2, 0, "the tail is reached without a new input")
+        .typed(2, "the owner settles H once and the tail follows")
         .await;
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(
@@ -354,24 +286,17 @@ async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() 
     fixture.assert_still_busy().await;
 }
 
-/// A backlog restored with no new input is found by the listener's first reconcile while the
-/// channel stays busy, and the tail follows at the slow check that reconcile left armed.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_restored_backlog_is_reached_by_the_reconcile_alone_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_521, "all").await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let queue = fixture.queue().await;
     let (h, b) = (queue[0].message_id, queue[1].message_id);
-    assert!(!backstop::backstop_waiting(fixture.channel));
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
     fixture
-        .typed(1, 0, "the reconcile reaches a busy channel's backlog")
-        .await;
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-    fixture.slow_check().await;
-    fixture
-        .typed(2, 0, "the reconcile left the tail a slow check")
+        .typed(2, "the reconciled head releases the next input")
         .await;
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(fixture.receipts(), ["status?", "distinct tail B"]);
@@ -386,6 +311,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
     // One fixture at a time: each owns the thread's REST mock and its own database.
     let unknown_rows = {
         let fixture = Fixture::new(6_813_531, "all").await;
+        fixture.auto_clear_composer();
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         let h = fixture.queue().await[0].message_id;
         let (after_effect, resume) =
@@ -411,7 +337,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
 
         // The unknown head is never typed again and nothing behind it is typed in its place.
         let calls = fixture.pane.tmux_calls();
-        fixture.slow_check().await;
+        fixture.kick().await;
         quiet().await;
         assert_eq!(fixture.pane.tmux_calls(), calls);
         assert_eq!(fixture.receipts(), ["status?"]);
@@ -519,61 +445,40 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
     assert_eq!(raced.pane.tmux_calls(), 0);
 }
 
-/// A thread gated by its parent alone stays watched while it cannot be read: the enqueue's look and
-/// an armed check both wait, and the slow timer alone types each input once the read succeeds.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let parent = ChannelId::new(6_813_540);
     let fixture = Fixture::build_in(6_813_541, "all", Some(parent)).await;
+    fixture.auto_clear_composer();
     let _gate = router::busy_inject_support::open_gate(parent.get());
     assert!(!router::queued_head_inject_covers(fixture.channel, None));
 
-    let refused = fixture.refuse_channel_reads(true);
-    let h = fixture.arrive_held("H in a gated thread").await;
-    until("the enqueue's look left the slow backstop armed", || {
-        backstop::backstop_waiting(fixture.channel)
-    })
-    .await;
-    assert!(
-        fixture.refuse_channel_reads(true) > refused,
-        "the look did fail to read"
-    );
-    assert_eq!(fixture.pane.tmux_calls(), 0);
-    fixture.refuse_channel_reads(false);
-    fixture.slow_check().await;
-    fixture
-        .typed(1, 0, "the slow timer types H once the thread reads")
-        .await;
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-
-    // B is offered while the transition is held, so its veto leaves the backstop armed.
+    fixture.refuse_channel_reads(true);
     let transition = fixture.hold_transition().await;
+    fixture.enqueue("H in a gated thread").await;
     fixture.enqueue("B in a gated thread").await;
-    fixture.attempts(2, "B was offered and vetoed").await;
-    until("the veto left the slow backstop armed", || {
-        backstop::backstop_waiting(fixture.channel)
-    })
-    .await;
-    let b = fixture.queue().await[0].message_id;
+    let queue = fixture.queue().await;
+    let (h, b) = (queue[0].message_id, queue[1].message_id);
     let refused = fixture.refuse_channel_reads(true);
     drop(transition);
-    fixture.slow_check().await;
-    until("the armed check that could not read keeps its slot", || {
-        backstop::backstop_waiting(fixture.channel)
+    until("a failed Discord parent read was retried", || {
+        fixture.refuse_channel_reads(true) > refused
     })
     .await;
-    assert!(
-        fixture.refuse_channel_reads(true) > refused,
-        "the check did fail to read"
-    );
-    assert_eq!(fixture.receipts(), ["H in a gated thread"]);
+    assert_eq!(fixture.pane.tmux_calls(), 0);
+    assert_eq!(fixture.queue().await[0].message_id, h);
     fixture.refuse_channel_reads(false);
-    fixture.slow_check().await;
     fixture
-        .typed(2, 0, "the slow timer types B once the thread reads")
+        .typed(
+            2,
+            "the bounded parent read recovers with no new gateway event",
+        )
         .await;
-    until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
+    until("H and B are settled", || {
+        fixture.terminal() == [h.get(), b.get()]
+    })
+    .await;
     assert_eq!(
         fixture.receipts(),
         ["H in a gated thread", "B in a gated thread"]

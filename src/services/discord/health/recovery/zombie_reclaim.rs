@@ -26,6 +26,18 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
     };
     let presence =
         discord::turn_presence::activity::operator_boundary::capture(runtime.channel_id, tmux_name);
+    #[cfg(unix)]
+    if let Some(mailbox) = runtime.shared.mailbox_peek(runtime.channel_id)
+        && let Some(token) = mailbox.snapshot().await.cancel_token
+    {
+        discord::zombie_foreground_release::watch_cancelled_herdr_release(
+            &runtime.shared,
+            &runtime.provider,
+            runtime.channel_id,
+            &token,
+        )
+        .await;
+    }
     let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
         &runtime.shared,
         &runtime.provider,
@@ -45,21 +57,6 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
             ))
     {
         presence.commit();
-    }
-    if matches!(
-        release.verdict,
-        Some(
-            discord::zombie_foreground_release::ZombieForegroundVerdict::HoldLiveBridge
-                | discord::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
-        discord::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &runtime.shared,
-            &runtime.provider,
-            runtime.channel_id,
-            stop_source,
-        )
-        .await;
     }
     release
 }

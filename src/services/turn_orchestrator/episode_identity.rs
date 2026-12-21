@@ -528,7 +528,7 @@ impl ChannelMailboxState {
             pending_user_dispatch_lease_held_by_caller: self
                 .pending_user_dispatch_lease
                 .as_ref()
-                .is_some_and(|lease| Arc::strong_count(lease) > 1),
+                .is_some_and(|lease| lease.strong_count() > 0),
             recently_valve_cleared_dispatch: self.recently_valve_cleared_dispatch,
             recovery_started_at: self.recovery_started_at,
             turn_started_at: self.turn_started_at,

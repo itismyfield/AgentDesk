@@ -74,7 +74,6 @@ pub struct QueuedAdmission<'a> {
     pub request_owner_name: String,
     pub defer_watcher_resume: bool,
     pub wait_for_completion: bool,
-    pub backstop_reason: &'static str,
     pub dispatch_lease: Option<Arc<DispatchLease>>,
 }
 
@@ -108,14 +107,6 @@ pub struct RouterPorts {
         ChannelId,
         ExactRetry,
     ) -> PortFuture<'a, ExactHandoff>,
-    /// Defers a promoted queued dispatch while the hosted TUI is busy.
-    pub defer_promoted_dispatch: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a ProviderKind,
-        ChannelId,
-        &'a Intervention,
-        Arc<DispatchLease>,
-    ) -> PortFuture<'a, bool>,
     /// Whether the queued head may be offered to the running pane.
     pub queued_head_inject_covers: QueuedHeadGate,
     pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,

@@ -134,6 +134,149 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
     .await
 }
 
+pub struct CancelledBridgeRelease {
+    guard: Option<Arc<()>>,
+    owner: std::sync::Weak<SharedData>,
+    token: std::sync::Weak<CancelToken>,
+    provider: ProviderKind,
+    channel: ChannelId,
+}
+
+impl CancelledBridgeRelease {
+    pub fn register(
+        shared: &Arc<SharedData>,
+        token: &Arc<CancelToken>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> Self {
+        Self {
+            guard: Some(token.native_stop.register_bridge()),
+            owner: Arc::downgrade(shared),
+            token: Arc::downgrade(token),
+            provider: provider.clone(),
+            channel,
+        }
+    }
+}
+
+impl Drop for CancelledBridgeRelease {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let (Some(shared), Some(token)) = (self.owner.upgrade(), self.token.upgrade()) else {
+            return;
+        };
+        if token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+            && !token.is_completion_cleanup()
+            && !token.native_stop.has_live_bridge()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (provider, channel) = (self.provider.clone(), self.channel);
+            let _runtime = runtime.enter();
+            super::task_supervisor::spawn_observed("cancelled_bridge_released", async move {
+                release_cancelled_after_source(&shared, &provider, channel, &token).await;
+            });
+        }
+    }
+}
+
+fn residue_owns_anchor(
+    shared: &SharedData,
+    channel: ChannelId,
+    observed: &ChannelMailboxSnapshot,
+) -> bool {
+    shared
+        .turn_finalizer
+        .guarded_finish_residues()
+        .get(&channel)
+        .is_some_and(|residue| residue.matches_observed_owner(observed))
+}
+
+async fn release_cancelled_after_source(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: &Arc<CancelToken>,
+) {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return;
+    };
+    let observed = mailbox.snapshot().await;
+    let same_owner = |observed: &ChannelMailboxSnapshot| {
+        !observed.active_turn_kind.is_background()
+            && observed
+                .cancel_token
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, expected))
+            && !residue_owns_anchor(shared, channel, observed)
+    };
+    if !same_owner(&observed)
+        || !expected
+            .cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    #[cfg(unix)]
+    if expected.herdr_interrupt_state().is_some() {
+        release_cancelled_herdr_turn(shared, provider, channel, expected).await;
+        return;
+    }
+    release_zombie_foreground_turn_guarded(
+        shared,
+        provider,
+        channel,
+        "cancelled_source_release",
+        same_owner,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+pub async fn watch_cancelled_herdr_release(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: &Arc<CancelToken>,
+) {
+    if !expected
+        .cancelled
+        .load(std::sync::atomic::Ordering::Acquire)
+        || expected.herdr_interrupt_state().is_none()
+    {
+        return;
+    }
+    if let Some(nonce) = expected.turn_nonce()
+        && let Ok(Some(watch)) = super::inflight::row_removed::watch(provider, channel.get())
+        && watch.key()["nonce"].as_str() == Some(nonce)
+    {
+        let (owner, token, provider) = (
+            Arc::downgrade(shared),
+            Arc::downgrade(expected),
+            provider.clone(),
+        );
+        super::task_supervisor::spawn_observed("cancelled_inflight_removed", async move {
+            watch.removed().await;
+            if let (Some(shared), Some(token)) = (owner.upgrade(), token.upgrade()) {
+                release_cancelled_after_source(&shared, &provider, channel, &token).await;
+            }
+        });
+    }
+    release_cancelled_after_source(shared, provider, channel, expected).await;
+}
+
+pub async fn release_cancelled_after_turn_signal(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    if let Some(mailbox) = shared.mailbox_peek(channel)
+        && let Some(token) = mailbox.snapshot().await.cancel_token
+        && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    {
+        release_cancelled_after_source(shared, provider, channel, &token).await;
+    }
+}
+
 #[cfg(unix)]
 pub async fn release_cancelled_herdr_turn(
     shared: &Arc<SharedData>,
@@ -162,7 +305,10 @@ pub async fn release_cancelled_herdr_turn(
             bridge_live: expected.native_stop.has_live_bridge(),
             tui_structurally_idle: Some(true),
         },
-        |_| !expected.native_stop.has_live_bridge(),
+        |observed| {
+            !expected.native_stop.has_live_bridge()
+                && !residue_owns_anchor(shared, channel, observed)
+        },
     )
     .await;
 }
@@ -217,7 +363,7 @@ async fn release_with_evidence(
             queue_kickoff_scheduled: false,
         };
     }
-    let finish = super::mailbox_finish::mailbox_finish_judged_turn(
+    let finish = super::mailbox_finish::mailbox_finish_stopped_turn(
         shared,
         provider,
         channel_id,
@@ -249,7 +395,7 @@ async fn release_with_evidence(
     let queue_kickoff_scheduled =
         finished.is_some_and(|result| result.mailbox_online && result.has_pending);
     if queue_kickoff_scheduled {
-        super::schedule_deferred_idle_queue_kickoff(
+        super::schedule_deferred_idle_queue_kickoff_immediate(
             shared.clone(),
             provider.clone(),
             channel_id,

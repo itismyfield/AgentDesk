@@ -21,9 +21,7 @@ pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
-const WAKE_EVERY: Duration = Duration::from_secs(30);
-/// Wakes on the same queue head before the supervisor asks why it does not move.
-const HELD_AFTER_WAKES: u32 = 2;
+const HELD_CHECK_AFTER: Duration = Duration::from_secs(30);
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 /// Channels each provider runtime confirmed into turn mode.
@@ -209,9 +207,8 @@ pub struct Presence {
     pub last_notice_at: Option<Instant>,
     notice: Option<Arc<notices::Owner>>,
     kickoffs_total: u64,
-    last_kick_at: Option<Instant>,
     /// The queue head the latest wakes were for and how many there were.
-    woken_head: Option<(u64, u32)>,
+    woken_head: Option<(u64, Instant)>,
     /// The owned front this busy spell already handed to its owner for a mid-turn inject.
     busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
@@ -238,7 +235,6 @@ impl Presence {
             last_notice_at: None,
             notice: None,
             kickoffs_total: 0,
-            last_kick_at: None,
             woken_head: None,
             busy_woken: None,
             queue_held: None,
@@ -712,9 +708,6 @@ pub fn apply(
     actions
 }
 
-/// Level-triggered: an idle channel with a queue and no token is woken at once on the transition
-/// and every 30 seconds after; a head that two wakes did not move is looked into once. An owned
-/// queue is woken only on the transition: an unchanged Idle is no event.
 fn wake(
     presence: &mut Presence,
     (now, turned_idle): (Instant, bool),
@@ -730,19 +723,18 @@ fn wake(
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.held_noticed = false;
     }
-    // Counted before this tick's wake, so the check runs on a tick after the second wake.
-    let wakes = presence.woken_head.map_or(0, |(_, n)| n);
-    if wakes >= HELD_AFTER_WAKES && presence.queue_held.is_none() {
+    if let Some((_, at)) = presence.woken_head
+        && !owned
+        && now.duration_since(at) >= HELD_CHECK_AFTER
+        && presence.queue_held.is_none()
+    {
         actions.push(Action::CheckHeld(head));
     }
-    let due = !owned
-        && presence
-            .last_kick_at
-            .is_none_or(|at| now.duration_since(at) >= WAKE_EVERY);
-    if !token && (turned_idle || due) {
-        presence.last_kick_at = Some(now);
+    if token {
+        presence.woken_head = None;
+    } else if turned_idle || (!owned && presence.woken_head.is_none()) {
         presence.kickoffs_total += 1;
-        presence.woken_head = Some((head, wakes + 1));
+        presence.woken_head = Some((head, now));
         actions.push(match owned {
             true => Action::WakeOwner,
             false => Action::Kickoff,

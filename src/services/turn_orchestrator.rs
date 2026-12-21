@@ -761,6 +761,7 @@ impl ChannelMailboxHandle {
             persistence,
             primary_message_id,
             TakeHeadCondition::Unchecked,
+            || {},
         )
         .await
         .unwrap_or(TakeNextSoftResult {
@@ -1127,7 +1128,12 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<HasPendingSoftQueueResult>,
     },
+    DispatchDropped {
+        lease: std::sync::Weak<DispatchLease>,
+        wake: Box<dyn FnOnce() + Send + Sync>,
+    },
     TakeNextSoft {
+        on_drop: clear_fence::Released,
         persistence: QueuePersistenceContext,
         primary_message_id: Option<MessageId>,
         head_condition: TakeHeadCondition,
@@ -1351,7 +1357,7 @@ struct ChannelMailboxState {
     /// #6035 — ids the active turn's merged head absorbed (set on claim, cleared on release).
     active_absorbed_source_ids: Vec<MessageId>,
     claim_log: claim_observation::ClaimLog,
-    pending_user_dispatch_lease: Option<Arc<DispatchLease>>,
+    pending_user_dispatch_lease: Option<std::sync::Weak<DispatchLease>>,
     /// #3167 BLOCKER-2 SAFETY VALVE — consecutive `Background` starts refused
     /// SOLELY because of `pending_user_dispatch` (the queue is already empty).
     /// If a dequeued user turn is lost and never claims nor requeues, the
@@ -1889,7 +1895,18 @@ fn input_mailbox_step(
             }
             let _ = reply.send(pending_result);
         }
+        ChannelMailboxMsg::DispatchDropped { lease, wake } => {
+            if state
+                .pending_user_dispatch_lease
+                .as_ref()
+                .is_some_and(|current| current.ptr_eq(&lease))
+            {
+                clear_pending_user_dispatch(&mut state);
+                wake();
+            }
+        }
         ChannelMailboxMsg::TakeNextSoft {
+            on_drop,
             persistence,
             primary_message_id,
             head_condition,
@@ -2001,8 +2018,12 @@ fn input_mailbox_step(
                 // the slot is not claimed until `intake_turn` runs. Reserve
                 // the window so a Background start cannot slip in ahead.
                 if let Some(head) = dispatched_head {
-                    let dispatch_lease =
-                        set_pending_user_dispatch(&mut state, head, &dispatched_head_sources);
+                    let dispatch_lease = set_pending_user_dispatch(
+                        &mut state,
+                        head,
+                        &dispatched_head_sources,
+                        on_drop,
+                    );
                     TakeNextSoftResult {
                         selection_stale: false,
                         intervention: next_result.intervention,
@@ -2056,10 +2077,10 @@ fn input_mailbox_step(
                     && state
                         .pending_user_dispatch_lease
                         .as_ref()
-                        .is_some_and(|stored| Arc::ptr_eq(lease, stored))
+                        .is_some_and(|stored| stored.ptr_eq(&Arc::downgrade(lease)))
             });
-            if authorized {
-                abandon_pending_dispatch_reservation(
+            let abandoned = authorized
+                && abandon_pending_dispatch_reservation(
                     &mut state,
                     channel_id,
                     user_message_id,
@@ -2072,8 +2093,7 @@ fn input_mailbox_step(
                         "clear_pending_dispatch_reservation"
                     },
                 );
-            }
-            let _ = reply.send(authorized);
+            let _ = reply.send(abandoned);
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
             message_id,

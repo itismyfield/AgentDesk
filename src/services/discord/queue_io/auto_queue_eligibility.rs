@@ -11,18 +11,9 @@ pub enum QueuedReach {
     Closed,
     /// Nothing typable is ready to paste, or the channel is held by recovery or cleanup.
     NoCandidate,
-    /// The gate, the thread's parent, a retry record or the REST handle could not be read; look
-    /// again in a minute.
     Wait,
     /// A typable first ready input stands behind nothing but parked ones.
     Ready,
-}
-
-impl QueuedReach {
-    /// Whether the slow backstop keeps watching the channel for this lane.
-    pub(in crate::services::discord) fn rearms(self) -> bool {
-        matches!(self, Self::Ready | Self::Wait)
-    }
 }
 
 /// The holds every automatic lane keeps: recovery, a terminal cleanup retry and a pending
@@ -50,6 +41,9 @@ pub async fn queued_reach(
     if snapshot.intervention_queue.is_empty() || held(provider, channel_id, snapshot) {
         return QueuedReach::NoCandidate;
     }
+    let mut parent_read_retries = [1, 3, 7]
+        .into_iter()
+        .take(if http.is_none() { 3 } else { 0 });
     let runtime_http;
     let http = match http {
         Some(http) => http,
@@ -62,8 +56,27 @@ pub async fn queued_reach(
         }
     };
     // An unread parent is no parent-less channel: a thread its parent gates would read closed.
-    let Ok(parent) = session_runtime::checked_thread_parent(http, channel_id).await else {
-        return QueuedReach::Wait;
+    let parent = loop {
+        match session_runtime::checked_thread_parent(http, channel_id).await {
+            Ok(parent) => break parent,
+            Err(serenity::Error::Http(error))
+                if (error
+                    .status_code()
+                    .is_some_and(|status| status.is_server_error())
+                    || matches!(&error, serenity::http::HttpError::Request(request)
+                        if request.is_connect() || request.is_timeout())) =>
+            {
+                let Some(delay) = parent_read_retries.next() else {
+                    tracing::warn!(
+                        channel_id = channel_id.get(),
+                        "queued parent observation retries exhausted"
+                    );
+                    return QueuedReach::Wait;
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            Err(_) => return QueuedReach::Wait,
+        }
     };
     let gate = shared.router_ports.queued_head_inject_covers;
     if !(shared.router_ports.queued_head_ready)(provider, channel_id) || !gate(channel_id, parent) {
@@ -79,8 +92,6 @@ pub async fn queued_reach(
     }
 }
 
-/// The queued-only lane of an entry point whose own idle rule said no: paste the first ready
-/// input if one stands, then leave the slow backstop to watch whatever remains.
 pub(in crate::services::discord) async fn run_queued_lane(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -91,8 +102,5 @@ pub(in crate::services::discord) async fn run_queued_lane(
     let reach = queued_reach(None, shared, provider, channel_id, snapshot).await;
     if reach == QueuedReach::Ready {
         kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason).await;
-    }
-    if reach.rearms() {
-        arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel_id, reason).await;
     }
 }

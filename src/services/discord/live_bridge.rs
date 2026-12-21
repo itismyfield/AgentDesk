@@ -318,8 +318,12 @@ pub async fn defer_unstarted_turn(
                 )
             ));
     if accepted {
-        super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
-            .await;
+        super::schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel,
+            reason,
+        );
     }
     accepted
 }

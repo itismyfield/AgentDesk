@@ -106,6 +106,7 @@ pub(super) fn gate_closed_arm(
         M::CancelActiveTurnIfUserMessageWithReason { .. } => "CancelActiveTurn",
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",
         M::HasPendingSoftQueue { .. } => "HasPendingSoftQueue",
+        M::DispatchDropped { .. } => "DispatchDropped",
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",
         M::FinishTurn { .. } => "FinishTurn",
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",

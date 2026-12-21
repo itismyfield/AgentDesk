@@ -448,8 +448,7 @@ pub mod services {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         pub(in crate::services::discord) use queue_io::{
-            arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-            schedule_deferred_idle_queue_kickoff_immediate,
+            schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;

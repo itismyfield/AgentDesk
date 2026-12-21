@@ -24,6 +24,20 @@ pub(super) struct CodexResolvedSource {
     pub scan_legacy_inputs: bool,
 }
 
+async fn observe_hosted_promote_releases(shared: &Arc<SharedData>) {
+    let Some(registry) = shared.health_registry() else {
+        super::super::queue_dispatch::observe_hosted_promote_releases(shared).await;
+        return;
+    };
+    let mut runtimes = registry.all_shared_for_provider(&shared.provider).await;
+    if !runtimes.iter().any(|runtime| Arc::ptr_eq(runtime, shared)) {
+        runtimes.push(shared.clone());
+    }
+    for runtime in runtimes {
+        super::super::queue_dispatch::observe_hosted_promote_releases(&runtime).await;
+    }
+}
+
 pub(super) async fn claude_rehydrate_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
@@ -44,6 +58,7 @@ pub(super) async fn claude_rehydrate_source_phase(
                 "Claude TUI binding rehydrate task panicked or was cancelled"
             );
         }
+        observe_hosted_promote_releases(shared).await;
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
     }
 }
@@ -190,6 +205,7 @@ pub(super) async fn codex_source_phase(
         if completed {
             wake_exact_codex_owners(shared).await;
         }
+        observe_hosted_promote_releases(shared).await;
         *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
     }
 

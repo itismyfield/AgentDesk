@@ -1,5 +1,3 @@
-//! An input owner's queue is woken by its own events: no backstop timer schedules or fires a kick
-//! for it, while an unowned channel's backstop still kicks.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::services::discord::queue_io::backstop_hooks_for_tests::{
@@ -8,9 +6,7 @@ use crate::services::discord::queue_io::backstop_hooks_for_tests::{
 use crate::services::discord::queue_io::cancel_backstop_test_support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::{
-    DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
-    arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
 };
 use crate::services::discord::{IdleQueueKickoffChannelOutcome, SharedData};
 use crate::services::provider::ProviderKind;
@@ -112,22 +108,18 @@ async fn adopt_then_wake(
     schedule_deferred_idle_queue_kickoff(shared, provider, channel, "after_owner");
 }
 
-async fn slow_owner_handoff(
+async fn release_owner_handoff(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     completion: &cancel_backstop_test_support::KickoffCompletion,
 ) {
-    let outcome = IdleQueueKickoffChannelOutcome::default();
-    assert!(
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            shared, provider, channel, outcome, "slow",
-        )
-        .await,
-        "the unowned backlog arms the slow cycle"
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        "release",
     );
-    tokio::time::sleep(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY + Duration::from_secs(1)).await;
-    completion.backstop_cycles(1, Duration::from_secs(55)).await;
     completion.processed(0, Duration::from_secs(55)).await;
     for _ in 0..64 {
         tokio::task::yield_now().await;
@@ -174,12 +166,6 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     expect_grant(&mailbox, "a schedule is one direct owner wake").await;
     let wakes = cancel_backstop_test_support::owner_wakes(owned);
     assert_eq!(wakes, 1, "and only one actual owner wake");
-    assert!(!arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, owned, "o").await);
-    let outcome = IdleQueueKickoffChannelOutcome::default();
-    let armed = arm_event_backstop_after_no_start_if_queue_nonempty(
-        &shared, &provider, owned, outcome, "o",
-    );
-    assert!(!armed.await);
     for at in [5, 30, 60] {
         tokio::time::sleep(std::time::Duration::from_secs(at)).await;
         assert_eq!(owned_kicks.load(Ordering::SeqCst), 0, "{at}s");
@@ -215,7 +201,7 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
         }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
     });
     let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(hook);
-    slow_owner_handoff(&shared, &provider, channel, &completion).await;
+    release_owner_handoff(&shared, &provider, channel, &completion).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -248,7 +234,7 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
         })
     });
     set_owner_answered_hook(channel, Some(hook));
-    slow_owner_handoff(&shared, &provider, channel, &completion).await;
+    release_owner_handoff(&shared, &provider, channel, &completion).await;
     set_owner_answered_hook(channel, None);
     assert_eq!(
         fired.load(Ordering::SeqCst),

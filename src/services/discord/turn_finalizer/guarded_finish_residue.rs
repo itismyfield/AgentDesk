@@ -38,14 +38,6 @@ pub async fn handle_idle_queue_guard_skip(
         return;
     }
 
-    let slow_backstop_armed =
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "fresh_mailbox_tui_guard_skip",
-        )
-        .await;
     let residue_recorded = shared
         .turn_finalizer
         .guarded_finish_residues()
@@ -65,13 +57,12 @@ pub async fn handle_idle_queue_guard_skip(
         head_message_id = head.map_or(0, |id| id.get()),
         head_created_at = %head.map(|id| id.created_at().to_string()).unwrap_or_default(),
         residue_recorded,
-        slow_backstop_armed,
         recovery_owner = if residue_recorded {
             "turn_finalizer_reconcile"
         } else if snapshot.cancel_token.as_ref().is_some_and(|token| {
             token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
         }) {
-            "idle_queue_backstop_cancelled_anchor"
+            "cancelled_anchor_release"
         } else {
             "active_turn_completion"
         },
@@ -176,17 +167,9 @@ pub(super) async fn release(
     super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
         .await;
 
-    let has_pending = finish.has_pending;
-    if !has_pending {
+    if !finish.has_pending {
         super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
     }
-    super::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        &residue.provider,
-        channel_id,
-        has_pending,
-        "guarded_finish_residue_release",
-    )
-    .await;
+
     true
 }

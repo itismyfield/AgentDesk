@@ -2,7 +2,6 @@
 //! marker upkeep first, then reports which ids are live, still undecided, or queued.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::oneshot;
@@ -81,8 +80,8 @@ fn probe(
         .extend(state.active_absorbed_source_ids.iter().copied());
     let reserved = state.pending_user_dispatch.into_iter();
     let reserved = reserved.chain(state.pending_user_dispatch_source_ids.iter().copied());
-    let held_by_caller = (state.pending_user_dispatch_lease.as_ref())
-        .is_some_and(|lease| Arc::strong_count(lease) > 1);
+    let held_by_caller =
+        (state.pending_user_dispatch_lease.as_ref()).is_some_and(|lease| lease.strong_count() > 0);
     match held_by_caller {
         true => probe.live.extend(reserved),
         false => probe.undecided.extend(reserved),

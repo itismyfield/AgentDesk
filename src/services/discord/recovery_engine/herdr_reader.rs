@@ -355,6 +355,9 @@ fn reconnect_pass(
             complete(record, actor);
             continue;
         }
+        runtime.block_on(super::herdr_server_replaced::observed_demanded_row(
+            actor, provider, row,
+        ));
         after.insert(row.session_id(), result);
     }
     with_pass(store, |pass| {

@@ -570,12 +570,27 @@ pub(super) fn watch_transient(
     reason: TransientIntake,
 ) {
     let req = &submission.request;
-    retry::start(
+    watch_transient_source(
         (deps.shared, deps.http),
         submission.provider.clone(),
         (req.channel_id, req.user_msg_id),
-        Some(reason),
+        reason,
     );
+}
+
+pub(super) fn watch_transient_source(
+    transport: (
+        &std::sync::Arc<crate::services::discord::SharedData>,
+        &std::sync::Arc<poise::serenity_prelude::Http>,
+    ),
+    provider: ProviderKind,
+    source: (
+        poise::serenity_prelude::ChannelId,
+        poise::serenity_prelude::MessageId,
+    ),
+    reason: TransientIntake,
+) {
+    retry::start(transport, provider, source, Some(reason));
 }
 
 /// A recovered queue can drain without taking the transient branch again.

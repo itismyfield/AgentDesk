@@ -39,13 +39,14 @@ pub(super) fn set_pending_user_dispatch(
     state: &mut ChannelMailboxState,
     message_id: MessageId,
     source_message_ids: &[MessageId],
+    on_drop: super::clear_fence::Released,
 ) -> Arc<DispatchLease> {
     let sources = source_message_ids
         .iter()
         .copied()
         .chain([message_id])
         .collect();
-    let lease = DispatchLease::new(state.remint_fence.clone(), sources);
+    let lease = DispatchLease::new(state.remint_fence.clone(), sources, on_drop);
     state.pending_user_dispatch = Some(message_id);
     // #5191: carry the merged head's absorbed ids through the dequeue→claim
     // window. `queued_message_ids()` unions primary + sources while the entry
@@ -54,7 +55,7 @@ pub(super) fn set_pending_user_dispatch(
     state.pending_user_dispatch_source_ids = source_message_ids.to_vec();
     state.pending_user_dispatch_since = Some(Instant::now());
     state.pending_user_dispatch_yield_count = 0;
-    state.pending_user_dispatch_lease = Some(Arc::clone(&lease));
+    state.pending_user_dispatch_lease = Some(Arc::downgrade(&lease));
     // Only reached after this head's marker was written, so the marker file is this actor's own.
     if let Some(persistence) = &state.last_persistence {
         let namespace = super::remint_fence::namespace(persistence);
@@ -161,14 +162,14 @@ pub(super) fn delete_pending_dispatch_marker_with_persistence(
     persistence: &QueuePersistenceContext,
     channel_id: ChannelId,
     operation: &str,
-) {
+) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if take_marker_removal_fault(channel_id) {
         tracing::warn!(
             operation,
             "injected pending dispatch marker removal failure"
         );
-        return;
+        return false;
     }
     if let Err(error) = remove_channel_pending_dispatch_marker(
         &persistence.provider,
@@ -183,7 +184,9 @@ pub(super) fn delete_pending_dispatch_marker_with_persistence(
             error = %error,
             "failed to remove pending dispatch marker"
         );
+        return false;
     }
+    true
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -237,11 +240,27 @@ pub(super) fn abandon_pending_dispatch_reservation(
     user_message_id: MessageId,
     consume_marker: bool,
     operation: &str,
-) {
-    let matched = clear_pending_user_dispatch_if_matches(state, user_message_id);
-    if consume_marker {
-        consume_pending_dispatch_marker_if_matches(state, channel_id, user_message_id, operation);
+) -> bool {
+    if consume_marker && let Some(p) = state.last_persistence.clone() {
+        match super::pending_queue_persistence::load_channel_pending_dispatch_marker_checked(
+            &p.provider,
+            &p.token_hash,
+            channel_id,
+        ) {
+            Ok(Some((marker, _))) if marker.message_id == user_message_id => {
+                if !delete_pending_dispatch_marker_with_persistence(&p, channel_id, operation) {
+                    return false;
+                }
+                clear_recently_valve_cleared_dispatch_if_matches(state, user_message_id);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(operation, %error, "pending dispatch marker unreadable");
+                return false;
+            }
+        }
     }
+    let matched = clear_pending_user_dispatch_if_matches(state, user_message_id);
     if matched {
         tracing::warn!(
             operation,
@@ -251,6 +270,7 @@ pub(super) fn abandon_pending_dispatch_reservation(
             "cleared abandoned pending dispatch reservation"
         );
     }
+    true
 }
 
 pub(super) fn clear_stale_pending_dispatch_reservation(
@@ -266,7 +286,7 @@ pub(super) fn clear_stale_pending_dispatch_reservation(
         .map(|since| since.elapsed())
         .unwrap_or_default();
     if state.cancel_token.is_some()
-        || Arc::strong_count(stored_lease) > 1
+        || stored_lease.strong_count() > 0
         || reservation_age < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
     {
         return None;
@@ -291,7 +311,7 @@ pub(super) fn pending_dispatch_lease_is_orphaned(state: &ChannelMailboxState) ->
         .unwrap_or_default();
     state.pending_user_dispatch.is_some()
         && state.cancel_token.is_none()
-        && Arc::strong_count(stored_lease) == 1
+        && stored_lease.strong_count() == 0
         && reservation_age >= PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
 }
 

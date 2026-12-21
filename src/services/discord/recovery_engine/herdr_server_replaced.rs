@@ -166,9 +166,51 @@ pub(in crate::services::discord) fn observed_success(shared: &SharedData, channe
     failures().remove(&(shared.token_hash.clone(), channel));
 }
 
-/// One recovery per channel; a request while one runs is the same request. Held leaves the row,
-/// queue and hold file as they are; the queue's backstop asks again. A channel at the failure cap
-/// asks no more; its inputs stay behind the existing hold notice.
+pub(super) async fn observed_demanded_row(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    row: &HostedObservation,
+) {
+    let HostedRecord::Known(record) = &row.record else {
+        return;
+    };
+    let Ok(channel) = record.owner.channel_id.parse::<u64>() else {
+        return;
+    };
+    if channel == 0 || !failures().contains_key(&(shared.token_hash.clone(), channel)) {
+        return;
+    }
+    let Some(launch) = local_endpoint(shared, channel) else {
+        return;
+    };
+    let Some(nonce) = on_endpoint(row, &launch) else {
+        return;
+    };
+    match granted_server(&launch, &nonce).await {
+        Some(GrantedServer::Kept) => {
+            let Some(claim) = Claim::take(channel) else {
+                return;
+            };
+            let held = failures()
+                .remove(&(shared.token_hash.clone(), channel))
+                .is_some();
+            drop(claim);
+            if held {
+                super::schedule_deferred_idle_queue_kickoff_immediate(
+                    shared.clone(),
+                    provider.clone(),
+                    ChannelId::new(channel),
+                    "herdr_server_ready",
+                );
+            }
+        }
+        Some(GrantedServer::Replaced(server)) if server.startup => {
+            request(shared, provider, ChannelId::new(channel));
+        }
+        _ => {}
+    }
+}
+
 pub(in crate::services::discord) fn request(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

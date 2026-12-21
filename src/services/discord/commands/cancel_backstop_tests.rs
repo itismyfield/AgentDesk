@@ -314,7 +314,7 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
 }
 
 #[test]
-fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
+fn actual_stop_action_keeps_hold_until_bridge_release_pg() {
     let root = tempfile::tempdir().expect("command runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _tmux = missing_tmux(&root);
@@ -348,7 +348,30 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let _bridge = token.native_stop.register_bridge();
+        let bridge =
+            crate::services::discord::zombie_foreground_release::CancelledBridgeRelease::register(
+                &shared,
+                &token,
+                &ProviderKind::Claude,
+                channel,
+            );
+        let kicks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = kicks.clone();
+        let _kick = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
+            Arc::new(move |_, _, candidate, _| {
+                let count = count.clone();
+                Box::pin(async move {
+                    if candidate == channel {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Some(crate::services::discord::IdleQueueKickoffChannelOutcome {
+                            started: false,
+                        })
+                    } else {
+                        None
+                    }
+                })
+            }),
+        );
         let queued =
             crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
                 crate::services::discord::mailbox_enqueue_intervention(
@@ -362,7 +385,7 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         assert!(queued.enqueued);
         assert!(
             !shared.restart.deferred_hook_channels.contains_key(&channel),
-            "fixture enqueue must not arm the command's backstop"
+            "fixture enqueue must stay suppressed"
         );
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
@@ -399,9 +422,24 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
             mailbox.intervention_queue[0].text,
             "queued after real slash stop"
         );
-        assert!(
-            shared.restart.deferred_hook_channels.contains_key(&channel),
-            "actual cmd_stop reply.finish must arm a backstop when the queued source remains held"
+        assert_eq!(kicks.load(Ordering::SeqCst), 0);
+        drop(bridge);
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        poll_within(
+            async || {
+                let snapshot = shared.mailbox(channel).snapshot().await;
+                (snapshot.cancel_token.is_none() && kicks.load(Ordering::SeqCst) == 1)
+                    .then_some(())
+                    .ok_or_else(|| "cancelled anchor still owns the queue".to_owned())
+            },
+            WAIT_CAP,
+            "slash stop releases the anchor and kicks once when its bridge drops",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            shared.mailbox(channel).snapshot().await.intervention_queue[0].message_id,
+            queued_id
         );
         drop(data);
         drop(shared);

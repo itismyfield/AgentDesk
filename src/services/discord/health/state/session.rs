@@ -5,12 +5,23 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::ui::ai_screen::HistoryItem;
 
+#[derive(Default)]
 pub struct CoreState {
     pub sessions: HashMap<ChannelId, EngineSession>,
+    session_attached: Option<Box<dyn Fn(ChannelId) + Send + Sync>>,
 }
 
 impl CoreState {
+    pub fn on_session_attached(&mut self, wake: impl Fn(ChannelId) + Send + Sync + 'static) {
+        self.session_attached = Some(Box::new(wake));
+    }
+
     pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
+        if !self.sessions.contains_key(&channel_id)
+            && let Some(wake) = &self.session_attached
+        {
+            wake(channel_id);
+        }
         self.sessions
             .entry(channel_id)
             .or_insert_with(|| EngineSession {

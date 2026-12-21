@@ -28,7 +28,7 @@ pub struct LiveSupervisor {
 
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
-    pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
+    pub const SUPERVISOR_HELD_CHECK_AFTER: Duration = super::HELD_CHECK_AFTER;
 
     pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);
@@ -134,7 +134,7 @@ pub mod recovery {
             use crate::test_support::wait::{WAIT_CAP, await_within};
 
             let first = supervisor.last_kick_at().unwrap();
-            let due = first + LiveSupervisor::SUPERVISOR_WAKE_EVERY;
+            let due = first + LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER;
             let before = due - Duration::from_nanos(1);
             await_within(supervisor.tick_at(before), WAIT_CAP).await;
             trace_supervisor_tick(supervisor, self.next_tick(), first);

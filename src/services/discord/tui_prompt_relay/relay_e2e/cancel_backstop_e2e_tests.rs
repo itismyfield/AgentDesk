@@ -119,85 +119,6 @@ async fn abort_held_intake<T>(mut held: AbortOnDrop<T>) {
     }
 }
 
-fn wake_existing(h: &RelayE2eHarness) {
-    let before = h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&h.channel_id)
-        .expect("the production cancel path already armed its backstop")
-        .value()
-        .clone();
-    discord::schedule_deferred_idle_queue_kickoff_immediate(
-        h.shared.clone(),
-        CLAUDE,
-        h.channel_id,
-        "cancel_reclaim_e2e_wake",
-    );
-    let after = h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&h.channel_id)
-        .expect("the wake reuses the existing task")
-        .value()
-        .clone();
-    assert!(
-        Arc::ptr_eq(&before, &after),
-        "immediate only wakes the existing owner"
-    );
-}
-
-async fn held_fire(h: &RelayE2eHarness) {
-    assert!(
-        wait_until(WAIT, {
-            let channel = h.channel_id;
-            move || {
-                Box::pin(async move {
-                    queue_io::cancel_backstop_test_support::backstop_waiting(channel)
-                })
-            }
-        })
-        .await,
-        "the production backstop reached its slow wait"
-    );
-    let owner = h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&h.channel_id)
-        .unwrap()
-        .value()
-        .clone();
-    let before = queue_io::cancel_backstop_test_support::completed_fires(h.channel_id);
-    wake_existing(h);
-    let completed = wait_until(WAIT, {
-        let channel = h.channel_id;
-        move || {
-            Box::pin(async move {
-                queue_io::cancel_backstop_test_support::completed_fires(channel) > before
-            })
-        }
-    })
-    .await;
-    assert!(
-        completed,
-        "the awakened backstop completed a real evaluation"
-    );
-    let after = h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&h.channel_id)
-        .expect("a held cancelled anchor keeps a recovery owner after its fire")
-        .value()
-        .clone();
-    assert!(
-        Arc::ptr_eq(&owner, &after),
-        "the same owner survives a held fire"
-    );
-}
-
 async fn answered_once(h: &RelayE2eHarness) {
     let completed = wait_until(WAIT, {
         let shared = h.shared.clone();
@@ -303,21 +224,6 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
                 .as_ref()
                 .is_some_and(|now| Arc::ptr_eq(now, &token))
         );
-        assert!(
-            wait_until(WAIT, {
-                let shared = h.shared.clone();
-                let channel = h.channel_id;
-                move || {
-                    let shared = shared.clone();
-                    Box::pin(
-                        async move { shared.restart.deferred_hook_channels.contains_key(&channel) },
-                    )
-                }
-            })
-            .await,
-            "production cancellation arms its backstop without a test kick"
-        );
-        held_fire(&h).await;
         assert_eq!(queued_ids(&h).await, vec![queued]);
         assert_eq!(h.provider_inputs().concat().matches(Q).count(), 0);
         token.bind_unmanaged_session_name(&tmux);
@@ -326,7 +232,6 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
             Some(true)
         );
         clear_row(&h, active);
-        wake_existing(&h);
         answered_once(&h).await;
     });
 }

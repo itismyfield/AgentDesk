@@ -202,3 +202,109 @@ fn clear_rejects_late_queue_and_marker_restore_without_dropping_a_current_input(
         );
     });
 }
+
+#[test]
+fn dispatch_lease_drop_wakes_consecutive_m1_m2() {
+    run(async {
+        let channel = ChannelId::new(7_186_910);
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel);
+        for id in [901, 902] {
+            assert!(handle.enqueue(item(id), context()).await.enqueued);
+        }
+        let (events, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+        for expected in [901, 902] {
+            let tx = events.clone();
+            let mut take = handle
+                .take_soft_matching_or_refused(
+                    context(),
+                    None,
+                    TakeHeadCondition::Unchecked,
+                    move || {
+                        tx.send(expected).unwrap();
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                take.intervention.unwrap().message_id,
+                MessageId::new(expected)
+            );
+            let lease = take.dispatch_lease.take().unwrap();
+            let remaining = lease.clone();
+            drop(lease);
+            assert_eq!(
+                handle.snapshot().await.pending_user_dispatch,
+                Some(MessageId::new(expected))
+            );
+            assert!(wakes.try_recv().is_err());
+            drop(remaining);
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(1), wakes.recv())
+                    .await
+                    .unwrap(),
+                Some(expected)
+            );
+            let tx = events.clone();
+            let retake = handle
+                .take_soft_matching_or_refused(
+                    context(),
+                    None,
+                    TakeHeadCondition::Unchecked,
+                    move || {
+                        tx.send(0).unwrap();
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                retake.intervention.unwrap().message_id,
+                MessageId::new(expected)
+            );
+            assert!(claim(&handle, expected).await);
+            drop(retake.dispatch_lease);
+            assert!(handle.finish_turn(context()).await.removed_token.is_some());
+            assert!(wakes.try_recv().is_err());
+        }
+        assert!(handle.snapshot().await.intervention_queue.is_empty());
+    });
+}
+
+#[test]
+fn abandon_queued_start_marker_unlink_fail_no_rejected_restore() {
+    run(async {
+        let channel = ChannelId::new(7_186_920);
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel);
+        assert!(handle.enqueue(item(921), context()).await.enqueued);
+        let take = handle.take_next_soft(context()).await;
+        let original = take.intervention.unwrap();
+        let id = original.message_id;
+        let lease = take.dispatch_lease.unwrap();
+        ChannelMailboxRegistry::fail_next_marker_settle(channel);
+        assert!(
+            !handle
+                .abandon_pending_dispatch_if_lease_matches(id, lease.clone(), context())
+                .await
+        );
+        assert!(
+            load_channel_pending_dispatch_marker_checked(
+                &ProviderKind::Claude,
+                "clear-preserve",
+                channel
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(handle.snapshot().await.pending_user_dispatch, Some(id));
+        assert!(
+            handle
+                .restore_dequeued_head(original, context(), lease)
+                .await
+                .enqueued
+        );
+        let head = handle.take_next_soft(context()).await;
+        assert_eq!(head.intervention.unwrap().message_id, id);
+        assert!(!head.has_more);
+    });
+}

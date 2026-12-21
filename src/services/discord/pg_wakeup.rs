@@ -43,6 +43,13 @@ impl Signal {
 
 type IntakeKey = (String, String);
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum IntakeNotice {
+    Worker(IntakeKey),
+    Route { route: String },
+}
+
 pub(crate) struct Hub {
     options: Arc<PgConnectOptions>,
     dropped: Arc<Notify>,
@@ -52,6 +59,7 @@ pub(crate) struct Hub {
     owner_control: Signal,
     presence_unbound: Signal,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
+    routes: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
 impl Hub {
@@ -68,15 +76,14 @@ impl Hub {
     }
 
     fn wake_intake(&self, key: Option<&IntakeKey>) {
-        let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
-        signals.retain(|candidate, signal| {
-            let Some(signal) = signal.upgrade() else {
-                return false;
-            };
-            if key.is_none_or(|key| key == candidate) {
-                signal.pulse();
-            }
-            true
+        pulse_matching(&self.intake, |candidate| {
+            key.is_none_or(|key| key == candidate)
+        });
+    }
+
+    fn wake_route(&self, channel: Option<&str>) {
+        pulse_matching(&self.routes, |(candidate, _)| {
+            channel.is_none_or(|id| id == candidate)
         });
     }
 
@@ -87,7 +94,24 @@ impl Hub {
         self.owner_control.pulse();
         self.presence_unbound.pulse();
         self.wake_intake(None);
+        self.wake_route(None);
     }
+}
+
+fn pulse_matching(
+    signals: &Mutex<HashMap<IntakeKey, Weak<Signal>>>,
+    matches: impl Fn(&IntakeKey) -> bool,
+) {
+    let mut signals = signals.lock().unwrap_or_else(|err| err.into_inner());
+    signals.retain(|candidate, signal| {
+        let Some(signal) = signal.upgrade() else {
+            return false;
+        };
+        if matches(candidate) {
+            signal.pulse();
+        }
+        true
+    });
 }
 
 impl Drop for Hub {
@@ -177,6 +201,22 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
+pub(crate) fn watch_route(pool: &PgPool, channel: &str, scope: &str) -> Option<Subscription> {
+    let hub = hub(pool);
+    let signal = {
+        let mut routes = hub.routes.lock().unwrap_or_else(|err| err.into_inner());
+        routes.retain(|_, signal| signal.strong_count() != 0);
+        let key = (channel.to_owned(), scope.to_owned());
+        if routes.get(&key).and_then(Weak::upgrade).is_some() {
+            return None;
+        }
+        let signal = Arc::new(Signal::default());
+        routes.insert(key, Arc::downgrade(&signal));
+        signal
+    };
+    Some(Subscription::new(hub, SubscriptionSource::Intake(signal)))
+}
+
 fn hub(pool: &PgPool) -> Arc<Hub> {
     let options = pool.connect_options();
     let mut hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
@@ -204,6 +244,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         owner_control: Signal::default(),
         presence_unbound: Signal::default(),
         intake: Mutex::new(HashMap::new()),
+        routes: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
     let dropped = Arc::clone(&hub.dropped);
@@ -270,12 +311,15 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 DELEGATION_RESULT => connected.delegation_result.pulse(),
                 OWNER_CONTROL => connected.owner_control.pulse(),
                 PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
-                INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
-                INTAKE => {
-                    if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
-                        connected.wake_intake(Some(&key));
+                INTAKE => match serde_json::from_str::<IntakeNotice>(notice.payload()) {
+                    Ok(IntakeNotice::Worker(key)) => connected.wake_intake(Some(&key)),
+                    Ok(IntakeNotice::Route { route }) => connected.wake_route(Some(&route)),
+                    Err(_) if notice.payload().is_empty() => {
+                        connected.wake_intake(None);
+                        connected.wake_route(None);
                     }
-                }
+                    Err(_) => {}
+                },
                 _ => {}
             }
         } else {

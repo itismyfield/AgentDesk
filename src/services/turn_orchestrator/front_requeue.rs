@@ -101,7 +101,8 @@ pub(super) fn restore_dequeued(
     let authorized_pending_restore = dispatch_lease.as_ref().and_then(|lease| {
         let pending = state.pending_user_dispatch?;
         let stored = state.pending_user_dispatch_lease.as_ref()?;
-        (identity_ids.contains(&pending) && Arc::ptr_eq(lease, stored)).then_some(pending)
+        (identity_ids.contains(&pending) && stored.ptr_eq(&Arc::downgrade(lease)))
+            .then_some(pending)
     });
     if preserve_marker && authorized_pending_restore.is_none() {
         return RequeueInterventionResult {

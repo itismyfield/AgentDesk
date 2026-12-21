@@ -142,3 +142,103 @@ mod retry_sweep {
         });
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn hosted_promote_permission_release_wakes_unchanged_activity_once() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    static BLOCKED: AtomicBool = AtomicBool::new(true);
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .promote_readiness_blocked = |_, _, _| {
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            BLOCKED.load(Ordering::Acquire)
+        })
+    };
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(6_325_450);
+    let msg = MessageId::new(6_325_451);
+    shared
+        .mailbox(channel)
+        .replace_queue(
+            vec![item(msg.get())],
+            persistence_context(&shared, &provider, channel),
+        )
+        .await;
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = wakes.clone();
+    let _hook = super::super::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+        move |shared, provider, candidate, reason| {
+            let count = count.clone();
+            Box::pin(async move {
+                if candidate != channel {
+                    return None;
+                }
+                assert_eq!(reason, "hosted_promote_ready");
+                let mailbox = shared.mailbox(channel);
+                assert_eq!(
+                    mailbox.snapshot().await.intervention_queue[0].message_id,
+                    msg
+                );
+                mailbox
+                    .replace_queue(Vec::new(), persistence_context(&shared, &provider, channel))
+                    .await;
+                count.fetch_add(1, Ordering::SeqCst);
+                Some(IdleQueueKickoffChannelOutcome { started: true })
+            })
+        },
+    ));
+    let transition = shared
+        .session_transition_locks
+        .lock(channel)
+        .lock_owned()
+        .await;
+    assert!(
+        mailbox_take_next_automatic_under_transition(&shared, &provider, channel, transition)
+            .await
+            .intervention
+            .is_none()
+    );
+    observe_hosted_promote_releases(&shared).await;
+    assert_eq!(wakes.load(Ordering::Acquire), 0);
+    assert_eq!(
+        shared.mailbox(channel).snapshot().await.intervention_queue[0].message_id,
+        msg
+    );
+
+    BLOCKED.store(false, Ordering::Release);
+    tokio::join!(
+        observe_hosted_promote_releases(&shared),
+        observe_hosted_promote_releases(&shared)
+    );
+    crate::test_support::wait::poll_within(
+        async || {
+            (wakes.load(Ordering::Acquire) == 1)
+                .then_some(())
+                .ok_or_else(|| "hosted gate wake not observed".to_owned())
+        },
+        crate::test_support::wait::WAIT_CAP,
+        "explicit hosted gate opens without an activity change",
+    )
+    .await
+    .unwrap();
+    assert!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    assert!(hosted_promote_holds(&shared).is_empty());
+}

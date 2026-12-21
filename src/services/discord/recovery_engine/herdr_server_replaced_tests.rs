@@ -221,3 +221,42 @@ async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
     assert_eq!(ensured_on_this_thread(), before, "a sixth recovery ran");
     fx.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_server_replaced_transient_fail_then_ready_clears_demand_pg() {
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "returning-server".into();
+    fx.bound().await;
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    let key = (fx.shared.token_hash.clone(), CHANNEL);
+    request(&fx.shared, &provider, channel);
+    poll_within(
+        async || {
+            (failures()
+                .get(&key)
+                .is_some_and(|failure| failure.count == 1)
+                && Claim::take(CHANNEL).map(drop).is_some())
+            .then_some(())
+            .ok_or_else(|| "first request still running".to_owned())
+        },
+        WAIT_CAP,
+        "Herdr recovery entered held state",
+    )
+    .await
+    .unwrap();
+    let listener = UnixListener::bind(fx.socket()).unwrap();
+    fx.grant(fx.current());
+    let row = canonical_row(
+        fx.shared.pg_pool.as_ref().unwrap(),
+        &key.0,
+        &provider,
+        channel,
+    )
+    .await
+    .unwrap();
+    observed_demanded_row(&fx.shared, &provider, &row).await;
+    assert!(!failures().contains_key(&key));
+    drop(listener);
+    fx.close().await;
+}

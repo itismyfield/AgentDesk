@@ -117,13 +117,13 @@ pub async fn finalize_and_drain_queued_turns(
                             channel_id = channel_id.get(),
                             "QUEUE-GUARD: session transition owns channel; preserving queued head"
                         );
-                        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                        super::super::queue_io::kick_after_transition(
                             &shared_owned,
                             &bot_owner_provider,
                             channel_id,
+                            channel_id,
                             "finalize epilogue transition fence",
-                        )
-                        .await;
+                        );
                         MailboxTakeNextSoftOutcome::default()
                     }
                 };
