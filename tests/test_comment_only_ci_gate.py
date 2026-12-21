@@ -66,7 +66,8 @@ REQUIRED_CONTEXTS = (
 def outputs(**lists: list[str]) -> dict[str, str]:
     """paths-filter outputs as toJSON renders them with ``list-files: json``."""
     lists = {**dict.fromkeys(("dashboard", "high_risk_recovery", "rust_or_policy",
-                            "rust_compile", "relay_contract", "cross_os_rust", "win32_build_token",
+                            "rust_compile", "relay_contract", "relay_authority_mutation_sources",
+                            "cross_os_rust", "win32_build_token",
                             "script_check_files"), []), **lists}
     rendered: dict[str, str] = {"changes": json.dumps([n for n, f in lists.items() if f])}
     for name, files in lists.items():
@@ -816,6 +817,7 @@ class WorkflowSimulation:
         scope_workers: str = "[]",
         ci_metadata_only: str | None = None,
         landing_platform_deferred: str = "false",
+        wiring_changed: str = "false",
     ):
         self.run_cancelled = run_cancelled
         self.scope_workers = scope_workers
@@ -825,6 +827,7 @@ class WorkflowSimulation:
         steps = {
             "filter": filters,
             "comment_only": {k: v for k, v in gate_outputs.items() if v is not None},
+            "mutation_wiring": {"wiring_changed": wiring_changed},
             "landing_platform": {"deferred": landing_platform_deferred},
             "sweep_cache": {"mode": ""},
         }
@@ -894,7 +897,8 @@ class WorkflowSimulation:
 # Raw filters for a comment edit that selects every heavy lane.
 HEAVY_RAW = outputs(
     dashboard=[], high_risk_recovery=[RS], rust_or_policy=[RS], rust_compile=[RS],
-    relay_contract=[], cross_os_rust=[RS], win32_build_token=[], script_check_files=[RS],
+    relay_contract=[], relay_authority_mutation_sources=[RS], cross_os_rust=[RS],
+    win32_build_token=[], script_check_files=[RS],
 )
 OVERRIDDEN = {"high_risk_recovery": "high_risk_recovery", "cross_os_rust": "cross_os_rust",
               "rust_build": "rust_or_policy", "rust_tests": "rust_or_policy"}
@@ -1150,6 +1154,24 @@ class WorkflowWiringTests(unittest.TestCase):
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         step = next(s for s in jobs["changes"]["steps"] if pinned_action(s.get("uses"), "dorny/paths-filter"))
         self.assertEqual(gate.REQUIRED_FILTERS, set(yaml.safe_load(step["with"]["filters"])))
+
+    def test_relay_authority_mutations_skips_unrelated_prs_and_fails_closed(self) -> None:
+        unrelated = {**HEAVY_RAW, "relay_authority_mutation_sources": "false"}
+        run = WorkflowSimulation(unrelated, "false", wiring_changed="false")
+        self.assertEqual(run.changes["relay_authority_mutations"], "false")
+        self.assertEqual(run.results["relay_authority_mutations"], "skipped")
+        self.assertPublishedGreen(run)
+        for filters, wiring in (
+            (HEAVY_RAW, "false"),
+            (unrelated, "true"),
+            (unrelated, ""),
+            ({**HEAVY_RAW, "relay_authority_mutation_sources": ""}, "false"),
+        ):
+            with self.subTest(sources=filters["relay_authority_mutation_sources"], wiring=wiring):
+                active = WorkflowSimulation(filters, "false", wiring_changed=wiring)
+                self.assertEqual(active.changes["relay_authority_mutations"], "true")
+                self.assertEqual(active.results["relay_authority_mutations"], "success")
+                self.assertPublishedGreen(active)
 
 
 if __name__ == "__main__":
