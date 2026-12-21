@@ -205,10 +205,16 @@ class InstanceDeclarationTests(unittest.TestCase):
         manifest = self.prepare()
         path = self.base / self.instance_id / "config/agentdesk.yaml"
         config = read_json(path)
-        path.write_text(yaml.safe_dump(config))
-        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
-        from scripts.dev_instance.manifest import _saved_config
-        config = _saved_config(config)
+        config["discord"]["bots"]["claude"]["auth"] = yaml.safe_load("""
+allowed_channel_ids: [900004, 900005]
+require_mention_channel_ids: []
+allowed_user_ids: []
+allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Task, TaskOutput, TaskStop, WebFetch, WebSearch,
+  NotebookEdit, Skill, TaskCreate, TaskGet, TaskUpdate, TaskList, Monitor, BashOutput, KillBash,
+  SlashCommand, AskUserQuestion, EnterPlanMode, ExitPlanMode]
+allow_all_users: false
+allowed_bot_ids: [900003]
+""")
         path.write_text(yaml.safe_dump(config))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
         config["database"]["port"] = 5432
