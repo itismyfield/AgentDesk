@@ -322,6 +322,43 @@ def resource_spec(value, environment):
     return dict(value), tmux
 
 
+def _saved_config(config):
+    del config["mcp_servers"], config["review_mcp_allowlist"], config["review"]
+    config["decision_gate"] = {"enabled": True, "features": {"api": {"enabled": True, "deadline_ms": 5000}}}
+    config["discord"]["guild_id"] = None
+    for agent in config["agents"]:
+        del agent["auth_profile"], agent["peer_keywords"]
+        agent.update(avatar_emoji=None, name_ko=None)
+        for channel in agent["channels"].values():
+            del channel["auth_profile"]
+    for provider in config["providers"].values():
+        del provider["transcript_homes"]
+    cluster = config["cluster"]
+    del cluster["labels"], cluster["nodes"], cluster["runtime_profile"]
+    if cluster["execution_slots"] is None:
+        del cluster["execution_slots"]
+    cluster.update(heartbeat_interval_secs=10, lease_ttl_secs=30, gateway_yield_grace_secs=90,
+                   gateway_lease_idle_expiry_secs=300,
+                   gateway_handback_breaker=dict(enabled=True, max_empty=2, suppress_secs=1800, window_secs=600))
+    routing = cluster["intake_routing"]
+    if routing["mode"] == "observe":
+        del routing["mode"]
+    del routing["input_fallback_pair_instance_ids"], routing["input_fallback_pilot_channel_ids"]
+    routing.update(forward_pre_claim_timeout_secs=12, max_attempts_per_message=5,
+                   retry_authorization_secs=300, stale_claim_recovery_secs=60)
+    del config["github"]["repo_dirs"], config["routines"]["additional_dirs"], config["tui_o"]["writer"]["dormant_channels"]
+    config["github"]["sync_interval_minutes"] = 5
+    config["routines"].update(default_timezone="Asia/Seoul", failure_pause_auto_resume_secs=0,
+                              max_checkpoint_bytes=262144, max_consecutive_failures=3, max_due_per_tick=10,
+                              stale_paused_alert_secs=0, stale_paused_alert_ttl_secs=86400,
+                              startup_grace_secs=120, tick_interval_secs=30)
+    config["tui_o"].update(alert_channel_id=None, tool_cards={"enabled": True})
+    herdr = config["session_hosts"]["herdr"]
+    if not herdr["channels"]:
+        del herdr["channels"]
+    return config
+
+
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
@@ -343,10 +380,8 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             if "codex_login" in manifest:
                 _check_codex_runtime(manifest["codex_login"])
             config = read_yaml(root / "config/agentdesk.yaml")
-            config.setdefault("mcp_servers", {})
-            config.setdefault("review_mcp_allowlist", [])
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
-            if not same_json(config, declared):
+            if not same_json(config, declared) and not same_json(config, _saved_config(declared)):
                 raise InstanceError("explicit config differs from its declaration")
             if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                            manifest.get("agy_login"))):

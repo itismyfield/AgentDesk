@@ -205,8 +205,10 @@ class InstanceDeclarationTests(unittest.TestCase):
         manifest = self.prepare()
         path = self.base / self.instance_id / "config/agentdesk.yaml"
         config = read_json(path)
-        del config["mcp_servers"]
-        del config["review_mcp_allowlist"]
+        path.write_text(yaml.safe_dump(config))
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        from scripts.dev_instance.manifest import _saved_config
+        config = _saved_config(config)
         path.write_text(yaml.safe_dump(config))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
         config["database"]["port"] = 5432
