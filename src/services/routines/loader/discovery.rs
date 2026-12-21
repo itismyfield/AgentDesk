@@ -183,6 +183,45 @@ impl Token {
     }
 }
 
+pub(super) fn tick_inputs(source: &str) -> (bool, bool) {
+    use Token::{Ident, Punct};
+    let tokens = code_tokens(source);
+    let mut ticks = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_ident("tick"));
+    let Some((start, _)) = ticks.next() else {
+        return (true, true);
+    };
+    if ticks.next().is_some()
+        || source.contains(r"\u")
+        || tokens
+            .iter()
+            .any(|t| t.is_ident("arguments") || t.is_ident("eval"))
+    {
+        return (true, true);
+    }
+    let parameter = match &tokens[start + 1..] {
+        [Punct('('), Punct(')'), Punct('{'), ..] => return (false, false),
+        [Punct('('), Ident(name), Punct(')'), Punct('{'), ..] => name,
+        _ => return (true, true),
+    };
+    let mut inputs = (false, false);
+    for (index, token) in tokens.iter().enumerate() {
+        if index == start + 2 || !token.is_ident(parameter) {
+            continue;
+        }
+        match &tokens[index + 1..] {
+            [Punct('.'), Ident(field), ..] | [Punct('?'), Punct('.'), Ident(field), ..] => {
+                inputs.0 |= field == "observations";
+                inputs.1 |= field == "automationInventory";
+            }
+            _ => return (true, true),
+        }
+    }
+    inputs
+}
+
 const REGEX_PRECEDING_KEYWORDS: [&str; 14] = [
     "return",
     "typeof",

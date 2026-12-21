@@ -89,7 +89,7 @@ pub async fn execute_claimed_script_run(
         .clone()
         .and_then(checkpoint::script_checkpoint);
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
-    let observations = if script.as_ref().is_ok_and(|s| s.consumes("observations")) {
+    let observations = if script.as_ref().is_ok_and(|s| s.needs_observations) {
         match store
             .fetch_recent_run_observations(
                 Some(&claimed.script_ref),
@@ -113,10 +113,7 @@ pub async fn execute_claimed_script_run(
     };
     let observation_count = observations.len();
     let observations = (!observations.is_empty()).then_some(observations);
-    let automation_inventory = if script
-        .as_ref()
-        .is_ok_and(|s| s.consumes("automationInventory"))
-    {
+    let automation_inventory = if script.as_ref().is_ok_and(|s| s.needs_inventory) {
         let mut automation_inventory = match store
             .fetch_active_routine_automation_inventory(
                 MAX_AUTOMATION_INVENTORY_ITEMS,

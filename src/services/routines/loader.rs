@@ -33,15 +33,8 @@ pub struct LoadedRoutineScript {
     pub script_version: String,
     pub metadata: Value,
     source: String,
-}
-
-impl LoadedRoutineScript {
-    pub(super) fn consumes(&self, field: &str) -> bool {
-        self.source.contains(field)
-            || self.source.contains("ctx[")
-            || self.source.contains("...ctx")
-            || self.source.contains("Object.keys(")
-    }
+    pub(super) needs_observations: bool,
+    pub(super) needs_inventory: bool,
 }
 
 pub type RoutineScriptStore = Arc<Mutex<HashMap<String, LoadedRoutineScript>>>;
@@ -660,7 +653,10 @@ fn load_single_routine_script_from_source(
     let (name, metadata) =
         evaluate_routine_script_metadata(&source, &fallback_name, &script_ref, path)?;
 
+    let (needs_observations, needs_inventory) = discovery::tick_inputs(&source);
     Ok(LoadedRoutineScript {
+        needs_observations,
+        needs_inventory,
         name,
         script_ref,
         file: path.to_path_buf(),
