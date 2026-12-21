@@ -206,8 +206,7 @@ impl ChannelSettlement {
                 let target = &attr.key.attempt.target;
                 let keyed = matches!(input.phase, AttemptPhase::Keyed { .. });
                 ((keyed || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
-                    && target.host == "herdr"
-                    && !target.execution_nonce.trim().is_empty()
+                    && target.execution().is_some()
                     && attr.key.attempt.provider == provider)
                     .then(|| (id.clone(), attr.original_group(), keyed))
             })

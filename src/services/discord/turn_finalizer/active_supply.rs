@@ -61,7 +61,7 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
     };
     tokio::spawn(async move {
-        port.progress(true).await;
+        port.progress().await;
     });
 }
 
@@ -139,28 +139,52 @@ pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
-) -> Result<(), String> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
-    };
+    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
+) -> Result<bool, String> {
     let state = owner.lock().await;
     let settlement = state.settlement();
     if settlement
         .clear_fence()
         .is_some_and(|clear| !clear.confirmed())
     {
-        return Ok(());
+        return Ok(false);
     }
     let candidates = settlement.held_recovery_candidates(shared.provider.as_str());
-    drop(state);
     if candidates.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
-    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
-        return Ok(());
+    let _driver = match clear {
+        Some(_) => None,
+        None => match owner.clear_driver.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => return Ok(false),
+        },
     };
-    let HostedRecord::Known(host) = row.record else {
-        return Ok(());
+    drop(state);
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("native recovery database unavailable")?;
+    let lookup;
+    let (host, protected) = match clear {
+        Some((host, episode)) => (host, episode.cloned()),
+        None => {
+            lookup = canonical_host(shared, pool, channel).await;
+            (&lookup, None)
+        }
+    };
+    let current = match host {
+        HostedLookup::Missing => None,
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Legacy => None,
+            HostedRecord::Known(host) => {
+                (host.state != HostedState::Retired).then(|| host.execution_nonce.clone())
+            }
+            HostedRecord::Unknown(_) => return Err("native recovery host unknown".into()),
+        },
+        HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
+            return Err("native recovery selector unconfirmed".into());
+        }
     };
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&shared.provider, channel);
@@ -173,8 +197,8 @@ pub async fn recover_ended(
                 .into_iter()
                 .filter_map(|(id, group, keyed)| {
                     let target = &group.0.attempt.target;
-                    ((target.execution_nonce != host.execution_nonce
-                        || host.state == HostedState::Retired)
+                    ((protected.as_ref() != Some(&id))
+                        && current.as_ref() != Some(&target.execution_nonce)
                         && queue.holds_native_group(&group))
                     .then_some((id, keyed))
                 })
@@ -183,13 +207,16 @@ pub async fn recover_ended(
         .await?;
     for (id, keyed) in ended {
         if keyed {
-            cancel_captured(owner, &shared.provider, channel.get(), &id).await?;
+            cancel_captured(owner, &shared.provider, channel.get(), &id, true).await?;
         }
-        NativeEffectPorts::new(shared)
+        if !NativeEffectPorts::new(shared)
             .drive_execution(owner, &id, true)
-            .await?;
+            .await?
+        {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn recover_terminated(
@@ -211,7 +238,7 @@ async fn recover_terminated(
             .collect::<Vec<_>>()
     };
     for id in attempts {
-        cancel_captured(owner, provider, channel, &id).await?;
+        cancel_captured(owner, provider, channel, &id, false).await?;
     }
     Ok(())
 }
@@ -221,13 +248,50 @@ pub async fn cancel_captured(
     provider: &ProviderKind,
     channel: u64,
     id: &AttemptId,
+    ended: bool,
 ) -> Result<(), String> {
     let ticket = store
         .lock()
         .await
         .native_ticket(id)
         .ok_or("native control ticket missing")?;
-    let row = capture_row(provider, channel, &ticket)?;
+    let row = if ended
+        && let Some(episode) = ticket
+            .owning_episode
+            .as_ref()
+            .filter(|e| !e.extra.contains_key("execution"))
+    {
+        let target = &ticket.key["attempt"]["target"];
+        let source = ticket.source.as_ref();
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            None,
+            0,
+            episode.user_message_id,
+            0,
+            String::new(),
+            source.map(|s| s.session_id.clone()),
+            target["owner"].as_str().map(str::to_owned),
+            source.map(|s| s.transcript.display().to_string()),
+            None,
+            0,
+        );
+        row.born_generation = episode.generation;
+        row.turn_nonce = Some(episode.turn_nonce.clone());
+        let nonce = target["execution_nonce"]
+            .as_str()
+            .ok_or("native execution missing")?
+            .to_owned();
+        match target["host"].as_str() {
+            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
+            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
+            _ => return Err("native execution unknown".into()),
+        }
+        Some(row)
+    } else {
+        capture_row(provider, channel, &ticket)?
+    };
     super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
 
@@ -678,7 +742,7 @@ impl Port {
         Ok(())
     }
 
-    async fn progress(&self, boot: bool) {
+    async fn progress(&self) {
         let Ok(owner) = self.owner().await else {
             return;
         };
@@ -695,25 +759,27 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        if boot {
-            let _driver = owner.clear_driver.lock().await;
-            if let Err(detail) =
-                recover_ended(&self.shared, ChannelId::new(self.channel), &owner).await
-            {
+        match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None).await {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Some(ports) = self
+                    .shared
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .and_then(|owners| owners.clear_ports())
+                {
+                    (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
+                }
+                return;
+            }
+            Err(detail) => {
                 tracing::warn!(channel_id = self.channel, %detail, "native execution recovery pending");
+                return;
             }
         }
         if let Err(detail) = recover_terminated(&owner, &self.shared.provider, self.channel).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
-        }
-        if let Some(ports) = self
-            .shared
-            .restart
-            .native_channel_owners
-            .get()
-            .and_then(|owners| owners.clear_ports())
-        {
-            (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
         }
         let (unbound, effects) = {
             let handle = owner.lock().await;
@@ -918,6 +984,6 @@ impl EvidencePort for Port {
     }
 
     fn retry(&self) -> Reply<'_, ()> {
-        Box::pin(self.progress(false))
+        Box::pin(self.progress())
     }
 }

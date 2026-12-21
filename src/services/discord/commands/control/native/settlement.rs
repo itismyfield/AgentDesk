@@ -103,9 +103,6 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    if !existing_only && let Err(detail) = recover_ended(shared, channel, &owner).await {
-        return Some(Err(detail));
-    }
     Some(settle(shared, channel, &owner, existing_only, command, actions).await)
 }
 
@@ -253,13 +250,36 @@ async fn settle(
         if !current.intervention_queue.is_empty() {
             return Err("native clear has an unadopted in-memory original".into());
         }
+        let lookup = canonical_host(shared, pool, channel).await;
+        let selected = match &lookup {
+            HostedLookup::Found(row) => {
+                if explicit_row.is_some_and(|id| id != row.session_id()) {
+                    return Err("native clear target differs from the authorized session".into());
+                }
+                match &row.record {
+                    HostedRecord::Known(host) => Some(host),
+                    HostedRecord::Legacy => None,
+                    HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
+                }
+            }
+            HostedLookup::Missing if explicit_row.is_none() => None,
+            _ => return Err("native clear selector read unconfirmed".into()),
+        };
         let candidates: Vec<_> = state
             .settlement()
             .attempts()
             .filter_map(|(id, a)| {
                 let attr = a.attribution.as_ref()?;
                 let episode = attr.owning_episode.as_ref()?;
-                a.phase.awaits_native_clear().then(|| ClearEpisode {
+                let target = &attr.key.attempt.target;
+                let active = current.active_user_message_id.map(|m| m.get())
+                    == Some(episode.user_message_id)
+                    && current.active_turn_nonce.as_deref() == Some(episode.turn_nonce.as_str());
+                let selected = selected.is_some_and(|host| {
+                    host.state != HostedState::Retired
+                        && host.execution_nonce == target.execution_nonce
+                });
+                (a.phase.awaits_native_clear() && (active || selected)).then(|| ClearEpisode {
                     attempt: id.clone(),
                     episode: episode.clone(),
                     target: attr.key.attempt.target.clone(),
@@ -279,17 +299,12 @@ async fn settle(
             }
             _ => return Err("native clear cannot prove the exact primary".into()),
         };
-        let lookup = canonical_host(shared, pool, channel).await;
-        let (selector, host) = match lookup {
+        let (selector, host) = match &lookup {
             HostedLookup::Missing if episode.is_none() => {
                 (SelectorExpectation::VerifiedAbsent, None)
             }
             HostedLookup::Found(row) => {
-                let record = match &row.record {
-                    HostedRecord::Known(record) => Some(record),
-                    HostedRecord::Legacy if episode.is_none() => None,
-                    _ => return Err("native clear selector or host unknown".into()),
-                };
+                let record = selected;
                 if episode.as_ref().is_some_and(|ep| {
                     record.is_none_or(|r| {
                         r.execution_nonce != ep.target.execution_nonce
@@ -324,7 +339,7 @@ async fn settle(
                     )
                     .await?
                     .ok_or("native clear selector unconfirmed")?;
-                selector.previous_transcript = for_hosted_execution(pool, provider, channel, &row)
+                selector.previous_transcript = for_hosted_execution(pool, provider, channel, row)
                     .await?
                     .and_then(|previous| Some((previous.session_id, previous.path?)));
                 let host = record
@@ -348,6 +363,12 @@ async fn settle(
             }
             _ => return Err("native clear selector read unconfirmed".into()),
         };
+        drop(state);
+        let protected = episode.as_ref().map(|ep| &ep.attempt);
+        if !recover_ended(shared, channel, owner, Some((&lookup, protected))).await? {
+            return Err("native clear recovery pending".into());
+        }
+        state = owner.lock().await;
         let (queue, settled) = {
             let live: Vec<_> = state
                 .settlement()
@@ -422,6 +443,10 @@ async fn settle(
     if let Some(audit) = audit {
         audit.checkpoint(target).await;
     }
+    let retired = fence
+        .host
+        .as_ref()
+        .is_some_and(|host| host.execution.state == HostedState::Retired);
     if let Some(episode) = &fence.episode {
         let pending = owner
             .lock()
@@ -430,7 +455,7 @@ async fn settle(
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
         if pending {
-            cancel_captured(owner, provider, channel.get(), &episode.attempt).await?;
+            cancel_captured(owner, provider, channel.get(), &episode.attempt, retired).await?;
         }
         let mut state = owner.lock().await;
         let cancelled = state
@@ -447,7 +472,7 @@ async fn settle(
     {
         drop(transition);
         NativeEffectPorts::new(shared)
-            .drive(owner, &episode.attempt)
+            .drive_execution(owner, &episode.attempt, retired)
             .await?;
         shared
             .session_transition_locks
@@ -507,7 +532,7 @@ async fn settle(
     }
     if let Some(episode) = &fence.episode {
         NativeEffectPorts::new(shared)
-            .drive(owner, &episode.attempt)
+            .drive_execution(owner, &episode.attempt, retired)
             .await?;
     }
     let state = owner.lock().await;

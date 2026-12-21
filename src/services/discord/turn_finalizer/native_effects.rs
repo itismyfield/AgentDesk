@@ -361,7 +361,7 @@ impl<'a> NativeEffectPorts<'a> {
             .ok_or("native effect original missing")?
             .original_group();
         let confirmation = self
-            .run(store.runtime_base(), &claim, None, &original)
+            .run(store.runtime_base(), &claim, None, &original, false)
             .await?;
         let wake = (step == EffectStep::QueueEligible).then(|| {
             (
@@ -385,7 +385,7 @@ impl<'a> NativeEffectPorts<'a> {
         self.drive_execution(channel, id, false).await
     }
 
-    pub(super) async fn drive_execution(
+    pub async fn drive_execution(
         &self,
         channel: &ChannelOwner,
         id: &AttemptId,
@@ -454,7 +454,8 @@ impl<'a> NativeEffectPorts<'a> {
                 ) {
                 EffectConfirmation::Done
             } else {
-                self.run(&base, &claim, Some(channel), &original).await?
+                self.run(&base, &claim, Some(channel), &original, ended)
+                    .await?
             };
             if matches!(
                 claim.step(),
@@ -486,7 +487,7 @@ impl<'a> NativeEffectPorts<'a> {
                     .ack_effect(claim, result)
                     .await
                     .map_err(|error| format!("{error:?}"))?;
-                can_receive && state.has_pending_reactions()
+                !ended && can_receive && state.has_pending_reactions()
             };
             if drain
                 && let Some(owner) = self
@@ -548,6 +549,7 @@ impl<'a> NativeEffectPorts<'a> {
         claim: &EffectClaim,
         owner: Option<&ChannelOwner>,
         original: &OriginalGroup,
+        ended: bool,
     ) -> Result<EffectConfirmation, String> {
         use EffectConfirmation as Confirm;
         use EffectStep as Step;
@@ -598,7 +600,7 @@ impl<'a> NativeEffectPorts<'a> {
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                if let Some(proof) = transcript {
+                if let Some(proof) = transcript.filter(|_| !ended) {
                     let CapturedProof {
                         evidence,
                         transcript_digest,
@@ -625,7 +627,7 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 Ok(Confirm::Done)
             }
-            Step::Projection if native => Ok(EffectConfirmation::ProjectionRetired),
+            Step::Projection if native || ended => Ok(EffectConfirmation::ProjectionRetired),
             Step::Projection => {
                 let effect = Some(projection()?);
                 let shared = Arc::clone(self.shared);
@@ -634,8 +636,9 @@ impl<'a> NativeEffectPorts<'a> {
                     .await
                     .map_err(|error| error.to_string())?
             }
-            Step::ReleaseLease if native => {
-                super::native_control::release_lease(self.shared, claim, &row, original).await
+            Step::ReleaseLease if native || ended => {
+                super::native_control::release_lease(self.shared, claim, &row, original, ended)
+                    .await
             }
             Step::ReleaseLease => {
                 let effect = projection()?;
@@ -647,7 +650,7 @@ impl<'a> NativeEffectPorts<'a> {
                 .await
                 .map_err(|error| error.to_string())??;
                 let confirmation =
-                    super::native_control::release_lease(self.shared, claim, &row, original)
+                    super::native_control::release_lease(self.shared, claim, &row, original, ended)
                         .await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
