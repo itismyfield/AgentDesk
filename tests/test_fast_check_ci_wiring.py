@@ -2264,11 +2264,13 @@ end
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_lint_node_setup_does_not_enable_implicit_npm_caching(self):
+    def test_lint_does_not_setup_node(self):
         for workflow in (PR_WORKFLOW, MAIN_WORKFLOW):
             lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
-            step = next(step for step in lint["steps"] if pinned_action(step.get("uses"), "actions/setup-node"))
-            self.assertEqual(step["with"], {"node-version-file": ".nvmrc", "package-manager-cache": False})
+            self.assertFalse(
+                any(pinned_action(step.get("uses"), "actions/setup-node") for step in lint["steps"]),
+                workflow,
+            )
 
     def _repin_job_hash(
         self, hardening: str, workflow: str, job_id: str
