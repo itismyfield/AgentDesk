@@ -259,7 +259,11 @@ async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
     sleep_until(halted + 25 * SECOND).await;
     assert_eq!(intake().await, (true, Ok(())), "recovery is pending");
     sleep_until(halted + 780 * SECOND).await;
-    assert_eq!(intake().await, (false, Err("writer_stopped")));
+    assert_eq!(intake().await, (false, Err("startup_failed")));
+    assert!(
+        intake_route::startup_failed("claude", CHANNEL),
+        "exhausted recovery must settle previously accepted custody"
+    );
     assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
     assert!(scene.posts().is_empty());
     assert!(
