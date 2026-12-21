@@ -1,6 +1,7 @@
 //! Physical ends are scoped to the old binding and applied between captured records.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -679,4 +680,30 @@ where
     projection.ends = checked;
     projection.version = Some(version);
     Ok(())
+}
+
+pub(super) struct BootBacklog {
+    pub(super) provider: ShadowProvider,
+    pub(super) scan: HashMap<SourceId, BacklogScan>,
+}
+
+#[derive(Default)]
+pub(super) struct BacklogScan {
+    pub(super) native: Option<Fingerprint>,
+    pub(super) spool_through: u64,
+    pub(super) physical_ends: HashSet<u64>,
+    pub(super) through: Option<u64>,
+    pub(super) open: Option<(u64, Option<String>)>,
+    pub(super) closed: Vec<Range<u64>>,
+    pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,
+    pub(super) first: Option<String>,
+    pub(super) answers: HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ProgressKind {
+    Tool,
+    Thinking,
+    LegacyThinking,
+    Footer,
 }
