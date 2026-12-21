@@ -13,7 +13,6 @@ use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{AuthorizedHostTarget, HostKey, SubmitPayload, TmuxHost};
-use crate::services::tui_input::plan::execute;
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -75,17 +74,14 @@ pub(crate) fn run_plan(
     protocol: Protocol,
 ) -> PlanRun {
     match target.tmux_session() {
-        Ok(session) => execute(
-            writer(
-                session,
-                gate,
-                legacy_target(session, protocol),
-                cancel_token,
-                protocol,
-            ),
-            actions,
-            |_, _, _| Ok(()),
-        ),
+        Ok(session) => writer(
+            session,
+            gate,
+            legacy_target(session, protocol),
+            cancel_token,
+            protocol,
+        )
+        .run(actions, |_, _, _| Ok(())),
         Err(refusal) => PlanRun::untouched(InputRun::Refused(refusal)),
     }
 }
@@ -97,17 +93,14 @@ pub(crate) fn run_herdr(
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> PlanRun {
-    execute(
-        writer(
-            target.pane_id(),
-            target,
-            AuthorizedHostTarget::herdr(target),
-            cancel_token,
-            Protocol::Codex,
-        ),
-        actions,
-        |_, _, _| Ok(()),
+    writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel_token,
+        Protocol::Codex,
     )
+    .run(actions, |_, _, _| Ok(()))
 }
 
 /// True when the gate, not a send, stopped the run; such a stop is never retried.
@@ -774,23 +767,20 @@ pub(super) mod tests {
                 fail_send: fail_send.then(|| (0, Err("ack lost".into()))),
                 ..SpyState::default()
             });
-            let plan = execute(
-                writer(
-                    "hook-boundary",
-                    &LegacyTmuxGate,
-                    AuthorizedHostTarget::recording(spy::submit),
-                    None,
-                    Protocol::GuardedCodex,
-                ),
-                &actions,
-                |action, next, confirmed| {
-                    assert!(!fail_send);
-                    assert_eq!(action, &actions[0]);
-                    assert_eq!(next, Some(&actions[1]));
-                    assert_eq!(confirmed, 1);
-                    Err(InputRun::Cancelled { confirmed })
-                },
-            );
+            let plan = writer(
+                "hook-boundary",
+                &LegacyTmuxGate,
+                AuthorizedHostTarget::recording(spy::submit),
+                None,
+                Protocol::GuardedCodex,
+            )
+            .run(&actions, |action, next, confirmed| {
+                assert!(!fail_send);
+                assert_eq!(action, &actions[0]);
+                assert_eq!(next, Some(&actions[1]));
+                assert_eq!(confirmed, 1);
+                Err(InputRun::Cancelled { confirmed })
+            });
             assert_eq!(
                 plan,
                 PlanRun {

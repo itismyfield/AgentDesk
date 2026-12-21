@@ -24,7 +24,7 @@ use crate::services::session_host::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_endpoints};
 use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal;
-use crate::services::tui_input::plan::{PlanStep, execute};
+use crate::services::tui_input::plan::execute;
 use std::process::Output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,27 +168,19 @@ pub(crate) struct Plan<'a> {
     outcome: PlanRun,
 }
 
-impl<A: PlanAction> PlanStep<A> for Plan<'_> {
-    type Stop = InputRun;
-    type Outcome = PlanRun;
-
-    fn step(&mut self, action: &A) -> Result<(), InputRun> {
-        self.apply(action.step())
-    }
-
-    fn confirmed(&self) -> usize {
-        self.confirmed
-    }
-
-    fn finish(mut self, stop: Option<InputRun>) -> PlanRun {
-        if let Some(run) = stop {
+impl Plan<'_> {
+    pub(crate) fn run<A: PlanAction>(
+        mut self,
+        actions: &[A],
+        after: impl Fn(&A, Option<&A>, usize) -> Result<(), InputRun>,
+    ) -> PlanRun {
+        let step = |action: &A| self.apply(action.step()).map(|()| self.confirmed);
+        if let Err(run) = execute(actions, step, after) {
             self.outcome.run = run;
         }
         self.outcome
     }
-}
 
-impl Plan<'_> {
     fn apply(&mut self, step: Step<'_>) -> Result<(), InputRun> {
         self.check_cancel()?;
         let name = step.label();
@@ -526,10 +518,8 @@ pub fn run_plan(
     let protocol = Protocol::Claude {
         post_paste_settle: POST_PASTE_BUFFER_SETTLE,
     };
-    execute(
-        writer(session, gate, authority, cancel_token, protocol),
-        actions,
-        |action, next, confirmed| {
+    writer(session, gate, authority, cancel_token, protocol)
+        .run(actions, |action, next, confirmed| {
             if literal_action_needs_post_settle(action, next) {
                 check_cancel(cancel_token, confirmed)?;
                 std::thread::sleep(POST_LITERAL_SETTLE);
@@ -537,9 +527,8 @@ pub fn run_plan(
             #[cfg(any(test, feature = "test-support"))]
             spy::after_action(target, action);
             Ok(())
-        },
-    )
-    .run
+        })
+        .run
 }
 
 impl PlanAction for TuiInputAction {

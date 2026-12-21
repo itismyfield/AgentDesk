@@ -3,7 +3,6 @@ use crate::services::claude_tui::host_input::{
 };
 use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
 use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
-use crate::services::tui_input::plan::execute;
 
 use super::{TuiInputAction, composer_content::Composer, strip_ansi_escape_sequences};
 
@@ -38,15 +37,14 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
                 })
             }
         };
-        let gate = CurrentPane { pane, current };
-        let run = execute(
-            writer(
-                pane.pane_id(),
-                &gate,
-                AuthorizedHostTarget::herdr(pane),
-                None,
-                Protocol::GuardedCodex,
-            ),
+        let run = writer(
+            pane.pane_id(),
+            &CurrentPane { pane, current },
+            AuthorizedHostTarget::herdr(pane),
+            None,
+            Protocol::GuardedCodex,
+        )
+        .run(
             &[
                 TuiInputAction::PasteBuffer(COMMAND.into()),
                 TuiInputAction::Enter,
