@@ -156,14 +156,14 @@ pub async fn list_agent_skills_pg(
     pool: &PgPool,
     agent_id: &str,
 ) -> Result<Vec<AgentSkillView>, sqlx::Error> {
-    let rows: Vec<(
+    let rows = sqlx::query_as::<_, (
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
         Option<DateTime<Utc>>,
-    )> = sqlx::query_as(
+    )>(
         "SELECT DISTINCT s.id, s.name, s.description, s.source_path, s.trigger_patterns, s.updated_at
          FROM skills s
          INNER JOIN skill_usage su ON su.skill_id = s.id

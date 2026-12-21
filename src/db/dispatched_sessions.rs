@@ -107,7 +107,7 @@ pub async fn load_session_rebind_context_pg(
     let Some(resolved_session_key) = resolved_session_key else {
         return Ok(None);
     };
-    let row: Option<(i64, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>, Option<String>)>(
         "SELECT id, active_dispatch_id, cwd, claude_session_id
          FROM sessions
          WHERE session_key = $1",
@@ -1177,13 +1177,16 @@ pub async fn load_session_by_id_pg(
     )>,
     String,
 > {
-    let row: Option<(
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let row = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
         "SELECT session_key, agent_id, provider, status, instance_id
          FROM sessions
          WHERE id = $1",

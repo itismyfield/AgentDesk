@@ -1378,13 +1378,16 @@ async fn collect_onboarding_conflicts_pg(
         .iter()
         .map(|mapping| (mapping.role_id.as_str(), mapping.channel_id.as_str()))
         .unzip();
-    let db_agents: Vec<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let db_agents = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
         "SELECT id, provider, discord_channel_id, description, system_prompt
          FROM agents WHERE id = ANY($1) OR discord_channel_id = ANY($2) ORDER BY id",
     )
