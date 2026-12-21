@@ -199,7 +199,7 @@ async fn hook_session_pg<R>(
 fn hook_session_upsert_error_to_app_error(error: HookSessionUpsertError) -> AppError {
     match error {
         HookSessionUpsertError::Conflict(conflict) => AppError::conflict(conflict.into_message()),
-        HookSessionUpsertError::Database(error) => database_error(error),
+        HookSessionUpsertError::Database(error) => AppError::database(error),
     }
 }
 
@@ -213,7 +213,7 @@ pub async fn hook_session_with_query<R>(
     Query(query): Query<HookSessionQuery>,
     Json(body): Json<HookSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = pg_pool(&state)?;
+    let pool = state.database_pool()?;
     hook_session_pg(&state, pool, body, query.expected_turn_nonce.as_deref()).await
 }
 
