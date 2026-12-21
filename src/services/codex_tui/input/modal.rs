@@ -8,7 +8,9 @@ use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 impl Composer<'_> {
     pub(super) fn ready_header_in(recent: &[&str]) -> bool {
         recent.iter().take(3).any(|line| modal_header_status(line))
-            && recent.iter().position(|line| line.starts_with('›'))
+            && recent
+                .iter()
+                .position(|line| line.starts_with('›'))
                 .and_then(|prompt| recent.get(prompt + 1))
                 .is_some_and(|line| modal_label(line, ModalRow::Header))
     }

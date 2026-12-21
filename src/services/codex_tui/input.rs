@@ -901,15 +901,13 @@ pub(crate) fn admit_codex_prompt_under_lock(
         snapshot_with_pane(session_name, SnapshotKind::Submission);
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
-        && Composer::parse(&final_snapshot.pane_tail)
-            .dismissible_banner()
+        && Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
         (final_snapshot, before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
     }
     if !snapshot_allows_guarded_submission(&final_snapshot)
-        || Composer::parse(&final_snapshot.pane_tail)
-            .dismissible_banner()
+        || Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
     }

@@ -1,6 +1,4 @@
-use crate::services::codex_tui::input::{
-    composer_content::Composer, strip_ansi_escape_sequences,
-};
+use crate::services::codex_tui::input::{composer_content::Composer, strip_ansi_escape_sequences};
 
 /// Headers Codex puts over inputs it holds until the running turn ends.
 const QUEUE_HEADERS: &[&str] = &[
