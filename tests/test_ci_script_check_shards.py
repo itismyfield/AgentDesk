@@ -181,16 +181,17 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
 
     def test_main_census_job_skips_shell_tool_setup(self) -> None:
-        # #8464: census checks use only Python and Git; shellcheck runs in guards.
-        jobs = load_jobs(MAIN_WORKFLOW)
-        owners = {shard: job for job, shard in workflow_shards(jobs).items()}
-
-        def shell_installs(job_id: str) -> list[str]:
-            return [str(step.get("run", "")) for step in jobs[job_id].get("steps", [])
-                    if re.search(r"apt-get install\b.*\b(shellcheck|zsh)\b", str(step.get("run", "")))]
-
-        self.assertEqual(shell_installs(owners["census"]), [])
-        self.assertTrue(any("shellcheck" in run for run in shell_installs(owners["guards"])))
+        expected_tools = {"guards": {"shellcheck"}, "contracts": {"zsh"}}
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            jobs = load_jobs(path)
+            for job_id, shard in workflow_shards(jobs).items():
+                with self.subTest(workflow=path.name, shard=shard):
+                    installed: set[str] = set()
+                    for step in jobs[job_id].get("steps", []):
+                        run = str(step.get("run", ""))
+                        if re.search(r"apt-get install\b", run):
+                            installed.update(re.findall(r"\b(shellcheck|zsh)\b", run))
+                    self.assertEqual(installed, expected_tools.get(shard, set()))
 
     def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
@@ -472,6 +473,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             guards = job_block(workflow, "scripts_guards")
             extra = guards.replace("guards", "fresh42").replace(" -r scripts/ci/python-quality-requirements.txt", "")
             extra = re.sub(r"^          cache(?:-dependency-path)?: .*\n", "", extra, flags=re.M)
+            extra = re.sub(r"\n      - name: Install shellcheck\n        run: .*\n", "\n", extra)
             return workflow.replace(guards, guards + extra, 1)
 
         pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)
