@@ -9,6 +9,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "tracker_usage_ingest", Path(__file__).resolve().parents[1] / "scripts" / "tracker_usage_ingest.py"
@@ -159,9 +160,9 @@ class TrackerUsageIngest(unittest.TestCase):
                 worker.start()
                 try:
                     command = [sys.executable, spec.origin, "--plist", str(snapshot),
-                               "--mapping", str(mapping), "--token-file", str(token),
-                               "--server", f"http://127.0.0.1:{server.server_port}"]
+                               "--mapping", str(mapping), "--server", f"http://127.0.0.1:{server.server_port}"]
                     first = subprocess.run(command, capture_output=True, timeout=10)
+                    command.extend(["--token-file", str(token)])
                     saved = snapshot.rename(scratch / "saved")
                     missing = subprocess.run(command, capture_output=True, timeout=10)
                     saved.rename(snapshot)
@@ -182,9 +183,40 @@ class TrackerUsageIngest(unittest.TestCase):
                     "windows": [{"key": "weekly", "remaining_pct": 95.5, "resets_at_millis": None}]}
         unavailable = {"provider": "codex", "profile_id": "work", "available": False}
         self.assertEqual(requests, [
-            ("/api/rate-limits/ingest", "Bearer synthetic", body)
-            for body in (measured, unavailable, measured)
+            ("/api/rate-limits/ingest", auth, body) for auth, body in
+            [(None, measured), ("Bearer synthetic", unavailable), ("Bearer synthetic", measured)]
         ])
+
+    def test_tokenless_hosts_and_remote_bearer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapping = Path(directory) / "map"
+            mapping.write_text('{"fixture":["claude","default"]}')
+            token = Path(directory) / "token"
+            token.write_text("synthetic")
+            token.chmod(0o600)
+            for origin, credential, accepted in [
+                ("http://localhost", False, True), ("http://[::1]", False, True),
+                ("https://example.invalid", False, False), ("https://example.invalid", True, True),
+            ]:
+                with self.subTest(origin=origin, credential=credential):
+                    argv = ["ingest", "--server", origin, "--plist", str(mapping.with_name("missing")),
+                            "--mapping", str(mapping)]
+                    if credential:
+                        argv.extend(["--token-file", str(token)])
+                    with patch.object(adapter.urllib.request.OpenerDirector, "open") as send:
+                        send.return_value.__enter__.return_value.status = 204
+                        with patch.object(sys, "argv", argv):
+                            try:
+                                status = adapter.main()
+                            except SystemExit as error:
+                                status = error.code
+                        self.assertEqual(status == 0, accepted)
+                        if accepted:
+                            req, = send.call_args.args
+                            self.assertEqual(req.full_url, origin + "/api/rate-limits/ingest")
+                            self.assertEqual(req.get_header("Authorization"), "Bearer synthetic" if credential else None)
+                        else:
+                            send.assert_not_called()
 
     def test_token_file_requires_private_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
