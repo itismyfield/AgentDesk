@@ -186,3 +186,104 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
         );
     });
 }
+
+#[test]
+fn native_clear_removes_only_the_fenced_archived_cohort() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let channel = ChannelId::new(7_272_486);
+        let (handle, path) = seeded(&registry, channel.get(), &[200]).await;
+        let persistence = ctx();
+        handle
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let head = owner.snapshot.head_injection.as_ref().unwrap();
+                let archived = (
+                    AttemptRef {
+                        identity: head.identity.clone(),
+                        attempt: head.attempt.clone().unwrap(),
+                    },
+                    head.members().map(sources::identity).collect::<Vec<_>>(),
+                );
+                owner.retain_native_custody(&archived.0, &archived.1)?;
+                let live = owner.reserve(
+                    attempt(200),
+                    PreparedPayload {
+                        frame: "live".into(),
+                        digest: "live".into(),
+                        attribution: json!({}),
+                        followers: Vec::new(),
+                    },
+                )?;
+                drop(owner.arm(&live, 0)?);
+                owner.retain_native_custody(&live, std::slice::from_ref(&live.identity))?;
+                let (fence, settled) =
+                    owner
+                        .capture_native_clear(&persistence, channel, |group| group == &archived)?;
+                let request = uuid::Uuid::new_v4();
+                {
+                    use crate::services::turn_orchestrator::native_settlement as native;
+                    let mut unproven =
+                        native::ChannelSettlement::new(channel.get(), 1, native::Budget::default());
+                    let evidence = native::ClearFence {
+                        request,
+                        epoch: unproven.epoch(),
+                        revision: unproven.revision(),
+                        episode: None,
+                        targets: native::ClearTargets {
+                            originals: fence.originals(),
+                            settled: settled.clone(),
+                            ..Default::default()
+                        },
+                        selector: native::SelectorExpectation::VerifiedAbsent,
+                        queue: Some(fence.clone()),
+                        host: None,
+                    };
+                    assert_eq!(
+                        unproven.apply(
+                            1,
+                            native::SettlementEvent::Clear(native::ClearEvent::Fence(Box::new(
+                                evidence
+                            )))
+                        ),
+                        Err(native::Refusal::ControlMismatch)
+                    );
+                    assert!(unproven.clear_fence().is_none());
+                }
+                let original = owner.snapshot.clone();
+                for changed_attempt in [true, false] {
+                    let mut changed = original.clone();
+                    let input = &mut changed.retained_inputs[0].input;
+                    if changed_attempt {
+                        input.attempt.as_mut().unwrap().nonce.push_str("-successor");
+                    } else {
+                        input.payload.as_mut().unwrap().followers.push(item(300));
+                    }
+                    owner.commit(changed)?;
+                    let before = owner.json()?;
+                    assert!(
+                        owner
+                            .remove_native_clear(&persistence, channel, request, &fence, &settled)
+                            .is_err()
+                    );
+                    assert_eq!(owner.json()?, before);
+                }
+                owner.commit(original)?;
+                owner.remove_native_clear(&persistence, channel, request, &fence, &settled)?;
+                owner.remove_native_clear(&persistence, channel, request, &fence, &settled)?;
+                assert!(!owner.snapshot.holds_source(100));
+                assert!(owner.snapshot.holds_source(200));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let after = single_writer(&handle, &path, "fenced clear").await;
+        assert_eq!(after["retained_inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            after["retained_inputs"][0]["input"]["identity"]["primary"],
+            200
+        );
+        assert_eq!(after["retained_inputs"][0]["disposition"], "native_held");
+    });
+}

@@ -701,6 +701,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_clear_settled_native_held_pg() {
+        await_within(Scenario::clear_settled_native_held(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn i9935_clear_restarts_blocked_writer_pg() {
         await_within(Scenario::clear_rejected(false), WAIT_CAP).await;
     }

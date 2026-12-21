@@ -158,9 +158,13 @@ impl ClearReport {
             {
                 vec![count, "이전 Herdr 실행을 정리했어요.".into()]
             }
+            None if self.discarded.is_none() => {
+                vec![count, "세션 정리를 아직 확인하지 못했어요.".into()]
+            }
             _ => vec![SESSION_CLEARED_RESPONSE.into(), count],
         };
         if self.conversation_reset
+            && self.discarded.is_some()
             && matches!(
                 self.execution,
                 Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
@@ -180,7 +184,8 @@ impl ClearReport {
         self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
-        self.discarded = (!cleared.persistence.count_unknown).then(|| {
+        let counted = !cleared.persistence.count_unknown && cleared.persistence.failed.is_empty();
+        self.discarded = counted.then(|| {
             let not_waiting = &cleared.persistence.not_waiting;
             cleared
                 .discarded_message_ids

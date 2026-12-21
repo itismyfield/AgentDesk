@@ -1287,8 +1287,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
   (Legacy → Observe → Enforce formula, what Observe records),
   [Enforce rollout](../runbooks/execution-identity-enforce-rollout.md)
   (fail-closed contract, marker-absent pre-flight, revert, coverage limits),
-  [Manual recovery under Enforce](../runbooks/execution-identity-manual-recovery-under-enforce.md)
-  (why `RelayRecoveryApplySource::Manual` is fenced while process reset is not),
   and the counter-exposure decision proposal
   [5399-observe-exposure-options](../design/5399-observe-exposure-options.md).
 - related_issues: #5071 (T3-A0 #5394, T3-A1 #5398, relay-tail S4), #5396, #5399,
@@ -1687,6 +1685,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/platform/binary_resolver.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/host.rs`
 - `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`

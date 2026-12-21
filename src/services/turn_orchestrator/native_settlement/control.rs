@@ -15,6 +15,8 @@ pub struct ClearEpisode {
 pub struct ClearTargets {
     pub originals: BTreeSet<u64>,
     pub reservations: BTreeSet<AttemptId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub settled: BTreeSet<String>,
     pub markers: BTreeSet<u64>,
 }
 
@@ -295,12 +297,26 @@ impl ChannelSettlement {
                             .attribution
                             .as_ref()
                             .is_some_and(|a| a.owning_episode.is_some())
-                            && input.phase.may_have_sent()
-                            && (input.phase.unresolved()
-                                || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
+                            && input.phase.awaits_native_clear()
                     })
                 {
                     return Err(Refusal::ControlMismatch);
+                }
+                for nonce in &fence.targets.settled {
+                    let proven = next.attempts.iter().any(|(id, a)| {
+                        id.key == *nonce
+                            && matches!(
+                                a.phase,
+                                AttemptPhase::CleanupDone { .. } | AttemptPhase::Retired { .. }
+                            )
+                            && a.attribution
+                                .as_ref()
+                                .zip(fence.queue.as_ref())
+                                .is_some_and(|(attr, q)| q.captures(&attr.original_group()))
+                    });
+                    if !proven {
+                        return Err(Refusal::ControlMismatch);
+                    }
                 }
                 for id in &fence.targets.reservations {
                     if !next.attempts.get(id).is_some_and(|input| {

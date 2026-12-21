@@ -418,6 +418,70 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     self.assertEqual(done.returncode == 0, expected_status == 0,
                                      done.stdout + done.stderr)
 
+    def test_shellcheck_respects_concurrency_override_and_rejects_invalid_values(self) -> None:
+        aggregate = registry_text(ROOT)
+        marker = 'if run_check guards "shellcheck scripts"; then\n'
+        prefix, remainder = runner_prelude(ROOT), aggregate.split(marker, 1)[1]
+        block = remainder.split("\nif run_check ", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="shellcheck-jobs-") as directory:
+            root = Path(directory)
+            for idx in range(9):
+                (root / f"script_{idx}.sh").touch()
+            helper = root / "scripts/ci/script_check_inputs.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(HELPER.read_bytes())
+            (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
+            runner = root / "checks"
+            runner.write_text(prefix + marker + block)
+            active_dir = root / "active"
+            active_dir.mkdir()
+            counts = root / "counts.log"
+            fake = root / "shellcheck"
+            fake.write_text(
+                f"#!{sys.executable}\n"
+                "import os, time\n"
+                "from pathlib import Path\n"
+                "slot = Path(os.environ['SHELLCHECK_ACTIVE_DIR']) / str(os.getpid())\n"
+                "slot.mkdir()\n"
+                "with open(os.environ['SHELLCHECK_COUNTS'], 'a') as log:\n"
+                "    print(len(list(slot.parent.iterdir())), file=log, flush=True)\n"
+                "time.sleep(0.05)\n"
+                "with open(os.environ['SHELLCHECK_COUNTS'], 'a') as log:\n"
+                "    print(len(list(slot.parent.iterdir())), file=log, flush=True)\n"
+                "slot.rmdir()\n"
+            )
+            fake.chmod(0o755)
+            base_env = self.env(
+                PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards",
+                PATH=f"{root}{os.pathsep}{os.defpath}", BASH_ENV="/dev/null",
+                GITHUB_STEP_SUMMARY="", SHELLCHECK_ACTIVE_DIR=str(active_dir),
+                SHELLCHECK_COUNTS=str(counts), SHELLCHECK_JOBS="",
+            )
+            for extra in ({"SCRIPT_CHECK_INNER_JOBS": "1"},
+                          {"SCRIPT_CHECK_INNER_JOBS": "4", "SHELLCHECK_JOBS": "1"}):
+                with self.subTest(serial=extra):
+                    counts.write_text("")
+                    done = subprocess.run(
+                        [BASH, str(runner)], cwd=root, env={**base_env, **extra},
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    observed = [int(line) for line in counts.read_text().splitlines()]
+                    self.assertEqual(len(observed), 6, observed)
+                    self.assertEqual(max(observed), 1, observed)
+            for extra in ({"SCRIPT_CHECK_INNER_JOBS": "0"},
+                          {"SCRIPT_CHECK_INNER_JOBS": "abc"},
+                          {"SCRIPT_CHECK_INNER_JOBS": "4", "SHELLCHECK_JOBS": "0"},
+                          {"SCRIPT_CHECK_INNER_JOBS": "4", "SHELLCHECK_JOBS": "abc"}):
+                with self.subTest(invalid=extra):
+                    counts.write_text("")
+                    done = subprocess.run(
+                        [BASH, str(runner)], cwd=root, env={**base_env, **extra},
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertEqual(counts.read_text(), "")
+
     def test_tui_o_activation_block_keeps_activation_and_boot_wiring(self) -> None:
         aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)

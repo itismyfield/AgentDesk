@@ -1,5 +1,4 @@
 # Execution Identity Fence — Enforce Rollout Runbook
-<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 
 Source issue: #5399 (item 3 — "Enforce 롤아웃 runbook"). Related: #5071 T3-A1
 (#5398) landed the fence; #5411 made `Legacy` skip the marker read.
@@ -12,10 +11,11 @@ Last refreshed: 2026-08-17
 
 ## Scope
 
-`runtime.execution_identity_mode: enforce` makes exactly two automatic
-watcher-registry removals refuse unless every pinned value still equals the live
-one. Nothing else changes. This runbook is the fail-closed contract for that
-flip, the pre-flight it requires, and the way back.
+`runtime.execution_identity_mode: enforce` makes the fenced automatic
+watcher-registry removal (`tui_direct_stale_foreign_cancel`) refuse unless every
+pinned value still equals the live one. Nothing else changes. This runbook is
+the fail-closed contract for that flip, the pre-flight it requires, and the way
+back.
 
 ## The Fail-Closed Rule
 
@@ -37,8 +37,8 @@ Fixed by `absent_spawn_nonce_is_never_observed_as_a_match` and
 already-running session. Only five spawn sites call
 `tmux_common::spawn_markers::stamp_spawn_markers` (two in `services::claude`,
 two in `services::codex` and one in `services::herdr_launch`). Restart adoption
-(`watchers::lifecycle::restore::restore_tmux_watchers`), manual rebind
-(`recovery_engine::manual_rebind`), and every recovery path write none. A session
+(`watchers::lifecycle::restore::restore_tmux_watchers`) and every recovery path
+write none. A session
 whose marker is absent when Enforce goes live stays `Unknown` — and therefore
 denied — for the rest of that tmux session's life, and the automatic repair that
 would normally recycle it is exactly what the deny blocks.
@@ -95,8 +95,8 @@ teardown leaves a live session with no marker, and nothing re-mints it.
 
 ## What a Deny Actually Does
 
-A deny is a refusal, never a partial mutation. Both sites run their flock-held
-pin verification before the registry CAS, and after T3-A1 those callbacks are
+A deny is a refusal, never a partial mutation. This site runs its flock-held
+pin verification before the registry CAS, and after T3-A1 its callback is
 pure (`|_| Ok(CommitEvidence::…)`): `inflight::commit_destructive_cancel_locked`
 verifies identity, `updated_at` and `save_generation` and returns an outcome
 without writing the row. So the guarantee is a **no-write** one, and it is about
@@ -112,14 +112,6 @@ absence of a list here is not a claim that there is only one, or that any
 particular other path removes the entry first. After a deny you may state that
 this path wrote nothing; you may **not** state that the incumbent watcher is
 still relaying.
-
-**`relay_recovery_dead_frontier_cancel`** — `cancel_and_remove_channel_if_current`
-returns `false`, logging `relay recovery skipped finalizer after committed
-cancel; expected watcher was not current` at `warn`, skipping both
-`finalize_cancelled_watcher_owner_turn` and
-`inflight::clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence`,
-then falling through to `reattach_apply::apply_rebind`. The recovery attempt
-degrades to the non-destructive rebind rather than failing outright.
 
 **`tui_direct_stale_foreign_cancel`** — `remove_tmux_session_if_current` returns
 `None`, logging `tui_direct_pending_start: stale FOREIGN cancel committed but
@@ -245,8 +237,8 @@ session you have established to be marker-absent must be either **recycled** —
 reset the session so the next turn
 spawns fresh and `stamp_spawn_markers` mints a nonce
 (`commands::control::reset_managed_process_session` / `recreate_tmux_session`,
-both unfenced in every mode) — or **accepted**, knowingly left with its two
-fenced repair paths disabled for the rest of that session's life, with session
+both unfenced in every mode) — or **accepted**, knowingly left with its fenced
+repair path disabled for the rest of that session's life, with session
 name and owning channel recorded.
 
 Do **not** hand-write a `.spawn_nonce`. The nonce is the identity of a specific
@@ -263,17 +255,15 @@ effect) — a host where it is broken turns the revert into a restart.
 ### 5. Record the baseline
 
 For the window immediately before the flip: the count of
-`tui_direct_pending_start.backstop_abort_foreign_inflight_live` events; the count
-of `relay recovery skipped finalizer after committed cancel` warnings (a rate,
-not a boolean — a plain pointer/binding miss also produces it); and step 2's
-limitation, restated for the record: no marker-absent session list was produced,
-because no procedure produces one.
+`tui_direct_pending_start.backstop_abort_foreign_inflight_live` events; and
+step 2's limitation, restated for the record: no marker-absent session list was
+produced, because no procedure produces one.
 
 ## The Flip
 
 1. Set `runtime.execution_identity_mode: enforce` in the live `agentdesk.yaml`.
 2. Do not restart; the next fenced decision reads the new value.
-3. Watch the two signals from step 5 for the first full turn cycle on the busiest
+3. Watch the signal from step 5 for the first full turn cycle on the busiest
    channel before widening.
 
 ## Reverting
@@ -296,7 +286,7 @@ path.
 `#[cfg(not(unix))]` shim pair: `capture_session_spawn_nonce` returns `None`, and
 `destruction_permitted_under_identity` reduces to
 `!mode.denies_on_incarnation_mismatch()`. So under `Enforce` a non-unix host
-**refuses both fenced paths unconditionally**, and under `Observe` it records
+**refuses the fenced path unconditionally**, and under `Observe` it records
 **nothing** — the shim never calls `record_incarnation_observation`, so a window
 observed there yields zero mismatches *and* zero samples, which the promotion
 formula's P4 floor exists to reject. Both are stated on
@@ -304,14 +294,12 @@ formula's P4 floor exists to reject. Both are stated on
 
 ## What Enforce Does Not Cover
 
-- **10 of the 12 production registry removals.** The `registry_remove` category
-  of `scripts/destructive_call_site_baseline.json` records 12 removals across 9
-  files. The fence covers one in `relay_recovery/apply.rs` and one in
-  `tui_direct_pending_start/foreign_recovery.rs`. Every other entry is unchanged in every mode —
-  including the **second** `relay_recovery/apply.rs` removal, the
-  `shared.tmux_watchers.remove(&channel)` in the idle-tmux-reattach branch of the
-  same `ReattachWatcher` arm, which cancels a watcher with no identity conjunct
-  at all.
+- **5 of the 6 production registry removals.** The `registry_remove` category
+  of `scripts/destructive_call_site_baseline.json` records 6 removals across 5
+  files. The fence covers the single site in
+  `src/services/discord/tui_direct_pending_start/foreign_recovery.rs`
+  (`tui_direct_stale_foreign_cancel`); every other entry is unchanged in every
+  mode.
 - **Every `tmux_kill`, `process_kill`, and unfenced `watcher_cancel` site** in
   that same baseline.
 - **The A → B → A readmission** and **same-incarnation emission races** — see the
