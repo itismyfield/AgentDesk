@@ -1139,7 +1139,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 })
                 .collect();
             assert!(
-                replayed.len() >= observed.len() && replayed[..observed.len()] == observed[..],
+                replayed.len() >= observed.len()
+                    && replayed.iter().zip(observed).all(|(seen, recorded)| {
+                        seen[0] == recorded[0]
+                            && seen[1] == recorded[1]
+                            && (recorded[2].is_null() || seen[2] == recorded[2])
+                    }),
                 "replayed binding chain {replayed:?} differs from the recorded {observed:?}"
             );
         }

@@ -584,7 +584,7 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `startup` | 실행 직후 사건 목록. 없으면 `["create", {"hook":"SessionStart"}]` |
 | `steps` | Discord 표식별 `{"answer", "events"}`. `events`가 없으면 `user`·UserPromptSubmit·`answer`·Stop·`ready` |
 | `inputs` | Discord 입력 시각표. `at_ms`는 직전 입력 뒤 밀리초, `redeliver`는 같은 이벤트 재전송, `after_text`는 그 답이 보인 뒤 보낸다는 뜻 |
-| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다 |
+| `observed_binding` | 운영 `binding_events`의 `[대상 종류, cause, hook_event]` 열. 시험이 재생 결과와 앞부분을 대조한다. 기록에 hook_event가 없는 행은 대상 종류와 cause만 맞춘다 |
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
 사건은 `at_ms`(그 목록 시작 뒤 누적 밀리초)를 가질 수 있고 기록된 순서대로 실행된다.
