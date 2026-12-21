@@ -256,16 +256,16 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
 struct FallbackCount;
 impl FallbackCount {
     fn new() -> Self {
-        *COUNTED_DISPATCHES.lock().unwrap() = Some((CHANNEL, 0));
+        *COUNTED_FALLBACKS.lock().unwrap() = Some((CHANNEL, 0));
         Self
     }
     fn assert_none(&self) {
-        assert_eq!(*COUNTED_DISPATCHES.lock().unwrap(), Some((CHANNEL, 0)));
+        assert_eq!(*COUNTED_FALLBACKS.lock().unwrap(), Some((CHANNEL, 0)));
     }
 }
 impl Drop for FallbackCount {
     fn drop(&mut self) {
-        *COUNTED_DISPATCHES.lock().unwrap() = None;
+        *COUNTED_FALLBACKS.lock().unwrap() = None;
     }
 }
 
