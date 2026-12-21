@@ -437,7 +437,7 @@ fn repair_responses_preserve_unmeasured_results() {
                 replace(&mut response, "fix_safety", value);
                 let report = repair_response_report(response.clone(), context);
                 let action = &report.fixes[0];
-                assert_eq!(action.fix_safety, "not_fixable", "{response}");
+                assert_eq!(action.fix_safety, FixSafety::NotFixable, "{response}");
                 assert_eq!(action.safety_gate, "safety_classification_unavailable");
                 assert_eq!(
                     action.skipped_reason.as_deref(),
@@ -447,8 +447,8 @@ fn repair_responses_preserve_unmeasured_results() {
                 assert_eq!(action.skipped, status == "skipped");
                 assert!(!report.ok && !report.fix_applied);
                 assert_eq!(report.summary.failed, 1);
-                assert_eq!(report.checks[0].status, "fail");
-                assert_eq!(report.checks[0].fix_safety, "not_fixable");
+                assert_eq!(report.checks[0].status, Fail);
+                assert_eq!(report.checks[0].fix_safety, FixSafety::NotFixable);
                 assert!(
                     report.checks[0]
                         .detail
@@ -476,7 +476,7 @@ fn repair_responses_preserve_unmeasured_results() {
                 let report = repair_response_report(response.clone(), context);
                 assert_eq!(report.fixes[0].status, "failed", "{response}");
                 assert_eq!(report.fixes[0].safety_gate, "repair_status_unavailable");
-                assert_eq!(report.fixes[0].fix_safety, "not_fixable");
+                assert_eq!(report.fixes[0].fix_safety, FixSafety::NotFixable);
                 assert!(!report.ok && !report.fix_applied);
                 assert_eq!(report.summary.failed, 1);
                 assert!(report.checks[0].detail.contains(&format!("status/{code}")));
@@ -518,14 +518,14 @@ fn repair_responses_preserve_measured_safety_and_gates() {
             assert_eq!(action.evidence.as_ref().unwrap()["repair"], response);
             assert!(action.detail.contains(wire) && action.detail.contains(gate));
             if status == "partial_repair" {
-                assert_eq!(action.fix_safety, "explicit_restart_required");
+                assert_eq!(action.fix_safety, FixSafety::ExplicitRestartRequired);
                 assert_eq!(action.safety_gate, "partial_repair_requires_operator");
                 assert!(action.requires_explicit_consent);
                 assert!(action.detail.contains("operator follow-up required"));
             } else {
-                assert_eq!(action.fix_safety, wire);
+                assert_eq!(action.fix_safety, expected);
                 assert_eq!(action.safety_gate, gate);
-                assert_eq!(report_display::fix_action(action).fix_safety, expected);
+                assert_eq!(serde_json::to_value(action).unwrap()["fix_safety"], wire);
             }
         }
     }
@@ -590,10 +590,10 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         &[check],
         &[],
     );
-    assert_eq!(report.checks[0].fix_safety, "safe_idle_tmux_repair");
+    assert_eq!(report.checks[0].fix_safety, FixSafety::SafeIdleTmuxRepair);
     assert_eq!(
-        report_display::check(&report.checks[0]).fix_safety,
-        FixSafety::SafeIdleTmuxRepair
+        serde_json::to_value(&report.checks[0]).unwrap()["fix_safety"],
+        "safe_idle_tmux_repair"
     );
 }
 

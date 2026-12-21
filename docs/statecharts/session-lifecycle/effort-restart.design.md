@@ -108,7 +108,7 @@ S4b 첫 리뷰의 P1 3건을 반영한 계약이다. 근거와 cutpoint별 표�
 현재 judged_stop.rs:406-430은 A token이 이미 정산된 공백에서 NoActiveTurn/SessionStop을 돌려줄 수 있다. 따라서 기존 stop 함수를 호출한다는 선언만으로 pending C가 취소되지 않는다. S6의 effort_restart/cancel child를 다음 경로에 최소 호출로 연결한다.
 
 - slash/text stop: turn_stop/judged_stop.rs:300 begin_user_stop 직전의 사용자 stop 목적에서 해당 채널 pending C intent의 cancel revision을 기록한다. text_commands.rs:20도 같은 의미를 따른다.
-- HTTP nonforce Cancel: queue/herdr_stop.rs:12와 cancel_effects.rs:78의 local/holder 경로에서 같은 pending intent를 닫는다. stop은 기존 사용자 B를 purge하지 않는다.
+- HTTP nonforce Cancel: queue.rs와 cancel_effects.rs:78의 local/holder 경로에서 같은 pending intent를 닫는다. stop은 기존 사용자 B를 purge하지 않는다.
 - clear: control.rs:510 및 control/clear_teardown.rs:138의 기존 discard 지점과 함께 그 native session에 묶인 C만 취소한다. explicit clear의 원래 discard 범위는 보존한다.
 - force Cancel/Terminate: queue/http_force.rs:51와 herdr_terminate scoped postlude가 capture한 operation/exec와 일치할 때만 닫는다. old nonce 요청으로 새 execution/intent를 취소하지 않는다.
 
@@ -329,7 +329,7 @@ prod 파일(신규 child 포함):
 - src/services/discord/commands/control.rs
 - src/services/discord/commands/control/clear_teardown.rs
 - src/services/discord/commands/text_commands.rs
-- src/services/queue/herdr_stop.rs
+- src/services/queue.rs
 - src/services/queue/cancel_effects.rs
 - src/services/queue/http_force.rs
 - src/services/discord/herdr_terminate/effort_restart.rs
@@ -566,11 +566,11 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | 모델 우선순위 | discord/commands/config.rs:78-91 | runtime override > dispatch role > role-map > provider default |
 | model snapshot | discord/commands/config.rs:236-270 | 실제 turn이 읽는 동일 모델 계산 |
 | model for turn | discord/commands/config.rs:293-305,329-335 | default일 때 provider runtime_model, 그 외 명시 모델 |
-| Codex default | domain/provider/catalog/rows.rs:38-65 | runtime_model=None, 기본 모델명 코드에 고정되어 있지 않음 |
+| Codex default | domain/provider/catalog.rs | runtime_model=None, 기본 모델명 코드에 고정되어 있지 않음 |
 | -m 생성 | codex.rs:432-436 | 명시 모델이 있을 때만 -m 전달 |
 | Codex catalog | discord/model_catalog.rs:98-153 | fallback은 과거 gpt-5.x 목록이며 지원 effort 정보 없음 |
 | dynamic catalog | discord/model_catalog.rs:173-185,324-362 | cache schema는 slug/display_name/visibility만 읽어 effort 정보를 버림 |
-| default resolver | `src/domain/provider/value_methods.rs` (`default_model_behavior`) | Codex 기본 동작은 공급자 카탈로그에서 읽는다 |
+| default resolver | `src/domain/provider.rs` (`default_model_behavior`) | Codex 기본 동작은 공급자 카탈로그에서 읽는다 |
 
 운영 설정 금지 아래 특정 운영 채널이 Astra/Sol인지 확정할 수 없다. 코드가 모델을 고정하지 않으므로 실제 채널 모델 지원을 `모두 ultra 지원`으로 판정하면 안 된다. 변경 command는 turn과 같은 effective_model_snapshot을 고정하고 해당 모델의 provider-native 지원 목록을 받아 교집합을 만든다. 명시 모델/지원 metadata가 없거나 default alias가 정확히 해석되지 않으면 ultra를 거절하고 현재 모델을 유지한다. 기존 catalog cache parser에 `supported_reasoning_levels`를 보존하는 child helper를 추가하는 방법이 작지만, cache가 해당 launch account의 것인지와 absent metadata 정책은 구현 시험으로 고정해야 한다. 모델 capability를 주어진 slug 목록으로 추측하거나 `max`까지 전 모델 공통이라고 가정하지 않는다.
 
@@ -665,7 +665,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | 기존 `/restart` | `src/services/discord/commands/restart.rs:216`, `:223`, `:237` | host refusal 먼저, inflight 경고·cancel, resume 지원 provider는 ID를 유지해 reset 후 seed turn. seed 자동입력 책임까지 있으나 generic reset은 verified Codex/Herdr 제한과 새 marker 계약을 그대로 따라야 함 |
 | `/stop` slash | `src/services/discord/commands/control.rs:617`, `:637`, `:668`, `:682`; `commands/stop.rs:84` | 원격 holder cancel forwarding/revalidate 이후 begin_user_stop. acknowledgement 뒤 finish에서 실제 stop 후 queue consequence |
 | text `!stop` / `!clear` | `src/services/discord/commands/text_commands.rs:20`, `:102` | 같은 begin_user_stop·clear 본체를 사용. 자동 continuation 중 이 입력이 들어와도 기존 stop 정책을 넓히지 말 것 |
-| HTTP 일반 Cancel | `src/services/queue/herdr_stop.rs:12`, `:24`; `src/services/queue/cancel_effects.rs:78` | nonforce live Herdr는 holder `/stop`; confirmed publish 뒤 기존 queue drain. 강제 cancel은 별도 purge 계약 |
+| HTTP 일반 Cancel | `src/services/queue.rs`; `src/services/queue/cancel_effects.rs:78` | nonforce live Herdr는 holder `/stop`; confirmed publish 뒤 기존 queue drain. 강제 cancel은 별도 purge 계약 |
 | HTTP force Cancel | `src/services/queue/http_force.rs:30`, `:52`; `src/services/queue/cancel_effects.rs:256` | 선택한 Herdr 실행을 terminate exclusion 안에서 retire하고 큐 purge하는 사용자 의도. effort에서 호출하면 큐 보존 계약 위반 |
 | HTTP Terminate | `src/server/routes/herdr_terminate.rs:40`, `:93`; `src/services/discord/herdr_terminate.rs:400`, `:679` | exact execution nonce 대상 종료. 이 서비스의 scoped core만 재사용 가능하며 force cancel/dispatch fail/retry postlude는 붙이지 않음 |
 | physical Herdr terminate core | `src/services/discord/herdr_terminate.rs:436`, `:453`, `:478`, `:486`, `:568`, `:580`, `:600` | row/owner/nonce 일치→captured token/actor→transition→fence→row 재확인→end 관찰→retire CAS→hold 해제→captured finalizer. successor를 잘못 끊지 않도록 identity를 매 단계 고정 |

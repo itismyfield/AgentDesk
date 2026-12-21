@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
 use crate::services::provider_cli::ProviderCliChannel;
+use crate::services::provider_cli::registry::ProviderChannels;
 use crate::services::provider_cli::upgrade::{advance_to, new_migration_state, transition};
 
 #[test]
@@ -119,7 +120,7 @@ fn promote_provider_migration_short_circuits_when_already_migrated() {
 
     assert_eq!(state, before);
     assert!(
-        super::super::io::load_migration_state(dir.path(), "codex")
+        super::super::registry::load_migration_state(dir.path(), "codex")
             .unwrap()
             .is_none()
     );
@@ -186,7 +187,7 @@ fn promote_provider_migration_advances_and_promotes_registry_when_guard_clear() 
     .unwrap();
 
     assert_eq!(state.state, MigrationState::ProviderAgentsMigrated);
-    let persisted = super::super::io::load_migration_state(dir.path(), "codex")
+    let persisted = super::super::registry::load_migration_state(dir.path(), "codex")
         .unwrap()
         .unwrap();
     assert_eq!(persisted.state, MigrationState::ProviderAgentsMigrated);
@@ -203,7 +204,7 @@ fn promote_provider_migration_respects_guard_blocked_override_scope() {
         [(true, false, false), (false, true, true)]
     {
         let dir = tempfile::tempdir().unwrap();
-        let launch_path = super::super::paths::launch_artifacts_dir(dir.path());
+        let launch_path = super::super::registry::launch_artifacts_dir(dir.path());
         std::fs::create_dir_all(launch_path.parent().unwrap()).unwrap();
         std::fs::write(&launch_path, "not-a-directory").unwrap();
 

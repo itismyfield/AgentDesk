@@ -30,8 +30,8 @@ ALWAYS_ON = "### Always-on (필터 없음)"
 # `services::health_diagnostics`.
 ONE_HOP_IMPORTS = """defaults.json src/config.rs
     src/services/observability/mod.rs
-    src/services/git/commit_resolver.rs src/services/platform/mod.rs
-    src/config_live_reload.rs src/services/dispatch_gate.rs
+    src/services/git/mod.rs src/services/platform/mod.rs
+    src/config_live_reload.rs
     src/services/session_activity.rs""".split()
 SUPPORTED_SEGMENT = re.compile(r"^[A-Za-z0-9._-]*\*?[A-Za-z0-9._-]*$")
 

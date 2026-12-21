@@ -499,8 +499,7 @@ fn result_card(
     format!("📬 **위임 결과** · `{worker}` · {outcome}{blocked}\n{body}{action}\n-# origin `{id}`")
 }
 
-/// Stages a result card for each recently ended delegation without one, from committed receipts
-/// alone, so any writer or restart is covered; the origin-keyed dedupe keeps it to one.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     publish_result_card_batch(pool)
         .await

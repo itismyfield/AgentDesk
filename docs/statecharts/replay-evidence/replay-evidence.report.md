@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/replay_disposition/write/settle.rs -->
 # Replay evidence authority
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_decision.rs -->
 

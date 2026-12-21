@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::services::tui_input::input_key::is_discord_key;
 
-const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
+pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
 /// A line captured while a lock may be held: message, stage, capture time in ms, wait in ms.
 struct Line<'a> {
@@ -177,15 +177,6 @@ impl Span {
     pub fn defer(self, result: &'static str) {
         if let Some(line) = self.line(result, None) {
             defer_line(line);
-        }
-    }
-
-    pub fn capture_exact(self, result: &'static str) -> impl FnOnce() {
-        let line = self.line(result, None);
-        move || {
-            if let Some(line) = line.filter(|line| is_discord_key(line.message)) {
-                write_line(line.message, &line, None);
-            }
         }
     }
 }

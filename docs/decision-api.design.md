@@ -35,7 +35,7 @@
 
 handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 때 한 번 설치한다. 미설치 getter는 `Off(NotInstalled)`를 반환하므로 독립 CLI/시험이 키를 요구하지 않는다. `AppState` 필드와 전체 리터럴은 바꾸지 않는다. 소비자 진입점은 설치된 handle을 얻고 내부 helper에 `&DecisionGate`를 전달하며, 시험은 fake handle을 직접 주입한다. 프로세스 수명 handle 외에 새 실행기·DB 표·영구 요청 registry를 추가하지 않는다. G 단독으로는 키 조회를 활성화하지 않고 첫 소비자 I 착지에서 기동 배선과 함께 켠다.
 
-이미 main에 있는 것은 재구현하지 않는다: `reqwest` 의존성(`Cargo.toml:98`), 공통 환경 비밀 등록(`src/config.rs`, `src/utils/redact.rs:225`의 `API_KEY` 패턴), 비동기 GitHub CLI deadline·kill-on-drop(`src/github/mod.rs:110`, `:145`). 이것들은 접점 자체나 중복 판정이 이미 구현됐다는 뜻은 아니다.
+이미 main에 있는 것은 재구현하지 않는다: `reqwest` 의존성(`Cargo.toml:98`), 공통 환경 비밀 등록(`src/config.rs`, `src/utils/redact.rs:220`의 `API_KEY` 패턴), 비동기 GitHub CLI deadline·kill-on-drop(`src/github/mod.rs:110`, `:145`). 이것들은 접점 자체나 중복 판정이 이미 구현됐다는 뜻은 아니다.
 
 ### 1.2 입력·출력 계약
 
@@ -107,7 +107,7 @@ DNS/연결/전송/본문 수신·decode와 대체 키 호출은 같은 판정 de
 
 1. `src/cli/dcserver.rs:839`의 진입 직후, child 실행(`:878`)·census thread(`:924`)·Tokio runtime(`:926`)보다 앞에서 환경키를 메모리 전용 비밀 타입(SecretString류)으로 옮기고 환경에서 제거한다. 이후 child를 띄우기 전에 완료한다. Rust 2024의 env 제거는 바이너리의 초기 단일 스레드 경로에서만 수행하며, 이미 스레드가 있는 library/test harness 경로에서 이 전역 env 변환 helper를 호출하지 않는다. 시험은 격리 subprocess에서 수행하고 소비자 단위 시험에는 비밀 seed/fake handle만 주입한다.
 2. 환경키가 없으면 비동기 기동 단계에서 해당 참조를 `agent-op read`로 한 번 조회한다. 두 조회는 병렬로 실행하며 각각 8초로 제한한다. 직접 소유한 child에 `kill_on_drop(true)`를 걸고 stderr는 null로 버리며 stdout만 메모리에 받는다. timeout/기동 취소 때 소유 child만 kill/wait한다. SIGTERM 중 lookup을 보호하려면 기동 취소 분기와 조회 future를 함께 await하고 회수 후 기동을 중단해야 한다. 늦게 설치되는 기존 bot SIGTERM handler(`src/services/discord/runtime_bootstrap/shutdown.rs:5`)가 이 구간을 이미 보호한다고 가정하지 않는다. I의 격리 취소 시험으로 이 배선을 고정한다. kill_on_drop만으로 프로세스 강제 종료 시 Drop이 실행된다고 주장하지 않는다.
-3. 키는 handle 메모리에만 보관한다. 환경에서 지웠으므로 자동 env redaction만 믿지 않고 `src/utils/redact.rs:187`의 `register_known_secret`에 메모리 키를 명시 등록한다. agent-op 성공값에도 같다. Debug/Serialize에서 제외하고 HTTP 헤더는 sensitive로 표시한다. argv·파일·설정·응답·로그에는 키를 남기지 않는다.
+3. 키는 handle 메모리에만 보관한다. 환경에서 지웠으므로 자동 env redaction만 믿지 않고 `src/utils/redact.rs:182`의 `register_known_secret`에 메모리 키를 명시 등록한다. agent-op 성공값에도 같다. Debug/Serialize에서 제외하고 HTTP 헤더는 sensitive로 표시한다. argv·파일·설정·응답·로그에는 키를 남기지 않는다.
 4. key/lookup 실패는 기동 실패가 아니다. 키 없는 handle은 `Off(MissingKey)`이고 Gemini 호출·반복 경고 0으로 원래 규칙을 실행한다. 설치된 key 상태는 다음 재기동까지 고정하며 요청 경로에서 agent-op를 재호출하지 않는다. G에는 비활성 기반/fixture만 두고, 이 production 조회와 install 배선은 첫 실제 소비자 I와 함께 활성화한다.
 
 정상 바이너리 경로는 `src/main.rs:12` → `src/lib.rs:257` → `src/cli/run.rs:148` → 위 진입점이며, 초기 `process_boot`는 OnceLock/시각/UUID 관측뿐이다(`src/services/process_boot.rs:10`). env 제거 보장은 **이후 child 환경 상속 차단**이다. 처음부터 env에 들어온 값의 OS process-view/메모리 원본 소거까지 보장하지 않는다. 기존 `src/cli/dcserver.rs:270`의 process 관측 경로는 넓히지 않는다.

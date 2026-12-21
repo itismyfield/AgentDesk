@@ -319,11 +319,3 @@ use adk_test_support::test_support;
 pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
 }
-
-/// Dormant iMessage reply contracts for admission and claim/ACK integration.
-pub mod imsg_reply {
-    pub use crate::db::imsg_reply::{
-        AckOutcome, Action, ActionAck, ClaimAction, Obligation, Purpose, ack_action, bind_consumed,
-        claim_action, read_action, read_obligation,
-    };
-}

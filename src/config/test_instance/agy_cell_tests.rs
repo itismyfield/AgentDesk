@@ -169,7 +169,7 @@ fn agy_login_declaration_refuses_foreign_homes_and_profile_mismatch() {
 #[test]
 fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
     let (_temp, root, home) = super::super::login_test_support::claude_login_fixture(false);
-    let slot = super::super::claude_slot::directory(&home, 2);
+    let slot = super::super::slots::directory(&home, "claude", 2);
     let login = |mode: &str, dir: &std::path::Path| {
         json!({"mode": mode, "account_slot": 2, "login_home": home, "config_dir": dir,
                "cli": home.join(".local/bin/claude")})
@@ -185,16 +185,16 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
         super::super::environment::load_for_test(&root, &manifest, &config).is_ok()
     };
     let data = root.join("home/.adk/profiles/claude/test-claude");
-    assert!(loads(login(super::super::claude_slot::MODE, &data)));
+    assert!(loads(login(super::super::slots::MODE, &data)));
     assert!(loads(login("default_active", &data)));
     for operating in [
         home.join(".claude"),
         home.join(".claude-swap-backup"),
         slot.clone(),
-        super::super::claude_slot::directory(&home, 3),
+        super::super::slots::directory(&home, "claude", 3),
     ] {
         assert!(
-            !loads(login(super::super::claude_slot::MODE, &operating)),
+            !loads(login(super::super::slots::MODE, &operating)),
             "{operating:?}"
         );
     }
@@ -202,20 +202,20 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
 
     std::fs::create_dir_all(&slot).unwrap();
     std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(!super::super::claude_slot::logged_in(&slot));
+    assert!(!super::super::slots::claude_logged_in(&slot));
     let credentials = slot.join(".credentials.json");
     std::fs::write(&credentials, "SYNTHETIC_SLOT_LOGIN").unwrap();
     // Write-only bytes: admission succeeds without any read of the login material.
     std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o200)).unwrap();
-    assert!(super::super::claude_slot::logged_in(&slot));
+    assert!(super::super::slots::claude_logged_in(&slot));
     std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!super::super::claude_slot::logged_in(&slot));
+    assert!(!super::super::slots::claude_logged_in(&slot));
     codex_slot_declaration_rejects_mismatched_metadata_and_receipt();
 }
 
 fn codex_slot_declaration_rejects_mismatched_metadata_and_receipt() {
     let (_temp, root, host) = super::super::login_test_support::claude_login_fixture(false);
-    let login_home = super::super::codex_slot::directory(&host, 2);
+    let login_home = super::super::slots::directory(&host, "codex", 2);
     let codex_home = root.join("home/.adk/profiles/codex/test-codex");
     let cli = host.join(".local/bin/codex");
     std::fs::write(&cli, "synthetic executable").unwrap();

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-use super::io::load_launch_artifacts;
+use super::registry::load_launch_artifacts;
 use super::registry::{LaunchArtifact, ProviderCliChannel};
 
 /// Preference order when selecting a canary agent:

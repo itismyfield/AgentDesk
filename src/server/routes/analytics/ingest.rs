@@ -156,13 +156,7 @@ pub(in crate::server::routes) async fn ingest(
             )
         })?;
     let data = snapshot.validated_payload(chrono::Utc::now().timestamp_millis())?;
-    let pool = pool.as_ref().ok_or_else(|| {
-        AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        )
-    })?;
+    let pool = super::super::respond::require_db_pool(pool.as_ref())?;
     let stored = super::analytics_service::api_usage::store_external_usage_pg(
         pool,
         &snapshot.provider,

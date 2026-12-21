@@ -34,13 +34,6 @@ impl IntakeFence {
     }
 }
 
-pub async fn saved_claude_session<'e>(
-    executor: impl sqlx::Executor<'e, Database = Postgres>,
-    channel_id: &str,
-) -> Result<bool, sqlx::Error> {
-    saved_provider_session(executor, "claude", channel_id).await
-}
-
 pub async fn saved_provider_session<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     provider: &str,

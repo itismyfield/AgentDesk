@@ -3,6 +3,9 @@
 //! Every Postgres await here runs under [`ProbedPool`](crate::services::hang_forensics::ProbedPool),
 //! so a watchdog kill line can say whether the health handler was inside one.
 
+use std::collections::HashMap;
+use std::future::Future;
+
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
@@ -31,10 +34,35 @@ pub async fn probe_server_up(pg_pool: Option<&PgPool>) -> bool {
 }
 
 pub async fn load_health_kv_meta(pg_pool: Option<&PgPool>) -> Option<HealthKvMeta> {
-    match ProbedPool::wrap(pg_pool) {
-        Some(pg_pool) => request_batch::load_health_kv_meta(pg_pool).await,
-        None => Some(HealthKvMeta::default()),
+    let Some(probed) = ProbedPool::wrap(pg_pool) else {
+        return Some(HealthKvMeta::default());
+    };
+    let keys = [CONFIG_AUDIT_KEY, RUNTIME_CONFIG_KEY];
+    let rows = probed
+        .probe(
+            |pool| sqlx::query(HEALTH_KV_QUERY).bind(&keys[..]).fetch_all(pool),
+            Result::is_ok,
+        )
+        .await
+        .ok()?;
+    let mut values = HashMap::new();
+    for row in rows {
+        if let (Ok(key), Ok(Some(raw))) = (
+            row.try_get::<String, _>("key"),
+            row.try_get::<Option<String>, _>("value"),
+        ) {
+            values.insert(key, raw);
+        }
     }
+    let parsed = |key: &str| {
+        values
+            .get(key)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    };
+    Some(HealthKvMeta {
+        config_audit: parsed(CONFIG_AUDIT_KEY),
+        runtime_config: parsed(RUNTIME_CONFIG_KEY),
+    })
 }
 
 pub async fn is_recent_cluster_worker(
@@ -74,9 +102,34 @@ pub async fn is_recent_cluster_worker(
         == Some("worker")
 }
 
-mod request_batch;
-mod session_state;
-pub use request_batch::{HealthKvMeta, SessionLookups};
+const HEALTH_KV_QUERY: &str = "SELECT key, value FROM kv_meta WHERE key = ANY($1)";
+
+const MAILBOX_SESSIONS_QUERY: &str = "SELECT DISTINCT ON (thread_channel_id)
+            thread_channel_id, agent_id, provider, status, active_dispatch_id
+       FROM sessions
+      WHERE thread_channel_id = ANY($1::text[])
+      ORDER BY thread_channel_id, last_heartbeat DESC NULLS LAST, id DESC";
+
+const CONFIG_AUDIT_KEY: &str = "config_audit_report";
+const RUNTIME_CONFIG_KEY: &str = "runtime-config";
+
+pub type SessionLookups = HashMap<u64, Result<Option<ChannelSessionState>, String>>;
+
+#[derive(Debug, Default)]
+pub struct HealthKvMeta {
+    pub config_audit: Option<serde_json::Value>,
+    pub(crate) runtime_config: Option<serde_json::Value>,
+}
+
+impl HealthKvMeta {
+    pub fn dispatch_gate_overrides(&self) -> (Option<bool>, Option<u64>) {
+        let (enabled, danger, _stale) =
+            crate::services::provider_usage::policy::persisted_runtime_overrides(
+                self.runtime_config.as_ref(),
+            );
+        (enabled, danger)
+    }
+}
 
 pub async fn load_channel_session_state(
     pg_pool: Option<&PgPool>,
@@ -84,7 +137,7 @@ pub async fn load_channel_session_state(
 ) -> Result<Option<ChannelSessionState>, String> {
     let pool = pg_pool.ok_or_else(|| "postgres pool unavailable".to_string())?;
     let channel_id = channel_id.to_string();
-    session_state::load_with(
+    load_session_with(
         sqlx::query(
             "SELECT agent_id, provider, status, active_dispatch_id, thread_channel_id
                FROM sessions
@@ -126,7 +179,12 @@ pub async fn mark_channel_sessions_disconnected(
 
 /// The mailbox channels of a detail body, as [`enrich_mailbox_sessions`] reads them.
 pub fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
-    session_state::mailbox_channels(json)
+    json.get("mailboxes")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mailbox| mailbox.get("channel_id")?.as_u64())
+        .collect()
 }
 
 /// The latest session row of every channel in one read.
@@ -134,13 +192,29 @@ pub async fn load_mailbox_session_states(
     pg_pool: Option<&PgPool>,
     channels: &[u64],
 ) -> SessionLookups {
-    match ProbedPool::wrap(pg_pool) {
-        Some(pg_pool) => request_batch::load_channel_session_states(pg_pool, channels).await,
-        None => channels
+    let Some(probed) = ProbedPool::wrap(pg_pool) else {
+        return channels
             .iter()
             .map(|channel| (*channel, Err("postgres pool unavailable".to_string())))
-            .collect(),
-    }
+            .collect();
+    };
+    let mut keys: Vec<String> = channels.iter().map(u64::to_string).collect();
+    keys.sort();
+    keys.dedup();
+    let rows = probed
+        .probe(
+            |pool| {
+                sqlx::query(MAILBOX_SESSIONS_QUERY)
+                    .bind(&keys)
+                    .fetch_all(pool)
+            },
+            Result::is_ok,
+        )
+        .await
+        .map_err(|error| format!("query channel sessions: {error}"));
+    map_session_rows(channels, rows, |row: &sqlx::postgres::PgRow, field| {
+        row.try_get::<Option<String>, _>(field)
+    })
 }
 
 /// One health request's session lookups; `not_started` when the deadline passed before they began.
@@ -152,7 +226,7 @@ pub struct MailboxSessions {
 /// Writes each mailbox row's session fields, or its `session_lookup_error`, from `sessions`.
 pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &MailboxSessions) {
     let cause = sessions.not_started.then_some("not_started");
-    session_state::enrich_with(json, cause, |channel_id| {
+    enrich_with(json, cause, |channel_id| {
         std::future::ready(
             sessions
                 .lookups
@@ -162,6 +236,127 @@ pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &Ma
         )
     })
     .await;
+}
+
+fn map_session_rows<R>(
+    channels: &[u64],
+    rows: Result<Vec<R>, String>,
+    read: impl Fn(&R, &str) -> Result<Option<String>, sqlx::Error>,
+) -> SessionLookups {
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => {
+            return channels
+                .iter()
+                .map(|channel| (*channel, Err(error.clone())))
+                .collect();
+        }
+    };
+    let mut found = HashMap::new();
+    let mut unattributed = None;
+    for row in &rows {
+        match read(row, "thread_channel_id") {
+            Ok(Some(key)) => {
+                found.insert(key, decode_session(row, &read));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                unattributed = Some(format!("decode session thread_channel_id: {error}"));
+            }
+        }
+    }
+    channels
+        .iter()
+        .map(|channel| {
+            let lookup = match found.get(&channel.to_string()) {
+                Some(decoded) => decoded.clone().map(Some),
+                None => unattributed.clone().map_or(Ok(None), Err),
+            };
+            (*channel, lookup)
+        })
+        .collect()
+}
+
+async fn load_session_with<R>(
+    fetch: impl Future<Output = Result<Option<R>, sqlx::Error>>,
+    read: impl Fn(&R, &str) -> Result<Option<String>, sqlx::Error>,
+) -> Result<Option<ChannelSessionState>, String> {
+    let Some(row) = fetch
+        .await
+        .map_err(|error| format!("query channel session: {error}"))?
+    else {
+        return Ok(None);
+    };
+    decode_session(&row, read).map(Some)
+}
+
+fn decode_session<R>(
+    row: &R,
+    read: impl Fn(&R, &str) -> Result<Option<String>, sqlx::Error>,
+) -> Result<ChannelSessionState, String> {
+    let get = |field| read(row, field).map_err(|error| format!("decode session {field}: {error}"));
+    Ok(ChannelSessionState {
+        agent_id: get("agent_id")?,
+        provider: get("provider")?,
+        status: get("status")?,
+        active_dispatch_id: get("active_dispatch_id")?,
+        thread_channel_id: get("thread_channel_id")?,
+    })
+}
+
+async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, String>>>(
+    json: &mut serde_json::Value,
+    cause: Option<&'static str>,
+    mut lookup: impl FnMut(u64) -> F,
+) {
+    let Some(mailboxes) = json
+        .get_mut("mailboxes")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for mailbox in mailboxes {
+        let Some(channel_id) = mailbox
+            .get("channel_id")
+            .and_then(serde_json::Value::as_u64)
+        else {
+            continue;
+        };
+        let result = lookup(channel_id).await;
+        mailbox["session_lookup_error"] = match &result {
+            Ok(_) => serde_json::Value::Null,
+            Err(error) => {
+                let mut unavailable = serde_json::json!({
+                    "safety_gate": "measurement_unavailable",
+                    "fix_safety": crate::domain::fix_safety::FixSafety::NotFixable,
+                    "message": error,
+                });
+                if let Some(cause) = cause {
+                    unavailable["cause"] = serde_json::json!(cause);
+                }
+                unavailable
+            }
+        };
+        if let Ok(Some(session)) = result {
+            let active_dispatch_present = session
+                .active_dispatch_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty());
+            mailbox["session_record_present"] = serde_json::json!(true);
+            mailbox["session_agent_id"] = serde_json::json!(session.agent_id);
+            mailbox["session_provider"] = serde_json::json!(session.provider);
+            mailbox["session_status"] = serde_json::json!(session.status);
+            mailbox["session_active_dispatch_id"] = serde_json::json!(session.active_dispatch_id);
+            mailbox["session_thread_channel_id"] = serde_json::json!(session.thread_channel_id);
+            if active_dispatch_present {
+                mailbox["active_dispatch_present"] = serde_json::json!(true);
+            }
+        } else {
+            mailbox["session_record_present"] = serde_json::json!(false);
+            mailbox["session_status"] = serde_json::Value::Null;
+            mailbox["session_active_dispatch_id"] = serde_json::Value::Null;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -276,3 +471,91 @@ mod tests {
         assert!(!super::is_recent_cluster_worker(None, "node-1", 30).await);
     }
 }
+
+#[cfg(test)]
+mod session_state_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn session_lookup_preserves_failures_and_absence_on_health_wire() {
+        for case in [
+            "query",
+            "agent_id",
+            "provider",
+            "status",
+            "active_dispatch_id",
+            "thread_channel_id",
+            "absent",
+            "null",
+            "blank",
+            "active",
+        ] {
+            let failed = !matches!(case, "absent" | "null" | "blank" | "active");
+            let lookup = load_session_with(
+                async {
+                    match case {
+                        "query" => Err(sqlx::Error::PoolTimedOut),
+                        "absent" => Ok(None),
+                        _ => Ok(Some(())),
+                    }
+                },
+                |_, field| {
+                    if field == case {
+                        return Err(sqlx::Error::ColumnDecode {
+                            index: field.into(),
+                            source: std::io::Error::other("injected decode failure").into(),
+                        });
+                    }
+                    Ok(match (field, case) {
+                        ("active_dispatch_id", "active") => Some(" dispatch-1 ".into()),
+                        ("active_dispatch_id", "blank") => Some(" \t ".into()),
+                        ("status", _) => Some("working".into()),
+                        _ => None,
+                    })
+                },
+            )
+            .await;
+            assert_eq!(lookup.is_err(), failed, "{case}: {lookup:?}");
+            if case == "absent" {
+                assert!(lookup.as_ref().unwrap().is_none());
+            }
+            let mut wire =
+                json!({"mailboxes": [{"channel_id": 77, "active_dispatch_present": false}]});
+            enrich_with(&mut wire, None, |channel| {
+                assert_eq!(channel, 77);
+                std::future::ready(lookup.clone())
+            })
+            .await;
+            let mailbox = &wire["mailboxes"][0];
+            if failed {
+                assert_eq!(
+                    mailbox["session_lookup_error"]["safety_gate"], "measurement_unavailable",
+                    "{case}: {wire}"
+                );
+                assert_eq!(mailbox["session_lookup_error"]["fix_safety"], "not_fixable");
+                assert!(
+                    mailbox["session_lookup_error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(if case == "query" { "query" } else { case })
+                );
+            } else {
+                assert!(mailbox["session_lookup_error"].is_null(), "{case}: {wire}");
+                assert_eq!(mailbox["session_record_present"], case != "absent");
+                assert_eq!(mailbox["active_dispatch_present"], case == "active");
+                if case == "absent" || case == "null" {
+                    assert!(mailbox["session_active_dispatch_id"].is_null());
+                }
+            }
+        }
+        assert!(super::load_channel_session_state(None, 77).await.is_err());
+    }
+}
+
+#[cfg(test)]
+#[path = "health_diagnostics/request_batch_pg_tests.rs"]
+mod request_batch_pg_tests;
+#[cfg(test)]
+#[path = "health_diagnostics/request_batch_tests.rs"]
+mod request_batch_tests;

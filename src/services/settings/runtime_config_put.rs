@@ -1,39 +1,65 @@
 use std::collections::HashSet;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::config::RuntimeSettingsConfig;
 
 use super::{RUNTIME_CONFIG_EXPLICIT_KEYS_META, explicit_runtime_config_keys};
 
-type RuntimeKey = (&'static str, &'static str, fn(&Value) -> bool);
+pub(super) struct RuntimeKey {
+    pub(super) key: &'static str,
+    pub(super) label_ko: &'static str,
+    accepts: fn(&Value) -> bool,
+    pub(super) default: fn() -> Value,
+    pub(super) yaml: fn(&RuntimeSettingsConfig) -> Option<Value>,
+}
 
 pub(super) const RUNTIME_KEYS: &[RuntimeKey] = &[
-    ("rateLimitWarningPct", "사용량 주의 표시 (%)", Value::is_u64),
-    ("rateLimitDangerPct", "사용량 위험 표시 (%)", Value::is_u64),
-    (
-        "rateLimitStaleSec",
-        "사용량 정보 유효 시간 (초)",
-        |v| v.is_u64() && v.is_i64(),
-    ),
-    (
-        "dispatchRateLimitGateEnabled",
-        "사용량이 많으면 자동 진행 멈추기",
-        Value::is_boolean,
-    ),
-    (
-        "dispatchRateLimitGateDangerPct",
-        "자동 진행을 멈출 사용량 (%)",
-        Value::is_u64,
-    ),
+    RuntimeKey {
+        key: "rateLimitWarningPct",
+        label_ko: "사용량 주의 표시 (%)",
+        accepts: Value::is_u64,
+        default: || json!(80),
+        yaml: |runtime| runtime.rate_limit_warning_pct.map(Value::from),
+    },
+    RuntimeKey {
+        key: "rateLimitDangerPct",
+        label_ko: "사용량 위험 표시 (%)",
+        accepts: Value::is_u64,
+        default: || json!(95),
+        yaml: |runtime| runtime.rate_limit_danger_pct.map(Value::from),
+    },
+    RuntimeKey {
+        key: "rateLimitStaleSec",
+        label_ko: "사용량 정보 유효 시간 (초)",
+        accepts: |value| value.is_u64() && value.is_i64(),
+        default: || json!(600),
+        yaml: |runtime| runtime.rate_limit_stale_sec.map(Value::from),
+    },
+    RuntimeKey {
+        key: "dispatchRateLimitGateEnabled",
+        label_ko: "사용량이 많으면 자동 진행 멈추기",
+        accepts: Value::is_boolean,
+        default: || json!(true),
+        yaml: |runtime| runtime.dispatch_rate_limit_gate_enabled.map(Value::from),
+    },
+    RuntimeKey {
+        key: "dispatchRateLimitGateDangerPct",
+        label_ko: "자동 진행을 멈출 사용량 (%)",
+        accepts: Value::is_u64,
+        default: || json!(100),
+        yaml: |runtime| runtime.dispatch_rate_limit_gate_danger_pct.map(Value::from),
+    },
 ];
 
 pub(super) fn runtime_config_keys() -> impl Iterator<Item = &'static str> {
-    RUNTIME_KEYS.iter().map(|&(key, _, _)| key)
+    RUNTIME_KEYS.iter().map(|item| item.key)
 }
 
 pub(super) fn accepts_runtime_value(key: &str, value: &Value) -> bool {
     RUNTIME_KEYS
         .iter()
-        .any(|&(known, _, accepts)| key == known && accepts(value))
+        .any(|item| key == item.key && (item.accepts)(value))
 }
 
 pub(super) fn validate_runtime_values(

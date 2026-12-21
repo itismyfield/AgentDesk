@@ -209,8 +209,8 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E03 | 기존 API src/server/routes/agents.rs:660 | 단일 workflow 내부 idle start. 원래 session ID는 조건 아님, 현재 route와 실행권 확인 |
 | E04 | 기존 API src/server/routes/agents_turn_deliver.rs:126 | Submit; 사람 입력의 idle/busy 처리 공통 경로 |
 | E05 | 기존 src/server/routes/agents_turn_target.rs:15 | 논리 agent/channel 및 thread 부모 권한. 선택 저장 전에 live session을 검사하지 않음 |
-| E06 | 기존 src/server/routes/auth.rs:260 | 생성·조회 API 호출자 인증. HumanInputCaller를 새 API에도 적용 |
-| E07 | 기존 src/server/routes/agents_turn_deliver/legacy_origin.rs:11 | 동일 origin INSERT 승자만 실행. preflight 거부/unknown을 새 admission으로 재실행하지 않음 |
+| E06 | 기존 src/server/routes/auth.rs:272 | 생성·조회 API 호출자 인증. HumanInputCaller를 새 API에도 적용 |
+| E07 | 기존 src/server/routes/agents_turn_deliver/origin_admission.rs | 동일 origin INSERT 승자만 실행. preflight 거부/unknown을 새 admission으로 재실행하지 않음 |
 | E08 | 기존 src/services/imsg_reply/admission.rs:125, src/db/imsg_reply.rs:146 | admission 및 종료 tombstone. not_started만 CAS, failed/unknown_closed는 replay 결과만 |
 | E09 | 기존 src/server/routes/agents_input_result.rs:35, src/services/agents/input_result.rs:69 | 전송 중 재시작 때 1회 기존 증거 조회. 주기적 전달 재시도/결과 polling 없음 |
 | E10 | 기존 src/services/discord/health/turn_deliver.rs:199, src/services/discord/health/turn_deliver/prepared.rs:11 | 현재 세션 ResolvePresent/NormalizeAbsent/정상 busy. 일반 fallback enqueue와 decision 실패를 분기 |
@@ -275,7 +275,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E50 | 기존 src/services/discord/runtime_bootstrap.rs:103, src/services/discord/runtime_bootstrap/gateway_runtime.rs:81 | GUILD_MESSAGES/MESSAGE_CONTENT 코드 경로. 앱의 실제 승인 상태는 별도이며 REST도 우회 아님 |
 | E51 | 기존 src/services/discord/catch_up/phase1_sweep.rs:302, :315, :398 | after/before 페이지 조회 재사용 형태. decision은 별도 PG cursor로 전체 구간 증거를 보존 |
 | E52 | 기존 src/services/discord/catch_up/phase2.rs:134, :171 | 기존 checkpoint/봉인 개념 대조. gateway high ID만으로 decision scan cursor를 올리지 않음 |
-| E53 | 기존 src/server/routes/auth.rs:213, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
+| E53 | 기존 src/server/routes/auth.rs:228, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
 | E56 | 기존 src/services/discord/health.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |

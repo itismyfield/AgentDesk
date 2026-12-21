@@ -1,14 +1,13 @@
+use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
-use sqlx::{Row, postgres::PgRow};
+use serde::Serialize;
+use sqlx::PgPool;
 
-use crate::services::agents::serialization::{
-    DispatchedSessionView, agent_skill, build_channel_deeplinks, dedup_dispatched_sessions,
-    dispatched_session_view, timeline_event_json,
-};
+use super::serialization::{AgentSkillView, DispatchedSessionView};
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::analytics::routing_audit;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct AgentDiagSession {
     pub session_key: String,
     pub agent_id: Option<String>,
@@ -35,49 +34,73 @@ impl From<sqlx::Error> for AgentQueryLookupError {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
 struct AgentDispatchedSessionRow {
     id: i64,
     session_key: Option<String>,
     agent_id: Option<String>,
     provider: Option<String>,
+    #[sqlx(rename = "status")]
     raw_status: Option<String>,
     active_dispatch_id: Option<String>,
     model: Option<String>,
     tokens: i64,
     cwd: Option<String>,
-    last_heartbeat: Option<String>,
+    last_heartbeat: Option<DateTime<Utc>>,
     thread_channel_id: Option<String>,
     kanban_card_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
 struct AgentTimelineEventRow {
     id: String,
     source: String,
+    #[serde(rename = "type")]
+    #[sqlx(rename = "type")]
     event_type: String,
     title: Option<String>,
     status: Option<String>,
     timestamp: Option<i64>,
     duration_ms: Option<i64>,
+    #[serde(skip)]
     dispatch_id: Option<String>,
+    #[serde(skip)]
     route_detail: Option<serde_json::Value>,
 }
 
-pub async fn agent_exists_pg(pool: &sqlx::PgPool, id: &str) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query("SELECT COUNT(*)::BIGINT AS count FROM agents WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
-    Ok(row.try_get::<i64, _>("count").unwrap_or(0) > 0)
-}
-
-pub fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
+pub(super) fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
     value.map(|value| value.to_rfc3339())
 }
 
+pub async fn agent_exists_pg(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn resolve_requesting_agent_id_with_pg(
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(agent_id) = header("x-agent-id") {
+        return crate::db::agents::resolve_existing_agent_id_with_pg(pool, agent_id)
+            .await
+            .or_else(|| Some(agent_id.to_string()));
+    }
+    let channel_id = header("x-channel-id")?;
+    crate::db::agents::resolve_agent_id_from_channel_id_with_pg(pool, channel_id).await
+}
+
 pub async fn find_diag_session_pg(
-    pool: &sqlx::PgPool,
+    pool: &PgPool,
     identifier: &str,
 ) -> Result<Option<AgentDiagSession>, sqlx::Error> {
     let identifier = identifier.trim();
@@ -85,7 +108,7 @@ pub async fn find_diag_session_pg(
         return Ok(None);
     }
 
-    let row = sqlx::query(
+    sqlx::query_as(
         "SELECT COALESCE(s.session_key, '') AS session_key,
                 s.agent_id,
                 a.name AS agent_name,
@@ -126,31 +149,21 @@ pub async fn find_diag_session_pg(
     )
     .bind(identifier)
     .fetch_optional(pool)
-    .await?;
-
-    row.map(|row| {
-        Ok(AgentDiagSession {
-            session_key: row.try_get("session_key")?,
-            agent_id: row.try_get("agent_id").ok().flatten(),
-            agent_name: row.try_get("agent_name").ok().flatten(),
-            provider: row.try_get("provider").ok().flatten(),
-            status: row.try_get("status").ok().flatten(),
-            last_tool_at: row.try_get("last_tool_at").ok().flatten(),
-            active_children: row.try_get("active_children").unwrap_or(0),
-            thread_channel_id: row.try_get("thread_channel_id").ok().flatten(),
-            created_at: row.try_get("created_at").ok().flatten(),
-            cwd: row.try_get("cwd").ok().flatten(),
-            provider_session_id: row.try_get("provider_session_id").ok().flatten(),
-        })
-    })
-    .transpose()
+    .await
 }
 
 pub async fn list_agent_skills_pg(
-    pool: &sqlx::PgPool,
+    pool: &PgPool,
     agent_id: &str,
-) -> Result<Vec<super::serialization::AgentSkillView>, sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<Vec<AgentSkillView>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    )>(
         "SELECT DISTINCT s.id, s.name, s.description, s.source_path, s.trigger_patterns, s.updated_at
          FROM skills s
          INNER JOIN skill_usage su ON su.skill_id = s.id
@@ -162,40 +175,31 @@ pub async fn list_agent_skills_pg(
     .await?;
 
     Ok(rows
-        .iter()
-        .map(|row| {
-            agent_skill(
-                row.try_get::<String, _>("id").unwrap_or_default(),
-                row.try_get::<Option<String>, _>("name").ok().flatten(),
-                row.try_get::<Option<String>, _>("description")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<String>, _>("source_path")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<String>, _>("trigger_patterns")
-                    .ok()
-                    .flatten(),
-                pg_timestamp_to_rfc3339(
-                    row.try_get::<Option<DateTime<Utc>>, _>("updated_at")
-                        .ok()
-                        .flatten(),
-                ),
-            )
-        })
+        .into_iter()
+        .map(
+            |(id, name, description, source_path, trigger_patterns, updated_at)| AgentSkillView {
+                id,
+                name,
+                description,
+                source_path,
+                trigger_patterns,
+                updated_at: pg_timestamp_to_rfc3339(updated_at),
+            },
+        )
         .collect())
 }
 
-async fn list_agent_dispatched_sessions_pg(
-    pool: &sqlx::PgPool,
+pub async fn load_agent_dispatched_sessions_pg(
+    pool: &PgPool,
     agent_id: &str,
     guild_id: Option<&str>,
-) -> Result<Vec<DispatchedSessionView>, sqlx::Error> {
-    // SQL only orders by recency. Dedupe + activity-aware ranking are done in
-    // application code with SessionActivityResolver because raw status can lag.
-    let rows = sqlx::query(
+) -> Result<Vec<DispatchedSessionView>, AgentQueryLookupError> {
+    if !agent_exists_pg(pool, agent_id).await? {
+        return Err(AgentQueryLookupError::AgentNotFound);
+    }
+    let rows = sqlx::query_as(
         "SELECT s.id, s.session_key, s.agent_id, s.provider, s.status, s.active_dispatch_id,
-                s.model, s.tokens, s.cwd, s.last_heartbeat, s.thread_channel_id,
+                s.model, COALESCE(s.tokens, 0) AS tokens, s.cwd, s.last_heartbeat, s.thread_channel_id,
                 td.kanban_card_id AS kanban_card_id
          FROM sessions s
          LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
@@ -205,60 +209,7 @@ async fn list_agent_dispatched_sessions_pg(
     .bind(agent_id)
     .fetch_all(pool)
     .await?;
-
-    let rows = rows
-        .iter()
-        .map(agent_dispatched_session_row_from_pg)
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
     Ok(build_agent_dispatched_sessions(rows, guild_id))
-}
-
-pub async fn load_agent_dispatched_sessions_pg(
-    pool: &sqlx::PgPool,
-    agent_id: &str,
-    guild_id: Option<&str>,
-) -> Result<Vec<DispatchedSessionView>, AgentQueryLookupError> {
-    if !agent_exists_pg(pool, agent_id).await? {
-        return Err(AgentQueryLookupError::AgentNotFound);
-    }
-
-    Ok(list_agent_dispatched_sessions_pg(pool, agent_id, guild_id).await?)
-}
-
-fn agent_dispatched_session_row_from_pg(
-    row: &PgRow,
-) -> Result<AgentDispatchedSessionRow, sqlx::Error> {
-    Ok(AgentDispatchedSessionRow {
-        id: row.try_get::<i64, _>("id").unwrap_or(0),
-        session_key: row
-            .try_get::<Option<String>, _>("session_key")
-            .ok()
-            .flatten(),
-        agent_id: row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-        provider: row.try_get::<Option<String>, _>("provider").ok().flatten(),
-        raw_status: row.try_get::<Option<String>, _>("status").ok().flatten(),
-        active_dispatch_id: row
-            .try_get::<Option<String>, _>("active_dispatch_id")
-            .ok()
-            .flatten(),
-        model: row.try_get::<Option<String>, _>("model").ok().flatten(),
-        tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
-        cwd: row.try_get::<Option<String>, _>("cwd").ok().flatten(),
-        last_heartbeat: pg_timestamp_to_rfc3339(
-            row.try_get::<Option<DateTime<Utc>>, _>("last_heartbeat")
-                .ok()
-                .flatten(),
-        ),
-        thread_channel_id: row
-            .try_get::<Option<String>, _>("thread_channel_id")
-            .ok()
-            .flatten(),
-        kanban_card_id: row
-            .try_get::<Option<String>, _>("kanban_card_id")
-            .ok()
-            .flatten(),
-    })
 }
 
 fn build_agent_dispatched_sessions(
@@ -270,48 +221,115 @@ fn build_agent_dispatched_sessions(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let mut resolver = SessionActivityResolver::new();
-    let resolved: Vec<DispatchedSessionView> = rows
+    let resolved = rows
         .into_iter()
         .map(|row| {
+            let last_heartbeat = pg_timestamp_to_rfc3339(row.last_heartbeat);
             let effective = resolver.resolve(
                 row.session_key.as_deref(),
                 row.raw_status.as_deref(),
                 row.active_dispatch_id.as_deref(),
-                row.last_heartbeat.as_deref(),
+                last_heartbeat.as_deref(),
             );
-
             let (channel_web_url, channel_deeplink_url) =
                 build_channel_deeplinks(row.thread_channel_id.as_deref(), guild_id.as_deref());
-
-            dispatched_session_view(
-                row.id,
-                row.session_key,
-                row.agent_id,
-                row.provider,
-                effective.status,
-                effective.active_dispatch_id,
-                row.model,
-                row.tokens,
-                row.cwd,
-                row.last_heartbeat,
-                row.thread_channel_id,
-                guild_id.clone(),
+            DispatchedSessionView {
+                id: row.id,
+                session_key: row.session_key,
+                agent_id: row.agent_id,
+                provider: row.provider,
+                status: effective.status.to_string(),
+                active_dispatch_id: effective.active_dispatch_id,
+                model: row.model,
+                tokens: row.tokens,
+                cwd: row.cwd,
+                last_heartbeat,
+                channel_id: row.thread_channel_id.clone(),
+                thread_id: row.thread_channel_id.clone(),
+                thread_channel_id: row.thread_channel_id,
+                guild_id: guild_id.clone(),
+                deeplink_url: channel_web_url.clone(),
+                thread_deeplink_url: channel_deeplink_url.clone(),
                 channel_web_url,
                 channel_deeplink_url,
-                row.kanban_card_id,
-            )
+                kanban_card_id: row.kanban_card_id,
+            }
         })
         .collect();
-
     dedup_dispatched_sessions(resolved)
 }
 
-async fn list_agent_timeline_pg_json(
-    pool: &sqlx::PgPool,
+pub fn dedup_dispatched_sessions(
+    resolved: Vec<DispatchedSessionView>,
+) -> Vec<DispatchedSessionView> {
+    fn effective_priority(value: &DispatchedSessionView) -> u8 {
+        match value.status.as_str() {
+            "working" => 0,
+            _ if value.active_dispatch_id.is_some() => 1,
+            "idle" => 2,
+            _ => 3,
+        }
+    }
+
+    let mut best_index_for_key: std::collections::HashMap<(&str, &str), usize> =
+        std::collections::HashMap::new();
+    let mut keep: Vec<bool> = vec![true; resolved.len()];
+    for (idx, value) in resolved.iter().enumerate() {
+        let channel = value
+            .channel_id
+            .as_deref()
+            .or(value.thread_channel_id.as_deref());
+        if let (Some(cid), Some(aid)) = (channel, value.agent_id.as_deref()) {
+            let key = (cid, aid);
+            match best_index_for_key.get(&key) {
+                None => {
+                    best_index_for_key.insert(key, idx);
+                }
+                Some(&prev_idx) => {
+                    let prev_priority = effective_priority(&resolved[prev_idx]);
+                    let curr_priority = effective_priority(value);
+                    if curr_priority < prev_priority {
+                        keep[prev_idx] = false;
+                        best_index_for_key.insert(key, idx);
+                    } else {
+                        keep[idx] = false;
+                    }
+                }
+            }
+        }
+    }
+
+    resolved
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, value)| if keep[idx] { Some(value) } else { None })
+        .collect()
+}
+
+pub fn build_channel_deeplinks(
+    channel_id: Option<&str>,
+    guild_id: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let channel = crate::utils::discord::normalize_discord_snowflake(channel_id);
+    let guild = crate::utils::discord::normalize_discord_snowflake(guild_id);
+    match (channel, guild) {
+        (Some(c), Some(g)) => (
+            Some(format!("https://discord.com/channels/{g}/{c}")),
+            Some(format!("discord://discord.com/channels/{g}/{c}")),
+        ),
+        _ => (None, None),
+    }
+}
+
+pub async fn load_agent_timeline_pg_json(
+    pool: &PgPool,
     agent_id: &str,
     limit: i64,
-) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<Vec<serde_json::Value>, AgentQueryLookupError> {
+    if !agent_exists_pg(pool, agent_id).await? {
+        return Err(AgentQueryLookupError::AgentNotFound);
+    }
+    let rows = sqlx::query_as(
         "
             SELECT
                 id::TEXT,
@@ -349,55 +367,17 @@ async fn list_agent_timeline_pg_json(
     .bind(routing_audit::ACTOR)
     .fetch_all(pool)
     .await?;
-
-    let rows = rows
-        .iter()
-        .map(agent_timeline_event_row_from_pg)
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
     Ok(build_agent_timeline_json(rows))
-}
-
-pub async fn load_agent_timeline_pg_json(
-    pool: &sqlx::PgPool,
-    agent_id: &str,
-    limit: i64,
-) -> Result<Vec<serde_json::Value>, AgentQueryLookupError> {
-    if !agent_exists_pg(pool, agent_id).await? {
-        return Err(AgentQueryLookupError::AgentNotFound);
-    }
-
-    Ok(list_agent_timeline_pg_json(pool, agent_id, limit).await?)
-}
-
-fn agent_timeline_event_row_from_pg(row: &PgRow) -> Result<AgentTimelineEventRow, sqlx::Error> {
-    Ok(AgentTimelineEventRow {
-        id: row.try_get::<String, _>("id").unwrap_or_default(),
-        source: row.try_get::<String, _>("source").unwrap_or_default(),
-        event_type: row.try_get::<String, _>("type").unwrap_or_default(),
-        title: row.try_get::<Option<String>, _>("title").ok().flatten(),
-        status: row.try_get::<Option<String>, _>("status").ok().flatten(),
-        timestamp: row.try_get::<Option<i64>, _>("timestamp").ok().flatten(),
-        duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
-        dispatch_id: row.try_get("dispatch_id")?,
-        route_detail: row.try_get("route_detail")?,
-    })
 }
 
 fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json::Value> {
     rows.into_iter()
-        .filter_map(|row| {
-            let mut event = timeline_event_json(
-                row.id,
-                row.source,
-                row.event_type,
-                row.title,
-                row.status,
-                row.timestamp,
-                row.duration_ms,
-            );
-            if let Some(dispatch_id) = row.dispatch_id {
-                event["decision_trace"] = routing_audit::decision_trace(row.route_detail?)?;
+        .filter_map(|mut row| {
+            let dispatch_id = row.dispatch_id.take();
+            let route_detail = row.route_detail.take();
+            let mut event = serde_json::json!(row);
+            if let Some(dispatch_id) = dispatch_id {
+                event["decision_trace"] = routing_audit::decision_trace(route_detail?)?;
                 event["detail"] = serde_json::json!({"dispatch_id": dispatch_id});
             }
             Some(event)
@@ -405,7 +385,7 @@ fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json
         .collect()
 }
 
-pub async fn mark_session_disconnected_pg(pool: &sqlx::PgPool, session_key: &str) {
+pub async fn mark_session_disconnected_pg(pool: &PgPool, session_key: &str) {
     sqlx::query(
         "UPDATE sessions
          SET status = 'disconnected',
@@ -423,6 +403,7 @@ pub async fn mark_session_disconnected_pg(pool: &sqlx::PgPool, session_key: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn dispatched_session_service_maps_happy_row() {
@@ -437,7 +418,7 @@ mod tests {
                 model: Some("gpt-5.3-codex".to_string()),
                 tokens: 42,
                 cwd: Some("/work/repo".to_string()),
-                last_heartbeat: Some("2026-05-06T01:00:00+00:00".to_string()),
+                last_heartbeat: Some("2026-05-06T01:00:00+00:00".parse().unwrap()),
                 thread_channel_id: Some("1501302620690000000".to_string()),
                 kanban_card_id: Some("card-1".to_string()),
             }],
@@ -445,25 +426,31 @@ mod tests {
         );
 
         assert_eq!(sessions.len(), 1);
-        let session = serde_json::json!(&sessions[0]);
-        assert_eq!(session["id"], 7);
-        assert_eq!(session["session_key"], "remote:agentdesk-1");
-        assert_eq!(session["agent_id"], "project-agentdesk");
-        assert_eq!(session["provider"], "codex");
-        assert_eq!(session["status"], "awaiting_bg");
-        assert_eq!(session["model"], "gpt-5.3-codex");
-        assert_eq!(session["tokens"], 42);
-        assert_eq!(session["cwd"], "/work/repo");
-        assert_eq!(session["last_heartbeat"], "2026-05-06T01:00:00+00:00");
-        assert_eq!(session["thread_channel_id"], "1501302620690000000");
-        assert_eq!(session["kanban_card_id"], "card-1");
+        let web = "https://discord.com/channels/1900000000000847601/1501302620690000000";
+        let deep = "discord://discord.com/channels/1900000000000847601/1501302620690000000";
         assert_eq!(
-            session["channel_web_url"],
-            "https://discord.com/channels/1900000000000847601/1501302620690000000"
-        );
-        assert_eq!(
-            session["channel_deeplink_url"],
-            "discord://discord.com/channels/1900000000000847601/1501302620690000000"
+            json!(&sessions[0]),
+            json!({
+                "id": 7,
+                "session_key": "remote:agentdesk-1",
+                "agent_id": "project-agentdesk",
+                "provider": "codex",
+                "status": "awaiting_bg",
+                "active_dispatch_id": null,
+                "model": "gpt-5.3-codex",
+                "tokens": 42,
+                "cwd": "/work/repo",
+                "last_heartbeat": "2026-05-06T01:00:00+00:00",
+                "thread_channel_id": "1501302620690000000",
+                "channel_id": "1501302620690000000",
+                "thread_id": "1501302620690000000",
+                "guild_id": "1900000000000847601",
+                "channel_web_url": web,
+                "channel_deeplink_url": deep,
+                "deeplink_url": web,
+                "thread_deeplink_url": deep,
+                "kanban_card_id": "card-1",
+            })
         );
     }
 
@@ -487,16 +474,18 @@ mod tests {
             ..Default::default()
         }]);
 
-        assert_eq!(events.len(), 1);
-        let event = &events[0];
-        assert_eq!(event["id"], "dispatch-1");
-        assert_eq!(event["source"], "dispatch");
-        assert_eq!(event["type"], "implementation");
-        assert_eq!(event["title"], "Implement service split");
-        assert_eq!(event["status"], "completed");
-        assert_eq!(event["timestamp"], 1_777_777_000);
-        assert_eq!(event["duration_ms"], 4200);
-        assert!(event.get("decision_trace").is_none());
+        assert_eq!(
+            events,
+            vec![json!({
+                "id": "dispatch-1",
+                "source": "dispatch",
+                "type": "implementation",
+                "title": "Implement service split",
+                "status": "completed",
+                "timestamp": 1_777_777_000,
+                "duration_ms": 4200,
+            })]
+        );
     }
 
     #[test]
@@ -504,5 +493,61 @@ mod tests {
         let events = build_agent_timeline_json(Vec::new());
 
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn dedup_dispatched_sessions_collapses_same_agent_channel_across_providers() {
+        let stale = DispatchedSessionView {
+            agent_id: Some("project-agentdesk".into()),
+            provider: Some("codex".into()),
+            status: "idle".into(),
+            thread_channel_id: Some("100000000000000073".into()),
+            channel_id: Some("100000000000000073".into()),
+            ..Default::default()
+        };
+        let fresh = DispatchedSessionView {
+            agent_id: Some("project-agentdesk".into()),
+            provider: Some("claude".into()),
+            status: "working".into(),
+            active_dispatch_id: Some("dispatch-1".into()),
+            thread_channel_id: Some("100000000000000073".into()),
+            channel_id: Some("100000000000000073".into()),
+            ..Default::default()
+        };
+
+        let result = dedup_dispatched_sessions(vec![stale, fresh]);
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].status, "working");
+        assert_eq!(result[0].provider.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn build_channel_deeplinks_emits_https_and_discord_scheme_pair() {
+        let (web, deep) =
+            build_channel_deeplinks(Some("1482703373600000011"), Some("100000000000000071"));
+
+        assert_eq!(
+            web.as_deref(),
+            Some("https://discord.com/channels/100000000000000071/1482703373600000011"),
+        );
+        assert_eq!(
+            deep.as_deref(),
+            Some("discord://discord.com/channels/100000000000000071/1482703373600000011"),
+        );
+
+        let (web_none, deep_none) = build_channel_deeplinks(Some("1482703373600000011"), None);
+        assert!(web_none.is_none());
+        assert!(deep_none.is_none());
+
+        let (web_bad_guild, deep_bad_guild) =
+            build_channel_deeplinks(Some("1482703373600000011"), Some("123"));
+        assert!(web_bad_guild.is_none());
+        assert!(deep_bad_guild.is_none());
+
+        let (web_bad_channel, deep_bad_channel) =
+            build_channel_deeplinks(Some("thread-work-completed"), Some("100000000000000071"));
+        assert!(web_bad_channel.is_none());
+        assert!(deep_bad_channel.is_none());
     }
 }

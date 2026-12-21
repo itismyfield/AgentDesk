@@ -6,16 +6,18 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
-use crate::db::campaigns::issue_sync::drift_entries;
+use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
-    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignStaleResponse,
+    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignLive,
+    CampaignStaleResponse, CampaignSummaryListResponse,
 };
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -114,23 +116,6 @@ pub enum ListView {
 pub(super) const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
 
-fn project_summary(body: &mut Value) {
-    for campaign in body["campaigns"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object_mut)
-    {
-        let nodes = campaign.get_mut("nodes").and_then(Value::as_array_mut);
-        for node in nodes.into_iter().flatten().filter_map(Value::as_object_mut) {
-            for field in SUMMARY_OMITTED_NODE_FIELDS {
-                node.remove(field);
-            }
-        }
-        campaign.insert("nodes_partial".into(), Value::Bool(true));
-    }
-}
-
 fn error(error: CampaignError) -> AppError {
     match error {
         CampaignError::Validation(message) => AppError::bad_request(message),
@@ -145,8 +130,7 @@ fn error(error: CampaignError) -> AppError {
         }
         CampaignError::Database(error) => {
             tracing::error!(%error, "campaign ledger database operation failed");
-            AppError::internal("campaign ledger database operation failed")
-                .with_code(ErrorCode::Database)
+            AppError::database("campaign ledger database operation failed")
         }
     }
 }
@@ -160,31 +144,55 @@ pub async fn list(
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
     let body = match query.view {
-        ListView::Digest => response_value(CampaignDigestListResponse {
+        ListView::Digest => serialized(&CampaignDigestListResponse {
             campaigns: campaigns::list_digest(pool, limit, offset)
                 .await
                 .map_err(error)?,
             limit,
             offset,
-        })?,
-        ListView::Full | ListView::Summary => {
-            let mut body = response_value(list_with_live(pool, limit, offset).await?)?;
-            if query.view == ListView::Summary {
-                project_summary(&mut body);
-            }
-            body
+        }),
+        ListView::Full => {
+            let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
+            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            serialized(&CampaignListResponse {
+                campaigns,
+                live,
+                issue_drift,
+                stale,
+                limit,
+                offset,
+            })
         }
-    };
-    Ok(revalidated_json(&headers, &body))
+        ListView::Summary => {
+            let (campaigns, documents): (Vec<_>, Vec<_>) =
+                campaigns::list_summary(pool, limit, offset, &SUMMARY_OMITTED_NODE_FIELDS)
+                    .await
+                    .map_err(error)?
+                    .into_iter()
+                    .unzip();
+            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            serialized(&CampaignSummaryListResponse {
+                campaigns: documents,
+                live,
+                issue_drift,
+                stale,
+                limit,
+                offset,
+            })
+        }
+    }?;
+    Ok(revalidated_json(&headers, body))
 }
 
-async fn list_with_live(
+async fn list_annotations(
     pool: &sqlx::PgPool,
-    limit: i64,
-    offset: i64,
-) -> AppResult<CampaignListResponse> {
-    let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
-    let live = campaigns::live_status(pool, &campaigns)
+    campaigns: &[campaigns::Campaign],
+) -> AppResult<(
+    CampaignLive,
+    BTreeMap<String, Vec<DriftEntry>>,
+    CampaignStaleResponse,
+)> {
+    let live = campaigns::live_status(pool, campaigns)
         .await
         .map_err(error)?;
     let issue_drift = campaigns
@@ -195,7 +203,7 @@ async fn list_with_live(
         })
         .collect();
     let now = chrono::Utc::now();
-    let closed = closed_issue_waits(pool, &campaigns).await.map_err(error)?;
+    let closed = closed_issue_waits(pool, campaigns).await.map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
@@ -204,18 +212,12 @@ async fn list_with_live(
             (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
-    Ok(CampaignListResponse {
-        campaigns,
-        live,
-        issue_drift,
-        stale: CampaignStaleResponse {
-            nodes,
-            open_issues_without_node: without_node,
-            open_issues_refreshed_at: refreshed_at,
-        },
-        limit,
-        offset,
-    })
+    let stale = CampaignStaleResponse {
+        nodes,
+        open_issues_without_node: without_node,
+        open_issues_refreshed_at: refreshed_at,
+    };
+    Ok((live, issue_drift, stale))
 }
 
 pub async fn get(
@@ -235,7 +237,7 @@ pub async fn get(
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
-    let body = response_value(CampaignDetailResponse {
+    let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,
         live,
         issue_drift,
@@ -243,19 +245,18 @@ pub async fn get(
         launch_order,
         priority_stall,
     })?;
-    Ok(revalidated_json(&headers, &body))
+    Ok(revalidated_json(&headers, body))
 }
 
-fn response_value(value: impl Serialize) -> AppResult<Value> {
-    serde_json::to_value(value).map_err(|error| {
+fn serialized(body: &impl Serialize) -> AppResult<String> {
+    serde_json::to_string(body).map_err(|error| {
         tracing::error!(%error, "campaign response serialization failed");
         AppError::internal("campaign response serialization failed")
     })
 }
 
 /// `live` and `issue_drift` change without a new revision, so the ETag hashes the whole body.
-fn revalidated_json(headers: &HeaderMap, body: &Value) -> Response {
-    let body = body.to_string();
+fn revalidated_json(headers: &HeaderMap, body: String) -> Response {
     let etag = super::etag::json_etag(&body);
     let mut response = super::etag::revalidate(headers, &etag, || {
         ([(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -441,65 +442,6 @@ mod tests {
     };
     use std::sync::Arc;
     use tower::ServiceExt;
-
-    #[test]
-    fn campaign_list_dto_keeps_full_fields_and_only_projects_summary_nodes() {
-        let time = "2026-09-20T00:00:00Z";
-        let campaign = serde_json::from_value(json!({
-            "id": "campaign",
-            "title": "Campaign",
-            "description": "",
-            "status": "active",
-            "round": 1,
-            "revision": 7,
-            "created_at": time,
-            "updated_at": time,
-            "nodes": [{
-                "id": "node", "title": "Node", "status": "pending", "stage": "review",
-                "round": 1, "updated_at": time, "details": "hidden in summary",
-            }],
-        }))
-        .unwrap();
-        let full = response_value(CampaignListResponse {
-            campaigns: vec![campaign],
-            live: Default::default(),
-            issue_drift: Default::default(),
-            stale: CampaignStaleResponse {
-                nodes: Default::default(),
-                open_issues_without_node: Vec::new(),
-                open_issues_refreshed_at: Default::default(),
-            },
-            limit: 100,
-            offset: 0,
-        })
-        .unwrap();
-        assert_eq!(full["live"], json!({}));
-        assert_eq!(full["issue_drift"], json!({}));
-        assert_eq!(
-            full["campaigns"][0]["nodes"][0]["details"],
-            "hidden in summary"
-        );
-        let mut summary = full.clone();
-        project_summary(&mut summary);
-        let mut list_item = summary["campaigns"][0].as_object().unwrap().clone();
-        assert_eq!(list_item.remove("nodes_partial"), Some(json!(true)));
-        let nodes = list_item
-            .get_mut("nodes")
-            .and_then(Value::as_array_mut)
-            .unwrap();
-        let node = nodes[0].as_object_mut().unwrap();
-        for field in SUMMARY_OMITTED_NODE_FIELDS {
-            assert_eq!(
-                node.insert(
-                    field.into(),
-                    full["campaigns"][0]["nodes"][0][field].clone()
-                ),
-                None
-            );
-        }
-        summary["campaigns"][0] = Value::Object(list_item);
-        assert_eq!(summary, full);
-    }
 
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
@@ -837,19 +779,26 @@ mod tests {
         let node = json!({"id": "n1", "title": "Task", "status": "pending", "stage": "implement", "round": 1,
             "summary": "gist", "details": "long notes", "evidence": ["cargo test"], "findings": ["P2"],
             "acceptance": ["done"], "evidence_records": [{"summary": "CI", "result": "Passed"}]});
-        let body = json!({"id": "summary", "title": "Summary", "status": "active", "round": 1, "nodes": [node]});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(body), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
+        let next = json!({"id": "n0", "title": "Next", "status": "pending", "stage": "implement", "round": 1});
+        for body in [
+            json!({"id": "summary", "title": "Summary", "status": "active", "round": 1, "nodes": [node, next]}),
+            json!({"id": "empty", "title": "Empty", "status": "active", "round": 1, "nodes": []}),
+        ] {
+            assert_eq!(
+                request(&app, Method::POST, "/campaigns", Some(body), true)
+                    .await
+                    .0,
+                StatusCode::CREATED
+            );
+        }
 
         let (status, summary) =
             request(&app, Method::GET, "/campaigns?view=summary", None, true).await;
         assert_eq!(status, StatusCode::OK);
-        let listed = &summary["campaigns"][0];
+        let listed = &summary["campaigns"][1];
         assert_eq!(listed["nodes_partial"], true);
+        assert_eq!(summary["campaigns"][0]["nodes"], json!([]));
+        assert_eq!(listed["nodes"][1]["id"], "n0");
         let node = listed["nodes"][0].as_object().unwrap();
         for field in SUMMARY_OMITTED_NODE_FIELDS {
             assert!(!node.contains_key(field), "summary keeps {field}");
@@ -868,8 +817,8 @@ mod tests {
         );
 
         let (_, full) = request(&app, Method::GET, "/campaigns", None, true).await;
-        assert!(full["campaigns"][0].get("nodes_partial").is_none());
-        assert_eq!(full["campaigns"][0]["nodes"][0]["details"], "long notes");
+        assert!(full["campaigns"][1].get("nodes_partial").is_none());
+        assert_eq!(full["campaigns"][1]["nodes"][0]["details"], "long notes");
 
         let list_get = |view: &'static str, tag: Option<String>| {
             let app = app.clone();
