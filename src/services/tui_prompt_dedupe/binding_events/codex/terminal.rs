@@ -88,13 +88,12 @@ pub(super) fn settled_companions(records: &[Logged]) -> SettledCompanions {
 
 pub(crate) fn terminal_pending_at_seq(channel: u64, seq: u64) -> io::Result<Option<u64>> {
     let _logs = lock_logs();
-    Ok(ownership_records(channel)?.into_iter().find_map(|logged| {
-        if logged.event.seq != seq
-            || logged.event.provider != "codex"
+    ownership_record(channel, seq, |logged| {
+        if logged.event.provider != "codex"
             || !matches!(logged.event.new, BindingTarget::Rejected { .. })
         {
             return None;
         }
-        logged.codex_ownership?.pending_seq
-    }))
+        logged.codex_ownership.as_ref()?.pending_seq
+    })
 }
