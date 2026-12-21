@@ -241,6 +241,93 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     db.drop().await;
 }
 
+#[tokio::test]
+async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
+    use std::collections::BTreeSet;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+
+    for (channel, expected) in [
+        (940_000_000_008_310, ResultKind::Executed),
+        (940_000_000_008_320, ResultKind::Cancelled),
+    ] {
+        let message = channel + 1;
+        let observed = || {
+            let mut reactions = BTreeSet::new();
+            let mut confirmations = 0;
+            for op in shared.turn_view_reconciler.ops().into_iter().filter(|op| {
+                op.target.channel_id.get() == channel && op.target.message_id.get() == message
+            }) {
+                if op.add {
+                    confirmations += usize::from(op.emoji == '✅');
+                    reactions.insert(op.emoji);
+                } else {
+                    reactions.remove(&op.emoji);
+                }
+            }
+            (reactions, confirmations)
+        };
+        let joined = (BTreeSet::from(['➕']), 0);
+        let consumed = (BTreeSet::from(['✅']), 1);
+        let (f, id, owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/ownerless-{channel}.json")),
+            channel,
+            false,
+            target(&root, "fixture-pane", "incarnation-1"),
+        )
+        .await;
+        let mut transcript = File::options()
+            .append(true)
+            .open(&f.ticket.source.as_ref().unwrap().transcript)
+            .unwrap();
+        slot_rows(&mut transcript);
+        absorption_before_close(&mut transcript, &pasted_frame());
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
+        native_poll(&mut capture, &shared).await;
+        assert_eq!(observed(), joined);
+
+        if expected == ResultKind::Executed {
+            writeln!(transcript, "{CLOSE}").unwrap();
+        } else {
+            let interrupt = user(
+                "interrupt",
+                "[Request interrupted by user]",
+            );
+            writeln!(transcript, "{interrupt}").unwrap();
+        }
+        native_poll(&mut capture, &shared).await;
+        retired(&owner, &id, expected).await;
+        if expected == ResultKind::Executed {
+            poll_within(
+                async || {
+                    let reactions = observed();
+                    (reactions == consumed)
+                        .then_some(())
+                        .ok_or_else(|| format!("ownerless join reactions: {reactions:?}"))
+                },
+                WAIT_CAP,
+                "terminal effect drains reactions for ownerless Discord join",
+            )
+            .await
+            .unwrap();
+        }
+        super::native_effects::retry_reactions(&shared).await;
+        assert_eq!(observed(), if expected == ResultKind::Executed { consumed } else { joined });
+    }
+
+    pool.close().await;
+    db.drop().await;
+}
+
 fn target(root: &Path, logical: &str, execution: &str) -> Value {
     json!({"host":"herdr", "root":root, "owner":logical, "execution_nonce":execution})
 }
