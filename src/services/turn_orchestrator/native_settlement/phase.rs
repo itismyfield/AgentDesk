@@ -811,6 +811,10 @@ impl AttemptPhase {
         )
     }
 
+    pub fn awaits_native_clear(&self) -> bool {
+        self.may_have_sent() && (self.unresolved() || matches!(self, Self::OutcomeCommitted { .. }))
+    }
+
     pub fn may_have_sent(&self) -> bool {
         !matches!(
             self,

@@ -9,7 +9,13 @@ enum HeldWait {
     Readiness,
 }
 impl InputAttempt {
-    fn has_native_intent(&self) -> bool {
+    pub(super) fn same_members(&self, originals: &[QueueIdentity]) -> bool {
+        self.members()
+            .map(sources::identity)
+            .eq(originals.iter().cloned())
+    }
+
+    pub(super) fn has_native_intent(&self) -> bool {
         self.payload
             .as_ref()
             .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
@@ -216,14 +222,9 @@ impl Owner {
             .iter()
             .find(|entry| key.matches(&entry.input))
         {
-            return (entry.native_held()
-                && entry
-                    .input
-                    .members()
-                    .map(sources::identity)
-                    .eq(originals.iter().cloned()))
-            .then_some(())
-            .ok_or_else(|| "native retained originals changed".into());
+            return (entry.native_held() && entry.input.same_members(originals))
+                .then_some(())
+                .ok_or_else(|| "native retained originals changed".into());
         }
         let stamped = self
             .snapshot
@@ -244,10 +245,7 @@ impl Owner {
             .filter(|input| {
                 key.matches(input)
                     && input.phase != HeadPhase::Reserved
-                    && input
-                        .members()
-                        .map(sources::identity)
-                        .eq(originals.iter().cloned())
+                    && input.same_members(originals)
             })
             .ok_or("native held head or originals changed")?;
         remove_members(&mut next, &input)?;
@@ -541,12 +539,7 @@ impl Owner {
             .as_ref()
             .filter(|head| key.matches(head))
         {
-            if head.original.channel_id != Some(ticket.channel_id)
-                || !head
-                    .members()
-                    .map(sources::identity)
-                    .eq(expected.iter().cloned())
-            {
+            if head.original.channel_id != Some(ticket.channel_id) || !head.same_members(expected) {
                 return Err("native no-key recovery original cohort changed".into());
             }
             if let Some(reason) = reason {
@@ -574,11 +567,7 @@ impl Owner {
                 key.matches(&entry.input)
                     && entry.input.original.channel_id == Some(ticket.channel_id)
                     && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
-                    && entry
-                        .input
-                        .members()
-                        .map(sources::identity)
-                        .eq(expected.iter().cloned())
+                    && entry.input.same_members(expected)
             });
             let refused = self.snapshot.refused_inputs.iter().any(|entry| {
                 entry.input == *key

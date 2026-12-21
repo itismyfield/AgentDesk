@@ -3,6 +3,7 @@ use super::super::{ClearMarker, NativeQueueClear};
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::native_settlement::OriginalGroup;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::{ActivePolicy, refused},
@@ -14,6 +15,7 @@ use crate::services::turn_orchestrator::{
     release_active_turn_anchor,
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
+use std::collections::BTreeSet;
 
 /// Source IDs a clear discarded and the inputs that carried them.
 type Cleared = (Vec<MessageId>, Vec<PendingQueueItem>);
@@ -44,7 +46,8 @@ fn clear_with_owner(
     active: ActivePolicy,
 ) -> Option<ClearChannelResult> {
     let (path, namespace) = actor::v2_queue(persistence, channel).ok()?;
-    let adoption = if state.queued_head.v2.is_none() {
+    let slot = &mut state.queued_head.v2;
+    let adoption = if slot.is_none() {
         let raw = std::fs::read_to_string(&path).ok()?;
         if !matches!(
             super::super::compat::inspect(&raw),
@@ -52,19 +55,13 @@ fn clear_with_owner(
         ) {
             return None;
         }
-        Owner::adopt(path.clone(), namespace.clone())
-            .map(|owner| state.queued_head.v2 = Some(owner))
+        Owner::adopt(path.clone(), namespace.clone()).map(|owner| *slot = Some(owner))
     } else {
         Ok(())
     };
     state.last_persistence = Some(persistence.clone());
     let mut result = ClearChannelResult::default();
-    if state
-        .queued_head
-        .v2
-        .as_ref()
-        .is_some_and(|owner| owner.needs_native_clear())
-    {
+    if slot.as_ref().is_some_and(Owner::needs_native_clear) {
         return Some(refused("native_input"));
     }
     let protected: Vec<_> = state
@@ -74,48 +71,28 @@ fn clear_with_owner(
         .collect();
     result.persistence.not_waiting = protected.clone();
     if active == ActivePolicy::Release {
-        result
-            .persistence
-            .not_waiting
-            .extend(state.pending_user_dispatch);
-        result
-            .persistence
-            .not_waiting
-            .extend(state.pending_user_dispatch_source_ids.iter().copied());
+        let pending = state
+            .pending_user_dispatch
+            .into_iter()
+            .chain(state.pending_user_dispatch_source_ids.iter().copied());
+        result.persistence.not_waiting.extend(pending);
     }
     let keep = if active == ActivePolicy::Preserve {
         protected.as_slice()
     } else {
         &[]
     };
-    let cleared = adoption.and_then(|()| {
-        state
-            .queued_head
-            .v2
-            .as_mut()
-            .ok_or("no V2 owner")?
-            .clear_all(keep, active)
-    });
-    let cleared: Result<Cleared, String> = cleared.or_else(|error| {
+    let clear =
+        |slot: &mut Option<Owner>| slot.as_mut().ok_or("no V2 owner")?.clear_all(keep, active);
+    let cleared = adoption.and_then(|()| clear(slot)).or_else(|error| {
         tracing::warn!(%error, "V2 clear will readopt the queue and retry once");
-        // An explicit clear may replace a stale owner, but still publishes through the same CAS.
-        let (path, namespace) = state
-            .queued_head
-            .v2
-            .take()
-            .map_or((path, namespace), |owner| {
-                (owner.path, owner.snapshot.namespace.unwrap_or_default())
-            });
-        let owner = Owner::adopt(path, namespace)?;
-        state.queued_head.v2 = Some(owner);
-        let discarded = state
-            .queued_head
-            .v2
-            .as_mut()
-            .ok_or("no V2 owner")?
-            .clear_all(keep, active)?;
+        let (path, namespace) = slot.take().map_or((path, namespace), |owner| {
+            (owner.path, owner.snapshot.namespace.unwrap_or_default())
+        });
+        *slot = Some(Owner::adopt(path, namespace)?);
+        let discarded = clear(slot)?;
         result.persistence.retried.push("queue_publish");
-        Ok(discarded)
+        Ok::<Cleared, String>(discarded)
     });
     match cleared {
         Ok((mut discarded, items)) => {
@@ -151,8 +128,7 @@ fn clear_with_owner(
                 let running: Vec<_> = state
                     .queued_head
                     .v2
-                    .as_ref()
-                    .into_iter()
+                    .iter()
                     .flat_map(|owner| owner.snapshot.head_injection.iter())
                     .flat_map(|head| head.members())
                     .flat_map(|item| sources::identity(item).sources)
@@ -196,16 +172,20 @@ fn clear_with_owner(
 }
 
 impl Owner {
-    fn needs_native_clear(&self) -> bool {
+    pub fn has_native_held(&self) -> bool {
         self.snapshot
             .retained_inputs
             .iter()
             .any(RetainedInput::native_held)
-            || self.snapshot.head_injection.as_ref().is_some_and(|head| {
-                head.payload
-                    .as_ref()
-                    .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
-            })
+    }
+
+    fn needs_native_clear(&self) -> bool {
+        self.has_native_held()
+            || self
+                .snapshot
+                .head_injection
+                .as_ref()
+                .is_some_and(InputAttempt::has_native_intent)
     }
 
     fn clear_all(
@@ -320,12 +300,19 @@ fn clear_marker(
     })
 }
 
+impl NativeQueueClear {
+    pub(in crate::services::turn_orchestrator) fn captures(&self, group: &OriginalGroup) -> bool {
+        self.retained.contains(group)
+    }
+}
+
 impl Owner {
     pub fn capture_native_clear(
         &mut self,
         persistence: &QueuePersistenceContext,
         channel: ChannelId,
-    ) -> Result<NativeQueueClear, String> {
+        inactive: impl Fn(&OriginalGroup) -> bool,
+    ) -> Result<(NativeQueueClear, BTreeSet<String>), String> {
         self.recover()?;
         if self
             .snapshot
@@ -336,52 +323,61 @@ impl Owner {
             return Err("native clear cannot capture a pending effort-restart original".into());
         }
         let head = self.snapshot.head_injection.as_ref();
-        let reservation = match head.filter(|input| input.phase == HeadPhase::Reserved) {
-            Some(input) => Some(AttemptRef {
+        let key = |input: &InputAttempt| {
+            Some(AttemptRef {
                 identity: input.identity.clone(),
-                attempt: input
-                    .attempt
-                    .clone()
-                    .ok_or("native clear reserved attempt unconfirmed")?,
-            }),
-            None => None,
+                attempt: input.attempt.clone()?,
+            })
         };
+        let reservation = head
+            .filter(|input| input.phase == HeadPhase::Reserved)
+            .map(|input| key(input).ok_or("native clear reserved attempt unconfirmed"))
+            .transpose()?;
         let protected = head
             .filter(|_| reservation.is_none())
             .map_or(0, |head| head.members().count());
-        let (mut retained, mut unattempted) = (Vec::new(), Vec::new());
+        let (mut retained, mut unattempted, mut settled) =
+            (Vec::new(), Vec::new(), BTreeSet::new());
         for entry in &self.snapshot.retained_inputs {
-            if entry.native_held() || entry.notice.is_cleared() {
-                continue;
-            }
-            if !matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent)) {
-                return Err("native clear cannot discard an unconfirmed retained input".into());
-            }
-            let members = entry.input.members().map(sources::identity).collect();
-            match entry.input.attempt.clone() {
-                Some(attempt) => retained.push((
-                    AttemptRef {
-                        identity: entry.input.identity.clone(),
-                        attempt,
-                    },
-                    members,
-                )),
-                None => unattempted.push((entry.input.identity.clone(), members)),
+            let input = &entry.input;
+            let members = input.members().map(sources::identity).collect();
+            match &entry.disposition {
+                Some(RetainedDisposition::NativeHeld) => {
+                    let group = (
+                        key(input).ok_or("native clear held attempt missing")?,
+                        members,
+                    );
+                    if inactive(&group) {
+                        if !settled.insert(group.0.attempt.nonce.clone()) {
+                            return Err("native clear held original is ambiguous".into());
+                        }
+                        retained.push(group);
+                    }
+                }
+                _ if entry.notice.is_cleared() => {}
+                Some(RetainedDisposition::KnownNotSent) => match key(input) {
+                    Some(key) => retained.push((key, members)),
+                    None => unattempted.push((input.identity.clone(), members)),
+                },
+                _ => return Err("native clear cannot discard an unconfirmed retained input".into()),
             }
         }
-        Ok(NativeQueueClear {
-            originals: self
-                .snapshot
-                .items
-                .iter()
-                .skip(protected)
-                .map(sources::identity)
-                .collect(),
-            reservation,
-            retained,
-            marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
-            unattempted,
-        })
+        Ok((
+            NativeQueueClear {
+                originals: self
+                    .snapshot
+                    .items
+                    .iter()
+                    .skip(protected)
+                    .map(sources::identity)
+                    .collect(),
+                reservation,
+                retained,
+                marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
+                unattempted,
+            },
+            settled,
+        ))
     }
 
     pub fn remove_native_clear(
@@ -390,11 +386,16 @@ impl Owner {
         channel: ChannelId,
         request: uuid::Uuid,
         expected: &NativeQueueClear,
+        settled: &BTreeSet<String>,
     ) -> Result<(), String> {
         self.recover()?;
         let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
-        let bytes = serde_json::to_vec(expected).map_err(|error| error.to_string())?;
-        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let mut proof = blake3::Hasher::new();
+        serde_json::to_writer(&mut proof, expected).map_err(|error| error.to_string())?;
+        for nonce in settled {
+            serde_json::to_writer(&mut proof, nonce).map_err(|error| error.to_string())?;
+        }
+        let digest = proof.finalize().to_hex().to_string();
         let marker_digest = expected
             .marker
             .as_ref()
@@ -462,23 +463,42 @@ impl Owner {
             next.unbind_item(index);
         }
         for (key, members) in &expected.retained {
-            let entry = next
+            let held = settled.contains(&key.attempt.nonce);
+            let index = next
                 .retained_inputs
-                .iter_mut()
-                .find(|entry| {
-                    matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
-                        && key.matches(&entry.input)
-                        && entry
-                            .input
-                            .members()
-                            .map(sources::identity)
-                            .eq(members.iter().cloned())
+                .iter()
+                .position(|entry| {
+                    (if held {
+                        entry.native_held()
+                    } else {
+                        matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
+                    }) && key.matches(&entry.input)
+                        && entry.input.same_members(members)
                 })
                 .ok_or("native clear retained original changed")?;
-            let debt = control::owes_cancelled(entry).then(|| entry.input.clone());
-            entry.notice.mark_cleared();
-            if let Some(debt) = debt {
-                next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
+            if held {
+                source_admission::settle_binds(&mut next, key, at);
+                next.retained_inputs.remove(index);
+                for member in members {
+                    if !next
+                        .terminal_identities
+                        .iter()
+                        .any(|receipt| &receipt.identity == member)
+                    {
+                        next.terminal_identities.push(TerminalIdentity {
+                            identity: member.clone(),
+                            settled_at_ms: at,
+                            native_attempt: None,
+                        });
+                    }
+                }
+            } else {
+                let entry = &mut next.retained_inputs[index];
+                let debt = control::owes_cancelled(entry).then(|| entry.input.clone());
+                entry.notice.mark_cleared();
+                if let Some(debt) = debt {
+                    next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
+                }
             }
         }
         for (identity, members) in &expected.unattempted {
@@ -489,11 +509,7 @@ impl Owner {
                     matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
                         && entry.input.attempt.is_none()
                         && entry.input.identity == *identity
-                        && entry
-                            .input
-                            .members()
-                            .map(sources::identity)
-                            .eq(members.iter().cloned())
+                        && entry.input.same_members(members)
                 })
                 .ok_or("native clear unattempted original changed")?;
             let gone = next.retained_inputs.remove(at).input.original;
