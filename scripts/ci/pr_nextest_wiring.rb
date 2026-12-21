@@ -31,6 +31,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
+  SCRIPT_CHECKS_SETUP_SHA = "27d29775594978a504fc7d347ed1b836a63b484dc1683d33d6baa9e7e4c17cbf"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
   MAIN_REUSE_JOB_SHA = "53b11d17605ab40be4521eeef7aef1237269a3b191f73b5789904aeb8a8005f1"
 
@@ -108,18 +109,13 @@ module PrNextestWiring
     ]
   end
 
-  def self.script_python_steps(shard, python_action)
-    options = {"python-version" => "3.11"}
-    install = "python3 -m pip install --disable-pip-version-check pyyaml"
-    if shard == "guards"
-      lock = "scripts/ci/python-quality-requirements.txt"
-      options.merge!("cache" => "pip", "cache-dependency-path" => lock)
-      install += " -r #{lock}"
-    end
-    [
-      {"name" => "Setup Python for script checks", "uses" => python_action, "with" => options},
-      {"name" => "Install script-test Python deps", "run" => install},
-    ]
+  def self.script_setup_step(shard)
+    inputs = {}
+    inputs["quality-tools"] = "true" if shard == "guards"
+    tool = {"guards" => "shellcheck", "contracts" => "zsh"}[shard]
+    inputs["apt-tool"] = tool if tool
+    step = {"name" => "Setup script checks environment", "uses" => "./.github/actions/script-checks-setup"}
+    inputs.empty? ? step : step.merge("with" => inputs)
   end
 
   def self.memory_steps(json, upload_action)
@@ -136,14 +132,17 @@ module PrNextestWiring
 
   FAKE_WORKFLOW = ".github/workflows/fake-e2e.yml"
   MAIN_FAKE = {"uses" => "./#{FAKE_WORKFLOW}"}.freeze
-  PR_FAKE = MAIN_FAKE.merge("needs" => "changes", "if" => "${{ !github.event.pull_request.draft }}").freeze
+  PR_FAKE = MAIN_FAKE.merge(
+    "needs" => "changes",
+    "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}",
+  ).freeze
 
   def self.check_fake_e2e(main_jobs, pr_jobs, workflow, errors)
     errors << "CI Main must require fake E2E" unless main_jobs["fake_e2e"] == MAIN_FAKE
-    errors << "CI PR must run fake E2E on non-drafts" unless pr_jobs["fake_e2e"] == PR_FAKE
+    errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "9d020aadf2c60fe0760be77499fa1ec6e31ab92b47c04fa0aa218c12ede23d61",
+      "test" => "a8117ea46f21735a0d9aab403f9239b6e51f3aa32570c8e4649343df7582b68c",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -162,9 +161,10 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "861b57cdebd231a5e410185a1dd3dd6eeca8dd4f4e36140a85c0886437f079c6",
+    "rust_build" => "45323f4e47536e686624885720bb56ebaa0878917a5e046592e721fc7e662cc2",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
-    "test_evidence" => "f4ee85019b46c8c3b37b925f59a0e146245d6f32697ad121d307f02a25ba1355",
+    "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
+    "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",
@@ -182,7 +182,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "693d6bd59a51818c33b862658c81f0e8aabd1eb28ffb316ca6151fc9afcc0344",
+        "job_timeout_minutes" => 100, "job_sha256" => "9c5fac2f38c7e96ee4c2211b45dc7f5b530c75a78f951c128c896573c2303618",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -226,7 +226,7 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "d608b9ecb4468c520ea416fd05c679c2ab20dfa2c865a7dba87bd3b99d842756",
+        "job_timeout_minutes" => 60, "job_sha256" => "6b879dbf730b874ebae55bc2d905f104a94f1a0febf8b078160cb3b660a8bf67",
         "cargo_steps" => {
           # Dropping this step or changing its argv (a report-only diff) is rejected here.
           "Compare tests with the comparison base" => {
@@ -268,7 +268,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "68bb2b7cb0f4969ac9d8c00dcb97434fe0e3da0e7abbbe5660ff948ea7b14a84", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "1a97a53e7c56213b087f752a4bc9b0d1f97b7c9e75d237c9649605c0108dc9ea", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [
@@ -303,6 +303,39 @@ module PrNextestWiring
       },
     }
   end
+  def self.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
+    env = expected_script_check_execution["step_env"]
+      .reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }
+      .merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
+    env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "census"
+    env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
+    timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
+    depth = %w[census contracts contracts2 guards e2e].include?(shard) ? "0" : "2"
+    windows_steps = if shard == "windows"
+      rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
+      rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
+      [
+        {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
+        {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
+        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "with" => {"cache-targets" => "false", "cache-bin" => "false", "shared-key" => "cargo-dependencies-v2", "save-if" => "${{ github.ref == 'refs/heads/main' }}"}},
+        {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
+      ]
+    else
+      []
+    end
+    census_tail = shard == "census" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
+    raw_job = {
+      "name" => "Script checks runner (#{shard})", "needs" => "changes", "if" => script_gate,
+      "runs-on" => SCRIPTS_RUNNER, "timeout-minutes" => timeout,
+      "steps" => [
+        {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false"}},
+        *windows_steps, script_setup_step(shard),
+        {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => env},
+      ] + census_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
+    }
+    [raw_job, env, timeout]
+  end
+
 end
 
 def canonical_yaml(value)

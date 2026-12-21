@@ -45,7 +45,10 @@ class CiNodeVersionFileTests(unittest.TestCase):
             self.assertNotRegex(text, re.compile(r"^\s+node-version:", re.MULTILINE))
             setup_count = text.count("uses: actions/setup-node@")
             version_file_count = text.count('node-version-file: ".nvmrc"')
-            self.assertGreater(setup_count, 0, workflow)
+            if workflow.name == "ci-main.yml":
+                self.assertEqual(setup_count, 0, workflow)
+            else:
+                self.assertGreater(setup_count, 0, workflow)
             self.assertEqual(version_file_count, setup_count, workflow)
 
 

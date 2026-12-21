@@ -85,8 +85,8 @@ REQUIRED_INVOCATIONS = (
         '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
     ),
     RequiredInvocation(
-        "Windows GNU cross compile cargo shard registration",
-        'if run_check cargo "Windows GNU workspace compile"; then',
+        "Windows GNU cross compile windows shard registration",
+        'if run_check windows "Windows GNU workspace compile"; then',
     ),
     RequiredInvocation(
         "Windows GNU workspace compile entrypoint",
