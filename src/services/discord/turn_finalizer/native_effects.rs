@@ -382,6 +382,15 @@ impl<'a> NativeEffectPorts<'a> {
     }
 
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
+        self.drive_execution(channel, id, false).await
+    }
+
+    pub(super) async fn drive_execution(
+        &self,
+        channel: &ChannelOwner,
+        id: &AttemptId,
+        ended: bool,
+    ) -> Result<bool, String> {
         let _driver = channel.drive.lock().await;
         loop {
             let (claim, base, original, channel_id) = {
@@ -411,7 +420,7 @@ impl<'a> NativeEffectPorts<'a> {
                     if ready {
                         self.settle_original(channel_id, original, true).await?;
                         let mut owner = channel.lock().await;
-                        let wake = owner.settlement().queue_eligible(id);
+                        let wake = !ended && owner.settlement().queue_eligible(id);
                         owner
                             .retire_effect(id)
                             .await
@@ -438,7 +447,11 @@ impl<'a> NativeEffectPorts<'a> {
                     channel_id,
                 )
             };
-            let result = self.run(&base, &claim, Some(channel), &original).await?;
+            let result = if ended && matches!(claim.step(), EffectStep::WithdrawalNotice | EffectStep::CloseRefusal) {
+                EffectConfirmation::Done
+            } else {
+                self.run(&base, &claim, Some(channel), &original).await?
+            };
             if matches!(
                 claim.step(),
                 EffectStep::ObserveAck | EffectStep::ReleaseLease

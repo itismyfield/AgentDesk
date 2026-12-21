@@ -1,8 +1,5 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
@@ -16,7 +13,7 @@ use adk_discord::services::discord::{
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
     shared_state::PortFuture,
-    turn_finalizer::{active_supply::cancel_captured, native_effects::NativeEffectPorts},
+    turn_finalizer::{active_supply::{cancel_captured,canonical_host,recover_ended}, native_effects::NativeEffectPorts},
 };
 use poise::serenity_prelude::ChannelId;
 
@@ -102,6 +99,9 @@ pub(in super::super) async fn route_clear(
     }
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
+    }
+    if !existing_only && let Err(detail) = recover_ended(shared, channel, &owner).await {
+        return Some(Err(detail));
     }
     Some(settle(shared, channel, &owner, existing_only, command, actions).await)
 }
@@ -276,19 +276,7 @@ async fn settle(
             }
             _ => return Err("native clear cannot prove the exact primary".into()),
         };
-        let channel_id = channel.get().to_string();
-        let lookup = load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity: CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
-                    channel_id: &channel_id,
-                },
-            },
-        )
-        .await;
+        let lookup = canonical_host(shared, pool, channel).await;
         let (selector, host) = match lookup {
             HostedLookup::Missing if episode.is_none() => {
                 (SelectorExpectation::VerifiedAbsent, None)

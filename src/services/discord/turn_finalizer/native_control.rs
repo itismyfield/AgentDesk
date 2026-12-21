@@ -187,6 +187,7 @@ async fn settle_owned(
                     .ok_or("native control provider unavailable")?,
                 terminal,
             ),
+            None if episode.is_none() => Vec::new(),
             None => serde_json::from_value(
                 episode
                     .and_then(|episode| episode.extra.get("execution"))

@@ -178,6 +178,12 @@ impl Owner {
             .any(RetainedInput::native_held)
     }
 
+    pub fn holds_native_group(&self, (key, members): &OriginalGroup) -> bool {
+        self.snapshot.retained_inputs.iter().any(|entry| {
+            entry.native_held() && key.matches(&entry.input) && entry.input.same_members(members)
+        })
+    }
+
     fn needs_native_clear(&self) -> bool {
         self.has_native_held()
             || self
