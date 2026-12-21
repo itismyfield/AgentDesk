@@ -391,6 +391,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                     payload: p.payload.clone(),
                     anchor_id: 100 + i as u64,
                     epoch: 1,
+                    nonce: None,
                     local_retry: None,
                 })
                 .unwrap();
@@ -423,6 +424,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 payload: last.payload.clone(),
                 anchor_id: 100 + serial,
                 epoch: 1,
+                nonce: None,
                 local_retry: None,
             })
             .unwrap();

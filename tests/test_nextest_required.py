@@ -21,20 +21,20 @@ nreq = sys.modules["nextest_required"]
 # Written from the old *_required_context mirrors and design section 1.5, not from the implementation:
 # context -> (N gate, {own job: gate}). A gate lists changes outputs that make the job expected; "!x" means x false.
 EXPECTED = {
-    "Fake Discord E2E": (None, {"fake_e2e": []}),
+    "Fake Discord E2E": (None, {"fake_e2e": ["rust_tests"]}),
     "Lint": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
     "Script checks": (["rust_tests"], {job: [] for job in nreq.SCRIPT_JOBS}),
     "Fast check (ubuntu-latest)": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
     "High-risk recovery": (["rust_tests", "high_risk_recovery"], {}),
     "Dashboard (Node 22)": (["rust_tests"], {"dashboard": ["dashboard"]}),
     "Fast targeted tests (ubuntu-latest)": (["rust_tests"], {"pg15_owner_proof": ["rust_tests"]}),
-    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["!rust_tests_skip"]}),
+    "relay-authority-contract": (["rust_tests"], {"relay_authority_mutations": ["relay_authority_mutations"]}),
     "Library test sweep (ubuntu-latest)": (["rust_tests"], {}),
     "Fast check cross OS required context (ubuntu-latest)": (
         ["rust_tests"], {"check_fast_cross_os": ["cross_os_rust"], "check_fast_cross_os_targets": ["cross_os_rust"]}),
 }
 ON = {"rust_build": "true", "rust_tests": "true", "rust_or_policy": "true", "relay_contract": "true", "high_risk_recovery": "true",
-      "dashboard": "true", "cross_os_rust": "true", "rust_tests_skip": "false"}
+      "dashboard": "true", "cross_os_rust": "true", "relay_authority_mutations": "true"}
 
 
 def jobs_of(name):
@@ -143,15 +143,13 @@ class RequiredGate(unittest.TestCase):
             self.assertEqual(nci.main(["required-gate", "--needs-json", "{", "--summary-out", ""]), 1)
 
     def test_reuse_only_waives_the_jobs_covered_by_its_proof(self):
-        partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence"), "skipped")
-        full = {**dict.fromkeys(ALL_JOBS, "skipped"), "fake_e2e": "success"}
+        partial = dict.fromkeys(("rust_tests", "test_non_lib", "test_evidence", "fake_e2e"), "skipped")
+        full = dict.fromkeys(ALL_JOBS, "skipped")
         cases = (
             ("sweep", partial, "success", 0),
             ("sweep", {**partial, "base_compare": "skipped"}, "success", 1),
             ("full", full, "success", 0),
-            *((mode, {**baseline, "fake_e2e": result}, "success", 1)
-              for mode, baseline in (("sweep", partial), ("full", full))
-              for result in (None, "skipped", "cancelled", "failure")),
+            ("full", {**full, "fake_e2e": "failure"}, "success", 1),
             ("full", {**full, "scripts": "cancelled"}, "success", 1),
             ("full", full, "failure", 1),
             ("unexpected", {}, "success", 1),

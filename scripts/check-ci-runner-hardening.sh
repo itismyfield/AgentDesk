@@ -36,13 +36,13 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 215f0f58d6f4a13de4fd008ead503a683311ade58e999756cd690921cf4cc1df || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 22cccaab780e3934388c4236891b8d9bf932bfd798a4cd6f1d750addebcd0223 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb b1c7aa7469b2c1d512e94b13add868c3690f584c39abcdf21e72f542b0a7d421 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
-verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
+verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 5155ae3e65a9e96dee4f6434de78e0449db5d0bcb589c0366e58b4c34710dbf3 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd68229621c2fadf5c76740baa41f49ae6375b4968eb5edcc9e5c4652c8b2a1 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -94,6 +94,10 @@ setup_error = helper_hash_error(".github/actions/pr-nextest-setup/action.yml", P
   PrNextestWiring.composite_fingerprint(source)
 end
 abort "ERROR: #{setup_error}" if setup_error
+script_setup_error = helper_hash_error(".github/actions/script-checks-setup/action.yml", PrNextestWiring::SCRIPT_CHECKS_SETUP_SHA) do |source|
+  PrNextestWiring.composite_fingerprint(source)
+end
+abort "ERROR: #{script_setup_error}" if script_setup_error
 
 $file_text_cache = {}
 $yaml_doc_cache = {}
@@ -340,7 +344,6 @@ unless jobs.is_a?(Hash)
 end
 upload_action = PrNextestWiring.action_pin(jobs, "actions/upload-artifact")
 checkout_action = PrNextestWiring.action_pin(jobs, "actions/checkout")
-python_action = PrNextestWiring.action_pin(jobs, "actions/setup-python")
 filter_action = PrNextestWiring.action_pin(jobs, "dorny/paths-filter")
 memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 
@@ -397,7 +400,7 @@ abort "#{path}: Script checks runner job must retain exact needs: changes" unles
 # Every job the CI required judge reads, with the exact if that runs it; the judge
 # accepts a skip only when the changes outputs say the job was not expected.
 built_gate = PrNextestWiring::BUILT_GATE
-relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}"
+relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
 expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
@@ -538,7 +541,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [10]},
+  "protected_step_inventory" => {"protected_indices" => [8]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -564,7 +567,6 @@ expected_script_check_execution = {
     "GFP_BASE_SHA" => "${{ github.event.pull_request.base.sha }}",
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
-    "PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}",
     "SCRIPT_CHECK_SHARD" => "cargo",
     "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
@@ -584,7 +586,6 @@ expected_script_check_execution = {
     "GFP_BASE_SHA" => "${{ github.event.pull_request.base.sha }}",
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
-    "PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}",
     "SCRIPT_CHECK_SHARD" => "cargo",
     "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
@@ -594,7 +595,7 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [10], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [8], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -603,8 +604,9 @@ unless execution_contract(script_check_execution, expected_script_check_executio
   warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
   exit 1
 end
-evidence_steps = Array(script_checks_job["steps"]).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
-unless evidence_steps == [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => true, "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}]
+evidence_upload = {"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => true, "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}
+evidence_steps = Array(jobs.dig("scripts_census", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
+unless evidence_steps == [evidence_upload]
   warn "#{path}: giant-file progress evidence upload must remain exact and unconditional"
   exit 1
 end
@@ -612,21 +614,7 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG PR_CAP_MODE].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-  shard_timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
-  expected_raw_shard_job = {
-    "name" => "Script checks runner (#{shard})",
-    "needs" => "changes",
-    "if" => script_gate,
-    "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-    "timeout-minutes" => shard_timeout,
-    "steps" => [
-      {"uses" => checkout_action, "with" => {"fetch-depth" => "0", "persist-credentials" => "false"}},
-      *PrNextestWiring.script_python_steps(shard, python_action),
-      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ \"$RUNNER_ENVIRONMENT\" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update \"${sources[@]}\" || sudo apt-get update \"${sources[@]}\") && sudo apt-get install \"${sources[@]}\" -y shellcheck zsh; fi"},
-      {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
-    ] + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
-  }
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
@@ -637,7 +625,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   expected_shard_execution = expected_script_check_execution.reject { |key, _| key == "protected_step_inventory" }
   expected_shard_execution = expected_shard_execution.merge(
     "step_env" => expected_shard_step_env,
-    "effective_env" => expected_shard_execution["effective_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG PR_CAP_MODE].include?(key) }.merge(expected_shard_step_env),
+    "effective_env" => expected_shard_execution["effective_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge(expected_shard_step_env),
   )
   unless canonical_yaml(shard_execution) == canonical_yaml(expected_shard_execution)
     expected = JSON.generate(canonical_yaml(expected_shard_execution))
@@ -699,12 +687,13 @@ end
 
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
+  "scripts_census" => [evidence_upload],
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr", upload_action),
   "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
   "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => upload_action, "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     PrNextestWiring.proof_upload(upload_action)],
-  "rust_build" => [{"name" => "Upload nextest plan", "uses" => upload_action, "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}],
+  "rust_build" => [{"name" => "Upload nextest plan", "uses" => upload_action, "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}, {"name" => "Upload nextest plan metadata", "uses" => upload_action, "with" => {"name" => "nextest-plan-meta", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest/universe.json\n", "if-no-files-found" => "error", "retention-days" => 1}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => upload_action, "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
   "rust_scope" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => upload_action, "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],
 }
@@ -784,18 +773,16 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-24.04",
-    "job_sha256" => "e2167b16da3ac7a0adf62c8343c94469938c06d98e373f2ed348e8e720692cf8",
+    "job_sha256" => "2b78b3bd4aaab26a769319ae04ea87e30ce09bf864ad29b6172397192910dd58",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
         "commands" => ["cargo fetch --locked"],
         "timeout_minutes" => 10,
-        "if_condition" => "steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'",
       },
       "Require relay-authority mutations to be killed" => {
         "commands" => ["bash scripts/run_relay_authority_mutations.sh"],
         "timeout_minutes" => 75,
-        "if_condition" => "steps.mutation_paths.outputs.mutation_sources != 'false' || steps.mutation_wiring.outputs.wiring_changed != 'false'",
       },
     },
   },
@@ -948,7 +935,7 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-depths = {"rust_build" => 2, "rust_tests" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { 0 })
+depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts contracts2 e2e].include?(s) ? 0 : 2 })
 checkout_pairs = depths.transform_values { |depth| PrNextestWiring.checkout_pair(checkout_action, depth) }
 [[main_path, main_jobs, checkout_pairs], [pr_path, pr_jobs, checkout_pairs.slice("test_non_lib")]].each do |path, jobs, pairs|
   pairs.each do |job_id, pair|
@@ -1001,7 +988,7 @@ if lint.is_a?(Hash)
   errors << "main Clippy observation must retain exact argv and fail-closed compilation" unless lint_steps.select { |step| step["name"] == "just lint" } == [expected_lint]
   expected_upload = {"name" => "Upload Clippy observation", "uses" => upload_action, "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
   errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
-  {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint.merge("run" => expected_lint_run.gsub("HEAD^1", '"$CLIPPY_BASE_REF"'), "env" => {"CLIPPY_BASE_REF" => "${{ github.event.pull_request.base.sha }}"}), 0]}.each do |label, (job, expected, depth)|
+  {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint, 2]}.each do |label, (job, expected, depth)|
     steps = Array(job && job["steps"])
     errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
@@ -1051,6 +1038,7 @@ role_free = ->(job, role_step) { job.reject { |key, _| %w[needs if].include?(key
   nightly_shape = PrNextestWiring.job_fingerprint(nightly_jobs[job_id])
   errors << "nightly #{job_id} must retain the full sweep job; found #{nightly_shape}" unless nightly_shape == PrNextestWiring::NIGHTLY_JOB_SHA.fetch(job_id)
 end
+errors << "main test_inventory must retain exact needs, if and fingerprint" unless main_jobs["test_inventory"].is_a?(Hash) && main_jobs["test_inventory"]["needs"] == "rust_build" && main_jobs["test_inventory"]["if"] == built_gate && PrNextestWiring.job_fingerprint(main_jobs["test_inventory"]) == PrNextestWiring::MAIN_JOB_SHA.fetch("test_inventory")
 main_baseline = Array(main_jobs.dig("rust_build", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload nextest baseline" }
 errors << "main rust_build must upload the plan as nextest-baseline for 14 days, exactly once" unless main_baseline == [baseline_upload]
 errors << "only rust_build, rust_tests and test_evidence may run the main lib tests" unless main_jobs.none? { |job_id, job| !%w[rust_build rust_tests test_evidence].include?(job_id) && Array(job.is_a?(Hash) && job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.match?(/cargo nextest|test-postgres|cargo test --lib(?! --no-run)/) } }
@@ -1169,7 +1157,7 @@ if action
   end
 end
 
-{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}.each do |path, bounded|
+{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts scripts_windows]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"

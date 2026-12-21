@@ -84,11 +84,11 @@
 | `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:165` | `src/server/routes/domains/runtime.rs:154` |
 | `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:149` | `src/server/routes/domains/runtime.rs:153` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:97` | `src/server/routes/domains/integrations.rs:65` |
-| `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:682` | `src/server/routes/domains/ops.rs:21` |
+| `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:677` | `src/server/routes/domains/ops.rs:21` |
 | `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:544` | `src/server/routes/domains/integrations.rs:70` |
 | `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:256` | `src/server/routes/domains/integrations.rs:66` |
-| `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:634` | `src/server/routes/domains/ops.rs:20` |
-| `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api/discord_control.rs:52` | `src/server/routes/domains/ops.rs:26` |
+| `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:645` | `src/server/routes/domains/ops.rs:20` |
+| `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api/discord_control.rs:51` | `src/server/routes/domains/ops.rs:26` |
 | `GET` | `/api/dispatched-sessions` | `dispatched_sessions::list_dispatched_sessions` | `src/server/routes/dispatched_sessions.rs:17` | `src/server/routes/domains/runtime.rs:45` |
 | `GET` | `/api/dispatched-sessions/claude-session-id` | `dispatched_sessions::get_claude_session_id` | `src/server/routes/dispatched_sessions.rs:62` | `src/server/routes/domains/runtime.rs:57` |
 | `DELETE` | `/api/dispatched-sessions/cleanup` | `dispatched_sessions::cleanup_sessions` | `src/server/routes/dispatched_sessions.rs:40` | `src/server/routes/domains/ops.rs:76` |
@@ -101,8 +101,8 @@
 | `GET` | `/api/docs` | `docs::api_docs` | `src/server/routes/docs.rs:47` | `src/server/routes/domains/ops.rs:121` |
 | `GET` | `/api/docs/{group}/{category}` | `docs::api_docs_group_category` | `src/server/routes/docs.rs:218` | `src/server/routes/domains/ops.rs:123` |
 | `GET` | `/api/docs/{segment}` | `docs::api_docs_group_or_category` | `src/server/routes/docs.rs:195` | `src/server/routes/domains/ops.rs:122` |
-| `POST` | `/api/doctor/stale-mailbox/repair` | `health_api::stale_mailbox_repair_handler` | `src/server/routes/health_api.rs:317` | `src/server/routes/domains/runtime.rs:41` |
-| `GET` | `/api/doctor/startup/latest` | `health_api::startup_doctor_latest_handler` | `src/server/routes/health_api.rs:305` | `src/server/routes/domains/runtime.rs:22` |
+| `POST` | `/api/doctor/stale-mailbox/repair` | `health_api::stale_mailbox_repair_handler` | `src/server/routes/health_api.rs:375` | `src/server/routes/domains/runtime.rs:41` |
+| `GET` | `/api/doctor/startup/latest` | `health_api::startup_doctor_latest_handler` | `src/server/routes/health_api.rs:363` | `src/server/routes/domains/runtime.rs:22` |
 | `DELETE` | `/api/e2e/discord/channels/{channel_id}/messages/{message_id}` | `e2e_control::delete_discord_message` | `src/server/routes/e2e_control.rs:60` | `src/server/routes/domains/ops.rs:143` |
 | `DELETE` | `/api/e2e/discord/failures` | `e2e_control::clear_discord_failure` | `src/server/routes/e2e_control.rs:120` | `src/server/routes/domains/ops.rs:147` |
 | `POST` | `/api/e2e/discord/failures` | `e2e_control::inject_discord_failure` | `src/server/routes/e2e_control.rs:105` | `src/server/routes/domains/ops.rs:147` |
@@ -115,8 +115,8 @@
 | `GET` | `/api/github/repos` | `github::list_repos` | `src/server/routes/github.rs:695` | `src/server/routes/domains/integrations.rs:49` |
 | `POST` | `/api/github/repos` | `github::register_repo` | `src/server/routes/github.rs:712` | `src/server/routes/domains/integrations.rs:49` |
 | `POST` | `/api/github/repos/{owner}/{repo}/sync` | `github::sync_repo` | `src/server/routes/github.rs:738` | `src/server/routes/domains/integrations.rs:53` |
-| `GET` | `/api/health` | `health_api::health_handler` | `src/server/routes/health_api.rs:289` | `src/server/routes/domains/access.rs:15` |
-| `GET` | `/api/health/detail` | `health_api::health_detail_handler` | `src/server/routes/health_api.rs:294` | `src/server/routes/domains/runtime.rs:21` |
+| `GET` | `/api/health` | `health_api::health_handler` | `src/server/routes/health_api.rs:347` | `src/server/routes/domains/access.rs:15` |
+| `GET` | `/api/health/detail` | `health_api::health_detail_handler` | `src/server/routes/health_api.rs:352` | `src/server/routes/domains/runtime.rs:21` |
 | `GET` | `/api/help` | `docs::api_help` | `src/server/routes/docs.rs:40` | `src/server/routes/domains/ops.rs:120` |
 | `POST` | `/api/herdr/terminate` | `super::super::herdr_terminate::terminate` | `src/server/routes/herdr_terminate.rs:39` | `src/server/routes/domains/runtime.rs:183` |
 | `GET` | `/api/home/kpi-trends` | `home_metrics::home_kpi_trends` | `src/server/routes/home_metrics.rs:23` | `src/server/routes/domains/admin.rs:87` |
@@ -155,7 +155,7 @@
 | `GET` | `/api/quotas/overview` | `local_quotas::overview::get` | `src/server/routes/local_quotas/overview.rs:64` | `src/server/routes/domains/analytics.rs:20` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:182` | `src/server/routes/domains/analytics.rs:24` |
 | `POST` | `/api/rate-limits/ingest` | `analytics::ingest::ingest` | `src/server/routes/analytics/ingest.rs:127` | `src/server/routes/domains/analytics.rs:25` |
-| `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:486` | `src/server/routes/domains/analytics.rs:21` |
+| `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:550` | `src/server/routes/domains/analytics.rs:21` |
 | `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:167` | `src/server/routes/domains/admin.rs:37` |
 | `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:110` | `src/server/routes/domains/admin.rs:37` |
 | `GET` | `/api/release-notes/assets/{name}` | `release_notes::assets::get` | `src/server/routes/release_notes/assets.rs:100` | `src/server/routes/domains/admin.rs:49` |
@@ -201,7 +201,7 @@
 | `GET` | `/api/stats` | `stats::get_stats` | `src/server/routes/stats.rs:166` | `src/server/routes/domains/admin.rs:67` |
 | `GET` | `/api/stats/memento` | `stats::get_memento_stats` | `src/server/routes/stats.rs:175` | `src/server/routes/domains/admin.rs:68` |
 | `GET` | `/api/telemetry/latency-range` | `telemetry_latency::latency_range` | `src/server/routes/telemetry_latency.rs:357` | `src/server/routes/domains/analytics.rs:31` |
-| `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:566` | `src/server/routes/domains/analytics.rs:22` |
+| `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:630` | `src/server/routes/domains/analytics.rs:22` |
 | `POST` | `/api/turns/{channel_id}/cancel` | `queue_api::cancel_turn` | `src/server/routes/queue_api.rs:82` | `src/server/routes/domains/runtime.rs:125` |
 | `GET` | `/settings` | `runner_entry` | `src/server/web_surface.rs:59` | `src/server/web_surface.rs:54` |
 | `GET` | `/ws` | `ws::ws_handler` | `src/server/ws.rs:22` | `src/server/web_surface.rs:26` |

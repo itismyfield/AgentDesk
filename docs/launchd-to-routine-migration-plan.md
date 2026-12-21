@@ -12,8 +12,7 @@ The original migration below is historical. Current migrated routines and
 their entrypoints are operator-owned and are not included in the release asset
 contract. Place the registration and its entrypoint under the same configured
 routine root, preserving the `script_ref`. Use `routines.additional_dirs` for
-operator-owned roots. An entrypoint is selected by `metadata.migrated_launchd`
-or `metadata.portable`; there is no name-based fallback.
+operator-owned roots.
 
 ### Entry scripts vs Node helpers
 

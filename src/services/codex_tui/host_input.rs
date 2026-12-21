@@ -2,12 +2,12 @@ use std::process::Output;
 use std::time::Duration;
 
 use super::input::{PROMPT_READY_CANCELLED_ERROR, TuiInputAction};
-pub(crate) use crate::services::claude_tui::host_input::InputRefusal;
+pub(crate) use crate::services::claude_tui::host_input::InputTarget;
 pub(crate) use crate::services::claude_tui::host_input::{
-    InputRun, InputTarget, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
+    InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
 };
 use crate::services::claude_tui::host_input::{
-    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, ensure_named_success, execute,
+    PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, writer,
 };
 use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
@@ -62,18 +62,6 @@ impl PlanAction for TuiInputAction {
             Self::Escape => Step::Key(HostKey::Escape),
         }
     }
-
-    fn success(&self, output: Output) -> Result<(), String> {
-        ensure_named_success(
-            output,
-            match self {
-                Self::Literal(_) => "literal",
-                Self::PasteBuffer(_) => "paste-buffer",
-                Self::Enter => "enter",
-                Self::Escape => "escape",
-            },
-        )
-    }
 }
 
 /// Runs `actions` on `target`, admitting every pane mutation through `gate`.
@@ -86,15 +74,14 @@ pub(crate) fn run_plan(
     protocol: Protocol,
 ) -> PlanRun {
     match target.tmux_session() {
-        Ok(session) => execute(
+        Ok(session) => writer(
             session,
             gate,
             legacy_target(session, protocol),
-            actions,
             cancel_token,
             protocol,
-            |_, _, _| Ok(()),
-        ),
+        )
+        .run(actions, |_, _, _| Ok(())),
         Err(refusal) => PlanRun::untouched(InputRun::Refused(refusal)),
     }
 }
@@ -106,15 +93,14 @@ pub(crate) fn run_herdr(
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> PlanRun {
-    execute(
+    writer(
         target.pane_id(),
         target,
         AuthorizedHostTarget::herdr(target),
-        actions,
         cancel_token,
         Protocol::Codex,
-        |_, _, _| Ok(()),
     )
+    .run(actions, |_, _, _| Ok(()))
 }
 
 /// True when the gate, not a send, stopped the run; such a stop is never retried.
@@ -771,6 +757,47 @@ pub(super) mod tests {
             "alive",
         ];
         assert_eq!(guard.calls(), calls(&expected));
+    }
+
+    #[test]
+    fn shared_plan_reports_the_write_boundary_before_running_a_hook() {
+        let actions = [TuiInputAction::Literal("x".into()), TuiInputAction::Enter];
+        for fail_send in [false, true] {
+            let spy = SpyGuard::install(SpyState {
+                fail_send: fail_send.then(|| (0, Err("ack lost".into()))),
+                ..SpyState::default()
+            });
+            let plan = writer(
+                "hook-boundary",
+                &LegacyTmuxGate,
+                AuthorizedHostTarget::recording(spy::submit),
+                None,
+                Protocol::GuardedCodex,
+            )
+            .run(&actions, |action, next, confirmed| {
+                assert!(!fail_send);
+                assert_eq!(action, &actions[0]);
+                assert_eq!(next, Some(&actions[1]));
+                assert_eq!(confirmed, 1);
+                Err(InputRun::Cancelled { confirmed })
+            });
+            assert_eq!(
+                plan,
+                PlanRun {
+                    run: if fail_send {
+                        InputRun::Indeterminate {
+                            confirmed: 0,
+                            cause: StopCause::Send("ack lost".into()),
+                        }
+                    } else {
+                        InputRun::Cancelled { confirmed: 1 }
+                    },
+                    composer_mutated: true,
+                    enter_attempted: false,
+                }
+            );
+            assert_eq!(spy.calls(), ["literal:x"]);
+        }
     }
 
     #[test]

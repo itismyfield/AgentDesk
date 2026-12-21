@@ -1,5 +1,4 @@
 use axum::{
-    Json,
     body::Bytes,
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
@@ -7,7 +6,7 @@ use axum::{
 };
 use std::net::SocketAddr;
 
-use super::{AppState, legacy_health_error, parse_status_code};
+use super::{AppState, legacy_health_error, legacy_json_response};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::announce_audit::AnnounceActor;
@@ -84,8 +83,5 @@ pub async fn send_to_agent_handler(
             AnnounceActor::from(auth_strength),
         )
         .await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
+    legacy_json_response(status_str, &response_body)
 }

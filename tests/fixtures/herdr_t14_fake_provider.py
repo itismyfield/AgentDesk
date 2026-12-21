@@ -99,6 +99,21 @@ if PROVIDER == "antigravity":
             prompt = frame["params"]["prompt"][0]["text"]
             current = record_input(prompt)
             step = next(step for marker, step in steps.items() if marker in current)
+            if "thought" in step:
+                update = {"sessionUpdate": "agent_thought_chunk",
+                          "content": {"type": "text", "text": step["thought"]}}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": session, "update": update}}), flush=True)
+            if "release_after_thought" in step:
+                tool = {"sessionUpdate": "tool_call", "toolCallId": "fixture-inspection",
+                        "kind": "execute", "status": "in_progress", "title": "Inspect fixture"}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": session, "update": tool}}), flush=True)
+                wait_file(CASE / step["release_after_thought"])
+                tool = {"sessionUpdate": "tool_call_update", "toolCallId": "fixture-inspection",
+                        "status": "completed"}
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                  "params": {"sessionId": session, "update": tool}}), flush=True)
             if "hold_tool" in step:
                 assert pending is None
                 pending = frame["id"]

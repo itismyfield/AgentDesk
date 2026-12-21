@@ -3360,3 +3360,5 @@ IFS= read -r stop
         drop(live);
     }
 }
+
+mod thinking_translation;

@@ -809,25 +809,7 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        // Stage a genuine circuit-stamped row through the validated producers.
-        use crate::services::message_outbox_circuit_authority as circuit;
-        sqlx::query(
-            "INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
-             VALUES('discord','777','node-a',7,'active')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed active intake owner");
-        let coord = match circuit::reserve_next_authority(
-            &pool, "discord", "777", "node-a", 7, "e1", 10, 1, None,
-        )
-        .await
-        .expect("reserve authority")
-        {
-            circuit::AuthorityReservation::Reserved(coordinate) => coordinate,
-            other => panic!("unexpected reservation: {other:?}"),
-        };
-        let id = match circuit::stage_held(
+        let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,
             crate::services::message_outbox::OutboxMessage {
                 target: "channel:777",
@@ -837,38 +819,37 @@ mod message_outbox_retry_tests {
                 reason_code: Some("fence"),
                 session_key: Some("channel:777"),
             },
-            &coord,
             300,
         )
         .await
-        .expect("stage held circuit row")
-        {
-            circuit::StageHeldOutcome::Staged { id } => id,
-            other => panic!("unexpected stage outcome: {other:?}"),
-        };
-        assert_eq!(
-            circuit::activate_fenced(&pool, id, &coord)
-                .await
-                .expect("activate"),
-            circuit::CircuitActivation::Activated
-        );
-        // A newer episode reserves epoch 2, superseding the row's stamped epoch 1.
-        assert!(matches!(
-            circuit::reserve_next_authority(
-                &pool,
-                "discord",
-                "777",
-                "node-a",
-                7,
-                "e2",
-                10,
-                1,
-                Some(1)
-            )
-            .await
-            .expect("supersede authority"),
-            circuit::AuthorityReservation::Reserved(_)
-        ));
+        .expect("enqueue circuit row");
+        assert!(inserted);
+        let id: i64 = sqlx::query_scalar(
+            "UPDATE message_outbox
+                SET circuit_provider='discord',
+                    circuit_channel_id='777',
+                    circuit_episode_key='e1',
+                    circuit_baseline_relay_offset=10,
+                    circuit_open_generation=1,
+                    circuit_authority_epoch=1,
+                    circuit_dedupe_ttl_secs=300,
+                    circuit_owner_instance_id='node-a',
+                    circuit_owner_generation=7
+              WHERE target='channel:777'
+             RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("stamp circuit columns");
+        sqlx::query(
+            "INSERT INTO message_outbox_circuit_authority
+                 (provider,channel_id,owner_instance_id,owner_generation,episode_key,
+                  baseline_relay_offset,open_generation,authority_epoch)
+             VALUES ('discord','777','node-a',7,'e2',10,1,2)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed superseded authority");
 
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
         let observed_delivery = observed.clone();

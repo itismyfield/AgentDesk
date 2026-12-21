@@ -371,6 +371,7 @@ check_runtime_guide_deploy() (
         prompts/channel-role-binding.md
         prompts/longterm-memory.md
         prompts/queued-turn-rules.md
+        prompts/secretary-delegation.md
     )
     local tool=prompts/tool-output-efficiency.md tool_source
     local guide=prompts/agentdesk-runtime-guide.md leader_root="$TMP_ROOT/leader release"

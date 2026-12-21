@@ -246,6 +246,7 @@ impl Runner {
                 let session = ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
                 *entry = (scope, session);
             }
+            entry.1.update_proof_ids(proof_ids);
             let progress = entry.1.advance(reader, &self.run, &snapshot).await;
             for found in entry.1.attribution().found.values() {
                 let outcome = o_piece_delivery::record_receipt(&self.pool, &found.receipt).await?;

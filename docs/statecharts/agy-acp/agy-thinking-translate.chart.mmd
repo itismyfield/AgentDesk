@@ -1,0 +1,22 @@
+---
+title: "agy thought card translation"
+---
+stateDiagram-v2
+  [*] --> EnglishPending: completed English thought
+  EnglishPending --> EnglishPosted: POST confirmed
+  EnglishPending --> KoreanDesired: valid Korean arrives while turn open
+  KoreanDesired --> KoreanEditPending: English POST confirmed
+  EnglishPosted --> KoreanEditPending: valid Korean arrives while turn open
+  KoreanEditPending --> KoreanPosted: same message PATCH confirmed
+  KoreanPosted --> KoreanPosted: English recapture or restarted writer
+
+  state "Translation and turn closure" as Translation {
+    [*] --> RequestInFlight: configured and eligible
+    RequestInFlight --> TranslationReceived: translation arrives
+    RequestInFlight --> EnglishUnchanged: request fails or times out
+    TranslationReceived --> EnglishUnchanged: invalid or turn already sealed
+    TranslationReceived --> ExistingCardEdit: valid and turn open
+  }
+
+  Open --> Sealed: terminal observed; no wait for HTTP
+  Sealed --> Delivered: existing pending card writes settle

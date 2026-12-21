@@ -5,9 +5,8 @@ use crate::services::provider_cli::io::{
     load_migration_state, load_registry, save_migration_state, save_registry, save_smoke_result,
 };
 use crate::services::provider_cli::orchestration::{
-    apply_canary_override, canary_promotion_evidence, clear_canary_override,
-    configured_provider_agents, evaluate_provider_session_guard, promote_registry_candidate,
-    rollback_registry_previous, session_guard_evidence,
+    PromoteMigrationError, PromotePolicy, apply_canary_override, clear_canary_override,
+    configured_provider_agents, promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::{
     MigrationState, PROVIDER_UPDATE_STRATEGIES, ProviderCliChannel, ProviderCliMigrationState,
@@ -17,7 +16,9 @@ use crate::services::provider_cli::snapshot::snapshot_current_channel;
 use crate::services::provider_cli::upgrade::{
     self, migration_state_rank, new_migration_state, run_upgrade, transition,
 };
-use crate::services::provider_cli::{build_retention_set, cleanup_dry_run};
+use crate::services::provider_cli::{
+    build_retention_set, cleanup_dry_run, migration_state_wire_value,
+};
 
 const SUPPORTED_PROVIDERS: &[&str] = &["codex", "claude"];
 
@@ -231,51 +232,53 @@ fn cmd_status(provider: Option<&str>, json_output: bool) -> Result<(), String> {
         SUPPORTED_PROVIDERS.to_vec()
     };
 
+    let status_rows: Vec<_> = filter
+        .into_iter()
+        .map(|p| {
+            let ch = registry.providers.get(p);
+            let cur = ch
+                .and_then(|c| c.current.clone())
+                .or_else(|| snapshot_current_channel(p))
+                .map(|c| c.version);
+            let mig = load_migration_state(&root, p).ok().flatten();
+            (
+                p,
+                cur,
+                ch.and_then(|c| c.candidate.as_ref()).map(|c| &c.version),
+                ch.and_then(|c| c.previous.as_ref()).map(|c| &c.version),
+                mig.as_ref().map(|m| format!("{:?}", m.state)),
+                mig.and_then(|m| m.selected_agent_id),
+            )
+        })
+        .collect();
+
     if json_output {
-        let mut output = Vec::new();
-        for p in filter {
-            let channels = registry.providers.get(p);
-            let live_current = channels
-                .and_then(|c| c.current.as_ref())
-                .cloned()
-                .or_else(|| snapshot_current_channel(p));
-            let migration = load_migration_state(&root, p).ok().flatten();
-            output.push(json!({
-                "provider": p,
-                "current": live_current.as_ref().map(|ch| ch.version.clone()),
-                "candidate": channels.and_then(|c| c.candidate.as_ref()).map(|ch| &ch.version),
-                "previous": channels.and_then(|c| c.previous.as_ref()).map(|ch| &ch.version),
-                "migration_state": migration.as_ref().map(|m| format!("{:?}", m.state)),
-                "canary_agent": migration.as_ref().and_then(|m| m.selected_agent_id.clone()),
-            }));
-        }
+        let output: Vec<_> = status_rows
+            .iter()
+            .map(|(p, cur, cand, prev, state, canary)| {
+                json!({
+                    "provider": p, "current": cur, "candidate": cand,
+                    "previous": prev, "migration_state": state, "canary_agent": canary,
+                })
+            })
+            .collect();
         print_json(&json!({ "providers": output }));
         return Ok(());
     }
 
-    // Tabular output.
     let d = |v: Option<&str>| v.unwrap_or("-").to_string();
-    let mut rows: Vec<[String; 5]> = Vec::new();
-    for p in filter {
-        let channels = registry.providers.get(p);
-        let live_current = channels
-            .and_then(|c| c.current.as_ref())
-            .cloned()
-            .or_else(|| snapshot_current_channel(p));
-        let migration = load_migration_state(&root, p).ok().flatten();
-        let state_str = migration.as_ref().map(|m| format!("{:?}", m.state));
-        rows.push([
-            p.to_string(),
-            d(live_current.as_ref().map(|ch| ch.version.as_str())),
-            d(channels
-                .and_then(|c| c.candidate.as_ref())
-                .map(|ch| ch.version.as_str())),
-            d(state_str.as_deref()),
-            d(migration
-                .as_ref()
-                .and_then(|m| m.selected_agent_id.as_deref())),
-        ]);
-    }
+    let rows: Vec<[String; 5]> = status_rows
+        .iter()
+        .map(|(p, cur, cand, _, state, canary)| {
+            [
+                (*p).to_string(),
+                d(cur.as_deref()),
+                d(cand.map(String::as_str)),
+                d(state.as_deref()),
+                d(canary.as_deref()),
+            ]
+        })
+        .collect();
 
     const HEADERS: [&str; 5] = ["PROVIDER", "CURRENT", "CANDIDATE", "STATE", "CANARY AGENT"];
     let mut col_widths: [usize; 5] = HEADERS.map(|h| h.len());
@@ -357,28 +360,7 @@ fn cmd_upgrade(
     eprintln!("Current {provider} version: {}", current.version);
 
     if let Some(path) = candidate_path {
-        // Manual candidate override — skip running the upgrade command.
-        let canonical = std::fs::canonicalize(path)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| path.to_string());
-        let candidate = crate::services::provider_cli::snapshot::snapshot_current_channel(provider)
-            .map(|mut ch| {
-                ch.path = path.to_string();
-                ch.canonical_path = canonical.clone();
-                ch.source = "manual_override".to_string();
-                ch
-            })
-            .unwrap_or_else(
-                || crate::services::provider_cli::registry::ProviderCliChannel {
-                    path: path.to_string(),
-                    canonical_path: canonical.clone(),
-                    version: "unknown".to_string(),
-                    version_output: None,
-                    source: "manual_override".to_string(),
-                    checked_at: chrono::Utc::now(),
-                    evidence: Default::default(),
-                },
-            );
+        let candidate = build_manual_candidate_channel(provider, path);
 
         let mut state = load_migration_state(&root, provider)
             .map_err(|e| e.to_string())?
@@ -429,6 +411,28 @@ fn cmd_upgrade(
         "candidate_path": result.candidate_channel.canonical_path,
     }));
     Ok(())
+}
+
+fn build_manual_candidate_channel(provider: &str, path: &str) -> ProviderCliChannel {
+    let canonical = std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string());
+    snapshot_current_channel(provider)
+        .map(|mut ch| {
+            ch.path = path.to_string();
+            ch.canonical_path = canonical.clone();
+            ch.source = "manual_override".to_string();
+            ch
+        })
+        .unwrap_or_else(|| ProviderCliChannel {
+            path: path.to_string(),
+            canonical_path: canonical,
+            version: "unknown".to_string(),
+            version_output: None,
+            source: "manual_override".to_string(),
+            checked_at: chrono::Utc::now(),
+            evidence: Default::default(),
+        })
 }
 
 fn persist_upgrade_candidate(
@@ -538,94 +542,34 @@ fn cmd_promote(provider: &str, evidence: Option<&str>) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no migration state for provider: {provider}"))?;
 
-    if state.state == MigrationState::ProviderAgentsMigrated {
-        print_json(&json!({
-            "provider": provider,
-            "state": format!("{:?}", state.state),
-        }));
-        return Ok(());
-    }
-
-    if state.state == MigrationState::CanaryActive {
-        let canary_evidence = canary_promotion_evidence(&root, &state, evidence)?;
-        advance_to(
-            &mut state,
-            MigrationState::CanaryPassed,
-            Some(canary_evidence),
-        )
-        .map_err(|e| format!("transition error: {e}"))?;
-        advance_to(
-            &mut state,
-            MigrationState::AwaitingOperatorPromote,
-            evidence.map(str::to_string),
-        )
-        .map_err(|e| format!("transition error: {e}"))?;
-        save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-    } else if !matches!(
-        state.state,
-        MigrationState::CanaryPassed | MigrationState::AwaitingOperatorPromote
-    ) {
-        return Err(format!(
-            "promotion requires canary_active, canary_passed, or awaiting_operator_promote state; current state is {:?}",
-            state.state
-        ));
-    } else if state.state == MigrationState::CanaryPassed {
-        advance_to(
-            &mut state,
-            MigrationState::AwaitingOperatorPromote,
-            evidence.map(str::to_string),
-        )
-        .map_err(|e| format!("transition error: {e}"))?;
-        save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-    }
-
-    let guard = evaluate_provider_session_guard(
+    promote_provider_migration(
         &root,
         provider,
-        state.selected_agent_id.as_deref(),
-        "candidate",
-    );
-    if !guard.is_clear() {
-        let selected_agent_id = state.selected_agent_id.clone();
-        transition(
-            &mut state,
-            MigrationState::Failed,
-            Some(guard.evidence_json()),
-        )
-        .map_err(|e| format!("transition error: {e}"))?;
-        let clear_result = selected_agent_id
-            .as_deref()
-            .map(|agent_id| clear_canary_override(&root, provider, agent_id))
-            .transpose();
-        save_migration_state(&root, &state).map_err(|e| e.to_string())?;
-        if let Err(error) = clear_result {
-            return Err(format!(
-                "safe session guard blocked promotion: {}; additionally failed to clear canary override: {error}",
-                guard.blockers.join("; ")
-            ));
+        &mut state,
+        evidence,
+        PromotePolicy {
+            clear_all_overrides: false,
+            propagate_guard_errors: true,
+        },
+    )
+    .map_err(|error| {
+        use PromoteMigrationError as E;
+        match error {
+            E::Validation(m) | E::SaveState(m) | E::UpdateRegistry(m) => m,
+            E::AdvanceTransition(e) => format!("transition error: advance_to: {e}"),
+            E::Transition(e) => format!("transition error: {e}"),
+            E::GuardBlocked {
+                blockers,
+                override_clear_error: Some(e),
+            } => format!(
+                "safe session guard blocked promotion: {blockers}; additionally failed to clear canary override: {e}"
+            ),
+            E::GuardBlocked {
+                blockers,
+                override_clear_error: None,
+            } => format!("safe session guard blocked promotion: {blockers}"),
         }
-        return Err(format!(
-            "safe session guard blocked promotion: {}",
-            guard.blockers.join("; ")
-        ));
-    }
-
-    advance_to(
-        &mut state,
-        MigrationState::ProviderSessionsSafeEnding,
-        Some(session_guard_evidence(evidence, &guard)),
-    )
-    .map_err(|e| format!("transition error: {e}"))?;
-    advance_to(
-        &mut state,
-        MigrationState::ProviderSessionsRecreated,
-        Some(guard.evidence_json()),
-    )
-    .map_err(|e| format!("transition error: {e}"))?;
-    promote_registry_candidate(&root, provider)?;
-    advance_to(&mut state, MigrationState::ProviderAgentsMigrated, None)
-        .map_err(|e| format!("transition error: {e}"))?;
-    save_migration_state(&root, &state).map_err(|e| e.to_string())?;
+    })?;
 
     print_json(&json!({
         "provider": provider,
@@ -783,27 +727,7 @@ fn cmd_run(
         )?;
         advance_to(&mut state, MigrationState::UpgradePlanned, None)?;
         advance_to(&mut state, MigrationState::UpgradeSucceeded, None)?;
-        let canonical = std::fs::canonicalize(path)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| path.to_string());
-        snapshot_current_channel(provider)
-            .map(|mut ch| {
-                ch.path = path.to_string();
-                ch.canonical_path = canonical.clone();
-                ch.source = "manual_override".to_string();
-                ch
-            })
-            .unwrap_or_else(
-                || crate::services::provider_cli::registry::ProviderCliChannel {
-                    path: path.to_string(),
-                    canonical_path: canonical,
-                    version: "unknown".to_string(),
-                    version_output: None,
-                    source: "manual_override".to_string(),
-                    checked_at: chrono::Utc::now(),
-                    evidence: Default::default(),
-                },
-            )
+        build_manual_candidate_channel(provider, path)
     } else if skip_upgrade {
         advance_to(
             &mut state,
@@ -951,41 +875,32 @@ fn cmd_resume(provider: &str, skip_confirm: bool) -> Result<(), String> {
     );
 
     match state.state {
-        MigrationState::CanaryActive => {
+        MigrationState::CanaryActive
+        | MigrationState::CanaryPassed
+        | MigrationState::AwaitingOperatorPromote => {
+            let is_active = state.state == MigrationState::CanaryActive;
             if skip_confirm {
-                cmd_promote(
-                    provider,
-                    Some("resumed with --skip-confirm after canary decision"),
-                )
-            } else {
+                let ev = if is_active {
+                    "resumed with --skip-confirm after canary decision"
+                } else {
+                    "resumed with --skip-confirm"
+                };
+                return cmd_promote(provider, Some(ev));
+            }
+            if is_active {
                 eprintln!(
                     "Migration is at CanaryActive. Run a canary turn, then use --skip-confirm or run `agentdesk provider-cli promote {provider} --evidence <note>`."
                 );
-                print_json(&json!({ "provider": provider, "state": "canary_active" }));
-                Ok(())
-            }
-        }
-        MigrationState::CanaryPassed => {
-            if skip_confirm {
-                cmd_promote(provider, Some("resumed with --skip-confirm"))
             } else {
                 eprintln!(
-                    "Migration is at CanaryPassed. Use --skip-confirm or run `agentdesk provider-cli promote {provider}`."
+                    "Migration is at {:?}. Use --skip-confirm or run `agentdesk provider-cli promote {provider}`.",
+                    state.state
                 );
-                print_json(&json!({ "provider": provider, "state": "canary_passed" }));
-                Ok(())
             }
-        }
-        MigrationState::AwaitingOperatorPromote => {
-            if skip_confirm {
-                cmd_promote(provider, Some("resumed with --skip-confirm"))
-            } else {
-                eprintln!(
-                    "Migration is at AwaitingOperatorPromote. Use --skip-confirm or run `agentdesk provider-cli promote {provider}`."
-                );
-                print_json(&json!({ "provider": provider, "state": "awaiting_operator_promote" }));
-                Ok(())
-            }
+            print_json(
+                &json!({ "provider": provider, "state": migration_state_wire_value(&state.state) }),
+            );
+            Ok(())
         }
         MigrationState::ProviderAgentsMigrated => {
             eprintln!("Migration already complete.");

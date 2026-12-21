@@ -305,6 +305,86 @@ class RustLexStripperTests(unittest.TestCase):
         # After b quote should be blanked
         self.assertTrue(any(c == ' ' for c in result[8:]))
 
+    def test_trailing_backslash_in_strings(self):
+        state = StripState()
+        self.assertEqual(strip_line('let s = "abc\\', state), "let s =      ")
+        self.assertTrue(state.in_string)
+        self.assertEqual(strip_line('\\"still\\\\" + 1;', state), "           + 1;")
+        self.assertFalse(state.in_string)
+
+        seg_state = StripState()
+        self.assertEqual(rust_lex.lex_segments('"abc\\\n', seg_state), [(rust_lex.LITERAL, '"abc\\\n')])
+        self.assertTrue(seg_state.in_string)
+        self.assertEqual(
+            rust_lex.lex_segments('def"\n', seg_state),
+            [(rust_lex.LITERAL, 'def"'), (rust_lex.SPACE, "\n")],
+        )
+        self.assertFalse(seg_state.in_string)
+
+    def test_nested_block_comments_and_adjacent_delimiters(self):
+        state = StripState()
+        self.assertEqual(strip_line("let a = /* outer /*", state), "let a =            ")
+        self.assertEqual(state.block_depth, 2)
+        self.assertEqual(strip_line("/* deep */ still */ /*/ still", state), " " * 29)
+        self.assertEqual(state.block_depth, 2)
+        self.assertEqual(strip_line("done */ */ + 1;", state), "           + 1;")
+        self.assertEqual(state.block_depth, 0)
+        self.assertEqual(strip_line("/* a */x/* b */", state), "       x       ")
+        self.assertEqual(
+            rust_lex.lex_segments("/* /*/ */ */x", StripState()),
+            [(rust_lex.COMMENT, "/* /*/ */ */"), (rust_lex.CODE, "x")],
+        )
+
+    def test_raw_string_closers_and_hash_counts(self):
+        state = StripState()
+        self.assertEqual(strip_line('let s = r##"line1', state), "let s =          ")
+        self.assertEqual(state.raw_hashes, 2)
+        self.assertEqual(strip_line('"# still raw', state), " " * 12)
+        self.assertEqual(state.raw_hashes, 2)
+        self.assertEqual(strip_line('end"## + 1;', state), "       + 1;")
+        self.assertIsNone(state.raw_hashes)
+        self.assertEqual(
+            rust_lex.lex_segments('br##"a"#b"##;\n', StripState()),
+            [(rust_lex.LITERAL, 'br##"a"#b"##'), (rust_lex.CODE, ";"), (rust_lex.SPACE, "\n")],
+        )
+
+    def test_byte_string_and_char_boundaries(self):
+        for line, expected in (
+            ('let x = rb"hi";', "let x = r     ;"),
+            ('let x = ab"hi";', "let x = a     ;"),
+            ('let x = bbr"hi";', "let x = b      ;"),
+            ("let x = b'c';", "let x = b   ;"),
+        ):
+            with self.subTest(line=line):
+                state = StripState()
+                self.assertEqual(strip_line(line, state), expected)
+                self.assertFalse(state.in_string)
+                self.assertIsNone(state.raw_hashes)
+        self.assertEqual(
+            rust_lex.lex_segments("    let x = 1;\n", StripState()),
+            [
+                (rust_lex.SPACE, "    "),
+                (rust_lex.CODE, "let"),
+                (rust_lex.SPACE, " "),
+                (rust_lex.CODE, "x"),
+                (rust_lex.SPACE, " "),
+                (rust_lex.CODE, "="),
+                (rust_lex.SPACE, " "),
+                (rust_lex.CODE, "1;"),
+                (rust_lex.SPACE, "\n"),
+            ],
+        )
+        self.assertEqual(
+            rust_lex.lex_segments("b\"hi\" + b'c'", StripState()),
+            [
+                (rust_lex.LITERAL, 'b"hi"'),
+                (rust_lex.SPACE, " "),
+                (rust_lex.CODE, "+"),
+                (rust_lex.SPACE, " "),
+                (rust_lex.LITERAL, "b'c'"),
+            ],
+        )
+
 
 class PgClassifierExternalModuleTests(unittest.TestCase):
     def test_external_scan_lexes_only_files_with_declaration_candidates(self):

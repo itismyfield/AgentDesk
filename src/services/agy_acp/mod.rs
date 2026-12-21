@@ -7,7 +7,6 @@ mod child_record;
 mod idle;
 pub mod retention;
 // Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
-pub mod edit_location;
 #[cfg(unix)]
 pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
@@ -44,11 +43,13 @@ use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure
 pub struct AgyAcpConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_translate_endpoint: Option<String>,
 }
 
 impl AgyAcpConfig {
     pub(crate) fn is_default(&self) -> bool {
-        !self.enabled
+        !self.enabled && self.thinking_translate_endpoint.is_none()
     }
 }
 

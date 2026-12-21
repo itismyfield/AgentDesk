@@ -40,7 +40,6 @@ package "CLI  (src/cli/)" as CLIPkg #Lavender {
     [dcserver.rs] as DcServer
     [doctor.rs] as Doctor
     [init.rs] as Init
-    [migrate/] as Migrate
     [discord.rs\n(send helpers)] as CliDiscord
     [client.rs\n(direct API)] as CliClient
 }
@@ -123,10 +122,9 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
 package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [claude.rs] as Claude
     [codex.rs] as Codex
-    [gemini.rs] as Gemini
     [provider.rs\n(ProviderKind)] as Provider
     [provider_exec.rs] as ProvExec
-    [session_backend.rs\n(ProcessBackend)] as SessBackend
+    [session_backend.rs] as SessBackend
     [process.rs] as Process
     [turn_orchestrator.rs] as TurnOrch
     [turn_lifecycle.rs] as TurnLife
@@ -196,7 +194,6 @@ DiscordIO --> DiscordAPI : send messages
 MsgHandler --> TurnMod : spawn turn
 TurnMod --> Claude : execute
 TurnMod --> Codex : execute
-TurnMod --> Gemini : execute
 SessRT --> SessBackend : spawn process
 
 ' --- Providers -> Platform ---

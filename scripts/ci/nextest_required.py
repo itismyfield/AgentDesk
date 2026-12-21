@@ -36,11 +36,11 @@ SCRIPT_JOBS = script_jobs()
 # A build also requires evidence, even when execution was waived.
 RUST_BUILD_JOBS = ("rust_build", "test_evidence")
 RUST_TEST_JOBS = ("base_compare", "rust_tests", "test_non_lib")
-REUSED_SWEEP_JOBS = {"rust_tests", "test_non_lib", "test_evidence"}
+REUSED_SWEEP_JOBS = {"rust_tests", "test_non_lib", "test_evidence", "fake_e2e"}
 RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests",)))
 # A gate is the changes outputs that make a job expected to run; "!x" reads x == "false", () always runs.
 CONTEXTS = {
-    "Fake Discord E2E": ((("fake_e2e",), ()),),
+    "Fake Discord E2E": ((("fake_e2e",), ("rust_tests",)),),
     "Lint": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
     "Script checks": (*RUST_PHASES, (tuple(SCRIPT_JOBS), ())),
     "Fast check (ubuntu-latest)": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
@@ -48,7 +48,7 @@ CONTEXTS = {
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
     "Dashboard (Node 22)": (*RUST_PHASES, (("dashboard",), ("dashboard",))),
     "Fast targeted tests (ubuntu-latest)": (*RUST_PHASES, (("pg15_owner_proof",), ("rust_tests",))),
-    "relay-authority-contract": (*RUST_PHASES, (("relay_authority_mutations",), ("!rust_tests_skip",))),
+    "relay-authority-contract": (*RUST_PHASES, (("relay_authority_mutations",), ("relay_authority_mutations",))),
     "Library test sweep (ubuntu-latest)": RUST_PHASES,
     "Fast check cross OS required context (ubuntu-latest)": (
         *RUST_PHASES, (("check_fast_cross_os", "check_fast_cross_os_targets"), ("cross_os_rust",))),
@@ -121,10 +121,8 @@ def gate_verdict(needs, pins_outcome):
         ok = (pins_outcome == "success" and changes.get("result") == "success"
               and set(needs) == judged
               and all(isinstance(needs[job], dict) and needs[job].get("result") == "skipped"
-                      for job in judged - {"changes", "fake_e2e"}))
-        current, lines = context_verdict("Fake Discord E2E", needs)
-        return ok and current, [("Prior PR result", ok, ["verified prior PR result" if ok else "invalid full PR reuse"]),
-                                ("Fake Discord E2E", current, lines)]
+                      for job in judged - {"changes"}))
+        return ok, [(GATE, ok, ["verified prior PR result" if ok else "invalid full PR reuse"])]
     rows = []
     for name in CONTEXTS:
         ok, lines = context_verdict(name, needs)

@@ -162,35 +162,39 @@ class ScriptCheckShardOwnership(unittest.TestCase):
 
     def test_only_guards_install_python_source_quality_tools(self) -> None:
         lock = "scripts/ci/python-quality-requirements.txt"
+        action = yaml.safe_load((REPO_ROOT / ".github/actions/script-checks-setup/action.yml").read_text())
+        self.assertIn(lock, str(action))
         for path in (PR_WORKFLOW, MAIN_WORKFLOW):
             jobs = load_jobs(path)
             for job_id, shard in workflow_shards(jobs).items():
                 steps = jobs[job_id]["steps"]
+                setup = next(step for step in steps if step.get("uses") == "./.github/actions/script-checks-setup")
                 with self.subTest(path=path, shard=shard):
                     if shard != "guards":
+                        self.assertNotEqual(str(setup.get("with", {}).get("quality-tools", "")), "true")
                         self.assertNotIn(lock, str(steps))
                         continue
-                    setup = 2 if path == MAIN_WORKFLOW else 1
-                    self.assertEqual(steps[setup]["with"], {
-                        "python-version": "3.11", "cache": "pip", "cache-dependency-path": lock,
-                    })
-                    self.assertEqual(steps[setup + 1], {"name": "Install script-test Python deps",
-                        "run": f"python3 -m pip install --disable-pip-version-check pyyaml -r {lock}"})
+                    self.assertEqual(setup["with"], {"quality-tools": "true", "apt-tool": "shellcheck"})
         pins = (REPO_ROOT / lock).read_text().splitlines()
         self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))
         self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
 
     def test_main_census_job_skips_shell_tool_setup(self) -> None:
-        # #8464: census checks use only Python and Git; shellcheck runs in guards.
-        jobs = load_jobs(MAIN_WORKFLOW)
-        owners = {shard: job for job, shard in workflow_shards(jobs).items()}
-
-        def shell_installs(job_id: str) -> list[str]:
-            return [str(step.get("run", "")) for step in jobs[job_id].get("steps", [])
-                    if re.search(r"apt-get install\b.*\b(shellcheck|zsh)\b", str(step.get("run", "")))]
-
-        self.assertEqual(shell_installs(owners["census"]), [])
-        self.assertTrue(any("shellcheck" in run for run in shell_installs(owners["guards"])))
+        expected_tools = {"guards": {"shellcheck"}, "contracts": {"zsh"}}
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            jobs = load_jobs(path)
+            for job_id, shard in workflow_shards(jobs).items():
+                with self.subTest(workflow=path.name, shard=shard):
+                    installed: set[str] = set()
+                    for step in jobs[job_id].get("steps", []):
+                        if step.get("uses") == "./.github/actions/script-checks-setup":
+                            tool = str(step.get("with", {}).get("apt-tool", "")).strip()
+                            if tool:
+                                installed.add(tool)
+                        run = str(step.get("run", ""))
+                        if re.search(r"apt-get install\b", run):
+                            installed.update(re.findall(r"\b(shellcheck|zsh)\b", run))
+                    self.assertEqual(installed, expected_tools.get(shard, set()))
 
     def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
@@ -363,12 +367,12 @@ class ActionsSupplyChainTests(unittest.TestCase):
         jobs = load_jobs()
         for job_id, step_id, permissions in (
             ("changes", "filter", {"actions": "read", "contents": "read", "pull-requests": "read"}),
-            ("relay_authority_mutations", "mutation_paths", {"contents": "read", "pull-requests": "read"}),
         ):
             job = jobs[job_id]
             self.assertEqual(job["permissions"], permissions)
             step = next(step for step in job["steps"] if step.get("id") == step_id)
             self.assertTrue(pinned_action(step["uses"], "dorny/paths-filter"))
+        self.assertNotIn("permissions", jobs["relay_authority_mutations"])
 
         release = load_jobs(workflow_root / "release.yml")
         native = release["native"]
@@ -431,7 +435,6 @@ gh() {
                 self.assertIn("scripts/check-ci-runner-hardening.sh\n", pins["run"])
                 needs = {name: {"result": "skipped"} for name in judge["needs"]}
                 needs["changes"] = {"result": "success", "outputs": {"sweep_cache": "full"}}
-                needs["fake_e2e"] = {"result": "success"}
                 passed, _ = nextest_required.gate_verdict(needs, expected)
                 self.assertEqual(passed, expected == "success")
 
@@ -443,7 +446,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         if job.get("if") != "${{ always() }}":
             raise AssertionError(f"unmodelled judge condition: {job.get('if')}")
         outputs = dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
-                                 "dashboard", "cross_os_rust"), "true") | {"rust_tests_skip": "false"}
+                                 "dashboard", "cross_os_rust", "relay_authority_mutations"), "true") | {"rust_tests_skip": "false"}
         needs = {name: {"result": results[name], "outputs": outputs if name == "changes" else {}} for name in job["needs"] if results.get(name) is not None}
         step = next(step for step in job["steps"] if step.get("name") == "Judge required checks")
         env = {key: str(value) for key, value in step["env"].items()}
@@ -470,8 +473,9 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         def add_runner(path):
             workflow = path.read_text()
             guards = job_block(workflow, "scripts_guards")
-            extra = guards.replace("guards", "fresh42").replace(" -r scripts/ci/python-quality-requirements.txt", "")
-            extra = re.sub(r"^          cache(?:-dependency-path)?: .*\n", "", extra, flags=re.M)
+            extra = guards.replace("guards", "fresh42")
+            extra = re.sub(r"\n        with:\n          quality-tools: \"true\"\n          apt-tool: shellcheck\n", "\n", extra)
+            extra = extra.replace("fetch-depth: 0", "fetch-depth: 2").replace("timeout-minutes: 3\n        continue-on-error: true", "timeout-minutes: 2\n        continue-on-error: true")
             return workflow.replace(guards, guards + extra, 1)
 
         pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)

@@ -73,6 +73,7 @@ fn fixture_with_debt(
                 payload: piece.payload.clone(),
                 anchor_id: if serial == 0 { 100 } else { 999 + serial },
                 epoch: 1,
+                nonce: None,
                 local_retry: None,
             });
             entries.push(LedgerEntry::Posted {
@@ -94,6 +95,7 @@ fn fixture_with_debt(
                 payload: piece.payload.clone(),
                 anchor_id: 999 + settled as u64,
                 epoch: 1,
+                nonce: None,
                 local_retry: open.unwrap().then_some(LocalRetryMark::Budget),
             });
             harness.port.say(BOT, &text);
