@@ -167,6 +167,10 @@ impl MigrationDrain {
                 })
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
+            SettlementEvent::Effect(super::EffectEvent::Run { attempt, peers, .. }) => {
+                self.attempts.contains(attempt)
+                    && peers.iter().all(|(id, _, _)| self.attempts.contains(id))
+            }
             SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
             SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
             #[cfg(unix)]
