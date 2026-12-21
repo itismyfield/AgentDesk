@@ -955,6 +955,9 @@ async fn history_response(
     axum::extract::State(state): axum::extract::State<HistoryState>,
     request: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
+    if discord_mock::host_port_probe(&request) {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
     let path = request.uri().path().to_owned();
     if request.method() == axum::http::Method::GET {
         if path == "/api/v10/users/@me" {
