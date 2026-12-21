@@ -263,22 +263,6 @@ fn skipped_mailbox_repair_response(
     (status, Json(body)).into_response()
 }
 
-async fn snapshot_watcher_inflight(
-    state: &AppState,
-    provider_filter: Option<&ProviderKind>,
-    channel_id: u64,
-) -> Option<health::WatcherStateSnapshot> {
-    let registry = state.health_registry.as_ref()?;
-    match provider_filter {
-        Some(provider) => {
-            registry
-                .snapshot_watcher_state_for_provider(provider, channel_id)
-                .await
-        }
-        None => registry.snapshot_watcher_state(channel_id).await,
-    }
-}
-
 fn discord_control_registry<'a>(
     state: &'a AppState,
     peer_addr: SocketAddr,
@@ -491,9 +475,13 @@ pub async fn stale_mailbox_repair_handler(
         );
     }
 
-    let before_watcher_inflight =
-        snapshot_watcher_inflight(&state, provider_filter.as_ref(), request.channel_id).await;
     let registry = state.health_registry.as_deref();
+    let before_watcher_inflight = session_repair::snapshot_watcher_inflight(
+        registry,
+        provider_filter.as_ref(),
+        request.channel_id,
+    )
+    .await;
     if let Some(refusal) = session_repair::host_refusal(
         registry,
         request.channel_id,
@@ -555,9 +543,12 @@ pub async fn stale_mailbox_repair_handler(
                         Ok(count) => (count, None),
                         Err(error) => (0, Some(error)),
                     };
-                let after_watcher_inflight =
-                    snapshot_watcher_inflight(state, provider_filter.as_ref(), request.channel_id)
-                        .await;
+                let after_watcher_inflight = session_repair::snapshot_watcher_inflight(
+                    state.health_registry.as_deref(),
+                    provider_filter.as_ref(),
+                    request.channel_id,
+                )
+                .await;
                 let after = if let Some(provider) = provider_filter.as_ref() {
                     match state.health_registry.as_ref() {
                         Some(registry) => health::provider_channel_mailbox_state(
