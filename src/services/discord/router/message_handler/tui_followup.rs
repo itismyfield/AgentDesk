@@ -563,12 +563,12 @@ mod busy_retry_fifo_tests {
             .replace_queue(vec![first.clone(), second.clone()], persistence.clone())
             .await;
 
-        let dequeued = shared
+        let taken = shared
             .mailbox(channel_id)
             .take_next_soft(persistence.clone())
-            .await
-            .intervention
-            .expect("A is dequeued first");
+            .await;
+        let _lease = taken.dispatch_lease;
+        let dequeued = taken.intervention.expect("A is dequeued first");
         assert_eq!(dequeued.message_id, first.message_id);
         let _ = crate::services::discord::mailbox_clear_pending_dispatch_reservation(
             &shared,
@@ -604,12 +604,12 @@ mod busy_retry_fifo_tests {
         assert!(!snapshot.intervention_queue[0].author_is_bot);
         assert!(snapshot.intervention_queue[1].author_is_bot);
 
-        let retried_first = shared
+        let taken = shared
             .mailbox(channel_id)
             .take_next_soft(persistence.clone())
-            .await
-            .intervention
-            .expect("A retries before B");
+            .await;
+        let _lease = taken.dispatch_lease;
+        let retried_first = taken.intervention.expect("A retries before B");
         let _ = crate::services::discord::mailbox_abandon_pending_dispatch(
             &shared,
             &provider,
@@ -617,12 +617,12 @@ mod busy_retry_fifo_tests {
             retried_first.message_id,
         )
         .await;
-        let later_second = shared
+        let taken = shared
             .mailbox(channel_id)
             .take_next_soft(persistence.clone())
-            .await
-            .intervention
-            .expect("B remains second");
+            .await;
+        let _lease = taken.dispatch_lease;
+        let later_second = taken.intervention.expect("B remains second");
         assert_eq!(retried_first.message_id, first.message_id);
         assert_eq!(later_second.message_id, second.message_id);
         let _ = crate::services::discord::mailbox_abandon_pending_dispatch(
@@ -637,12 +637,12 @@ mod busy_retry_fifo_tests {
             .mailbox(channel_id)
             .replace_queue(vec![first.clone(), second.clone()], persistence.clone())
             .await;
-        let normal_first = shared
+        let taken = shared
             .mailbox(channel_id)
             .take_next_soft(persistence.clone())
-            .await
-            .intervention
-            .expect("normal FIFO returns A");
+            .await;
+        let _lease = taken.dispatch_lease;
+        let normal_first = taken.intervention.expect("normal FIFO returns A");
         let _ = crate::services::discord::mailbox_abandon_pending_dispatch(
             &shared,
             &provider,

@@ -232,6 +232,12 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
             Some(true)
         );
         clear_row(&h, active);
+        discord::zombie_foreground_release::release_cancelled_after_turn_signal(
+            &h.shared,
+            &CLAUDE,
+            h.channel_id,
+        )
+        .await;
         answered_once(&h).await;
     });
 }

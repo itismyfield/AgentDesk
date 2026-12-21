@@ -279,6 +279,8 @@ struct DrainCase {
     periodic_only: bool,
 }
 
+const TRANSITION_RELEASE: &str = "finalize epilogue transition fence";
+
 struct WakeObservations {
     completion_release: tokio::sync::watch::Sender<bool>,
     completion_blocked: Arc<AtomicUsize>,
@@ -304,6 +306,9 @@ impl WakeObservations {
                         return None;
                     }
                     observed.lock().unwrap().push(reason);
+                    if periodic_only && reason == TRANSITION_RELEASE {
+                        return Some(Default::default());
+                    }
                     if periodic_only && reason == "turn_completion_event" {
                         let mut released = release.subscribe();
                         if !*released.borrow_and_update() {
@@ -672,6 +677,12 @@ async fn supervisor_drains_pair(
     first.finish();
     if let Some(fence) = completion_fence.as_mut() {
         fence.release_after_a(fixture, logs, b).await;
+        let deferred = &fixture.rig.shared.restart.deferred_hook_channels;
+        until(async || {
+            producers.requests().contains(&TRANSITION_RELEASE)
+                && !deferred.contains_key(&fixture.rig.channel)
+        })
+        .await;
     }
     until(async || {
         inflight::load_inflight_state_read_only_result(&fixture.provider, fixture.rig.channel.get())

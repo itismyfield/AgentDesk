@@ -87,27 +87,25 @@ async fn kickoff_queue_channel_inner(
         }
         Err(error) => {
             tracing::warn!(%channel_id, %error, "queue channel route unread; preserving input");
-            if session_runtime::retryable_parent_read(&error) {
-                let snapshot = mailbox_snapshot(shared, channel_id).await;
-                let input = match lane {
-                    KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
-                        snapshot
-                            .intervention_queue
-                            .first()
-                            .map(|item| item.message_id)
-                    }),
-                    KickoffLane::QueuedOnly(_) => queue_io::auto_queue_eligibility::first_ready(
-                        provider, channel_id, &snapshot,
-                    ),
-                };
-                if let Some(input) = input {
-                    (shared.router_ports.watch_queued_parent)(
-                        shared,
-                        deps.http,
-                        provider.clone(),
-                        (channel_id, input),
-                    );
+            let snapshot = mailbox_snapshot(shared, channel_id).await;
+            let input = match lane {
+                KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
+                    snapshot
+                        .intervention_queue
+                        .first()
+                        .map(|item| item.message_id)
+                }),
+                KickoffLane::QueuedOnly(_) => {
+                    queue_io::auto_queue_eligibility::first_ready(provider, channel_id, &snapshot)
                 }
+            };
+            if let Some(input) = input {
+                (shared.router_ports.watch_queued_parent)(
+                    shared,
+                    deps.http,
+                    provider.clone(),
+                    (channel_id, input),
+                );
             }
             return IdleQueueKickoffChannelOutcome::default();
         }

@@ -323,7 +323,7 @@ async fn release_with_evidence(
         );
         return held;
     }
-    let finish = super::mailbox_finish::mailbox_finish_stopped_turn(
+    let finish = super::mailbox_finish::mailbox_finish_judged_turn(
         shared,
         provider,
         channel_id,

@@ -835,9 +835,10 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let enqueue = crate::services::discord::mailbox_enqueue_intervention;
     let head = queued(channels[1] + 10);
     assert!(enqueue(&shared, &provider, channel, head).await.enqueued);
-    let take = crate::services::discord::idle_queue_take_next_soft_if_ready;
-    let taken = take(&shared, &provider, channel).await.into_intervention();
-    let (_head, _, _lease) = taken.expect("dequeued head");
+    let context = crate::services::discord::queue_persistence_context;
+    let persistence = context(&shared, &provider, channel);
+    let taken = shared.mailbox(channel).take_next_soft(persistence).await;
+    assert!(taken.intervention.is_some(), "dequeued head");
     let after_dequeue = deliver(&registry, channels[1]).await;
 
     let _held = claim(&shared, channels[2]).await;

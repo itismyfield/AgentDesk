@@ -301,18 +301,20 @@ async fn s3_an_overlapping_kick_or_a_failed_write_never_consumes_twice_or_types_
     crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
     resume.notify_one();
     first.await.unwrap();
-    assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
-    assert_eq!(fixture.queue().await.len(), 2);
-    assert!(fixture.terminal().is_empty());
     fixture.kick().await;
-    assert_eq!(fixture.terminal(), [h.get()]);
-    assert_eq!(fixture.queue().await[0].message_id, b);
+    until("H is consumed and B follows", || {
+        fixture.terminal() == [h.get(), b.get()]
+    })
+    .await;
     until("the reconciliation attempt is reported", || {
-        fixture.reconciled_rows() == 1
+        fixture.reconciled_rows() >= 1
     })
     .await;
     assert_eq!(fixture.reconciled_rows(), 1);
-    assert!(fixture.pane.keys().is_empty());
+    assert!(fixture.queue().await.is_empty());
+    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
+    let typed = fixture.pane.read("buffer").unwrap();
+    assert!(typed.ends_with("distinct tail B"), "{typed}");
 }
 
 /// Proof counts only in the Claude session the bound transcript file is named for: records of

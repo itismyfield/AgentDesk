@@ -108,6 +108,7 @@ mod tests {
 
     #[tokio::test]
     async fn intake_outbox_terminal_notify_kicks_deferred_queue() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         use crate::services::discord::{
@@ -116,7 +117,6 @@ mod tests {
         };
         use std::sync::Arc;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(32001);
         let input = MessageId::new(32003);
         let provider = ProviderKind::Claude;

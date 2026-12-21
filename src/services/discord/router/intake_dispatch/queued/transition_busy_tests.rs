@@ -151,13 +151,17 @@ impl Fixture {
         .await;
         assert!(result.enqueued && result.persistence_error.is_none());
     }
-    async fn take(&self) -> queue_dispatch::MailboxTakeNextSoftOutcome {
-        discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
+    async fn take(&self) -> crate::services::turn_orchestrator::TakeNextSoftResult {
+        let context =
+            queue_dispatch::persistence_context(&self.shared, &self.provider, self.channel);
+        self.shared
+            .mailbox(self.channel)
+            .take_next_soft(context)
             .await
     }
     async fn admit(
         &self,
-        taken: &queue_dispatch::MailboxTakeNextSoftOutcome,
+        taken: &crate::services::turn_orchestrator::TakeNextSoftResult,
     ) -> AdmittedQueuedIntake {
         let intervention = taken.intervention.as_ref().unwrap();
         match admit_queued_intake(

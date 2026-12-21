@@ -91,6 +91,11 @@ impl Fixture {
         self.probe.rows()
     }
 
+    fn injected_rows(&self) -> usize {
+        let rows = self.rows();
+        rows.iter().filter(|row| row.outcome == "injected").count()
+    }
+
     /// The foreground turn still holds the channel and no queued turn was started in its place.
     async fn assert_still_busy(&self) {
         self.assert_holder_kept().await;
@@ -133,6 +138,10 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     );
     until("B and C are settled", || {
         fixture.terminal() == [h.get(), b.get(), c.get()]
+    })
+    .await;
+    until("all three attempts are reported", || {
+        fixture.injected_rows() == 3
     })
     .await;
     let typed: Vec<(u64, &str, &str)> = fixture
@@ -498,6 +507,10 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         fixture.receipts(),
         ["H in a gated thread", "B in a gated thread"]
     );
+    until("both attempts are reported", || {
+        fixture.injected_rows() == 2
+    })
+    .await;
     let injected = fixture
         .rows()
         .into_iter()

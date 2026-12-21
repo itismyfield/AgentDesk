@@ -32,16 +32,18 @@ impl BackstopSlot {
     }
 
     /// Whether a schedule coalesced into this slot since the last call.
-    fn consume_requests(&self) {
+    fn consume_requests(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         let mut acks = self.request_acks.lock().unwrap();
-        self.pending_request
+        let coalesced = self
+            .pending_request
             .swap(false, std::sync::atomic::Ordering::AcqRel);
         #[cfg(any(test, feature = "test-support"))]
         {
             let pending = std::mem::take(&mut acks.pending);
             acks.evaluating.extend(pending);
         }
+        coalesced
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -299,26 +301,30 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     slot.observe_initial_request(channel_id);
     super::task_supervisor::spawn_observed("deferred_idle_queue_kickoff", async move {
         let initial_presleep = deferred_idle_queue_initial_presleep(immediate);
-        if !initial_presleep.is_zero() && !owned(&shared, channel_id).await {
+        let mut owner_event = owned(&shared, channel_id).await;
+        if !initial_presleep.is_zero() && !owner_event {
             tokio::select! {
                 _ = tokio::time::sleep(initial_presleep) => {}
                 _ = slot.wake.notified() => {}
             }
         }
         loop {
-            slot.consume_requests();
+            owner_event |= slot.consume_requests();
             let owner = owned(&shared, channel_id).await;
             #[cfg(any(test, feature = "test-support"))]
             hook_tests::owner_answered_for_tests(channel_id, owner).await;
             if owner {
                 #[cfg(unix)]
-                (shared.router_ports.owner_wake)(&shared, channel_id);
+                if owner_event {
+                    (shared.router_ports.owner_wake)(&shared, channel_id);
+                }
             } else {
                 let _ = kick_idle_queue_channel_if_context_available(
                     &shared, &provider, channel_id, reason,
                 )
                 .await;
             }
+            owner_event = false;
             #[cfg(any(test, feature = "test-support"))]
             slot.complete_requests();
             if backlog_guard.release() {

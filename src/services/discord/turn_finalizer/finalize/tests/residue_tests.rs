@@ -219,6 +219,10 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                 row.turn_nonce = Some("successor-b".into());
             }
             crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+            let mut events =
+                crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
+                    &shared,
+                );
             let outcome = shared
                 .turn_finalizer
                 .submit_terminal_with_claim_snapshot(
@@ -261,7 +265,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                     .is_none()
             );
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-            assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+            assert!(queue_wake_followed(&mut events, channel));
             assert!(
                 !shared
                     .turn_finalizer
@@ -284,6 +288,17 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
 }
 
 #[cfg(unix)]
+fn queue_wake_followed(
+    events: &mut tokio::sync::broadcast::Receiver<
+        crate::services::discord::turn_completion_events::TurnCompletionEvent,
+    >,
+    channel: ChannelId,
+) -> bool {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .any(|event| event.channel_id == channel && event.queue_is_eligible())
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {
@@ -293,6 +308,10 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         let queued_id = 5_754_304;
         let token = seed_active_with_queue(&shared, channel, 5_754_303, queued_id).await;
         let captured = terminal_snapshot(terminal_id, token.turn_nonce().unwrap());
+        let mut events =
+            crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
+                &shared,
+            );
         let outcome = shared
             .turn_finalizer
             .submit_terminal_with_claim_snapshot(
@@ -324,7 +343,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
             snapshot.intervention_queue[0].text,
             "queued after residual owner"
         );
-        assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+        assert!(queue_wake_followed(&mut events, channel));
         assert!(
             !shared
                 .turn_finalizer
@@ -355,7 +374,8 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             .await;
             let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
             let terminal_snapshot = terminal_snapshot(terminal_user_msg_id, &nonce);
-            let key = TurnKey::new(channel_id, terminal_user_msg_id, 0).with_episode_nonce(Some(&nonce));
+            let key =
+                TurnKey::new(channel_id, terminal_user_msg_id, 0).with_episode_nonce(Some(&nonce));
             let tmp = tempfile::tempdir().unwrap();
             let _tmux =
                 crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
@@ -368,7 +388,10 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                 &shared,
             );
             finalizer.note_terminal_projection_settled(key, true, shared.clone());
-            let mut events = crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
+            let mut events =
+                crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
+                    &shared,
+                );
 
             let outcome = finalizer
                 .submit_terminal_with_claim_snapshot(
@@ -438,16 +461,27 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                 "recovery must preserve the queued user message"
             );
             let raw = events.try_recv().expect("mailbox release edge");
-            assert_eq!(raw.phase, crate::services::discord::turn_completion_events::TurnCompletionPhase::MailboxReleased);
+            assert!(raw.queue_is_eligible());
             assert_eq!(raw.turn_id, Some(residual_user_msg_id));
-            assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
             finalizer.note_terminal_disposition_settled(key, true, shared.clone());
             finalizer.note_terminal_disposition_settled(key, true, shared.clone());
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            let eligible = events.try_recv().expect("one eligible completion after disposition");
+            let eligible = events
+                .try_recv()
+                .expect("one eligible completion after disposition");
             assert!(eligible.queue_is_eligible());
-            assert_eq!((eligible.channel_id, eligible.turn_id), (channel_id, Some(terminal_user_msg_id)));
-            assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+            assert_eq!(
+                (eligible.channel_id, eligible.turn_id),
+                (channel_id, Some(terminal_user_msg_id))
+            );
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
             assert!(
                 !shared
                     .turn_finalizer

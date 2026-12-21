@@ -307,16 +307,14 @@ mod retry {
             }
             let mode = parent_mode.load(Ordering::Acquire);
             if mode == PARENT {
-                use crate::services::discord::session_runtime::{
-                    retryable_parent_read, validate_queued_channel_routing,
-                };
+                use crate::services::discord::session_runtime::validate_queued_channel_routing;
                 let observe = async {
                     let settings = shared.settings.read().await.clone();
                     validate_queued_channel_routing(&http, provider, &settings, channel).await
                 };
                 match tokio::time::timeout(RECHECK, observe).await {
-                    Ok(result) if !result.as_ref().is_err_and(retryable_parent_read) => {
-                        let recovered = matches!(result, Ok(Ok(_)));
+                    Ok(Ok(result)) => {
+                        let recovered = result.is_ok();
                         if !journal.as_deref().is_some_and(Path::exists) {
                             return recovered;
                         }

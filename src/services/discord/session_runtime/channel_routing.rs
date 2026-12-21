@@ -364,9 +364,13 @@ pub async fn validate_queued_channel_routing(
 ) -> Result<Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, serenity::Error> {
     let observed = scope_intake_reads(false, observe_intake_channel(http, channel_id)).await;
     let Some(facts) = &observed.facts else {
-        return Err(observed
-            .read_error
-            .unwrap_or(serenity::Error::Other("unverified channel route")));
+        if let Some(error) = observed.read_error.filter(retryable_parent_read) {
+            return Err(error);
+        }
+        return Ok(validate_rest_channel_routing_with_parent(
+            http, provider, settings, channel_id, None,
+        )
+        .await);
     };
     if crate::config::remote_agents::blocks_local(
         channel_id.get(),
@@ -636,7 +640,7 @@ pub async fn checked_thread_parent(
     Ok(parent)
 }
 
-pub fn retryable_parent_read(error: &serenity::Error) -> bool {
+fn retryable_parent_read(error: &serenity::Error) -> bool {
     matches!(error, serenity::Error::Http(http)
         if http.status_code().is_some_and(|status| status.is_server_error())
             || matches!(http, serenity::http::HttpError::Request(request)

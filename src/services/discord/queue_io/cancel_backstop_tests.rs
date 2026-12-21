@@ -1309,24 +1309,10 @@ mod waiting_input_cancel {
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
         drop(lease);
-        let mailbox = rig.shared.mailbox(rig.channel);
-        mailbox
-            .age_inbound_waits_for_test(Duration::from_secs(60))
-            .await;
-        for id in 1..=5 {
-            let attempt = mailbox_try_start_turn_kinded_with_feedback(
-                &rig.shared,
-                rig.channel,
-                Arc::new(CancelToken::new()),
-                UserId::new(7),
-                MessageId::new(id),
-                ActiveTurnKind::Background,
-            )
-            .await;
-            assert!(!attempt);
-        }
-        assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
-        assert!(marker.is_file());
+        let returned = rig.shared.mailbox(rig.channel).snapshot().await;
+        assert!(returned.pending_user_dispatch.is_none());
+        assert_eq!(returned.intervention_queue.len(), 1);
+        assert_eq!(returned.intervention_queue[0].message_id.get(), RESERVED);
         let (status, body) = rig.post(&pool, "{}").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(removed_ids(&body), [RESERVED]);
