@@ -434,6 +434,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
                 .env("DATABASE_URL", &self.database.url)
                 .env("RUST_LOG", "info")
+                .env("NO_COLOR", "1")
                 .env(
                     "AGENTDESK_DISCORD_API_BASE_URL",
                     format!("{}/api/v10", self.origin),
@@ -503,18 +504,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         async fn restart_until(&mut self, binary: PathBuf, first_drain: bool) {
             self.server.take();
-            let channel = format!("channel={}", self.channel);
+            let channel = format!("channel={} ", self.channel);
             let drain_record = || {
                 fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log"))
                     .ok()?
                     .lines()
                     .rev()
                     .find(|line| {
-                        let line = line.replace('"', "");
                         line.contains("[tui_o] writer boot stage")
-                            && [channel.as_str(), "stage=first_drain", "status=ok"]
-                                .iter()
-                                .all(|field| line.split_whitespace().any(|word| word == *field))
+                            && line.contains(&channel)
+                            && line.contains(r#"stage="first_drain" status="ok""#)
                     })
                     .map(str::to_owned)
             };
