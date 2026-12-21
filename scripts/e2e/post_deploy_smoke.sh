@@ -662,20 +662,19 @@ _post_deploy_smoke_turn_attempt() {
         _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry quota gate: $quota (rc=$quota_rc)"
         return 1
     fi
+    idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
+        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
+    if [ "$rc" -eq 4 ] || { [ "$rc" -ne 0 ] && [ -n "$suffix" ]; }; then
+        "${result[@]}" evaluated || return 1
+        _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL ${suffix:+retry preflight: }$idle"
+        return 1
+    fi
     if [ "$quota_rc" -eq 0 ]; then
         "${result[@]}" skipped "provider quota exhausted (${quota})"
         return $?
     fi
-    # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
-    if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
-        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
-        rc=$?
-        if [ "$rc" -eq 4 ] || [ -n "$suffix" ]; then
-            "${result[@]}" evaluated || return 1
-            _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL ${suffix:+retry preflight: }$idle"
-            return 1
-        fi
+    if [ "$rc" -ne 0 ]; then
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             "${result[@]}" skipped "${idle#skipped: }"
         else

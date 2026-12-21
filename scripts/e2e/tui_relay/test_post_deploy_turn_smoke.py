@@ -15,6 +15,7 @@ import threading
 import json
 import re
 import tempfile
+import time
 import itertools
 import sys
 import unittest
@@ -863,6 +864,7 @@ class CellResetTest(unittest.TestCase):
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
         self.persisted_queues = {"claude": {}, "codex": {}}
+        self.codex_exhausted = False
         self.presence = {f"/api/agents/{driver.cell_default_agent(cell)}/turn": None
                          for cell in ("claude-tui", "codex-tui")}
         self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
@@ -907,6 +909,10 @@ class CellResetTest(unittest.TestCase):
                     ], "persisted_queues": fixture.persisted_queues})
                 elif self.path == "/api/sessions?restart_gate=1":
                     self.reply({"sessions": fixture.sessions})
+                elif self.path == "/api/rate-limits?channel_id=333" and fixture.codex_exhausted:
+                    self.reply({"channel_profiles": {"codex": ["default"]}, "providers": [
+                        {"provider": "codex", "profile_id": "default", "stale": False,
+                         "buckets": [{"name": "7d", "remaining": 0, "reset": int(time.time()) + 3600}]}]})
                 elif self.path in fixture.presence:
                     self.reply({"turn_presence": fixture.presence[self.path]})
                 elif "/messages?" in self.path:
@@ -1228,6 +1234,7 @@ exit "$rc"
                               capture_output=True, text=True, timeout=120)
 
     def test_closed_turn_with_active_session_fails_before_clear_or_injection(self):
+        self.codex_exhausted = True
         self.sessions = [{"agent_id": driver.cell_default_agent(cell), "provider": driver.cell_provider(cell),
                           "channel_id": channel,
                           "session_key": f"host:{driver.cell_session_name(cell)}", "status": "turn_active"}
