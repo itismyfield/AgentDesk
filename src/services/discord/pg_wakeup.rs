@@ -88,7 +88,9 @@ impl Hub {
                 (Some(IntakeNotice::Worker((target, provider))), IntakeKey::Worker(t, p)) => {
                     target == t && provider == p
                 }
-                (Some(IntakeNotice::Route { route }), IntakeKey::Route(channel, _)) => route == channel,
+                (Some(IntakeNotice::Route { route }), IntakeKey::Route(channel, _)) => {
+                    route == channel
+                }
                 _ => false,
             };
             if matches {

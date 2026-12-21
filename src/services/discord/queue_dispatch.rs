@@ -182,18 +182,44 @@ impl From<ChannelId> for AutomaticQueueTarget {
 #[cfg(unix)]
 pub async fn observe_hosted_promote_releases(shared: &Arc<SharedData>) {
     let holds = &shared.restart.hosted_promote_holds;
-    let marks: Vec<_> = holds.iter().map(|r| (*r.key(), r.value().clone())).collect();
+    let marks: Vec<_> = holds
+        .iter()
+        .map(|r| (*r.key(), r.value().clone()))
+        .collect();
     for (channel, mark) in marks {
-        let remove = || holds.remove_if(&channel, |_, v| Arc::ptr_eq(v, &mark)).is_some();
+        let remove = || {
+            holds
+                .remove_if(&channel, |_, v| Arc::ptr_eq(v, &mark))
+                .is_some()
+        };
         let Some(mailbox) = shared.mailbox_peek(channel) else {
             remove();
             continue;
         };
-        let Ok(snapshot) = mailbox.try_snapshot().await else { continue; };
-        if !super::mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog(shared, &shared.provider, channel, &snapshot) {
+        let Ok(snapshot) = mailbox.try_snapshot().await else {
+            continue;
+        };
+        if !super::mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog(
+            shared,
+            &shared.provider,
+            channel,
+            &snapshot,
+        ) {
             remove();
-        } else if !(shared.router_ports.promote_readiness_blocked)(shared, &shared.provider, channel).await && remove() {
-            schedule_deferred_idle_queue_kickoff_immediate(shared.clone(), shared.provider.clone(), channel, "hosted_promote_ready");
+        } else if !(shared.router_ports.promote_readiness_blocked)(
+            shared,
+            &shared.provider,
+            channel,
+        )
+        .await
+            && remove()
+        {
+            schedule_deferred_idle_queue_kickoff_immediate(
+                shared.clone(),
+                shared.provider.clone(),
+                channel,
+                "hosted_promote_ready",
+            );
         }
     }
 }
@@ -206,7 +232,10 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
 ) -> MailboxTakeNextSoftOutcome {
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await {
         #[cfg(unix)]
-        shared.restart.hosted_promote_holds.insert(channel, Arc::new(()));
+        shared
+            .restart
+            .hosted_promote_holds
+            .insert(channel, Arc::new(()));
         return MailboxTakeNextSoftOutcome::default();
     }
     #[cfg(unix)]

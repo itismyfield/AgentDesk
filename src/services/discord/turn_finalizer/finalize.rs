@@ -126,8 +126,10 @@ pub(super) async fn do_finalize_with_probe(
     // clear can erase it. Watcher submitters provide the pre-clear snapshot;
     // other paths may still have the matching row on disk here.
     let terminal_turn_nonce = submit_snapshot
-        .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id
-            && key.matches_episode_nonce(snapshot.turn_nonce.as_deref()))
+        .filter(|snapshot| {
+            snapshot.user_msg_id == key.user_msg_id
+                && key.matches_episode_nonce(snapshot.turn_nonce.as_deref())
+        })
         .and_then(|snapshot| snapshot.turn_nonce.clone())
         .or_else(|| {
             crate::services::discord::inflight::load_inflight_state(&provider, channel_id.get())

@@ -95,13 +95,18 @@ impl ReleaseWait {
             pulse.begin_read();
             let deadline = match &self {
                 Self::Route(route) => route.read(pool, channel, provider).await?,
-                Self::Replay(input) => match replay_admission::preflight_source(pool, input).await {
-                    ReplayPreflight::Defer(ReplayDefer::Transient(reason)) => return Err(reason),
-                    ReplayPreflight::Defer(ReplayDefer::LookupFailed) =>
-                        return Err(TransientIntake::Postgres("replay receipt lookup")),
-                    ReplayPreflight::Defer(_) => Some(None),
-                    _ => None,
-                },
+                Self::Replay(input) => {
+                    match replay_admission::preflight_source(pool, input).await {
+                        ReplayPreflight::Defer(ReplayDefer::Transient(reason)) => {
+                            return Err(reason);
+                        }
+                        ReplayPreflight::Defer(ReplayDefer::LookupFailed) => {
+                            return Err(TransientIntake::Postgres("replay receipt lookup"));
+                        }
+                        ReplayPreflight::Defer(_) => Some(None),
+                        _ => None,
+                    }
+                }
             };
             match deadline {
                 None => return Ok(()),
@@ -118,7 +123,10 @@ impl ReleaseWait {
 
 impl OpenRouteWait {
     async fn read(
-        self, pool: &PgPool, channel: &str, provider: &str,
+        self,
+        pool: &PgPool,
+        channel: &str,
+        provider: &str,
     ) -> Result<Option<Option<f64>>, TransientIntake> {
         let sql = format!(
             "SELECT CASE WHEN id = $3 AND status = 'pending' AND $4::BIGINT IS NOT NULL
@@ -183,7 +191,8 @@ mod tests {
         let wait = ReleaseWait::Route(OpenRouteWait {
             id: Some(id),
             stale_after_secs: None,
-        }).wait(&pool, pulse.clone(), channel, "claude");
+        })
+        .wait(&pool, pulse.clone(), channel, "claude");
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         assert!(
@@ -220,7 +229,8 @@ mod tests {
             ReleaseWait::Route(OpenRouteWait {
                 id: Some(id),
                 stale_after_secs: None,
-            }).wait(&pool, after_settlement, channel, "claude"),
+            })
+            .wait(&pool, after_settlement, channel, "claude"),
         )
         .await
         .expect("committed state is sufficient even without a notification")
@@ -243,7 +253,8 @@ mod tests {
             ReleaseWait::Route(OpenRouteWait {
                 id: Some(id),
                 stale_after_secs: Some(1),
-            }).wait(&pool, pulse, channel, "claude"),
+            })
+            .wait(&pool, pulse, channel, "claude"),
         )
         .await
         .expect("the pending deadline fires without a terminal notification")

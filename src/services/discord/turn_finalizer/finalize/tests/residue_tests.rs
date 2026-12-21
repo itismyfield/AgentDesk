@@ -169,7 +169,10 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
             seed_active_with_queue(&shared, channel_id, active_user_msg_id, queued_user_msg_id)
                 .await;
 
-            let mut events = crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
+            let mut events =
+                crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
+                    &shared,
+                );
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot)
                 .await;
@@ -185,7 +188,10 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 queued_user_msg_id
             );
             assert!(after.cancel_token.is_some());
-            assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
         },
     )
     .await;

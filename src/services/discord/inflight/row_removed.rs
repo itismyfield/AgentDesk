@@ -1,10 +1,13 @@
 use super::*;
-use std::{
-    ffi::OsString,
-    sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}},
-};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+use std::{
+    ffi::OsString,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 struct Observed {
     key: RowKey,
@@ -30,7 +33,10 @@ type RowKey = (PathBuf, OsString);
 
 #[cfg(not(unix))]
 fn row_key(path: &Path) -> Option<RowKey> {
-    Some((path.parent()?.canonicalize().ok()?, path.file_name()?.to_owned()))
+    Some((
+        path.parent()?.canonicalize().ok()?,
+        path.file_name()?.to_owned(),
+    ))
 }
 
 pub struct Watch(Arc<Observed>);

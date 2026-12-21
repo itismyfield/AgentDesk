@@ -373,8 +373,13 @@ pub async fn reconcile(
 
     ledger.retain(|key, entry| {
         entry.phase != Phase::Finalized
-            || entry.finalized_at.is_none_or(|at| now.duration_since(at) < COMPLETION_ADMISSION_TTL)
-            || shared.turn_finalizer.guarded_finish_residues().get(&key.channel_id)
+            || entry
+                .finalized_at
+                .is_none_or(|at| now.duration_since(at) < COMPLETION_ADMISSION_TTL)
+            || shared
+                .turn_finalizer
+                .guarded_finish_residues()
+                .get(&key.channel_id)
                 .is_some_and(|residue| residue.turn_key.exact_key() == *key)
     });
     pending_admission

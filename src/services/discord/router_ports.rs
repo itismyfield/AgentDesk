@@ -109,7 +109,8 @@ pub struct RouterPorts {
     ) -> PortFuture<'a, ExactHandoff>,
     /// Whether the queued head may be offered to the running pane.
     pub queued_head_inject_covers: QueuedHeadGate,
-    pub watch_queued_parent: fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId)),
+    pub watch_queued_parent:
+        fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId)),
     pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,
     pub inject_queued_head: InjectQueuedHead,
     /// The intervention an intake request becomes when the input owner admits it.

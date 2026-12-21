@@ -32,11 +32,15 @@ pub async fn watch_settings(shared: &Arc<SharedData>) {
     let mut settings = crate::config_live_reload::subscribe();
     let weak = Arc::downgrade(shared);
     let owner = weak.clone();
-    shared.core.lock().await.on_session_attached(move |channel| {
-        if let Some(shared) = owner.upgrade() {
-            workspace_changed(shared, channel);
-        }
-    });
+    shared
+        .core
+        .lock()
+        .await
+        .on_session_attached(move |channel| {
+            if let Some(shared) = owner.upgrade() {
+                workspace_changed(shared, channel);
+            }
+        });
     let channel = ChannelId::new(CANARY_CHANNEL);
     super::super::task_supervisor::spawn_observed("canary_workspace_settings", async move {
         while settings.changed().await.is_ok() {

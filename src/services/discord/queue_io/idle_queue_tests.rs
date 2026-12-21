@@ -100,9 +100,7 @@ async fn deferred_kickoff_coalesces_per_channel_while_task_is_live() {
     schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, "coalesce-test");
 
     assert_eq!(
-        shared
-            .restart
-            .deferred_hook_channels.len(),
+        shared.restart.deferred_hook_channels.len(),
         1,
         "duplicate deferred kicks for one channel must share one live task"
     );

@@ -406,22 +406,34 @@ fn admission_for_decision(
         // execution begins. The retirement CAS relies on the pending status
         // predicate and PostgreSQL row lock, not advisory-lock coverage.
         IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id, open_route_id, open_route_status, open_route_age_secs, resolved_owner,
+            target_instance_id,
+            open_route_id,
+            open_route_status,
+            open_route_age_secs,
+            resolved_owner,
         } => {
             let stale_after_secs = (open_route_id.is_some()
                 && open_route_status == Some(IntakeOutboxStatus::Pending)
                 && matches!(resolved_owner, ResolvedSessionOwner::LiveLocal)
-                && matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn))
-                .then_some(forward_pre_claim_timeout_secs);
+                && matches!(
+                    authority_channel_opt_in,
+                    OwnerAuthorityChannelOptIn::NotOptedIn
+                ))
+            .then_some(forward_pre_claim_timeout_secs);
             if stale_recovery
-                && stale_after_secs.zip(open_route_age_secs).is_some_and(|(limit, age)| age >= limit)
+                && stale_after_secs
+                    .zip(open_route_age_secs)
+                    .is_some_and(|(limit, age)| age >= limit)
             {
                 IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
             } else {
                 IntakeAdmission::DeferredOpenRoute {
                     target_instance_id,
                     prepared_uploads: Vec::new(),
-                    wait: super::route_wait::OpenRouteWait { id: open_route_id, stale_after_secs },
+                    wait: super::route_wait::OpenRouteWait {
+                        id: open_route_id,
+                        stale_after_secs,
+                    },
                 }
             }
         }

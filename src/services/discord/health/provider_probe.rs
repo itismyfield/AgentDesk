@@ -124,10 +124,7 @@ pub(super) fn probe_provider(
         .restart
         .reconcile_done
         .load(std::sync::atomic::Ordering::Relaxed);
-    let deferred_hooks = entry
-        .shared
-        .restart
-        .deferred_hook_channels.len();
+    let deferred_hooks = entry.shared.restart.deferred_hook_channels.len();
     let watcher_count = entry.shared.tmux_watchers.len();
     let reconcile_age = entry.shared.restart.recovery_started_at.elapsed();
     if reconcile_stalled(reconcile_done, reconcile_age) {

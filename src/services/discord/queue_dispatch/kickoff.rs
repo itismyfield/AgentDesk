@@ -73,8 +73,13 @@ async fn kickoff_queue_channel_inner(
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
     let thread_parent = match session_runtime::validate_queued_channel_routing(
-        deps.http, provider, &settings_snapshot, channel_id,
-    ).await {
+        deps.http,
+        provider,
+        &settings_snapshot,
+        channel_id,
+    )
+    .await
+    {
         Ok(Ok(parent)) => parent,
         Ok(Err(reason)) => {
             tracing::info!(%channel_id, %reason, "queue routing policy held input");
@@ -85,14 +90,22 @@ async fn kickoff_queue_channel_inner(
             if session_runtime::retryable_parent_read(&error) {
                 let snapshot = mailbox_snapshot(shared, channel_id).await;
                 let input = match lane {
-                    KickoffLane::Idle => snapshot.pending_user_dispatch
-                        .or_else(|| snapshot.intervention_queue.first().map(|item| item.message_id)),
-                    KickoffLane::QueuedOnly(_) =>
-                        queue_io::auto_queue_eligibility::first_ready(provider, channel_id, &snapshot),
+                    KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
+                        snapshot
+                            .intervention_queue
+                            .first()
+                            .map(|item| item.message_id)
+                    }),
+                    KickoffLane::QueuedOnly(_) => queue_io::auto_queue_eligibility::first_ready(
+                        provider, channel_id, &snapshot,
+                    ),
                 };
                 if let Some(input) = input {
                     (shared.router_ports.watch_queued_parent)(
-                        shared, deps.http, provider.clone(), (channel_id, input),
+                        shared,
+                        deps.http,
+                        provider.clone(),
+                        (channel_id, input),
                     );
                 }
             }

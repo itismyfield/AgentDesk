@@ -125,7 +125,11 @@ async fn defer_foreign(
 ) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
-        crate::services::discord::live_bridge::wake_after_foreign_row(shared, provider, ChannelId::new(state.channel_id));
+        crate::services::discord::live_bridge::wake_after_foreign_row(
+            shared,
+            provider,
+            ChannelId::new(state.channel_id),
+        );
         crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(());
     }
@@ -337,9 +341,16 @@ mod tests {
             &provider,
             channel.get(),
         );
-        let enqueued = crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-            mailbox_enqueue_intervention(&shared, &provider, channel, queued(message, &[message])),
-        ).await;
+        let enqueued =
+            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+                mailbox_enqueue_intervention(
+                    &shared,
+                    &provider,
+                    channel,
+                    queued(message, &[message]),
+                ),
+            )
+            .await;
         assert!(enqueued.enqueued);
 
         let (kicks, _hook) = {
@@ -393,12 +404,16 @@ mod tests {
         }
         assert!(inflight::clear_inflight_state(&provider, channel.get()));
         crate::test_support::wait::poll_within(
-            async || (kicks.load(Ordering::SeqCst) == 1)
-                .then_some(())
-                .ok_or_else(|| "foreign row unlink has not kicked".to_owned()),
+            async || {
+                (kicks.load(Ordering::SeqCst) == 1)
+                    .then_some(())
+                    .ok_or_else(|| "foreign row unlink has not kicked".to_owned())
+            },
             crate::test_support::wait::WAIT_CAP,
             "front requeue wakes on matching foreign row unlink",
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let (_token, verdict) =
             promote_and_admit(&shared, channel, message, &[message], message, PROMPT).await;
         let snapshot = mailbox_snapshot(&shared, channel).await;

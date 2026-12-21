@@ -129,10 +129,7 @@ impl PlaceholderCleanupRegistry {
         {
             let _runtime = runtime.enter();
             super::schedule_deferred_idle_queue_kickoff_immediate(
-                shared,
-                provider,
-                channel,
-                reason,
+                shared, provider, channel, reason,
             );
         }
     }
@@ -141,7 +138,8 @@ impl PlaceholderCleanupRegistry {
         let terminal = matches!(
             record.operation,
             PlaceholderCleanupOperation::DeleteTerminal | PlaceholderCleanupOperation::EditTerminal
-        ).then(|| record.outcome.is_committed());
+        )
+        .then(|| record.outcome.is_committed());
         let key = (record.provider, record.channel_id, record.message_id);
         let recorded_at = Instant::now();
         let mut entry = self
@@ -152,17 +150,23 @@ impl PlaceholderCleanupRegistry {
                 recorded_at,
                 expiry: None,
             });
-        if terminal == Some(false) && let Some((owner, runtime)) = self.owner.get() {
+        if terminal == Some(false)
+            && let Some((owner, runtime)) = self.owner.get()
+        {
             let owner = owner.clone();
             let expiry_key = key.clone();
-            entry.expiry = Some(runtime.spawn(async move {
-                tokio::time::sleep_until(recorded_at + PLACEHOLDER_CLEANUP_TTL).await;
-                if let Some(shared) = owner.upgrade() {
-                    shared.ui.placeholder_cleanup.remove(&expiry_key, |stored| {
-                        stored.recorded_at.elapsed() >= PLACEHOLDER_CLEANUP_TTL
-                    });
-                }
-            }).abort_handle());
+            entry.expiry = Some(
+                runtime
+                    .spawn(async move {
+                        tokio::time::sleep_until(recorded_at + PLACEHOLDER_CLEANUP_TTL).await;
+                        if let Some(shared) = owner.upgrade() {
+                            shared.ui.placeholder_cleanup.remove(&expiry_key, |stored| {
+                                stored.recorded_at.elapsed() >= PLACEHOLDER_CLEANUP_TTL
+                            });
+                        }
+                    })
+                    .abort_handle(),
+            );
         }
         drop(entry);
         if terminal == Some(true) {
@@ -208,7 +212,9 @@ impl PlaceholderCleanupRegistry {
         channel_id: ChannelId,
         message_id: MessageId,
     ) -> Option<bool> {
-        let stored = self.records.get(&(provider.clone(), channel_id, message_id))?;
+        let stored = self
+            .records
+            .get(&(provider.clone(), channel_id, message_id))?;
         if stored.recorded_at.elapsed() < PLACEHOLDER_CLEANUP_TTL {
             stored.terminal
         } else {

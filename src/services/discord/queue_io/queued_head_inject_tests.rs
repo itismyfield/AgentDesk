@@ -46,7 +46,11 @@ struct Fixture {
     channel_gets: Arc<AtomicUsize>,
     parent_gets: Arc<AtomicUsize>,
     /// While set, every read of the channel itself fails; it counts the reads it refused.
-    refuse_reads: Arc<(std::sync::atomic::AtomicBool, AtomicUsize, std::sync::atomic::AtomicBool)>,
+    refuse_reads: Arc<(
+        std::sync::atomic::AtomicBool,
+        AtomicUsize,
+        std::sync::atomic::AtomicBool,
+    )>,
     /// How the fake API answers name lookups ("answer", "fail" or "slow"), and who wrote every
     /// Discord message it serves.
     names: Arc<std::sync::Mutex<(&'static str, u64)>>,

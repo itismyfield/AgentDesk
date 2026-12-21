@@ -35,7 +35,8 @@ impl BackstopSlot {
     fn consume_requests(&self) {
         #[cfg(any(test, feature = "test-support"))]
         let mut acks = self.request_acks.lock().unwrap();
-        self.pending_request.swap(false, std::sync::atomic::Ordering::AcqRel);
+        self.pending_request
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
         #[cfg(any(test, feature = "test-support"))]
         {
             let pending = std::mem::take(&mut acks.pending);
@@ -68,22 +69,46 @@ struct DeferredHookBacklogGuard {
 pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
     std::time::Duration::from_secs(2);
 pub fn deferred_idle_queue_initial_presleep(immediate: bool) -> std::time::Duration {
-    if immediate { std::time::Duration::ZERO } else { DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY }
+    if immediate {
+        std::time::Duration::ZERO
+    } else {
+        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
+    }
 }
 
 impl Drop for DeferredHookBacklogGuard {
     fn drop(&mut self) {
-        if self.shared.restart.deferred_hook_channels.remove_if(&self.channel_id, |_, slot| Arc::ptr_eq(slot, &self.slot)).is_some() {
-            tracing::warn!(channel_id = self.channel_id.get(), "Deferred kickoff stopped before slot release");
+        if self
+            .shared
+            .restart
+            .deferred_hook_channels
+            .remove_if(&self.channel_id, |_, slot| Arc::ptr_eq(slot, &self.slot))
+            .is_some()
+        {
+            tracing::warn!(
+                channel_id = self.channel_id.get(),
+                "Deferred kickoff stopped before slot release"
+            );
         }
     }
 }
 
 impl DeferredHookBacklogGuard {
     fn release(&self) -> bool {
-        if let dashmap::mapref::entry::Entry::Occupied(entry)=self.shared.restart.deferred_hook_channels.entry(self.channel_id)
-            && Arc::ptr_eq(entry.get(),&self.slot) {
-            if self.slot.pending_request.load(std::sync::atomic::Ordering::Acquire) { return false; }
+        if let dashmap::mapref::entry::Entry::Occupied(entry) = self
+            .shared
+            .restart
+            .deferred_hook_channels
+            .entry(self.channel_id)
+            && Arc::ptr_eq(entry.get(), &self.slot)
+        {
+            if self
+                .slot
+                .pending_request
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return false;
+            }
             entry.remove();
         }
         true
@@ -256,9 +281,7 @@ fn schedule_deferred_idle_queue_kickoff_inner(
 ) {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry
-                .get()
-                .request(immediate, Some(channel_id));
+            entry.get().request(immediate, Some(channel_id));
             return;
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {

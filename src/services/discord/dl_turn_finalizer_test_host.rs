@@ -340,9 +340,7 @@ mod idle_queue_backlog_tests {
         tokio::task::yield_now().await;
 
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_channels.len(),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "completion-event drain path arms no backstop when the channel queue is empty"
         );
@@ -622,9 +620,7 @@ mod idle_queue_backlog_tests {
         );
         yield_queue_tasks().await;
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_channels.len(),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "empty completion-event drain must arm no backstop before the requeue"
         );
@@ -694,9 +690,7 @@ mod idle_queue_backlog_tests {
             "the recheck kick consumes and starts the requeued message"
         );
         assert_eq!(
-            shared
-                .restart
-                .deferred_hook_channels.len(),
+            shared.restart.deferred_hook_channels.len(),
             0,
             "a successful recheck kick must not leave a slow backstop armed"
         );

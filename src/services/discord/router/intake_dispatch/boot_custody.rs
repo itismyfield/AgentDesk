@@ -12,7 +12,10 @@ use crate::services::tui_o::{cutover, ownership, writer::host};
 
 mod retry {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, LazyLock, atomic::{AtomicU8, Ordering}};
+    use std::sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU8, Ordering},
+    };
     use std::time::Duration;
 
     use dashmap::{DashMap, mapref::entry::Entry};
@@ -163,7 +166,10 @@ mod retry {
                     active.get().1.store(PARENT, Ordering::Release);
                 } else if reason.is_some() {
                     let _ = active.get().1.compare_exchange(
-                        NOTICE_ONLY, GENERAL, Ordering::AcqRel, Ordering::Acquire,
+                        NOTICE_ONLY,
+                        GENERAL,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
                     );
                 }
                 return;
@@ -276,7 +282,9 @@ mod retry {
             match still_pending(shared, channel, input).await {
                 Some(true) => {}
                 None => {
-                    if parent_mode.load(Ordering::Acquire) != GENERAL && shared.mailbox_peek(channel).is_none() {
+                    if parent_mode.load(Ordering::Acquire) != GENERAL
+                        && shared.mailbox_peek(channel).is_none()
+                    {
                         return false;
                     }
                     tokio::time::sleep(RECHECK).await;
@@ -299,7 +307,9 @@ mod retry {
             }
             let mode = parent_mode.load(Ordering::Acquire);
             if mode == PARENT {
-                use crate::services::discord::session_runtime::{retryable_parent_read, validate_queued_channel_routing};
+                use crate::services::discord::session_runtime::{
+                    retryable_parent_read, validate_queued_channel_routing,
+                };
                 let observe = async {
                     let settings = shared.settings.read().await.clone();
                     validate_queued_channel_routing(&http, provider, &settings, channel).await
@@ -313,7 +323,9 @@ mod retry {
                         parent_mode.store(NOTICE_ONLY, Ordering::Release);
                         if recovered {
                             queue_io::schedule_post_enqueue_idle_queue_kick(
-                                shared.clone(), provider.clone(), channel,
+                                shared.clone(),
+                                provider.clone(),
+                                channel,
                             );
                         }
                     }
@@ -633,7 +645,10 @@ pub(in crate::services::discord::router) fn watch_queued_parent(
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
     http: &std::sync::Arc<poise::serenity_prelude::Http>,
     provider: ProviderKind,
-    source: (poise::serenity_prelude::ChannelId, poise::serenity_prelude::MessageId),
+    source: (
+        poise::serenity_prelude::ChannelId,
+        poise::serenity_prelude::MessageId,
+    ),
 ) {
     retry::start((shared, http), provider, source, None, true);
 }
@@ -928,7 +943,13 @@ pub(super) async fn retain_transient(
             source.1.get(),
         );
     }
-    retry::start((deps.shared, deps.http), provider, source, Some(reason), false);
+    retry::start(
+        (deps.shared, deps.http),
+        provider,
+        source,
+        Some(reason),
+        false,
+    );
     Ok(result)
 }
 

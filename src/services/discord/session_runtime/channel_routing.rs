@@ -355,15 +355,30 @@ pub async fn validate_queued_channel_routing(
 ) -> Result<Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, serenity::Error> {
     let observed = scope_intake_reads(false, observe_intake_channel(http, channel_id)).await;
     let Some(facts) = &observed.facts else {
-        return Err(observed.read_error.unwrap_or(serenity::Error::Other("unverified channel route")));
+        return Err(observed
+            .read_error
+            .unwrap_or(serenity::Error::Other("unverified channel route")));
     };
-    if crate::config::remote_agents::blocks_local(channel_id.get(), observed.parent.map(ChannelId::get)) {
-        return Ok(Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed));
+    if crate::config::remote_agents::blocks_local(
+        channel_id.get(),
+        observed.parent.map(ChannelId::get),
+    ) {
+        return Ok(Err(
+            settings::BotChannelRoutingGuardFailure::ChannelNotAllowed,
+        ));
     }
     Ok(validate_bot_channel_routing_with_provider_channel(
-        settings, provider, observed.effective_channel_id(), facts.channel_name.as_deref(),
-        facts.parent_name.as_deref().or(facts.channel_name.as_deref()), facts.is_dm,
-    ).map(|_| observed.parent))
+        settings,
+        provider,
+        observed.effective_channel_id(),
+        facts.channel_name.as_deref(),
+        facts
+            .parent_name
+            .as_deref()
+            .or(facts.channel_name.as_deref()),
+        facts.is_dm,
+    )
+    .map(|_| observed.parent))
 }
 
 pub async fn validate_live_channel_routing(

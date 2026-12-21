@@ -32,8 +32,7 @@ pub fn first_ready(
 ) -> Option<serenity::MessageId> {
     let queue = &snapshot.intervention_queue;
     match prefix::select(queue, |item| input_class(provider, channel, item)) {
-        Prefix::Ready { at } if prefix::eligible(&queue[at]) =>
-            Some(queue[at].message_id),
+        Prefix::Ready { at } if prefix::eligible(&queue[at]) => Some(queue[at].message_id),
         _ => None,
     }
 }
@@ -47,7 +46,9 @@ pub fn queued_reach(
     if !(shared.router_ports.queued_head_ready)(provider, channel_id) {
         return QueuedReach::Closed;
     }
-    if !held(provider, channel_id, snapshot) && first_ready(provider, channel_id, snapshot).is_some() {
+    if !held(provider, channel_id, snapshot)
+        && first_ready(provider, channel_id, snapshot).is_some()
+    {
         QueuedReach::Ready
     } else {
         QueuedReach::NoCandidate

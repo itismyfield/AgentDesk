@@ -366,15 +366,17 @@ async fn recovery_first_timeout_requeues_original_input_and_unwinds_only_its_act
     use std::sync::atomic::{AtomicUsize, Ordering};
     let kicks = Arc::new(AtomicUsize::new(0));
     let seen = kicks.clone();
-    let _hook = discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, candidate, _| {
-        let seen = seen.clone();
-        Box::pin(async move {
-            if candidate == channel {
-                seen.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
+    let _hook = discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+        move |_, _, candidate, _| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                if candidate == channel {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                None
+            })
+        },
+    ));
     let recovery = try_recovery(&ProviderKind::Codex, channel.get()).unwrap();
     let start = tokio::time::Instant::now();
     assert!(matches!(
@@ -401,12 +403,16 @@ async fn recovery_first_timeout_requeues_original_input_and_unwinds_only_its_act
     assert_eq!(kicks.load(Ordering::SeqCst), 0);
     drop(recovery);
     crate::test_support::wait::poll_within(
-        async || (kicks.load(Ordering::SeqCst) == 1)
-            .then_some(())
-            .ok_or_else(|| "recovery gate release has not kicked".to_owned()),
+        async || {
+            (kicks.load(Ordering::SeqCst) == 1)
+                .then_some(())
+                .ok_or_else(|| "recovery gate release has not kicked".to_owned())
+        },
         crate::test_support::wait::WAIT_CAP,
         "unstarted turn resumes on recovery guard drop",
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

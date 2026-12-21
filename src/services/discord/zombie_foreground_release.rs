@@ -123,9 +123,7 @@ impl super::turn_context::TurnBridgeContext {
         shared: &Arc<SharedData>,
         token: &Arc<CancelToken>,
     ) -> CancelledBridgeRelease {
-        CancelledBridgeRelease::register(
-            shared, token, &self.provider, self.channel_id,
-        )
+        CancelledBridgeRelease::register(shared, token, &self.provider, self.channel_id)
     }
 }
 
@@ -179,7 +177,15 @@ async fn release_cancelled_after_source(
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
-    release_with_evidence(shared, provider, channel, "cancelled_source_release", Some(expected), |_| true).await;
+    release_with_evidence(
+        shared,
+        provider,
+        channel,
+        "cancelled_source_release",
+        Some(expected),
+        |_| true,
+    )
+    .await;
 }
 
 #[cfg(unix)]
@@ -189,11 +195,7 @@ pub async fn watch_cancelled_herdr_release(
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
-    if !expected
-        .cancelled
-        .load(Ordering::Acquire)
-        || expected.herdr_interrupt_state().is_none()
-    {
+    if !expected.cancelled.load(Ordering::Acquire) || expected.herdr_interrupt_state().is_none() {
         return;
     }
     if let Some(nonce) = expected.turn_nonce()
@@ -241,10 +243,16 @@ async fn release_with_evidence(
     let snapshot = handle.snapshot().await;
     let owns_cancelled_anchor = |token: &Arc<CancelToken>| {
         !snapshot.active_turn_kind.is_background()
-            && snapshot.cancel_token.as_ref().is_some_and(|current| Arc::ptr_eq(current, token))
+            && snapshot
+                .cancel_token
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, token))
             && token.cancelled.load(Ordering::Acquire)
             && !token.is_completion_cleanup()
-            && !shared.turn_finalizer.guarded_finish_residues().get(&channel_id)
+            && !shared
+                .turn_finalizer
+                .guarded_finish_residues()
+                .get(&channel_id)
                 .is_some_and(|residue| residue.matches_observed_owner(&snapshot))
     };
     if expected.is_some_and(|token| !owns_cancelled_anchor(token)) {
@@ -255,9 +263,17 @@ async fn release_with_evidence(
     #[cfg(unix)]
     let mut evidence = None;
     #[cfg(unix)]
-    if let Some(token) = expected && token.herdr_interrupt_state().is_some() {
-        if super::host_liveness::herdr_turn_end::confirmed(shared, provider, channel_id.get(), token)
-            .await.is_none()
+    if let Some(token) = expected
+        && token.herdr_interrupt_state().is_some()
+    {
+        if super::host_liveness::herdr_turn_end::confirmed(
+            shared,
+            provider,
+            channel_id.get(),
+            token,
+        )
+        .await
+        .is_none()
         {
             return ZombieForegroundReleaseOutcome::default();
         }
@@ -268,7 +284,9 @@ async fn release_with_evidence(
             tui_structurally_idle: Some(true),
         });
     }
-    let evidence = evidence.unwrap_or_else(|| collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref()));
+    let evidence = evidence.unwrap_or_else(|| {
+        collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref())
+    });
     let verdict = classify_zombie_foreground(evidence);
     let held = ZombieForegroundReleaseOutcome {
         verdict: Some(verdict),
@@ -294,7 +312,9 @@ async fn release_with_evidence(
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::pause_after_evidence(channel_id).await;
     if !before_finish(&snapshot)
-        || expected.is_some_and(|token| !owns_cancelled_anchor(token) || token.native_stop.has_live_bridge())
+        || expected.is_some_and(|token| {
+            !owns_cancelled_anchor(token) || token.native_stop.has_live_bridge()
+        })
     {
         tracing::debug!(
             channel_id = channel_id.get(),

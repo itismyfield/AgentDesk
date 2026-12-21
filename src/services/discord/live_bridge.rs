@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -247,30 +247,54 @@ async fn register_for_turn(
         Ok(registration) => Ok(registration),
         Err(()) => {
             let reason = "original_bridge_start_deferred";
-            let queued = defer_unstarted_turn(shared, provider, state, cancel, requeue_on_deferral, reason).await;
+            let queued =
+                defer_unstarted_turn(shared, provider, state, cancel, requeue_on_deferral, reason)
+                    .await;
             if queued {
                 let channel = ChannelId::new(state.channel_id);
                 let slot = slot(provider, state.channel_id);
                 let gate = slot.gate.clone();
-                wake_after(shared, provider, channel, slot, RECOVERY_RELEASE, reason, async move {
-                    drop(gate.read_owned().await);
-                });
+                wake_after(
+                    shared,
+                    provider,
+                    channel,
+                    slot,
+                    RECOVERY_RELEASE,
+                    reason,
+                    async move {
+                        drop(gate.read_owned().await);
+                    },
+                );
             }
             Err(queued)
         }
     }
 }
 
-pub fn wake_after_foreign_row(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
+pub fn wake_after_foreign_row(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
     match super::inflight::row_removed::watch(provider, channel.get()) {
         Ok(watch) => {
-            wake_after(shared, provider, channel, slot(provider, channel.get()), FOREIGN_ROW_RELEASE, "foreign_row_start_deferred", async move {
-                if let Some(watch) = watch {
-                    watch.removed().await;
-                }
-            });
+            wake_after(
+                shared,
+                provider,
+                channel,
+                slot(provider, channel.get()),
+                FOREIGN_ROW_RELEASE,
+                "foreign_row_start_deferred",
+                async move {
+                    if let Some(watch) = watch {
+                        watch.removed().await;
+                    }
+                },
+            );
         }
-        Err(error) => tracing::warn!(channel_id = channel.get(), %error, "foreign inflight row release not observable"),
+        Err(error) => {
+            tracing::warn!(channel_id = channel.get(), %error, "foreign inflight row release not observable")
+        }
     }
 }
 
@@ -291,7 +315,9 @@ fn wake_after(
         held.await;
         slot.queue_waiting.fetch_and(!source, Ordering::AcqRel);
         if let Some(shared) = owner.upgrade() {
-            super::schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+            super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared, provider, channel, reason,
+            );
         }
     });
 }
