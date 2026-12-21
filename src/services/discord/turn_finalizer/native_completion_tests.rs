@@ -647,6 +647,13 @@ mod work_dispatch {
                 })
             }));
         }
+        let _trace = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::ERROR)
+                .with_ansi(false)
+                .with_test_writer()
+                .finish(),
+        );
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(

@@ -1394,6 +1394,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 },
             };
             let path = self.root.path();
+            let _root = adk_runtime::config::set_agentdesk_root_for_test(path);
             let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
             let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
             let mut store = root.open(self.channel).unwrap();
@@ -1446,9 +1447,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     store
                         .publish_effect(
                             id,
-                            Command::CommitOutcome(Outcome {
-                                disposition: Disposition::Withdrawn,
-                                range: Some([0, 1]),
+                            Command::CommitOutcome(if n == 2 {
+                                Outcome {
+                                    disposition: Disposition::Withdrawn,
+                                    range: Some([0, 1]),
+                                }
+                            } else {
+                                Outcome {
+                                    disposition: Disposition::Transferred,
+                                    range: None,
+                                }
                             }),
                             EffectCapture {
                                 row: None,
@@ -1554,16 +1562,18 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             entries.push(retained.clone());
             fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             test.restart().await;
-            test.until("only the settled original remains before clear", || {
-                read(&queue)
-                    .is_some_and(|snapshot| snapshot["retained_inputs"] == json!([retained]))
-            })
-            .await;
+            test.expect_idle_queue_hold(true).await;
+            let after_boot = read(&queue).unwrap();
             assert_eq!(test.mock.messages.lock().unwrap().len(), posts);
             test.assert_inputs(&["held9054"]);
-            test.expect_idle_queue_hold(true).await;
             test.send("!clear");
-            test.visible("세션을 초기화했어요.").await;
+            test.until("clear response", || {
+                test.count("세션을 초기화했어요.") > 0
+                    || test.count("세션 정리를 아직 확인하지 못했어요.") > 0
+            })
+            .await;
+            assert_eq!(test.count("세션을 초기화했어요."), 1);
+            assert_eq!(after_boot["retained_inputs"], json!([retained]));
             assert_eq!(test.mock.messages.lock().unwrap().len(), posts + 1);
             assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
             test.expect_idle_queue_hold(false).await;
