@@ -149,7 +149,7 @@ pub async fn recover_ended(
     {
         return Ok(false);
     }
-    let candidates = settlement.held_recovery_candidates(shared.provider.as_str());
+    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
     if candidates.is_empty() {
         return Ok(true);
     }
@@ -173,20 +173,42 @@ pub async fn recover_ended(
             (&lookup, None)
         }
     };
-    let current = match host {
+    let mailbox = shared.mailbox(channel);
+    let record = match host {
         HostedLookup::Missing => None,
-        HostedLookup::Found(row) => match &row.record {
-            HostedRecord::Legacy => None,
-            HostedRecord::Known(host) => {
-                (host.state != HostedState::Retired).then(|| host.execution_nonce.clone())
-            }
-            HostedRecord::Unknown(_) => return Err("native recovery host unknown".into()),
-        },
+        HostedLookup::Found(row) => Some(&row.record),
         HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
             return Err("native recovery selector unconfirmed".into());
         }
     };
-    let mailbox = shared.mailbox(channel);
+    match record {
+        Some(HostedRecord::Known(host)) => candidates.retain(|(_, group, _, _)| {
+            host.state == HostedState::Retired
+                || group.0.attempt.target.execution_nonce != host.execution_nonce
+        }),
+        Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
+        None | Some(HostedRecord::Legacy) if clear.is_none() => {
+            let snapshot = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            let busy = snapshot.cancel_token.is_some()
+                || snapshot.active_turn_nonce.is_some()
+                || snapshot.active_user_message_id.is_some();
+            candidates.retain(|(_, group, _, generation)| {
+                if record.is_none() {
+                    !busy
+                } else {
+                    group.0.attempt.target.host == "herdr"
+                        || (!busy && *generation != shared.restart.current_generation)
+                }
+            });
+        }
+        None | Some(HostedRecord::Legacy) => {}
+    }
+    if candidates.is_empty() {
+        return Ok(true);
+    }
     let persistence = shared.queue_persistence_context(&shared.provider, channel);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let ended = mailbox
@@ -195,12 +217,9 @@ pub async fn recover_ended(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed)| {
-                    let target = &group.0.attempt.target;
-                    ((protected.as_ref() != Some(&id))
-                        && current.as_ref() != Some(&target.execution_nonce)
-                        && queue.holds_native_group(&group))
-                    .then_some((id, keyed))
+                .filter_map(|(id, group, keyed, _)| {
+                    (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
+                        .then_some((id, keyed))
                 })
                 .collect::<Vec<_>>())
         })
