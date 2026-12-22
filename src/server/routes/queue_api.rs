@@ -26,6 +26,9 @@ use crate::error::{AppError, AppResult, ErrorCode};
 pub struct CancelTurnQuery {
     #[serde(default)]
     pub force: bool,
+    expected_execution_id: Option<String>,
+    requester_agent_id: Option<String>,
+    delegation_origin_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -68,6 +71,8 @@ fn names_home_stop_envelope(body: &[u8]) -> bool {
     object.is_some_and(|object| FIELDS.iter().any(|key| object.contains_key(*key)))
 }
 
+pub(super) mod delegation;
+
 /// Cancel the active turn in a channel.
 ///
 /// Default (`force=false`): preserves the live provider session and watcher;
@@ -80,6 +85,7 @@ fn names_home_stop_envelope(body: &[u8]) -> bool {
 /// as a query param (`?force=true`) or in the JSON body (`{"force": true}`,
 /// #3029); the body wins when both are present.
 pub async fn cancel_turn(
+    caller: Result<super::auth::HumanInputCaller, axum::response::Response>,
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(channel_id): Path<String>,
@@ -93,6 +99,28 @@ pub async fn cancel_turn(
             AppError::bad_request("home stop envelope on a direct cancel")
                 .with_context("code", "home_stop_envelope_on_cancel"),
         );
+    }
+    if query.expected_execution_id.is_some() || query.requester_agent_id.is_some() || query.delegation_origin_id.is_some() {
+        return Err(AppError::bad_request("delegation_fence_requires_json"));
+    }
+    if let Some(scope) = delegation::parse(&body)? {
+        let authorized = match caller {
+            Ok(super::auth::HumanInputCaller::ServerToken) => true,
+            Ok(super::auth::HumanInputCaller::LocalProcess) => scope.requester_agent_id.is_some()
+                || headers.get(axum::http::header::ORIGIN).or_else(|| headers.get(axum::http::header::REFERER))
+                    .and_then(|v| v.to_str().ok()).is_some_and(|v|
+                        crate::utils::loopback_url::is_loopback_url(v, Some(state.config.server.port))),
+            Err(_) => false,
+        };
+        if !authorized || headers.get("x-agent-id").is_some_and(|header| {
+            scope.requester_agent_id.as_deref().is_none_or(|id| Some(id.trim()) != header.to_str().ok().map(str::trim))
+        }) {
+            return Ok(super::respond::fail(StatusCode::FORBIDDEN, "caller_not_allowed"));
+        }
+        if query.force || scope.force {
+            return Err(AppError::bad_request("delegation_force_not_allowed"));
+        }
+        return delegation::cancel(&state, &channel_id, scope).await;
     }
     #[cfg(test)]
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));

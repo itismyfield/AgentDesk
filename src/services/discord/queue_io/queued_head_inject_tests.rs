@@ -1562,3 +1562,39 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
         );
     }
 }
+
+
+#[tokio::test(flavor = "current_thread")]
+async fn replayed_next_turn_http_input_is_not_offered_to_a_busy_pane_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = Fixture::build(7_314_203, "all").await;
+    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
+    let message = MessageId::new(8_000_000_000_007_714);
+    let metadata = json!({
+        "interrupt_policy": "queue_next_turn",
+        "human_input": {"origin_id": "delegated-7"}
+    });
+    let context = format!("quoted original\n\n[Headless trigger context]\nsource: handoff\nmetadata: {metadata}");
+    let entry = crate::services::discord::health::turn_deliver::soft_input(
+        message, UserId::new(100), "next turn only".into(), Some(&metadata),
+        Some("http_start"), Some(context),
+    );
+    let queued = queue_io::with_post_enqueue_idle_queue_kick_suppressed(
+        crate::services::discord::mailbox_enqueue_intervention(
+            &fixture.shared, &ProviderKind::Claude, fixture.channel, entry,
+        )
+    ).await;
+    assert!(queued.enqueued);
+    let deps = router::IntakeDeps {
+        http: &fixture.http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &fixture.shared,
+        token: "s2b-test-token",
+    };
+    assert!(!crate::services::discord::queue_io::queued_head_inject::try_busy(
+        &deps, &ProviderKind::Claude, fixture.channel, Some(None), Some(|_, _| true), "next-turn"
+    ).await);
+    assert!(fixture.pane.keys().is_empty());
+    assert_eq!(fixture.queue().await[0].message_id, message);
+}

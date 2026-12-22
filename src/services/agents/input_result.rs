@@ -7,12 +7,12 @@ use sqlx::PgPool;
 use super::delegation::DelegationOrigin;
 pub use super::origin_metadata::{MAX_ORIGIN_ID_LEN, metadata_origin_id, metadata_receipt_origins};
 use super::origin_metadata::{ORIGIN_PREFIX, REFERENCE_FIELD, raw_metadata_origin};
-use crate::db::session_transcripts::headless_final_message;
+use crate::db::session_transcripts::{AnswerAbsenceReason, headless_final_message};
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
 
 /// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
-    if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
+    if origin_id.is_some_and(|origin| [ORIGIN_PREFIX, "dlg-wake:", "dlg-stale:"].into_iter().any(|prefix| origin.trim().starts_with(prefix))) {
         return Err("origin_id_reserved");
     }
     Ok(())
@@ -98,6 +98,13 @@ pub async fn lookup(
     origin_id: &str,
     channels: &[OriginChannel],
 ) -> Result<Option<InputResult>, String> {
+    lookup_channels(pool, agent_id, origin_id, channels, false).await
+}
+
+pub(super) async fn lookup_channels(
+    pool: &PgPool, agent_id: &str, origin_id: &str, channels: &[OriginChannel],
+    use_execution_destination: bool,
+) -> Result<Option<InputResult>, String> {
     let waiting = queued(origin_id, channels);
     let mut running = None;
     for channel in channels {
@@ -111,7 +118,12 @@ pub async fn lookup(
         .collect();
     let marked = matches!(running, Some(InputResult::Terminal(_)));
     let owed = matches!(waiting, Ok(Some(InputResult::Terminal(_))));
-    match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
+    let receipt = if use_execution_destination {
+        crate::db::turns::find_delegation_receipt(pool, origin_id, agent_id, &channel_ids).await
+    } else {
+        find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await
+    };
+    match receipt {
         Ok(Some(receipt)) => Ok(Some(InputResult::Terminal(receipt))),
         // A terminal not yet in the database: a marked row's, then a removal still owed.
         _ if marked => Ok(running),
@@ -201,6 +213,8 @@ pub struct FinalAnswer {
 
 pub struct TerminalDetails {
     pub answer: Option<FinalAnswer>,
+    pub answer_absence_reason: Option<AnswerAbsenceReason>,
+    pub attempted_methods: Vec<String>,
     pub status: &'static str,
     pub summary: Option<String>,
     pub artifacts: Vec<Value>,
@@ -209,41 +223,45 @@ pub struct TerminalDetails {
     pub next_human_action: Option<String>,
 }
 
-fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Option<FinalAnswer> {
-    let provider = provider?;
+fn final_answer_in(
+    turn_id: &str, provider: Option<&str>, events: &Value,
+) -> Result<FinalAnswer, AnswerAbsenceReason> {
+    let provider = provider.ok_or(AnswerAbsenceReason::MalformedTranscript)?;
     let message = headless_final_message(provider, events)?;
     let source = match provider {
         "antigravity" => "agy_terminal_result",
         "claude" => "claude_terminal_result",
         "codex" => "codex_terminal_message",
-        _ => return None,
+        _ => return Err(AnswerAbsenceReason::MalformedTranscript),
     };
     let mut boundary = json!({"turn_id":turn_id,"result_event_index":message.result_event_index});
     if let Some(index) = message.assistant_event_index {
         boundary["assistant_event_index"] = json!(index);
     }
-    Some(FinalAnswer {
+    Ok(FinalAnswer {
         text: message.text.to_owned(),
         boundary,
         source,
     })
 }
 
-async fn verified_answer(
+pub(super) fn receipt_destination<'a>(turn_id: &'a str, channel_id: &'a str) -> &'a str {
+    turn_id.strip_prefix("discord:")
+        .and_then(|rest| rest.split_once(':').map(|(channel, _)| channel))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(channel_id)
+}
+
+async fn load_transcript(
     pool: &PgPool,
     receipt: &OriginReceipt,
     agent_id: &str,
-) -> Result<Option<FinalAnswer>, String> {
+) -> Result<Result<Value, AnswerAbsenceReason>, String> {
     let provider = receipt.provider.as_deref();
-    if receipt.terminal_outcome != TerminalOutcome::Completed.as_str()
-        || !matches!(provider, Some("claude" | "codex" | "antigravity"))
-    {
-        return Ok(None);
+    if !matches!(provider, Some("claude" | "codex" | "antigravity")) {
+        return Ok(Err(AnswerAbsenceReason::MalformedTranscript));
     }
-    let destination = (receipt.turn_id.strip_prefix("discord:"))
-        .and_then(|rest| rest.split(':').next())
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or(&receipt.channel_id);
+    let destination = receipt_destination(&receipt.turn_id, &receipt.channel_id);
     let rows: Vec<Option<Value>> = sqlx::query_scalar(
         "WITH live AS (
             SELECT channel_id, provider, agent_id, events_json FROM session_transcripts WHERE turn_id = $1
@@ -263,10 +281,26 @@ async fn verified_answer(
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read final answer record failed: {error}"))?;
-    Ok(match rows.as_slice() {
-        [Some(events)] => final_answer_in(&receipt.turn_id, provider, events),
-        _ => None,
+    Ok(match rows.len() {
+        0 => Err(AnswerAbsenceReason::TranscriptMissing),
+        1 => rows.into_iter().next().flatten().ok_or(AnswerAbsenceReason::MalformedTranscript),
+        _ => Err(AnswerAbsenceReason::MalformedTranscript),
     })
+}
+
+fn structured_declaration(text: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    [
+        "status", "summary", "artifacts", "unresolved_items", "blocked",
+        "next_human_action", "attempted_methods",
+    ].iter().any(|key| value.get(*key).is_some()).then_some(value)
+}
+
+fn last_structured_declaration(events: &Value) -> Option<Value> {
+    events.as_array()?.iter().rev()
+        .take_while(|event| event.get("kind").and_then(Value::as_str) != Some("user"))
+        .filter(|event| matches!(event.get("kind").and_then(Value::as_str), Some("assistant" | "result")))
+        .find_map(|event| structured_declaration(event.get("content")?.as_str()?))
 }
 
 pub async fn terminal_details(
@@ -274,22 +308,31 @@ pub async fn terminal_details(
     receipt: &OriginReceipt,
     agent_id: &str,
 ) -> Result<TerminalDetails, String> {
-    let answer = verified_answer(pool, receipt, agent_id).await?;
-    let declaration = answer
-        .as_ref()
-        .and_then(|a| serde_json::from_str::<Value>(&a.text).ok())
-        .filter(|v| {
-            [
-                "status",
-                "summary",
-                "artifacts",
-                "unresolved_items",
-                "blocked",
-                "next_human_action",
-            ]
-            .iter()
-            .any(|key| v.get(*key).is_some())
-        });
+    use AnswerAbsenceReason::{ErrorResultEvent, TerminalCancelled, TerminalEmpty, TerminalFailed};
+
+    let outcome = receipt.terminal_outcome.as_str();
+    let (answer, answer_absence_reason, declaration) = if outcome == TerminalOutcome::Empty.as_str() {
+        (None, Some(TerminalEmpty), None)
+    } else {
+        let transcript = load_transcript(pool, receipt, agent_id).await?;
+        match outcome {
+            "completed" => match transcript.and_then(|events| {
+                final_answer_in(&receipt.turn_id, receipt.provider.as_deref(), &events)
+            }) {
+                Ok(answer) => {
+                    let declaration = structured_declaration(&answer.text);
+                    (Some(answer), None, declaration)
+                }
+                Err(reason) => (None, Some(reason), None),
+            },
+            "failed" | "cancelled" => (
+                None,
+                Some(if outcome == "failed" { TerminalFailed } else { TerminalCancelled }),
+                transcript.ok().as_ref().and_then(last_structured_declaration),
+            ),
+            _ => (None, Some(AnswerAbsenceReason::MalformedTranscript), None),
+        }
+    };
     let field = |key: &str| declaration.as_ref().and_then(|v| v.get(key));
     let text = |v: &Value| {
         v.as_str()
@@ -320,11 +363,18 @@ pub async fn terminal_details(
         field("blocked").and_then(Value::as_bool)
     };
     let next_human_action = field("next_human_action").and_then(text);
-    let status = match (receipt.terminal_outcome.as_str(), declared_status) {
+    let attempted_methods = field("attempted_methods")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(text)
+        .collect();
+    let status = match (outcome, declared_status) {
         ("failed", _) | ("completed", Some("failed")) => "failed",
         ("cancelled", _) | ("completed", Some("cancelled")) => "cancelled",
+        ("completed", _) if answer_absence_reason == Some(ErrorResultEvent) => "failed",
         ("completed", None | Some("success"))
-            if blocked != Some(true) && unresolved_items.is_empty() =>
+            if answer.is_some() && blocked != Some(true) && unresolved_items.is_empty() =>
         {
             "success"
         }
@@ -332,6 +382,8 @@ pub async fn terminal_details(
     };
     Ok(TerminalDetails {
         answer,
+        answer_absence_reason,
+        attempted_methods,
         status,
         summary,
         artifacts,

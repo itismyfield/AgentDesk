@@ -315,6 +315,19 @@ pub async fn send_channel_message_with_components(
     dispatch_channel_message(http, channel_id, message).await
 }
 
+pub(super) async fn send_channel_components_with_nonce(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    content: &str,
+    components: Vec<CreateActionRow>,
+    nonce: &str,
+) -> serenity::Result<Message> {
+    let message = channel_message_builder(content, None, Some(nonce))
+        .map_err(serenity::Error::Other)?
+        .components(components);
+    dispatch_channel_message(http, channel_id, message).await
+}
+
 fn channel_edit_builder(
     content: Option<&str>,
     components: Option<Vec<CreateActionRow>>,

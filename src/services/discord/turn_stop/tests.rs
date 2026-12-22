@@ -64,3 +64,28 @@ fn issue_3169_process_backend_anonymous_teardown_is_noop() {
         assert!(!outcome.sigint_target_missing);
     });
 }
+
+
+#[tokio::test]
+async fn delegation_execution_fence_keeps_replacement_even_if_message_id_matches() {
+    use poise::serenity_prelude::{MessageId, UserId};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(7_340_309);
+    let message = MessageId::new(12);
+    let token = Arc::new(CancelToken::new());
+    shared.mailbox(channel).try_start_turn(token.clone(), UserId::new(1), message).await;
+    let stale = ChannelStop::stop_execution(&shared, channel, message, "rotated-execution").await;
+    assert!(matches!(stale, Err("execution_mismatch")));
+    assert!(!token.cancelled.load(std::sync::atomic::Ordering::Acquire));
+
+    let wrong_message = ChannelStop::stop_execution(
+        &shared, channel, MessageId::new(13), token.turn_nonce().unwrap()
+    ).await;
+    assert!(matches!(wrong_message, Err("execution_mismatch")));
+    assert!(!token.cancelled.load(std::sync::atomic::Ordering::Acquire));
+
+    let exact = ChannelStop::stop_execution(&shared, channel, message, token.turn_nonce().unwrap()).await;
+    assert!(matches!(exact, Ok(CommandStop::Observed(true))));
+    assert!(token.cancelled.load(std::sync::atomic::Ordering::Acquire));
+}

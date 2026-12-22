@@ -3,6 +3,7 @@
 
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::health::HealthRegistry;
 use super::{Data, Error};
@@ -32,11 +33,13 @@ pub(crate) async fn post_accept_card(
             .label("중단")
             .style(serenity::ButtonStyle::Danger),
     ];
-    super::http::send_channel_message_with_components(
+    let nonce = hex::encode(&Sha256::digest(format!("delegation-accept:{}", origin.id()))[..8]);
+    super::http::send_channel_components_with_nonce(
         &http,
         channel,
         &content,
         vec![serenity::CreateActionRow::Buttons(buttons)],
+        &nonce,
     )
     .await
     .map(|message| message.id.get())
@@ -95,7 +98,7 @@ impl DelegationControl for Loopback {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(&self, channel_id: &str) -> Result<Value, String> {
-        super::internal_api::cancel_channel_turn(channel_id).await
+    async fn stop(&self, channel_id: &str, origin_id: &str, expected_execution_id: Option<&str>) -> Result<Value, String> {
+        super::internal_api::cancel_delegation(channel_id, origin_id, expected_execution_id).await
     }
 }

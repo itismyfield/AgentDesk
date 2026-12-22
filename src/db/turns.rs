@@ -389,7 +389,7 @@ pub async fn find_origin_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
-    origin_receipt(pool, origin_id, agent_id, channel_ids, false).await
+    origin_receipt(pool, origin_id, agent_id, channel_ids, false, false).await
 }
 
 pub async fn find_agent_input_receipt(
@@ -398,7 +398,13 @@ pub async fn find_agent_input_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
-    origin_receipt(pool, origin_id, agent_id, channel_ids, true).await
+    origin_receipt(pool, origin_id, agent_id, channel_ids, true, false).await
+}
+
+pub async fn find_delegation_receipt(
+    pool: &PgPool, origin_id: &str, agent_id: &str, channel_ids: &[String],
+) -> Result<Option<OriginReceipt>> {
+    origin_receipt(pool, origin_id, agent_id, channel_ids, true, true).await
 }
 
 async fn origin_receipt(
@@ -407,18 +413,21 @@ async fn origin_receipt(
     agent_id: &str,
     channel_ids: &[String],
     require_matching_scope: bool,
+    use_execution_destination: bool,
 ) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
+        "SELECT turn_id, destination AS channel_id, provider, terminal_outcome, terminal_confirmed_at FROM (
             SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
             SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
+         CROSS JOIN LATERAL (SELECT CASE WHEN $5 AND turn_id ~ '^discord:[0-9]+:'
+             THEN split_part(turn_id, ':', 2) ELSE found.channel_id END AS destination) scoped
+         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR destination = ANY($3))
            AND (NOT $4 OR ((agent_id IS NULL OR $2 = '' OR agent_id = $2) AND
-                           (cardinality($3::text[]) = 0 OR channel_id = ANY($3))))
+                           (cardinality($3::text[]) = 0 OR destination = ANY($3))))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )
@@ -426,6 +435,7 @@ async fn origin_receipt(
     .bind(agent_id)
     .bind(channel_ids)
     .bind(require_matching_scope)
+    .bind(use_execution_destination)
     .fetch_optional(pool)
     .await
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))

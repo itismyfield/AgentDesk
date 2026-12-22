@@ -1,0 +1,25 @@
+stateDiagram-v2
+    [*] --> Waiting
+    Waiting --> StopWaiting: request stop for the input
+    Waiting --> Running: worker claims input
+    StopWaiting --> ClaimedWhileStopping: worker claims input
+    StopWaiting --> Recorded: drop only the matching input
+    ClaimedWhileStopping --> QueueMiss: input already left the queue
+    QueueMiss --> Verified: reread once and verify current execution
+    Running --> Verified: verify current execution
+    Verified --> Replaced: another execution takes over
+    Verified --> Recorded: stop only the matching execution
+    Running --> Recorded: record terminal outcome
+    ClaimedWhileStopping --> Recorded: record terminal outcome
+    QueueMiss --> Recorded: record terminal outcome
+    Verified --> Recorded: record terminal outcome
+    Replaced --> Recorded: record terminal outcome without stopping replacement
+    Recorded --> Queued: queue the sole server card
+    Queued --> [*]
+    state "Stop waiting input" as StopWaiting
+    state "Execution claimed while stopping" as ClaimedWhileStopping
+    state "Queue missed; read once more" as QueueMiss
+    state "Execution verified" as Verified
+    state "Execution replaced" as Replaced
+    state "Result recorded" as Recorded
+    state "Result queued" as Queued

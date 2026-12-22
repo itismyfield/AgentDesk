@@ -22,7 +22,13 @@ pub async fn start_headless_agent_turn(
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
 ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    let reservation = reserve_headless_agent_turn(channel_id);
+    let mut reservation = reserve_headless_agent_turn(channel_id);
+    if matches!(
+        metadata.as_ref().and_then(|m| m["interrupt_policy"].as_str()),
+        Some("queue_next_turn" | "inject_running")
+    ) {
+        reservation.inner = reservation.inner.http_start();
+    }
     start_reserved_headless_agent_turn(
         registry,
         channel_id,

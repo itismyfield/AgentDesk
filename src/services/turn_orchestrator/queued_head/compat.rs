@@ -161,7 +161,7 @@ pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
 }
 
 pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) -> bool {
-    ownerless(provider) && v2.head_injection.is_none()
+    ownerless(provider) && v2.head_injection.is_none() && v2.owed_drop_receipts.is_empty()
 }
 
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {

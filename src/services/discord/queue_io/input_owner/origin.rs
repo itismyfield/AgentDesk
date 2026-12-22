@@ -23,6 +23,21 @@ pub enum Execution {
     NonTuiProvider,
 }
 
+pub(in crate::services::discord) fn next_turn_only(metadata: Option<&serde_json::Value>) -> bool {
+    metadata.is_some_and(|metadata| metadata["interrupt_policy"] == "queue_next_turn")
+}
+
+pub(in crate::services::discord) fn next_turn_reply_context(context: Option<&str>) -> bool {
+    context.is_some_and(|context| context.split("\n\n").any(|part| {
+        part.strip_prefix("[Headless trigger context]\n").is_some_and(|fields| {
+            fields.lines().filter_map(|line| line.strip_prefix("metadata: ")).any(|raw| {
+                let metadata = serde_json::from_str::<serde_json::Value>(raw).ok();
+                next_turn_only(metadata.as_ref())
+            })
+        })
+    }))
+}
+
 impl InputOrigin {
     pub fn is_person(self) -> bool {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)

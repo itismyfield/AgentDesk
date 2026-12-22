@@ -449,9 +449,16 @@ pub async fn settle_v2_drops(
     let Some(pool) = pool else {
         return;
     };
-    let owed = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|o| o.owed_drops())));
-    let owed = match owed.await {
-        Ok(Some(owed)) => owed,
+    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|o| o.owed_drops()))).await;
+    let (owed, legacy) = match read {
+        Ok(Some(owed)) => (owed, false),
+        Ok(None) if provider == "antigravity" => match mailbox.legacy_owed_drops(Vec::new()).await {
+            Ok(owed) => (owed, true),
+            Err(error) => {
+                tracing::warn!(channel_id = channel.get(), %error, "owed drop receipts unread");
+                return;
+            }
+        },
         Ok(None) => return,
         Err(error) => {
             tracing::warn!(channel_id = channel.get(), %error, "owed drop receipts unread");
@@ -467,11 +474,15 @@ pub async fn settle_v2_drops(
     if done.is_empty() {
         return;
     }
-    let acked = mailbox.v2_request(move |slot| match slot.as_mut() {
-        Some(owner) => owner.ack_owed_drops(&done),
-        None => Ok(()),
-    });
-    if let Err(error) = acked.await {
+    let acked = if legacy {
+        mailbox.legacy_owed_drops(done).await.map(drop)
+    } else {
+        mailbox.v2_request(move |slot| match slot.as_mut() {
+            Some(owner) => owner.ack_owed_drops(&done),
+            None => Ok(()),
+        }).await
+    };
+    if let Err(error) = acked {
         tracing::warn!(channel_id = channel.get(), %error, "owed drop receipts stay owed");
     }
 }

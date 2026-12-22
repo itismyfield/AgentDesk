@@ -36,6 +36,12 @@ pub trait QueueCancelPort: Send + Sync {
         channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<String>>;
 
+    fn cancel_execution(
+        &self,
+        channel: ChannelId,
+        message: poise::serenity_prelude::MessageId,
+    ) -> BoxFuture<'_, Result<serde_json::Value, &'static str>>;
+
     fn run_herdr_cancel<'a>(
         &'a self,
         provider: &'a ProviderKind,

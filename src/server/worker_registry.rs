@@ -581,7 +581,7 @@ mod leader_takeover_tests {
             both
         };
         let staged = tokio::select! {
-            () = result_card_loop_with_wakeup(pool.clone(), wakeups, FALLBACK) => panic!("publisher exited"),
+            () = result_card_loop_with_wakeup(pool.clone(), wakeups, FALLBACK, |_| async { Ok(false) }) => panic!("publisher exited"),
             rows = confirm => rows,
         };
         assert_eq!(staged.len(), 2);

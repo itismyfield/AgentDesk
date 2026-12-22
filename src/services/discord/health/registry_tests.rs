@@ -58,6 +58,8 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     let delegation = Delegation {
         origin: DelegationOrigin::parse("dlg:101:0123456789abcdef:worker").unwrap(),
         requester_provider: ProviderKind::Claude,
+        reporting: Default::default(),
+        requester_agent: "secretary".into(),
     };
     let channel = delegation.origin.requester_channel;
     let provider = delegation.requester_provider.as_str();

@@ -395,7 +395,10 @@ pub(crate) async fn start_agent_handoff_turn(
     source: Option<String>,
     metadata: Option<Value>,
     parent_turn_id: Option<&str>,
-    delegation_route: Option<&mut Transaction<'_, Postgres>>,
+    (delegation_route, delegation): (
+        Option<&mut Transaction<'_, Postgres>>,
+        Option<&crate::services::agents::delegation::Delegation>,
+    ),
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
         .map_err(AgentHandoffError::bad_request)?;
@@ -405,6 +408,19 @@ pub(crate) async fn start_agent_handoff_turn(
         .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
         .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?;
 
+    let (prompt, expect_reply) = if let Some(delegation) = delegation {
+        let contract = if expect_reply == Some(true) {
+            format!(
+                "정상 완료 상세 보고만 한 번 제출하세요. 요청 채널은 서버가 원 위임으로 검증합니다: agentdesk send-to-agent --from <self> --to {} --message <report> --expect-reply false --delegation-origin <origin>. origin은 다음 JSON 값입니다: {}. 부분·실패·중단·빈 결과는 별도 회신하지 마세요.",
+                delegation.requester_agent, serde_json::json!(delegation.origin.id())
+            )
+        } else {
+            "작업 결과는 이 턴의 최종 응답으로 남기세요. 요청자에게 별도 회신하거나 접수·결과 카드를 게시하지 마세요.".to_owned()
+        };
+        (std::borrow::Cow::Owned(format!("{prompt}\n\n{contract}")), None)
+    } else {
+        (std::borrow::Cow::Borrowed(prompt), expect_reply)
+    };
     let reply_route = if expect_reply == Some(true) {
         resolve_reply_route(pg_pool, from_agent_id).await?
     } else {
@@ -415,7 +431,7 @@ pub(crate) async fn start_agent_handoff_turn(
         &bindings,
         from_agent_id,
         to_agent_id,
-        prompt,
+        &prompt,
         channel_kind,
         prefix,
         expect_reply,
@@ -423,12 +439,13 @@ pub(crate) async fn start_agent_handoff_turn(
     )?;
 
     // A delegation's channel is recorded before its turn starts, so its result names this run.
-    crate::services::agents::delegation::record_target(
+    crate::services::agents::delegation::record_target_with_reporting(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
         parent_turn_id,
         delegation_route,
+        delegation,
     )
     .await
     .map_err(AgentHandoffError::internal)?;
@@ -1114,7 +1131,7 @@ mod tests {
             None,
             metadata,
             Some("discord:7100001:31"),
-            None,
+            (None, None),
         );
         let _ = start.await;
         let recorded: Vec<(String, String, String)> = sqlx::query_as(

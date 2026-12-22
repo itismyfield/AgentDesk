@@ -107,7 +107,7 @@ pub async fn try_busy(
     let head = &snapshot.intervention_queue[at];
     // A Decision original never joins a running turn: it waits for the idle start, whose
     // admission checks its event.
-    if super::decision_drain::queued::origin(head).is_some() {
+    if super::decision_drain::queued::origin(head).is_some() || starts_next_turn(head) {
         return false;
     }
     let request = HumanInputRequest {
@@ -183,6 +183,12 @@ pub async fn try_busy(
         attempt,
         InjectAttempt::NotSent(_) | InjectAttempt::HandedBack { .. }
     )
+}
+
+pub(super) fn starts_next_turn(item: &Intervention) -> bool {
+    item.source_message_queued_generations.iter().any(|source| {
+        source.origin.as_deref() == Some("http_start")
+    }) && super::input_owner::origin::next_turn_reply_context(item.reply_context.as_deref())
 }
 
 fn preparation_veto(veto: &str) -> bool {

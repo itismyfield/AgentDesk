@@ -81,7 +81,7 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
     let result = |content: &str| json!({"kind": "result", "content": content, "status": "success"});
     let note = json!({"kind": "assistant", "content": "progress"});
     let read =
-        |provider: Option<&str>, events: Value| final_answer_in("discord:1:2", provider, &events);
+        |provider: Option<&str>, events: Value| final_answer_in("discord:1:2", provider, &events).ok();
     assert_eq!(
         read(Some("antigravity"), json!([note, result("done")])),
         Some(FinalAnswer {

@@ -1,0 +1,6 @@
+delegation/DelegationSettlementMain.cfg	DelegationSettlement	-
+delegation/DelegationSettlementForeign.cfg	DelegationSettlement	AuthorizedStop
+delegation/DelegationSettlementFence.cfg	DelegationSettlement	ExecutionFence
+delegation/DelegationSettlementEmpty.cfg	DelegationSettlement	NonemptySuccess
+delegation/DelegationSettlementDuplicate.cfg	DelegationSettlement	OneCard
+delegation/DelegationSettlementReporter.cfg	DelegationSettlement	OneReporter

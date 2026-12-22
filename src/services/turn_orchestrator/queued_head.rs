@@ -119,11 +119,13 @@ pub struct SnapshotMeta {
     pub head_injection: Option<PersistedHeadInjection>,
     #[serde(default)]
     pub terminal_identities: Vec<QueueIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) owed_drop_receipts: Vec<OwedDrop>,
 }
 
 impl SnapshotMeta {
     pub(crate) fn is_set(&self) -> bool {
-        self.head_injection.is_some() || !self.terminal_identities.is_empty()
+        self.head_injection.is_some() || !self.terminal_identities.is_empty() || !self.owed_drop_receipts.is_empty()
     }
 }
 
@@ -401,9 +403,9 @@ pub(super) fn release_for_clear(
     let key = super::remint_fence::namespace(persistence);
     let previous = std::mem::take(&mut state.queued_head);
     let owned = previous.adopted.as_ref() == Some(&key);
-    let terminal_identities = match owned {
-        true => previous.meta.terminal_identities,
-        false => Vec::new(),
+    let (terminal_identities, owed_drop_receipts) = match owned {
+        true => (previous.meta.terminal_identities, previous.meta.owed_drop_receipts),
+        false => Default::default(),
     };
     state.queued_head = HeadLedger {
         v2: previous.v2,
@@ -411,6 +413,7 @@ pub(super) fn release_for_clear(
         meta: SnapshotMeta {
             head_injection: None,
             terminal_identities,
+            owed_drop_receipts,
         },
         lease: None,
         persisted_meta: None,
@@ -427,6 +430,12 @@ pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
             return;
         }
     };
+    let owed = &mut state.queued_head.meta.owed_drop_receipts;
+    for receipt in disk.owed_drop_receipts {
+        if !owed.contains(&receipt) {
+            owed.push(receipt);
+        }
+    }
     let terminal = &mut state.queued_head.meta.terminal_identities;
     for identity in disk.terminal_identities {
         if !terminal.contains(&identity) {

@@ -52,10 +52,20 @@ impl crate::services::discord::SharedData {
         &self,
         channel: u64,
     ) -> Result<Option<bool>, String> {
+        self.cancel_restarted_agy_for(channel, None).await
+    }
+
+    pub(in crate::services::discord) async fn cancel_restarted_agy_for(
+        &self,
+        channel: u64,
+        expected: Option<(u64, uuid::Uuid)>,
+    ) -> Result<Option<bool>, String> {
         let Some(turn) = observe_turn(self, channel).await? else {
             return Ok(None);
         };
-        if !turn.restarted {
+        if !turn.restarted
+            || expected.is_some_and(|(id, nonce)| turn.lease.key.id.get() != id || turn.lease.key.nonce != nonce)
+        {
             return Ok(Some(false));
         }
         let (Some(pool), Some(node), Some(root)) = (

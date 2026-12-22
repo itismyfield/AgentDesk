@@ -103,19 +103,6 @@ fn timing_header() -> reqwest::header::HeaderMap {
     headers
 }
 
-async fn request_json(method: Method, path: &str) -> Result<Value, String> {
-    let ctx = load_context()?;
-    let response = client()
-        .request(method, api_url(&ctx, path))
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
-}
-
 async fn request_query<Q>(method: Method, path: &str, query: &Q) -> Result<Value, String>
 where
     Q: Serialize + ?Sized,
@@ -156,9 +143,16 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-/// `POST /api/turns/{channel}/cancel` without force; the id is a checked numeric channel id.
-pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
-    request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
+pub async fn cancel_delegation(
+    channel_id: &str,
+    delegation_origin_id: &str,
+    expected_execution_id: Option<&str>,
+) -> Result<Value, String> {
+    let mut body = serde_json::json!({"delegation_origin_id": delegation_origin_id});
+    if let Some(execution) = expected_execution_id {
+        body["expected_execution_id"] = execution.into();
+    }
+    request_body(Method::POST, &format!("/api/turns/{channel_id}/cancel"), &body).await
 }
 
 pub async fn hook_session(

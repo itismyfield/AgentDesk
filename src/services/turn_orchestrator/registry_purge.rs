@@ -111,6 +111,8 @@ pub(super) fn gate_closed_arm(
         #[cfg(unix)]
         M::CaptureOwnQueue(request) => request.refuse_closed(),
         M::CancelQueuedPrimaryMessage { .. } => "CancelQueuedPrimaryMessage",
+        M::CancelQueuedByOrigin { .. } => "CancelQueuedByOrigin",
+        M::LegacyOwedDrops { .. } => "LegacyOwedDrops",
         #[cfg(any(test, feature = "test-support"))]
         M::ReplaceQueue { .. } => "ReplaceQueue",
         // Verdict arms: their empty answer would read as "nothing to do".

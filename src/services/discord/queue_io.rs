@@ -82,6 +82,47 @@ async fn waiting_native_owner(
         .map(Some)
 }
 
+pub(super) async fn cancel_queued_origin(
+    shared: &SharedData,
+    channel: ChannelId,
+    origin: &str,
+    reference: Option<&str>,
+) -> Result<bool, String> {
+    let provider = &shared.provider;
+    let (mailbox, adopted) = waiting_inputs::adopt_waiting_queue(shared, provider, channel).await?;
+    let (origin, reference) = (origin.to_owned(), reference.map(str::to_owned));
+    let persistence = if adopted {
+        None
+    } else if *provider == ProviderKind::Antigravity {
+        waiting_inputs::load_waiting_queue(shared, provider, channel).await?;
+        Some(queue_persistence_context(shared, provider, channel))
+    } else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    let result = {
+        let native = waiting_native_owner(shared, provider, channel).await?;
+        let mut guard = match &native {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        if let Some(store) = guard.as_mut() {
+            store.revoke_waiting_origin_reservation(&mailbox, origin.clone(), reference.clone())
+                .await.map_err(|error| format!("{error:?}"))?;
+        }
+        mailbox.cancel_queued_by_origin(origin, reference, persistence).await?
+    };
+    #[cfg(not(unix))]
+    let result = mailbox.cancel_queued_by_origin(origin, reference, persistence).await?;
+    if result.removed.is_none() {
+        return Ok(false);
+    }
+    super::receipt_settle::settle_v2_drops(shared.pg_pool.as_ref(), &mailbox, provider.as_str(), channel).await;
+    apply_queue_exit_feedback(shared, channel, &result.queue_exit_events).await;
+    waiting_inputs::record_cancelled(shared, channel, &result.queue_exit_events).await;
+    Ok(true)
+}
+
 pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
     provider: &ProviderKind,

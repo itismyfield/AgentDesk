@@ -110,6 +110,23 @@ impl QueueService {
         Self { pg_pool }
     }
 
+    pub async fn cancel_turn_for_execution<R: QueueCancelPort>(
+        &self,
+        health_registry: Option<&Arc<R>>,
+        channel_id: &str,
+        expected_execution_id: &str,
+    ) -> ServiceResult<Value> {
+        let mismatch = || ServiceError::conflict("execution_mismatch").with_context("code", "execution_mismatch");
+        let (channel, message) = parse_execution_fence(channel_id, expected_execution_id)
+            .ok_or_else(mismatch)?;
+        let registry = health_registry.ok_or_else(|| {
+            ServiceError::conflict("stop_unconfirmed").with_context("code", "stop_unconfirmed")
+        })?;
+        registry.cancel_execution(channel, message).await.map_err(|code| {
+            ServiceError::conflict(code).with_context("code", code)
+        })
+    }
+
     /// Cancels `channel_id`'s turn: `force` hard-kills it or, with terminate on, retires its Herdr
     /// execution; otherwise session and queue stay, and a live Herdr turn takes `/stop`.
     pub async fn cancel_turn<R: CancelRegistry>(
@@ -498,6 +515,17 @@ impl QueueService {
                 .with_context("channel_id", channel_id)
         })
     }
+}
+
+fn parse_execution_fence(
+    channel: &str,
+    execution: &str,
+) -> Option<(ChannelId, poise::serenity_prelude::MessageId)> {
+    let (named_channel, message) = execution.strip_prefix("discord:")?.split_once(':')?;
+    let channel_id = channel.parse::<std::num::NonZeroU64>().ok()?;
+    let message_id = message.parse::<std::num::NonZeroU64>().ok()?;
+    (channel == named_channel && channel == channel_id.to_string() && message == message_id.to_string())
+        .then_some((ChannelId::from(channel_id), poise::serenity_prelude::MessageId::from(message_id)))
 }
 
 async fn herdr_live_turn_stop<R: QueueCancelPort>(

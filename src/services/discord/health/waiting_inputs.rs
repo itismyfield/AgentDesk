@@ -87,6 +87,24 @@ pub(crate) struct WaitingCancelReport {
 }
 
 impl HealthRegistry {
+    pub async fn cancel_waiting_by_origin(
+        &self,
+        channel_id: ChannelId,
+        provider: Option<&str>,
+        origin: &str,
+        receipt_reference: Option<&str>,
+    ) -> Result<bool, String> {
+        let runtime = self.waiting_input_runtime(channel_id, provider, false, Some(receipt_reference.unwrap_or(origin))).await.map_err(|error| {
+            match error {
+                WaitingInputsError::Ambiguous(_) => "ambiguous waiting runtime".to_owned(),
+                WaitingInputsError::RuntimeConflict(name) => format!("ambiguous {name} waiting runtime"),
+                WaitingInputsError::Unreadable(error) => error,
+            }
+        })?;
+        let Some((_, shared)) = runtime else { return Ok(false); };
+        super::super::queue_io::cancel_queued_origin(&shared, channel_id, origin, receipt_reference).await
+    }
+
     /// Per provider name, the runtime owning the channel as `/api/turns` picks it, kept when it holds
     /// waiting state (for `clear_all`, anything the clear takes); several are the caller's to name.
     async fn waiting_input_runtime(
@@ -94,6 +112,7 @@ impl HealthRegistry {
         channel_id: ChannelId,
         provider: Option<&str>,
         clear_all: bool,
+        origin: Option<&str>,
     ) -> Result<Option<(String, Arc<SharedData>)>, WaitingInputsError> {
         let mut names: Vec<String> = (self.provider_entries_snapshot().await)
             .into_iter()
@@ -107,13 +126,23 @@ impl HealthRegistry {
             let Some(kind) = ProviderKind::from_str(&name) else {
                 continue;
             };
+            if let Some(origin) = origin {
+                use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+                let waiting = waiting_origin(kind.as_str(), channel_id.get(), origin)
+                    .map_err(WaitingInputsError::Unreadable)?;
+                if !matches!(waiting, Some(Waiting::Accepted)) {
+                    continue;
+                }
+            }
             let shared = find_waiting_channel_shared(self, channel_id, &kind)
                 .await
                 .map_err(|_| WaitingInputsError::RuntimeConflict(name.clone()))?;
             let Some(shared) = shared else {
                 continue;
             };
-            let holds = if clear_all {
+            let holds = if origin.is_some() {
+                true
+            } else if clear_all {
                 holds_clear_targets(&shared, channel_id).await
             } else {
                 holds_waiting_state(&shared, channel_id).await
@@ -137,7 +166,7 @@ impl HealthRegistry {
         provider: Option<&str>,
     ) -> Result<(Option<String>, Vec<WaitingInput>), WaitingInputsError> {
         let runtime = self
-            .waiting_input_runtime(channel_id, provider, false)
+            .waiting_input_runtime(channel_id, provider, false, None)
             .await?;
         let Some((name, shared)) = runtime else {
             return Ok((None, Vec::new()));
@@ -156,7 +185,7 @@ impl HealthRegistry {
     ) -> Result<WaitingCancelReport, WaitingInputsError> {
         let clear_all = target.is_none();
         let runtime = self
-            .waiting_input_runtime(channel_id, provider, clear_all)
+            .waiting_input_runtime(channel_id, provider, clear_all, None)
             .await?;
         let Some((name, shared)) = runtime else {
             return Ok(WaitingCancelReport {

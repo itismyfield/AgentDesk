@@ -7,6 +7,7 @@ use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessExactGateway, TurnGateway};
 use crate::services::discord::health::turn_deliver;
 use crate::services::discord::inflight::CreateNewInflightError;
+use crate::services::discord::queue_io::input_owner::origin::next_turn_only;
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::replay_policy::{self, ExactHandoff, ExactRetry};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
@@ -73,7 +74,7 @@ impl Request<'_> {
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
             self.queued_context()?;
-            if self.steering_context().is_some() {
+            if next_turn_only(self.metadata) || self.steering_context().is_some() {
                 return self.enqueue().await.map(Some);
             }
             let offered = acp_steer::offer_body(
@@ -113,7 +114,7 @@ impl Request<'_> {
             mailbox_enqueue_intervention, mailbox_has_blocking_active_turn,
             schedule_deferred_idle_queue_kickoff,
         };
-        let entry = turn_deliver::soft_input(
+        let mut entry = turn_deliver::soft_input(
             self.reservation.user_msg_id(),
             self.owner,
             decision_drain::turn_input(self.text),
@@ -121,6 +122,11 @@ impl Request<'_> {
             Some("http_start"),
             self.queued_context()?,
         );
+        if *self.provider == ProviderKind::Antigravity
+            && let Some(proof) = crate::services::agents::origin_metadata::metadata_receipt_origins(self.metadata).last()
+        {
+            entry.source_message_queued_generations[0].origin_id = Some(proof);
+        }
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;
         if !outcome.enqueued || outcome.persistence_error.is_some() {

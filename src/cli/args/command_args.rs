@@ -101,6 +101,8 @@ pub(crate) struct SendToAgentArgs {
         help = "Operation ID to reuse only when retrying the same command-bot message (not with --start-turn)"
     )]
     pub(crate) delivery_id: Option<String>,
+    #[arg(long, conflicts_with_all = ["start_turn", "delivery_id"])]
+    pub(crate) delegation_origin: Option<String>,
 }
 
 #[derive(Args)]

@@ -429,7 +429,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let declared = json!({
         "status":"partial", "summary":"Draft ready",
         "artifacts":["report.txt"], "unresolved_items":["pending review"], "blocked":true,
-        "next_human_action":"Approve the draft"
+        "next_human_action":"Approve the draft", "attempted_methods":["Checked the draft"]
     })
     .to_string();
     let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
@@ -452,30 +452,31 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("worker-partial-alone", "claude", Completed, json!([result(partial_only)]), claude(partial_only, 0), "partial"),
         ("worker-unresolved-alone", "claude", Completed, json!([result(open_items)]), claude(open_items, 0), "partial"),
         ("failed", "claude", Failed, json!([result(&declared)]), None, "failed"),
-        ("cancelled", "codex", Cancelled, json!([assistant(answer), result(answer)]), None, "cancelled"),
+        ("cancelled", "codex", Cancelled, json!([assistant(&declared), result(answer)]), None, "cancelled"),
+        ("cancelled-after-other-input", "codex", Cancelled, json!([assistant(&declared), {"kind":"user","content":&declared}, {"kind":"tool_result","content":&declared}, result(answer)]), None, "cancelled"),
         ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
-        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "success"),
-        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "success"),
-        ("failed-event", "claude", Completed, json!([error]), None, "success"),
-        ("empty-body", "claude", Completed, json!([result("  ")]), None, "success"),
-        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "success"),
-        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "success"),
-        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
+        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
+        ("failed-event", "claude", Completed, json!([error]), None, "failed"),
+        ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
+        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
+        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
+        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
-        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "success"),
+        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "partial"),
         ("claude-tool-error", "claude", Completed, json!([commentary, tool, tool_error, result(answer)]), claude(answer, 3), "success"),
         ("codex-tool-error", "codex", Completed, json!([commentary, tool_error, assistant(&codex_final), result(&codex_done)]), codex, "success"),
-        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "success"),
-        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "success"),
+        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "partial"),
+        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "partial"),
         ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
         ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
         ("thread-agy", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
-        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "partial"),
     ];
     for (index, (origin, provider, outcome, events, expected, terminal_status)) in
         cases.into_iter().enumerate()
@@ -582,8 +583,20 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             }
         }
         assert_eq!(terminal["status"], terminal_status, "{origin}: {body}");
+        let absence = match origin {
+            "failed" => Some("terminal_failed"),
+            "cancelled" | "cancelled-after-other-input" => Some("terminal_cancelled"),
+            "empty" => Some("terminal_empty"),
+            "no-reply-body" | "no-reply-status" => Some("no_reply"),
+            "failed-event" => Some("error_result_event"),
+            "empty-body" => Some("empty_body"),
+            "no-record" => Some("transcript_missing"),
+            _ if expected.is_none() => Some("malformed_transcript"),
+            _ => None,
+        };
+        assert_eq!(terminal.get("answer_absence_reason"), Some(&json!(absence)), "{origin}: {body}");
         let (summary, artifacts, unresolved, blocked, next) = match origin {
-            "worker-declared-partial" => (
+            "worker-declared-partial" | "failed" | "cancelled" => (
                 Some("Draft ready"),
                 json!(["report.txt"]),
                 json!(["pending review"]),
@@ -606,6 +619,11 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             ("unresolved_items", unresolved),
             ("blocked", json!(blocked)),
             ("next_human_action", json!(next)),
+            ("attempted_methods", if matches!(origin, "worker-declared-partial" | "failed" | "cancelled") {
+                json!(["Checked the draft"])
+            } else {
+                json!([])
+            }),
         ] {
             assert_eq!(terminal.get(field), Some(&value), "{origin}: {body}");
         }
@@ -1018,4 +1036,242 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
         assert_eq!(event["status"], "selected");
         assert_eq!(&event["decision_trace"], trace);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn thread_worker_live_origin_lookup_and_stop_pg() {
+    use std::sync::atomic::Ordering;
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::{VerifiedTarget, handoff_origin, record_target};
+    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::turn_orchestrator::v2_queue;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (requester, parent, thread) = (7341601_u64, 7341602_u64, 7341603_u64);
+    let insert = crate::db::agents::insert_agent_channels_for_tests;
+    insert(&pool, "requester", Some(&requester.to_string()), None).await;
+    insert(&pool, "worker", Some(&parent.to_string()), None).await;
+    insert(&pool, "other", Some("7341604"), None).await;
+    let shared = make_shared_data_for_tests();
+    shared.settings.write().await.allowed_channel_ids = vec![parent, thread];
+    let registry = HealthRegistry::new();
+    registry.register("claude".into(), shared.clone()).await;
+    let mut state = super::super::api_transport_tests::pg_route_state(pool.clone(), None);
+    state.health_registry = Some(Arc::new(registry));
+    let app = domains::runtime::router(state.clone()).with_state(state);
+
+    let request_result = |origin: &str| format!("/agents/worker/input-result?origin_id={origin}");
+    let stop = async |channel: u64, origin: &str, actor: &str, expected: Option<&str>| {
+        let mut body = json!({"delegation_origin_id":origin, "requester_agent_id":actor});
+        if let Some(expected) = expected {
+            body["expected_execution_id"] = json!(expected);
+        }
+        let reply = app.clone().oneshot(Request::builder()
+            .method("POST")
+            .uri(format!("/turns/{channel}/cancel"))
+            .header("content-type", "application/json")
+            .extension(ConnectInfo("127.0.0.1:50000".parse::<SocketAddr>().unwrap()))
+            .body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = reply.status();
+        let bytes = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+
+    let (mailboxes, _) = shared.queue_fixture_parts();
+    let thread_id = ChannelId::new(thread);
+    let thread_mailbox = mailboxes.handle(thread_id);
+    let parent_mailbox = mailboxes.handle(ChannelId::new(parent));
+    let parent_token = Arc::new(CancelToken::new());
+    assert!(parent_mailbox.try_start_turn(parent_token.clone(), UserId::new(1), MessageId::new(91)).await);
+    write_row("claude", parent, &running_row(91, &["parent-input"]));
+
+    let pending_id = 8_000_000_000_007_341_601_u64;
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude, thread_id);
+    let (path, namespace) = v2_queue(&persistence, thread_id).unwrap();
+    thread_mailbox.v2_adopt(path, namespace).await.unwrap();
+    let mut handoff = handoff_origin(&pool, "requester", "worker", true, Some("thread-waiting"), None)
+        .await.unwrap();
+    record_target(&pool, handoff.metadata.as_ref(), thread, None, handoff.route.as_mut())
+        .await.unwrap();
+    handoff.route.take().unwrap().commit().await.unwrap();
+    for (id, metadata) in [
+        (pending_id, handoff.metadata.take().unwrap()),
+        (pending_id + 1, json!({"human_input":{"origin_id":"other-waiting"}})),
+    ] {
+        let original = serde_json::from_value(json!({"author_id":1,"message_id":id,
+            "source_message_ids":[id],"channel_id":thread,"queued_generation":5,"text":"start"}))
+            .unwrap();
+        thread_mailbox.v2_admit_ticket_with_context(original, format!("t-{id}"),
+            json!({"origin":"headless","metadata":metadata})).await.unwrap();
+    }
+    let (status, accepted) = local_get(&app, &request_result("thread-waiting")).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["channel_id"], thread.to_string(), "{accepted}");
+    assert_eq!(accepted["consumption"], "accepted", "{accepted}");
+    let (status, denied) = stop(thread, "thread-waiting", "other", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"], "delegation_not_owned");
+    let (status, cancelled) = stop(thread, "thread-waiting", "requester", None).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    let (_, cancelled) = local_get(&app, &request_result("thread-waiting")).await;
+    assert_eq!(cancelled["terminal"]["outcome"], "cancelled", "{cancelled}");
+    let pending = thread_mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().cancelable()))
+        .await.unwrap();
+    assert_eq!(pending.iter().map(|(input, _)| input.message_id).collect::<Vec<_>>(), [pending_id + 1]);
+
+    let running = handoff_origin(&pool, "requester", "worker", true, None, None).await.unwrap();
+    record_target(&pool, running.metadata.as_ref(), thread, None, None).await.unwrap();
+    let origin = running.delegation.as_ref().unwrap().origin.id();
+    let proof = VerifiedTarget::load(&pool, &origin).await.unwrap().unwrap().proof;
+    write_row("claude", parent, &running_row(91, &["parent-input", &proof]));
+    let write_live_thread = |message: u64, token: &CancelToken| {
+        write_row("claude", thread, &json!({"version":1,"provider":"claude","channel_id":thread,
+            "logical_channel_id":parent,"thread_id":thread,"request_owner_user_id":1,"user_msg_id":message,
+            "input_origin_ids":[&proof],"turn_nonce":token.turn_nonce(),"current_msg_id":0,
+            "current_msg_len":0,"user_text":"start","last_offset":0,"full_response":"",
+            "response_sent_offset":0,"started_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}).to_string());
+    };
+    let earlier_token = Arc::new(CancelToken::new());
+    assert!(thread_mailbox.try_start_turn(earlier_token.clone(), UserId::new(1), MessageId::new(92)).await);
+    write_live_thread(92, &earlier_token);
+    let (status, earlier) = local_get(&app, &request_result(&origin)).await;
+    assert_eq!(status, StatusCode::OK, "{earlier}");
+    let stale = earlier["execution_id"].as_str().unwrap();
+    assert_eq!(stale, format!("discord:{thread}:92"));
+    let thread_token = Arc::new(CancelToken::new());
+    thread_mailbox.restore_active_turn(thread_token.clone(), UserId::new(1), MessageId::new(93)).await;
+    write_live_thread(93, &thread_token);
+    let (status, running) = local_get(&app, &request_result(&origin)).await;
+    let exact = format!("discord:{thread}:93");
+    assert_eq!(status, StatusCode::OK, "{running}");
+    assert_eq!(running["execution_id"], exact, "{running}");
+    assert!(running["terminal"].is_null(), "{running}");
+    for (channel, fence) in [(parent, exact.as_str()), (thread, stale)] {
+        let (status, refusal) = stop(channel, &origin, "requester", Some(fence)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(refusal["error"], "execution_mismatch");
+        assert!(!thread_token.cancelled.load(Ordering::Acquire));
+        assert!(!parent_token.cancelled.load(Ordering::Acquire));
+    }
+    let (status, stopped) = stop(thread, &origin, "requester", Some(&exact)).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert_eq!(stopped["turn_status"], "stopping");
+    assert!(thread_token.cancelled.load(Ordering::Acquire));
+    assert!(!parent_token.cancelled.load(Ordering::Acquire));
+    let (_, parent_result) = local_get(&app, &request_result("parent-input")).await;
+    assert_eq!(parent_result["execution_id"], format!("discord:{parent}:91"));
+    assert!(parent_result["terminal"].is_null());
+
+    record_turn_receipt(&pool, &TurnReceipt {
+        turn_id: &exact, channel_id: &parent.to_string(), agent_id: Some("worker"), provider: "claude",
+        session_key: None, started_at: None, consumed_origin_ids: &[proof],
+        outcome: TerminalOutcome::Cancelled, confirmed_at: chrono::Utc::now(),
+    }).await.unwrap();
+    let (status, terminal) = local_get(&app, &request_result(&origin)).await;
+    assert_eq!(status, StatusCode::OK, "{terminal}");
+    assert_eq!(terminal["terminal"]["outcome"], "cancelled", "{terminal}");
+    assert_eq!(terminal["channel_id"], thread.to_string(), "{terminal}");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn parent_agent_stop_and_supersede_stop_gate_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::{VerifiedTarget, handoff_origin, record_target};
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext, v2_queue};
+    use poise::serenity_prelude::ChannelId;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, worker) = (7341801_u64, 7341802_u64);
+    let insert = crate::db::agents::insert_agent_channels_for_tests;
+    insert(&pool, "parent", Some(&parent.to_string()), None).await;
+    insert(&pool, "worker", Some(&worker.to_string()), None).await;
+    insert(&pool, "foreign", Some("7341803"), None).await;
+    let mut issued = handoff_origin(&pool, "parent", "worker", true, Some("previous"), None)
+        .await.unwrap();
+    record_target(&pool, issued.metadata.as_ref(), worker, None, issued.route.as_mut())
+        .await.unwrap();
+    issued.route.take().unwrap().commit().await.unwrap();
+    let proof = VerifiedTarget::load(&pool, "previous").await.unwrap().unwrap().proof;
+    let worker_channel = ChannelId::new(worker);
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+    let (path, namespace) = v2_queue(&persistence, worker_channel).unwrap();
+    let mailbox = ChannelMailboxRegistry::default().handle(worker_channel);
+    mailbox.v2_adopt(path, namespace).await.unwrap();
+    let previous_msg = 8_000_000_000_007_341_802_u64;
+    let original = serde_json::from_value(json!({"author_id":1,"message_id":previous_msg,
+        "source_message_ids":[previous_msg],"channel_id":worker,"queued_generation":5,"text":"previous"}))
+        .unwrap();
+    mailbox.v2_admit_ticket_with_context(original, "t-previous".into(),
+        json!({"origin":"headless","metadata":issued.metadata})).await.unwrap();
+
+    let state = super::super::api_transport_tests::pg_route_state(pool.clone(), None);
+    let app = domains::agents::router(state.clone())
+        .merge(domains::runtime::router(state.clone())).with_state(state);
+    let post = async |uri: &str, body: Value| {
+        let response = app.clone().oneshot(Request::builder().method("POST")
+            .uri(uri).header("content-type", "application/json")
+            .extension(ConnectInfo("127.0.0.1:50000".parse::<SocketAddr>().unwrap()))
+            .body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    let handoff = |requester: &str, policy: &str| json!({"from_agent_id":requester,"prompt":"next",
+        "delegation":true,"origin_id":"successor","supersedes_origin_id":"previous","interrupt_policy":policy});
+    for (uri, payload) in [
+        (format!("/turns/{worker}/cancel"), json!({"requester_agent_id":"foreign","delegation_origin_id":"previous"})),
+        ("/agents/worker/handoff".to_owned(), handoff("foreign", "stop_and_replace")),
+    ] {
+        let (status, denied) = post(&uri, payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(denied["error"], "delegation_not_owned", "{denied}");
+    }
+    let (_, waiting) = local_get(&app, "/agents/worker/input-result?origin_id=previous").await;
+    assert_eq!(waiting["consumption"], "accepted", "{waiting}");
+    for policy in ["queue_next_turn", "stop_and_replace"] {
+        let (status, held) = post("/agents/worker/handoff", handoff("parent", policy)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{held}");
+        assert_eq!(held["error"], "previous_worker_not_stopped");
+    }
+    for message in [previous_msg, previous_msg + 1] {
+        write_row("claude", worker, &running_row(message, &[&proof]));
+        let (_, running) = local_get(&app, "/agents/worker/input-result?origin_id=previous").await;
+        assert_eq!(running["execution_id"], format!("discord:{worker}:{message}"), "{running}");
+        let (status, held) = post("/agents/worker/handoff", handoff("parent", "stop_and_replace")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{held}");
+        assert_eq!(held["error"], "previous_worker_not_stopped");
+    }
+    let notices: Vec<String> = sqlx::query_scalar(
+        "SELECT target FROM message_outbox WHERE reason_code = 'delegation.replace_held'",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(notices, [format!("channel:{parent}")]);
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE entity_type = 'delegation_target'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(audits, 1, "the held requests must not admit a successor");
+
+    let turn_id = format!("discord:{worker}:{}", previous_msg + 1);
+    record_turn_receipt(&pool, &TurnReceipt {
+        turn_id: &turn_id, channel_id: &worker.to_string(), agent_id: Some("worker"), provider: "claude",
+        session_key: None, started_at: None, consumed_origin_ids: &[proof],
+        outcome: TerminalOutcome::Cancelled, confirmed_at: chrono::Utc::now(),
+    }).await.unwrap();
+    let (status, terminal) = local_get(&app, "/agents/worker/input-result?origin_id=previous").await;
+    assert_eq!(status, StatusCode::OK, "{terminal}");
+    assert_eq!(terminal["terminal"]["outcome"], "cancelled", "{terminal}");
+    let (status, successor) = post("/agents/worker/handoff", handoff("parent", "stop_and_replace")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{successor}");
+    assert_eq!(successor["error"], "Discord not available (standalone mode)", "{successor}");
+    pool.close().await;
+    db.drop().await;
 }

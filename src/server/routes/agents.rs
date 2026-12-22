@@ -95,6 +95,40 @@ pub struct AgentHandoffBody {
     pub delegation: Option<bool>,
     #[serde(default)]
     pub parent_turn_id: Option<String>,
+    pub supersedes_origin_id: Option<String>,
+    pub interrupt_policy: Option<HandoffInterrupt>,
+    pub requester_channel_id: Option<u64>,
+    #[serde(flatten)]
+    pub reporting: crate::services::agents::delegation::Reporting,
+    #[serde(default)]
+    pub message_kind: HandoffMessageKind,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffInterrupt { QueueNextTurn, InjectRunning, StopAndReplace }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffMessageKind {
+    #[default]
+    Request,
+    Proposal,
+    Decision,
+    Reply,
+}
+
+impl HandoffMessageKind {
+    fn render(self, from: &str, to: &str, body: &str) -> String {
+        let kind = match self {
+            Self::Request => "request",
+            Self::Proposal => "proposal",
+            Self::Decision => "decision",
+            Self::Reply => "reply",
+        };
+        let quote = body.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        format!("↪ {from} → {to} · {kind}\n{quote}")
+    }
 }
 
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
@@ -720,6 +754,7 @@ pub struct AgentMessageBody {
     pub expect_reply: Option<bool>,
     pub correlation_id: Option<String>,
     pub semantic_event_id: Option<String>,
+    pub delegation_origin: Option<String>,
 }
 
 pub async fn agent_message(
@@ -738,6 +773,23 @@ pub async fn agent_message(
     let Some(pool) = state.pg_pool_ref() else {
         return super::respond::pool_unavailable();
     };
+    if let Some(origin) = body.delegation_origin.as_deref() {
+        let authorized = principal.as_ref().is_some_and(|principal| {
+            matches!(principal.auth_strength, AuthStrength::ServerAdmin | AuthStrength::Loopback)
+                && principal.claimed_agent_id.as_deref().is_none_or(|id| id == body.from_agent_id.trim())
+        });
+        if !authorized || body.expect_reply == Some(true) {
+            return super::respond::fail(StatusCode::FORBIDDEN, "delegation_report_not_owned");
+        }
+        return match crate::services::agents::delegation::stage_worker_report(
+            pool, &body.from_agent_id, &to_agent_id, origin, &body.message,
+        ).await {
+            Ok(()) => (StatusCode::OK, Json(json!({"ok":true,"status":"delegation_report_staged"}))),
+            Err((status, error)) => super::respond::fail(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error,
+            ),
+        };
+    }
     let Some(registry) = state.health_registry.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -783,6 +835,8 @@ pub async fn agent_message(
 /// path, and it cannot trip the #3576 announce-trigger double-run because it
 /// never lands a message on the cc channel.
 pub async fn agent_handoff(
+    caller: Result<super::auth::HumanInputCaller, axum::response::Response>,
+    principal: Option<Extension<RequestPrincipal>>,
     State(state): State<super::AppState>,
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
     axum::Json(body): axum::Json<AgentHandoffBody>,
@@ -803,6 +857,22 @@ pub async fn agent_handoff(
         );
         return super::respond::pool_unavailable();
     };
+    let replacing = body.interrupt_policy == Some(HandoffInterrupt::StopAndReplace);
+    if let Some(previous) = &body.supersedes_origin_id {
+        if caller.is_err() || body.delegation != Some(true)
+            || principal.as_ref().and_then(|p| p.claimed_agent_id.as_deref())
+                .is_some_and(|id| id != body.from_agent_id.trim()) {
+            return super::respond::fail(StatusCode::FORBIDDEN, "delegation_not_owned");
+        }
+        if previous.trim().is_empty() || body.origin_id.as_ref().is_some_and(|id| id.trim() == previous.trim()) {
+            return bad_request("invalid_supersedes_origin_id");
+        }
+        if let Err(reply) = super::queue_api::delegation::before_replacement(&state, pool, &body.from_agent_id, previous.trim(), replacing).await {
+            return reply;
+        }
+    } else if replacing {
+        return bad_request("supersedes_origin_id_required");
+    }
     let Some(registry) = state.health_registry.as_ref() else {
         super::imessage_input_notice::not_echoed(
             notice.as_deref(),
@@ -831,21 +901,33 @@ pub async fn agent_handoff(
         }
     };
 
-    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    use crate::services::agents::delegation::{HandoffOrigin, accept_card_once};
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let requester_channel = if let Some(channel) = body.requester_channel_id.filter(|_| body.delegation == Some(true)) {
+        let target = super::agents_turn_target::resolve_agent_turn_target(
+            pool, Some(registry), body.from_agent_id.trim(), None, Some(&channel.to_string()),
+        ).await;
+        match target {
+            Ok(target) => Some((target.channel_id, target.provider)),
+            Err(error) => return error,
+        }
+    } else {
+        None
+    };
     let HandoffOrigin {
         requester_bindings,
         metadata,
         delegation,
         mut route,
-    } = match handoff_origin(
+    } = match crate::services::agents::delegation::handoff_origin_with_reporting(
         pool,
         &body.from_agent_id,
         &to_agent_id,
         body.delegation == Some(true),
         body.origin_id.as_deref(),
         body.metadata,
+        (requester_channel, body.reporting),
     )
     .await
     {
@@ -857,6 +939,12 @@ pub async fn agent_handoff(
         }
     };
 
+    let mut metadata = metadata;
+    if delegation.is_some() || body.interrupt_policy.is_some() {
+        let fields = metadata.get_or_insert_with(|| json!({}));
+        if !fields.is_object() { return bad_request("metadata_not_object"); }
+        fields["interrupt_policy"] = json!(if body.interrupt_policy == Some(HandoffInterrupt::InjectRunning) { "inject_running" } else { "queue_next_turn" });
+    }
     let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
         pool,
         registry,
@@ -865,19 +953,28 @@ pub async fn agent_handoff(
         body.parent_turn_id.as_deref(),
     )
     .await;
+    let expect_reply = delegation.as_ref().map_or(body.expect_reply, |delegation| {
+        Some(delegation.reporting.report_by == crate::services::agents::delegation::ReportBy::WorkerDirect)
+    });
+    let prefix = body.prefix.unwrap_or(true);
+    let prompt = if delegation.is_some() && prefix {
+        body.message_kind.render(&body.from_agent_id, &to_agent_id, &body.prompt)
+    } else {
+        body.prompt
+    };
     let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
         &body.from_agent_id,
         &to_agent_id,
-        &body.prompt,
+        &prompt,
         channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
+        delegation.is_none() && prefix,
+        expect_reply,
         body.source,
         metadata,
         parent_turn_id.as_deref(),
-        route.as_mut(),
+        (route.as_mut(), delegation.as_ref()),
     )
     .await;
     if let Some(route) = route {
@@ -904,8 +1001,15 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
+                if let Err(error) = crate::services::agents::delegation::record_admitted_target(pool, &delegation).await {
+                    tracing::warn!(%error, "could not arm delegation reminder");
+                }
                 use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
+                let card = accept_card_once(
+                    pool,
+                    &delegation.origin,
+                    post_accept_card(registry, &delegation, response.channel_id_num),
+                ).await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id.to_string()}),
@@ -922,6 +1026,60 @@ pub async fn agent_handoff(
                 "backend_error",
             );
             (error.status(), Json(error.body()))
+        }
+    }
+}
+
+pub(crate) async fn wake_delegation_requester(
+    pool: &sqlx::PgPool,
+    registry: Option<&crate::services::discord::health::HealthRegistry>,
+    wake: crate::services::agents::delegation::RequesterWake,
+) -> Result<bool, String> {
+    use crate::services::agents::input_result::{OriginChannel, lookup};
+    use crate::services::discord::HeadlessTurnStartError::InvalidTarget;
+    let origin_channel = OriginChannel { channel_id: wake.channel, provider: wake.provider.clone() };
+    let persisted = || lookup(pool, "", &wake.origin, std::slice::from_ref(&origin_channel));
+    if persisted().await?.is_some() {
+        return Ok(true);
+    }
+    let Some(registry) = registry else { return Err("delegation wake runtime unavailable".into()) };
+    let channel = wake.channel.to_string();
+    let prepare = || async {
+        let target = super::agents_turn_target::resolve_agent_turn_target(
+            pool, Some(registry), &wake.agent, Some(&wake.provider), Some(&channel),
+        ).await.map_err(|(status, response)| match status {
+            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST => InvalidTarget(response.0.to_string()),
+            _ => crate::services::discord::HeadlessTurnStartError::Internal(response.0.to_string()),
+        })?;
+        let metadata = Some(json!({
+            "interrupt_policy": "queue_next_turn",
+            "human_input": {"origin_id": wake.origin}
+        }));
+        target.prepare_http_start(registry, Some("delegation-result".to_string()), metadata).await
+    };
+    let start = match prepare().await {
+        Ok(start) => start,
+        Err(InvalidTarget(_)) => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if start.previous(pool, &wake.origin).await?.is_some() {
+        return Ok(true);
+    }
+    match start.start(wake.content.clone()).await {
+        Ok(_) => Ok(true),
+        Err(error) => {
+            if let Ok(start) = prepare().await
+                && start.previous(pool, &wake.origin).await?.is_some()
+            {
+                return Ok(true);
+            }
+            if persisted().await?.is_some() {
+                return Ok(true);
+            }
+            match error {
+                InvalidTarget(_) => Ok(false),
+                _ => Err(error.to_string()),
+            }
         }
     }
 }

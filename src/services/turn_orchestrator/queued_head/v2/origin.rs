@@ -11,7 +11,7 @@ pub(super) fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
+pub(super) fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
     let metadata = bind
         .context
         .as_ref()
@@ -123,30 +123,50 @@ pub fn waiting_origin(
         .map_err(|error| format!("read {}: {error}", dir.display()))?
         .into_iter()
         .filter(|path| path.is_dir());
-    for path in std::iter::once(dir.join(&name)).chain(dirs.map(|token| token.join(&name))) {
+    let marker = format!("{channel}.dispatch");
+    let item_names = |item: &super::super::PendingQueueItem| {
+        item.source_message_queued_generations.iter()
+            .any(|source| source.origin_id.as_deref() == Some(origin))
+    };
+    for namespace in std::iter::once(dir).chain(dirs) {
+        let path = namespace.join(&name);
         let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(raw) => Some(raw),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(format!("read {}: {error}", path.display())),
         };
-        let snapshot = match inspect(&raw)? {
-            SnapshotRead::ReadOnlyV2(snapshot) => snapshot,
-            SnapshotRead::Legacy(items, meta) => {
-                let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
-                if items.iter().chain(head.map(|h| &h.original)).any(|item| {
-                    item.source_message_queued_generations
-                        .iter()
-                        .any(|source| source.origin_id.as_deref() == Some(origin))
-                }) {
-                    return Ok(Some(Waiting::Accepted));
+        let names = |origins: &[String]| origins.iter().any(|o| o == origin);
+        let owed = |drops: &[OwedDrop]| drops.iter().find(|owed| names(&owed.origins)).cloned();
+        let snapshot = match raw.as_deref().map(inspect).transpose()? {
+            Some(SnapshotRead::ReadOnlyV2(snapshot)) => snapshot,
+            legacy => {
+                if let Some(SnapshotRead::Legacy(items, meta)) = legacy {
+                    if let Some(owed) = meta.as_ref().and_then(|meta| owed(&meta.owed_drop_receipts)) {
+                        return Ok(Some(Waiting::Owed(owed)));
+                    }
+                    let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
+                    if items.iter().chain(head.map(|h| &h.original)).any(item_names) {
+                        return Ok(Some(Waiting::Accepted));
+                    }
+                }
+                if provider == "antigravity" {
+                    let path = namespace.join(&marker);
+                    match std::fs::read_to_string(&path) {
+                        Ok(raw) => {
+                            let item = serde_json::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))?;
+                            if item_names(&item) {
+                                return Ok(Some(Waiting::Accepted));
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(format!("read {}: {error}", path.display())),
+                    }
                 }
                 continue;
             }
         };
-        let names = |origins: &[String]| origins.iter().any(|o| o == origin);
-        let mut owed = snapshot.owed_drop_receipts.iter();
-        if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
-            return Ok(Some(Waiting::Owed(owed.clone())));
+        if let Some(owed) = owed(&snapshot.owed_drop_receipts) {
+            return Ok(Some(Waiting::Owed(owed)));
         }
         let waits = snapshot.binds().any(|b| {
             let live = match b.at {

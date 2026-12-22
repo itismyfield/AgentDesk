@@ -21,7 +21,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
 use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodex, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
-use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
+use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin, next_turn_only};
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
@@ -472,6 +472,30 @@ struct RunningTarget {
     row: Option<InflightTurnState>,
 }
 
+async fn hold_for_next_turn(
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+    claim: Option<u64>,
+) -> Failure {
+    let front = front.clone();
+    let held = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+        let current = match claim {
+            Some(number) => owner.owns_claim(&front, number),
+            None => owner.grant_number_of(&front).is_some(),
+        };
+        if current {
+            owner.end_episode_for_turn(&front)?;
+            owner.hold_front(&front)?;
+        }
+        Ok(())
+    }).await;
+    match held {
+        Ok(()) => Failure::veto(NoKey::new(Cause::OwnerRefused, "delegation_waits_for_next_turn")),
+        Err(error) => Failure::before_key(error),
+    }
+}
+
 async fn busy_target(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
@@ -481,6 +505,9 @@ async fn busy_target(
     kept: Option<&Value>,
 ) -> Result<RunningTarget, Failure> {
     let id = ChannelId::new(channel);
+    if next_turn_only(kept.and_then(|context| context.get("metadata"))) {
+        return Err(hold_for_next_turn(mailbox, front, None).await);
+    }
     if InputOrigin::from_context(kept) == InputOrigin::Decision
         && crate::utils::format::normalize_line_separators(&front.1.text) != front.1.text
     {
@@ -724,29 +751,28 @@ async fn paste_busy(
     owner: Registration,
     (settled, holder): (Settled, Option<std::sync::Arc<CancelToken>>),
 ) -> Option<tokio::task::JoinHandle<Attempt>> {
+    let kept = match front_context(&owner.mailbox, claim.front()).await {
+        Ok(kept) => kept,
+        Err(error) => {
+            let _ = settled.send(Err(error.into()));
+            return None;
+        }
+    };
+    if next_turn_only(kept.as_ref().and_then(|context| context.get("metadata"))) {
+        let error = hold_for_next_turn(&owner.mailbox, claim.front(), Some(claim.number())).await;
+        let _ = settled.send(Err(error));
+        return None;
+    }
     let mut head = claim.front().1.clone();
     if owner.origin == InputOrigin::Imessage
         && head.reply_context.is_none()
-        && let Some(ticket) = claim.front().0.clone()
+        && let Some(context) = kept
     {
-        let context = owner
-            .mailbox
-            .v2_admission_context(head.clone(), ticket)
-            .await;
-        match context {
-            Ok(Some(context)) => {
-                head.reply_context = crate::services::imsg_reply::with_started_contract(
-                    None,
-                    context["source"].as_str(),
-                    context.get("metadata"),
-                );
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = settled.send(Err(Failure::before_key(error)));
-                return None;
-            }
-        }
+        head.reply_context = crate::services::imsg_reply::with_started_contract(
+            None,
+            context["source"].as_str(),
+            context.get("metadata"),
+        );
     }
     let mut bodies = Vec::new();
     for item in std::iter::once(&head).chain(claim.followers()) {

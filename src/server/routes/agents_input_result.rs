@@ -48,11 +48,14 @@ pub async fn input_result(
         Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
         Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
     };
-    let channels = origin_channels(&bindings);
-    let found = if channels.is_empty() {
-        Ok(None)
-    } else {
-        lookup(pool, &id, origin, &channels).await
+    let found = match crate::services::agents::delegation::VerifiedTarget::load(pool, origin).await {
+        Ok(Some(target)) if target.origin.worker_agent == id => target.state(pool).await,
+        Ok(Some(_)) => Ok(None),
+        Ok(None) => {
+            let channels = origin_channels(&bindings);
+            if channels.is_empty() { Ok(None) } else { lookup(pool, &id, origin, &channels).await }
+        }
+        Err(error) => Err(error),
     };
     match found {
         Ok(Some(result)) => match result_body(pool, &id, origin, result).await {
@@ -87,13 +90,15 @@ fn origin_channels(bindings: &AgentChannelBindings) -> Vec<OriginChannel> {
             super::agents::channel_identifier_matches(candidate, &channel)
         }) {
             Some(provider) => vec![provider],
-            None => vec![ProviderKind::Claude, ProviderKind::Codex],
+            None => vec![ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Antigravity],
         };
         channels.extend(providers.into_iter().map(|provider| OriginChannel {
             provider: provider.as_str().to_string(),
             channel_id,
         }));
     }
+    channels.sort_by(|a,b| (a.channel_id, &a.provider).cmp(&(b.channel_id, &b.provider)));
+    channels.dedup_by(|a,b| a.channel_id == b.channel_id && a.provider == b.provider);
     channels
 }
 
@@ -139,6 +144,8 @@ async fn result_body(
                     "final_answer_text": answer.map(|a| a.text.as_str()),
                     "final_answer_boundary": answer.map(|a| &a.boundary),
                     "final_answer_source": answer.map(|a| a.source),
+                    "answer_absence_reason": details.answer_absence_reason,
+                    "attempted_methods": details.attempted_methods,
                     "status": details.status,
                     "summary": details.summary,
                     "artifacts": details.artifacts,

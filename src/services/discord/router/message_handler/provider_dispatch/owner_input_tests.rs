@@ -1023,3 +1023,46 @@ impl OwnerTurn {
 
 #[path = "owner_input_stop_gate_tests.rs"]
 mod stop_gate;
+
+
+#[tokio::test]
+async fn next_turn_owner_wait_does_not_spend_the_grant_or_expire_the_input() {
+    use crate::services::discord::queue_io::input_owner::admission::{Admission, admit_with_context};
+    use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let channel = ChannelId::new(7_272_613);
+    let other = Arc::new(CancelToken::new());
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(channel);
+    let provider = ProviderKind::Claude;
+    mailbox.v2_adopt(dir.path().join("queue.json"), "next-turn".into()).await.unwrap();
+    assert!(mailbox.try_start_turn(other, UserId::new(7), MessageId::new(99)).await);
+    let (original, ticket) = synthetic_original(
+        "discord:7272613:800000000000000613", channel.get(), "own next turn", 1
+    ).unwrap();
+    assert!(matches!(admit_with_context(&mailbox, &original, ticket, json!({
+        "origin":"headless","metadata":{"interrupt_policy":"queue_next_turn"}
+    })).await, Admission::Accepted(_)));
+    let grant = |at| mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().unwrap();
+        let front = owner.front().unwrap();
+        assert!(owner.grant_front(&front)?);
+        owner.open_episode(&front, at);
+        Ok(front)
+    });
+    let offered = grant(100).await.unwrap();
+    let result = hand_busy((mailbox.clone(), None), provider.clone(), (channel.get(), offered), None).await;
+    assert_eq!(result.unwrap_err().as_str(), "delegation_waits_for_next_turn");
+    mailbox.v2_request(|slot| {
+        let owner = slot.as_mut().unwrap();
+        assert!(!owner.front_outstanding());
+        assert!(owner.deadline_due().is_none());
+        owner.tick(1_200_000)
+    }).await.unwrap();
+    mailbox.finish_turn(QueuePersistenceContext::new(&provider, "next-turn", None)).await;
+    let ready = grant(1_200_001).await.unwrap();
+    assert_eq!(ready.1.message_id, original.message_id);
+}

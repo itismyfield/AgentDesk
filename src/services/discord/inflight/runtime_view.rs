@@ -119,6 +119,8 @@ impl crate::services::discord::busy_followup_retry_store::FollowupRetryRow for I
     fn followup_origin_id(&self) -> Option<&str> {
         match self.input_origin_ids.as_slice() {
             [origin] if self.source_message_ids.len() <= 1 => Some(origin),
+            [_, reference] if self.source_message_ids.len() <= 1
+                && crate::services::agents::origin_metadata::is_receipt_reference(reference) => Some(reference),
             _ => None,
         }
     }

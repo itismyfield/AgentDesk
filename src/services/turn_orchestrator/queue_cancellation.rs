@@ -92,6 +92,91 @@ pub(crate) fn cancel_soft_intervention_by_primary_message_id(
     cancel_soft_intervention_matching(queue, |item| item.message_id == message_id)
 }
 
+pub(super) fn cancel_legacy_delegation(
+    state: &mut ChannelMailboxState,
+    channel: ChannelId,
+    origin: &str,
+    persistence: Option<QueuePersistenceContext>,
+) -> Result<CancelQueuedMessageResult, String> {
+    let empty = || CancelQueuedMessageResult { removed: None, queue_exit_events: Vec::new(), persistence_error: None };
+    let Some(persistence) = persistence.filter(|ctx| ctx.provider == crate::services::provider::ProviderKind::Antigravity) else {
+        return Ok(empty());
+    };
+    use crate::services::agents::origin_metadata::is_receipt_reference;
+    if !is_receipt_reference(origin) && !origin.starts_with("dlg:") {
+        return Err("unverified queued delegation proof".into());
+    }
+    queued_head::adopt(state, channel, &persistence)?;
+    let names = |item: &Intervention| {
+        item.source_message_queued_generations.iter().any(|source| {
+            source.origin.as_deref() == Some("http_start") && source.origin_id.as_deref() == Some(origin)
+        })
+    };
+    let mut matches = state.intervention_queue.iter().enumerate().filter(|(_, item)| names(item));
+    let Some((index, item)) = matches.next() else { return Ok(empty()); };
+    let primary = item.message_id;
+    if matches.next().is_some() || item.mode != InterventionMode::Soft
+        || item.source_message_ids != [primary] || item.source_message_queued_generations.len() != 1
+        || item.source_message_queued_generations[0].message_id != primary
+    {
+        return Err("ambiguous queued delegation origin".into());
+    }
+    if state.pending_user_dispatch == Some(primary)
+        || state.pending_user_dispatch_source_ids.contains(&primary)
+        || state.injection_reserved.as_ref().is_some_and(|(source, lease)|
+            source.is_none_or(|id| id == primary) && Arc::strong_count(lease) > 1
+        )
+        || state.queued_head.meta.head_injection.as_ref().is_some_and(|head| head.identity.primary == primary.get())
+    {
+        return Ok(empty());
+    }
+    let (on_disk, _) = load_channel_pending_queue_checked(&persistence.provider, &persistence.token_hash, channel)?;
+    let mut candidates = on_disk.iter().filter(|item| names(item));
+    if !candidates.next().is_some_and(|saved| QueueIdentity::of(saved) == QueueIdentity::of(item))
+        || candidates.next().is_some()
+    {
+        return Err("queued delegation custody changed".into());
+    }
+    let previous = state.intervention_queue.clone();
+    let removed = state.intervention_queue.remove(index);
+    state.last_persistence = Some(persistence.clone());
+    state.queued_head.meta.owed_drop_receipts.push(OwedDrop {
+        message_id: primary.get(),
+        origins: vec![origin.into()],
+        outcome: crate::db::turns::TerminalOutcome::Cancelled,
+        at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+    });
+    if let Err(error) = persist_queue_or_restore(state, channel, &persistence, previous, "cancel_legacy_delegation") {
+        state.queued_head.meta.owed_drop_receipts.pop();
+        return Err(error);
+    }
+    Ok(CancelQueuedMessageResult {
+        queue_exit_events: vec![QueueExitEvent::new(removed.clone(), QueueExitKind::Cancelled)],
+        removed: Some(removed),
+        persistence_error: None,
+    })
+}
+
+pub(super) fn legacy_owed_drops(
+    state: &mut ChannelMailboxState,
+    channel: ChannelId,
+    acknowledge: &[OwedDrop],
+) -> Result<Vec<OwedDrop>, String> {
+    let Some(persistence) = state.last_persistence.clone().filter(|ctx| ctx.provider == crate::services::provider::ProviderKind::Antigravity) else {
+        return Ok(Vec::new());
+    };
+    queued_head::adopt(state, channel, &persistence)?;
+    let prior = state.queued_head.meta.owed_drop_receipts.clone();
+    state.queued_head.meta.owed_drop_receipts.retain(|item| !acknowledge.contains(item));
+    if state.queued_head.meta.owed_drop_receipts.len() != prior.len()
+        && let Err(error) = persist_queue(state, channel, &persistence)
+    {
+        state.queued_head.meta.owed_drop_receipts = prior;
+        return Err(error);
+    }
+    Ok(state.queued_head.meta.owed_drop_receipts.clone())
+}
+
 fn cancel_soft_intervention_matching(
     queue: &mut Vec<Intervention>,
     matches: impl Fn(&Intervention) -> bool,

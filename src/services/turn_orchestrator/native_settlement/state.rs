@@ -1981,13 +1981,29 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         selected: Option<u64>,
     ) -> Result<(), StoreError> {
+        self.revoke_waiting(mailbox, move |owner| owner.native_cancel_reservation(selected)).await
+    }
+
+    #[cfg(unix)]
+    pub async fn revoke_waiting_origin_reservation(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        origin: String,
+        reference: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.revoke_waiting(mailbox, move |owner| {
+            owner.native_cancel_origin_reservation(&origin, reference.as_deref())
+        }).await
+    }
+
+    #[cfg(unix)]
+    async fn revoke_waiting(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        select: impl FnOnce(&mut super::super::queued_head::v2::Owner) -> Result<Option<AttemptRef>, String> + Send + 'static,
+    ) -> Result<(), StoreError> {
         let key = mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .map(|owner| owner.native_cancel_reservation(selected))
-                    .transpose()
-                    .map(Option::flatten)
-            })
+            .v2_request(move |slot| slot.as_mut().map(select).transpose().map(Option::flatten))
             .await
             .map_err(StoreError::Reservation)?;
         let Some(key) = key else {

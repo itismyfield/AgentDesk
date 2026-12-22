@@ -215,6 +215,9 @@ pub(crate) fn execute(
                     Ok(event) => event,
                     Err(error) => return exit_for_cli(Err(error)),
                 };
+                if let Some(origin) = args.delegation_origin {
+                    body["delegation_origin"] = origin.into();
+                }
                 body["message"] = args.message.into();
                 body["semantic_event_id"] = event.into();
                 body["correlation_id"] = "cli:send-to-agent".into();

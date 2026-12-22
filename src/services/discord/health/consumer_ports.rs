@@ -215,6 +215,14 @@ impl QueueCancelPort for HealthRegistry {
         })
     }
 
+    fn cancel_execution(
+        &self,
+        channel: ChannelId,
+        message: poise::serenity_prelude::MessageId,
+    ) -> BoxFuture<'_, Result<serde_json::Value, &'static str>> {
+        Box::pin(stop::run_execution_cancel(self, channel, message))
+    }
+
     fn run_herdr_cancel<'a>(
         &'a self,
         provider: &'a ProviderKind,

@@ -51,6 +51,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         // Forced purge keeps its guard; explicit clear enters the shared V2-capable clear path.
         | M::PurgeQueue { .. }
         | M::Clear { .. } => return Some(msg),
+        M::LegacyOwedDrops { reply, .. } => { let _ = reply.send(Ok(Vec::new())); }
         #[cfg(unix)]
         M::PurgeQueueIfUnchanged(request) => request.run_v2(state, channel_id),
         #[cfg(unix)]
@@ -94,6 +95,11 @@ pub(in crate::services::turn_orchestrator) fn route(
             message_id, reject_ambiguous, reply, ..
         } => {
             let _ = reply.send(cancel(owner, message_id, reject_ambiguous));
+        }
+        M::CancelQueuedByOrigin {
+            origin_id, receipt_reference, reply, ..
+        } => {
+            let _ = reply.send(owner.cancel_queued_by_origin(&origin_id, receipt_reference.as_deref()));
         }
         M::RestartDrain { reply, .. } => {
             let _ = reply.send(RestartDrainResult {
@@ -289,6 +295,67 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
+    fn origin_index(
+        &self,
+        origin: &str,
+        reference: Option<&str>,
+    ) -> Result<Option<usize>, String> {
+        let proof = reference.unwrap_or(origin);
+        let named = |bind: &AdmissionBind| super::origin::origins_of(bind).any(|value| value == proof);
+        let mut matches = (0..self.snapshot.items.len())
+            .filter(|&index| self.snapshot.queued_binds(index).any(named));
+        let first = matches.next();
+        if matches.next().is_some() || first.is_some_and(|index| {
+            self.snapshot.queued_binds(index).any(|bind| {
+                !named(bind) && super::origin::origins_of(bind).next().is_some()
+            })
+        }) {
+            return Err("ambiguous queued delegation origin".into());
+        }
+        Ok(first)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn native_cancel_origin_reservation(
+        &mut self,
+        origin: &str,
+        reference: Option<&str>,
+    ) -> Result<Option<AttemptRef>, String> {
+        self.recover()?;
+        match self.origin_index(origin, reference)? {
+            Some(index) if index < untried(self) => self.active_attempt().map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn cancel_queued_by_origin(
+        &mut self,
+        origin: &str,
+        reference: Option<&str>,
+    ) -> Result<CancelQueuedMessageResult, String> {
+        self.recover()?;
+        let first = untried(self);
+        let index = self.origin_index(origin, reference)?.filter(|at| *at >= first);
+        let removed = if let Some(at) = index {
+            let mut next = self.snapshot.clone();
+            let item = next.take_cancelled(at, super::origin::now_ms());
+            let revoke = first == 0 && at <= self.followers().len();
+            self.commit(next)?;
+            if revoke {
+                self.revoke_front();
+            }
+            Some(pending_queue_item_to_intervention(item, SystemTime::now(), Instant::now()))
+        } else {
+            None
+        };
+        let queue_exit_events = removed.iter().cloned().map(|item| {
+            crate::services::turn_orchestrator::QueueExitEvent::new(
+                item, crate::services::turn_orchestrator::QueueExitKind::Cancelled,
+            )
+        }).collect();
+        Ok(CancelQueuedMessageResult { removed, queue_exit_events, persistence_error: None })
+    }
+
     #[cfg(unix)]
     pub(crate) fn native_cancel_reservation(
         &mut self,
