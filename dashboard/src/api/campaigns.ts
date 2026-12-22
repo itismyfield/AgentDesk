@@ -170,7 +170,7 @@ export async function getCampaigns(): Promise<{ campaigns: Campaign[]; live: Cam
   const live: CampaignLive = {};
   const limit = 100;
   for (let offset = 0; ; offset += limit) {
-    const result = await request(`/api/campaigns?limit=${limit}&offset=${offset}&view=summary`, { suppressErrorToast: true, shareInflight: false }, campaignListResponseSchema);
+    const result = await request(`/api/campaigns?limit=${limit}&offset=${offset}&view=summary`, { suppressErrorToast: true }, campaignListResponseSchema);
     for (const campaign of result.campaigns) campaigns.set(campaign.id, campaign);
     Object.assign(live, result.live);
     if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live };
