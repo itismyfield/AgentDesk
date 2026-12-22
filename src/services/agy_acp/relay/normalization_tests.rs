@@ -455,7 +455,7 @@ fn agy_card_edit_file_shows_only_the_safe_target_path() {
     let turn = log.append(&[
         prompt(1),
         named_tool("source", "edit_file", json!({"Path":"/work/src/lib.rs","Target":"private before","Replacement":"private after"})),
-        named_tool("private", "edit_file", json!({"Path":"/home/test/.ssh/id_rsa"})),
+        named_tool("private", "edit_file", json!({"Path":"/work/.ssh/id_rsa"})),
         done(1),
     ]);
     let cards = turn.render_activity(true);
