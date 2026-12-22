@@ -1,6 +1,6 @@
 //! Complete root records only; the screen and file age never establish activity.
 use super::source::{Source, Stamp};
-use crate::services::agent_protocol::claude_record::LocalCommand;
+use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, LocalCommand};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -32,6 +32,7 @@ pub(super) struct Frame {
     pub local_command: LocalCommand,
     pub standalone_local: bool,
     pub terminal: u64,
+    pub stopped: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,
     pub partial: Vec<u8>,
@@ -68,6 +69,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         local_command: LocalCommand::default(),
         standalone_local: false,
         terminal: 0,
+        stopped: 0,
         progress: None,
         through: 0,
         partial: Vec::new(),
@@ -106,6 +108,22 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         if row["isSidechain"] == true || row["agentId"].is_string() || row["agent_id"].is_string() {
             continue;
         }
+        let closed = frame.terminal > 0 || frame.stopped > 0;
+        let record = ClaudeRecord::new(&row);
+        if record.quiet_stop_summary().is_some() {
+            frame.stopped = offset;
+        } else if matches!(
+            record.kind,
+            ClaudeKind::User
+                | ClaudeKind::Assistant
+                | ClaudeKind::Progress
+                | ClaudeKind::ApiRequest
+                | ClaudeKind::ScheduledFire
+                | ClaudeKind::CompactBoundary
+                | ClaudeKind::StopSummary
+        ) {
+            frame.stopped = 0;
+        }
         let content = &row["message"]["content"];
         let blocks = content.as_array();
         let invoking = blocks
@@ -132,7 +150,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         let local_end = frame.local_command.observe(&row, floor == 0);
         frame.standalone_local = local_end && floor == 0;
         if frame.local_command.pending()
-            && frame.terminal == 0
+            && !closed
             && (frame.turn.is_some() || !frame.uses.is_empty() || frame.progress.is_some())
         {
             frame.local_command = LocalCommand::default();
@@ -253,6 +271,7 @@ mod tests {
             path: file.path().into(),
             file: (meta.dev(), meta.ino()),
             visit: Utc::now(),
+            launched: Utc::now(),
         }
     }
 

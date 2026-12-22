@@ -22,9 +22,6 @@
   "src/services/cluster/intake_worker.rs": {
     "starts_with": 1
   },
-  "src/services/codex/herdr_turn/busy.rs": {
-    "==": 1
-  },
   "src/services/codex_tui/busy_inject.rs": {
     "==": 1
   },

@@ -8,11 +8,11 @@ use crate::services::discord::turn_presence::supervisor::tests::{
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
-const RECOVERY_LIMIT: Duration = LiveSupervisor::SUPERVISOR_WAKE_EVERY
+const RECOVERY_LIMIT: Duration = LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER
     .saturating_mul(RECOVERY_WAKE_LIMIT as u32)
     .saturating_add(LiveSupervisor::SUPERVISOR_TICK.saturating_mul(2));
 const RECOVERY_SAFETY_LIMIT: Duration =
-    RECOVERY_LIMIT.saturating_add(LiveSupervisor::SUPERVISOR_WAKE_EVERY);
+    RECOVERY_LIMIT.saturating_add(LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER);
 // Count ticks up to the third-wake safety boundary, including the existing two-tick scheduling slack.
 const RECOVERY_TICK_LIMIT: usize =
     (RECOVERY_SAFETY_LIMIT.as_nanos() / LiveSupervisor::SUPERVISOR_TICK.as_nanos()) as usize + 1;
@@ -185,33 +185,9 @@ impl Drop for FailureLogs {
     }
 }
 
-fn recovery_kick_observed(logs: &LogSink, channel: ChannelId) -> bool {
-    kick_observed_after(logs, channel, "turn_presence_idle", 0)
-}
-
 fn kick_observed_after(logs: &LogSink, channel: ChannelId, origin: &str, offset: usize) -> bool {
     let fresh = format!("one-shot kick for channel {channel} ({origin})");
-    let channel_field = format!("channel_id={channel}");
-    let quoted_reason = format!("reason=\"{origin}\"");
-    let plain_reason = format!("reason={origin}");
-    String::from_utf8(logs.0.lock().unwrap()[offset..].to_vec())
-        .unwrap()
-        .lines()
-        .any(|line| {
-            line.contains(&fresh)
-                || (line
-                    .contains("kickoff already active for channel; coalescing duplicate request")
-                    && line.split_whitespace().any(|field| field == channel_field)
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == quoted_reason || field == plain_reason)
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == "immediate=true")
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == "wake_existing=true"))
-        })
+    String::from_utf8_lossy(&logs.0.lock().unwrap()[offset..]).contains(&fresh)
 }
 
 async fn assert_pair_untouched(fixture: &Fixture, a: u64, b: u64) {
@@ -304,9 +280,14 @@ impl WakeObservations {
                         return None;
                     }
                     observed.lock().unwrap().push(reason);
-                    if periodic_only && reason == "turn_completion_event" {
+                    if periodic_only
+                        && matches!(
+                            reason,
+                            "turn_completion_event" | "finalize epilogue transition fence"
+                        )
+                    {
                         let mut released = release.subscribe();
-                        if !*released.borrow_and_update() {
+                        if !*released.borrow_and_update() && reason == "turn_completion_event" {
                             blocked.fetch_add(1, Ordering::SeqCst);
                         }
                         loop {
@@ -605,6 +586,7 @@ async fn supervisor_drains_pair(
     // Capture A before its spawn; the existing transition fence suppresses direct finalizer dequeue.
     let mut completion_fence =
         periodic_only.then(|| PeriodicCompletionFence::install(fixture.rig.channel));
+    let initial = WakeObservations::install(fixture.rig.channel, false);
     let baseline = supervisor.state();
     assert_eq!(baseline["activity"], "idle");
     assert_eq!(baseline["generation"], 1);
@@ -620,9 +602,10 @@ async fn supervisor_drains_pair(
     let mut driver = RecoveryDriver::start(supervisor.clone(), periodic_only);
     let mut ledger = vec![first.wait(fixture, a).await];
     assert!(
-        recovery_kick_observed(logs, fixture.rig.channel),
+        initial.requests().contains(&"turn_presence_idle"),
         "the real LiveEffects recovery kick origin was not observed"
     );
+    drop(initial);
     let first_entry = began.elapsed();
     assert!(first_entry <= DRAIN_LIMIT);
     assert_eq!(fixture.disk_ids(), [b]);
@@ -680,7 +663,7 @@ async fn supervisor_drains_pair(
     .await;
     let a_cleared = tokio::time::Instant::now();
     let ticks_at_cleanup = driver.ticks.load(Ordering::SeqCst);
-    Box::pin(driver.advance_periodic(supervisor, &mut second.entered)).await;
+    Box::pin(driver.wake_changed_head(supervisor, &mut second.entered)).await;
     ledger.push(
         wait_recovery_entry(
             &mut second,
@@ -744,6 +727,11 @@ async fn supervisor_drains_pair(
         );
     }
     if periodic_only {
+        assert!(
+            producers
+                .requests()
+                .contains(&"finalize epilogue transition fence")
+        );
         assert_eq!(*driver.last_woken_head.lock().unwrap(), Some(b));
         assert_eq!(supervisor.state()["kickoffs_total"], 1 + recovery_wakes);
         assert!((1..=RECOVERY_WAKE_LIMIT).contains(&recovery_wakes));
@@ -790,8 +778,8 @@ async fn supervisor_drains_pair(
         recovery_drain.as_millis(),
     );
     eprintln!(
-        "A2_S3_B_RECOVERY case={label} a_entered=1 no_early_b=1 wake_every_ms={} tick_ms={} bound_ms={} b_after_a_kick_ms={} b_entry_ms={} periodic_wake_ms={} a_cleared_to_b_ms={} recovery_wakes={recovery_wakes} recovery_wake_limit={RECOVERY_WAKE_LIMIT} superseded_holds={} recovery_superseded_holds={} wake_boundary_open=1 entry_ticks={entry_ticks} cleanup_ticks={cleanup_ticks} {dispatch_timing}",
-        LiveSupervisor::SUPERVISOR_WAKE_EVERY.as_millis(),
+        "A2_S3_B_RECOVERY case={label} a_entered=1 no_early_b=1 held_check_after_ms={} tick_ms={} bound_ms={} b_after_a_kick_ms={} b_entry_ms={} periodic_wake_ms={} a_cleared_to_b_ms={} recovery_wakes={recovery_wakes} recovery_wake_limit={RECOVERY_WAKE_LIMIT} superseded_holds={} recovery_superseded_holds={} wake_boundary_open=1 entry_ticks={entry_ticks} cleanup_ticks={cleanup_ticks} {dispatch_timing}",
+        LiveSupervisor::SUPERVISOR_HELD_CHECK_AFTER.as_millis(),
         LiveSupervisor::SUPERVISOR_TICK.as_millis(),
         RECOVERY_SAFETY_LIMIT.as_millis(),
         b_after_a_kick.as_millis(),

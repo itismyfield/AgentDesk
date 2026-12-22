@@ -1,18 +1,14 @@
-//! Managed-turn release bundle: mailbox release, active-count decrement, queue wake and owned
-//! role-override cleanup, callable without body or status-panel handling.
+#![cfg(unix)]
 
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::Ordering;
 
-#[cfg(unix)]
 use serenity::model::id::MessageId;
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
 // Only unix terminal paths (tmux watcher, restart recovery) call this today.
-#[cfg(unix)]
 pub(in crate::services::discord) async fn release_restored_watcher_active_turn_before_panel_edit(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -106,15 +102,14 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
         shared, provider, channel_id,
     )
     .await;
-    crate::services::discord::turn_finalizer::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        channel_id,
-        finish.has_pending,
-        "watcher_pre_panel_mailbox_release",
-    )
-    .await;
-    if !finish.has_pending {
+    if finish.has_pending {
+        crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+            "watcher_pre_panel_mailbox_release",
+        );
+    } else {
         crate::services::discord::turn_finalizer::cleanup::remove_owned_role_override(
             shared,
             channel_id,
@@ -124,25 +119,7 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     true
 }
 
-pub(in crate::services::discord) async fn rearm_queue_backstop_after_mailbox_release(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::model::id::ChannelId,
-    has_pending: bool,
-    reason: &'static str,
-) -> bool {
-    if !has_pending {
-        return false;
-    }
-    // The channel-scoped scheduler coalesces duplicate release/late-cleanup arms,
-    // and its worker rechecks the mailbox before every dispatch attempt.
-    crate::services::discord::arm_slow_idle_queue_backstop_if_queue_nonempty(
-        shared, provider, channel_id, reason,
-    )
-    .await
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;

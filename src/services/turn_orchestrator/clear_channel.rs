@@ -5,35 +5,32 @@ use std::path::Path;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use super::closed_verdict::MailboxRefusal;
 use super::pending_queue_persistence::{
     load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
     pending_queue_file_path, remove_channel_pending_dispatch_marker,
 };
 use super::{
     ChannelMailboxState, ClearChannelResult, QueueExitEvent, QueueExitKind,
-    QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
+    QueuePersistenceContext, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActivePolicy {
-    Release,
-    Preserve,
+use super::clear_pending_user_dispatch;
+
+impl ChannelMailboxState {
+    pub(super) fn discard_dispatch(&mut self) {
+        clear_pending_user_dispatch(self);
+        self.recently_valve_cleared_dispatch = None;
+    }
+
+    pub(super) fn begin_queue_clear(&mut self, persistence: &QueuePersistenceContext) {
+        self.discard_dispatch();
+        queued_head::release_for_clear(self, persistence);
+        self.remint_fence.begin_clear();
+    }
 }
 
-pub(super) fn dispatch(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: QueuePersistenceContext,
-    active: ActivePolicy,
-    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
-) {
-    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
-}
-
-/// Clears the state and frees turn-finished waiters when the active turn is released.
-fn clear_and_signal(
+pub(super) fn clear_and_signal(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
@@ -49,27 +46,10 @@ fn clear_and_signal(
     result
 }
 
-impl super::ChannelMailboxRegistry {
-    /// Clears through the registered actor. With none, runs a new actor's clear on a scratch state
-    /// while the vacant entry blocks a racing spawn, so the files are cleared and no mailbox is minted.
-    pub async fn clear_without_spawn(
-        &self,
-        channel_id: ChannelId,
-        persistence: QueuePersistenceContext,
-    ) -> Result<(ClearChannelResult, Option<super::ChannelMailboxHandle>), MailboxRefusal> {
-        let handle = match self.handles.entry(channel_id) {
-            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
-            dashmap::mapref::entry::Entry::Vacant(_spawn_blocked) => {
-                let mut state =
-                    ChannelMailboxState::spawned(channel_id, self.fence_cell(channel_id));
-                let result =
-                    clear_and_signal(&mut state, channel_id, persistence, ActivePolicy::Release);
-                return Ok((result, None));
-            }
-        };
-        let result = handle.clear_or_refused(persistence).await?;
-        Ok((result, Some(handle)))
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivePolicy {
+    Release,
+    Preserve,
 }
 
 /// What a clear could not write: each write runs again once after a failure.
@@ -221,22 +201,11 @@ pub(super) fn clear_channel_state(
         (None, false)
     };
     discarded_message_ids.extend(injected);
-    let waiting: Vec<_> = discarded_message_ids
-        .iter()
-        .copied()
-        .filter(|id| !protected.contains(id))
-        .collect();
     if active == ActivePolicy::Preserve {
-        state.remint_fence.note_discarded(&waiting);
+        discarded_message_ids.retain(|id| !protected.contains(id));
+        state.remint_fence.note_discarded(&discarded_message_ids);
     }
-    if active == ActivePolicy::Preserve {
-        discarded_message_ids = waiting;
-    }
-    clear_pending_user_dispatch(state);
-    state.recently_valve_cleared_dispatch = None;
-    // An explicit clear discards the queued head too, whatever its phase.
-    queued_head::release_for_clear(state, &persistence);
-    state.remint_fence.begin_clear();
+    state.begin_queue_clear(&persistence);
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
@@ -378,7 +347,7 @@ fn write_cleared_files(
     });
     let namespace = super::remint_fence::namespace(persistence);
     if published {
-        queued_head::record_write(state);
+        state.record_queue_write();
     } else if unlinked {
         state.remint_fence.trust_queue(&namespace);
     }
