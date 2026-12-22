@@ -43,9 +43,15 @@ fn clear_between_codex_submit_check_and_effect_sends_no_keys_pg() {
     run_case(Case::ClearChecked);
 }
 
+#[test]
+fn cold_codex_herdr_submit_sends_no_key_before_the_composer_shows_pg() {
+    run_case(Case::Starting);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Submitted,
+    Starting,
     PendingLookup,
     CommitRefused,
     RestoreRefused,
@@ -111,8 +117,13 @@ fn run_case(case: Case) {
     };
     rt.block_on(sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)")
         .bind(format!("codex/cold-token/{NODE}:{}", owner.logical_key)).bind("cold-token").bind("7272392").bind(serde_json::to_value(&record).unwrap()).execute(&pool)).unwrap();
-    rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":"earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace","revision":1,"truncated":false}}));
+    let screen = |text: &str| {
+        json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
+        "text":text,"revision":1,"truncated":false}})
+    };
+    let ready = screen("earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace");
+    let starting = (case == Case::Starting).then(|| screen("$ exec codex"));
+    rig.answer_sequence("pane.read", starting.into_iter().chain([ready]));
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner,
@@ -327,6 +338,13 @@ fn run_case(case: Case) {
         not_held(nonce).is_err(),
         "Codex hold stays until observer binds its Source"
     );
+    let requests = rig.requests();
+    let methods = requests.iter().filter_map(|r| r["method"].as_str());
+    let looks = methods
+        .take_while(|method| !method.starts_with("pane.send"))
+        .filter(|method| *method == "pane.read")
+        .count();
+    assert!(looks > usize::from(case == Case::Starting), "{looks}");
     let sends = rig.sends();
     assert_eq!(
         sends.len(),

@@ -150,10 +150,11 @@ fn write(
             })?,
     );
     let target = target()?;
+    let ready = composer_ready(&target, cancel, COMPOSER_READY_WAIT);
     if owned {
-        owned_composer(&target, cancel)?
+        owned_composer(&target, cancel, || owned_hold("Modal"))?
     } else {
-        composer_ready(&target, cancel, COMPOSER_READY_WAIT)?;
+        ready?;
     };
     restore().inspect_err(|_| {
         if owned {

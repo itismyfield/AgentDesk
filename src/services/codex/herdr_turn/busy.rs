@@ -1,12 +1,21 @@
 //! A busy Codex turn on a Herdr pane: main's Codex busy transaction order on the execution's gate,
 //! so one paste and one Enter reach the open model turn, or no key is sent.
-use crate::services::claude_tui::owner_input;
+use crate::services::claude_tui::{busy_inject::Screen, owner_input};
 use crate::services::codex_tui::busy_inject::{
     Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, admit, inject_locked_with, inject_with,
+    screen,
 };
 use crate::services::codex_tui::host_input::InputRun;
 use crate::services::codex_tui::input::TuiInputAction;
 use crate::services::session_host::HerdrTarget;
+
+pub fn composer_probe(target: HerdrTarget) -> impl FnMut() -> Screen + Send + 'static {
+    move || match target.capture_ansi(-80) {
+        Some(capture) if screen::delivery_veto(&capture).is_none() => Screen::Ready,
+        Some(_) => Screen::Blocked,
+        None => Screen::Unknown,
+    }
+}
 
 /// One paste and one Enter of `request`'s frame through `target`'s gate, under the composer lock
 /// of the logical session the history and ledger name.

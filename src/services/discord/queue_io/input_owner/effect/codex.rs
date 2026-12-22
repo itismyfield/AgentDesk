@@ -118,18 +118,12 @@ impl BusyCodexHerdr {
                 owner_input::vetoed(&refused);
                 return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
             }
-            let busy = crate::services::codex::herdr_turn::busy::inject;
-            let target = self.target.clone();
-            let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if codex_inject::screen::delivery_veto(&capture).is_none() => {
-                    Screen::Ready
-                }
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
-            };
-            Ok(self
-                .input
-                .run(|request, ledger| busy(&self.target, request, ledger), probe))
+            use crate::services::codex::herdr_turn::busy;
+            let probe = busy::composer_probe(self.target.clone());
+            Ok(self.input.run(
+                |request, ledger| busy::inject(&self.target, request, ledger),
+                probe,
+            ))
         })
     }
 }
