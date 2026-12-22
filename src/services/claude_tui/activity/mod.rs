@@ -181,7 +181,7 @@ fn foreground(
     {
         return Foreground::Generating;
     }
-    if frame.uses.is_empty()
+    if frame.uses.keys().all(|id| frame.results.contains(id))
         && frame.progress.is_none()
         && now >= turn.at
         && now - turn.at < tools::TOOL_LEASE

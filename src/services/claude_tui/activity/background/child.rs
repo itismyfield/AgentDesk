@@ -14,6 +14,7 @@ use std::{
 pub(super) struct Cursor {
     identity: (u64, u64),
     local_command: LocalCommand,
+    open: bool,
     failed: bool,
     modified: SystemTime,
     len: u64,
@@ -91,6 +92,7 @@ fn read_rollout(
     let mut cursor = previous.clone().unwrap_or(Cursor {
         identity,
         local_command: LocalCommand::default(),
+        open: false,
         failed: false,
         modified,
         len: meta.len(),
@@ -148,9 +150,14 @@ fn read_rollout(
             || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || (row["type"] == "assistant" && row["message"]["stop_reason"] == "end_turn");
+        if cursor.open && cursor.local_command.pending() {
+            cursor.local_command = LocalCommand::default();
+        }
         if terminal {
+            cursor.open = false;
             cursor.terminal = Some(row["is_error"] != true);
         } else if matches!(row["type"].as_str(), Some("user" | "assistant")) {
+            cursor.open = true;
             cursor.terminal = None;
         }
     }
@@ -201,6 +208,30 @@ impl ChildCompletion {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_command_only_completes_an_idle_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent.jsonl");
+        let child = child_path(&parent, "child", "jsonl").unwrap();
+        fs::create_dir_all(child.parent().unwrap()).unwrap();
+        let tool = include_str!("../../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        let command =
+            include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        for (prefix, expected) in [("", Some(true)), (tool, None)] {
+            fs::write(&child, format!("{prefix}{command}")).unwrap();
+            assert_eq!(
+                read_rollout(
+                    &parent,
+                    "010fc561-79d3-414b-86db-2c86b8acb843",
+                    "child",
+                    DateTime::UNIX_EPOCH,
+                    &mut None
+                ),
+                Ok(expected)
+            );
+        }
+    }
 
     #[test]
     fn source_parent_alias_is_allowed_but_child_symlinks_are_rejected() {

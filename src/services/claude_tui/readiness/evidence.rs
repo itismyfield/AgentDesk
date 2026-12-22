@@ -137,6 +137,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         }
         let identified = row.record_session(&mut tail.native)?;
         let local_end = local_command.observe(&record, record_start == 0);
+        if local_command.pending() && tail.end == End::None && !tail.empty {
+            local_command = LocalCommand::default();
+        }
         let step = compaction.step(row);
         if start > 0
             && bytes == 256 * 1024
@@ -308,4 +311,14 @@ fn timestamp(record: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|t| t.to_utc())
+}
+
+#[cfg(test)]
+#[test]
+fn local_command_during_tool_does_not_prove_readiness() {
+    let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+    let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("{tool}{command}")).unwrap();
+    assert_eq!(read(file.path()).unwrap().end, End::None);
 }

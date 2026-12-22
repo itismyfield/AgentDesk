@@ -132,7 +132,8 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         let local_end = frame.local_command.observe(&row, floor == 0);
         frame.standalone_local = local_end && floor == 0;
         if frame.local_command.pending()
-            && (frame.progress.is_some() || frame.uses.keys().any(|id| !frame.results.contains(id)))
+            && frame.terminal == 0
+            && (frame.turn.is_some() || !frame.uses.is_empty() || frame.progress.is_some())
         {
             frame.local_command = LocalCommand::default();
             continue;
@@ -235,16 +236,14 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
 }
 
 #[cfg(all(test, unix))]
-#[test]
-fn local_command_closes_remote_letter_even_across_reads() {
-    use std::io::Write;
+mod tests {
+    use super::super::{Entry, Foreground, foreground};
+    use super::*;
     use std::os::unix::fs::MetadataExt;
-    let transcript = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
-    let (prompt, output) = transcript.split_once('\n').unwrap();
-    for prefix in [format!("{prompt}\n"), String::new()] {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+
+    fn fixture_source(file: &tempfile::NamedTempFile) -> Source {
         let meta = file.as_file().metadata().unwrap();
-        let source = Source {
+        Source {
             session: "fixture".into(),
             channel: 0,
             owner: "fixture".into(),
@@ -254,27 +253,96 @@ fn local_command_closes_remote_letter_even_across_reads() {
             path: file.path().into(),
             file: (meta.dev(), meta.ino()),
             visit: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn local_command_closes_remote_letter_even_across_reads() {
+        use std::io::Write;
+        let transcript =
+            include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        let (prompt, output) = transcript.split_once('\n').unwrap();
+        for prefix in [format!("{prompt}\n"), String::new()] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let source = fixture_source(&file);
+            file.write_all(prefix.as_bytes()).unwrap();
+            let frame = read(&source, None).unwrap();
+            assert_eq!(frame.turn.is_some(), !prefix.is_empty());
+            file.write_all(output.as_bytes()).unwrap();
+            let frame = read(&source, Some(frame)).unwrap();
+            assert_eq!(frame.terminal, frame.through);
+            assert_eq!(
+                foreground(&Entry::default(), &frame, Utc::now(), false, false),
+                Foreground::Idle
+            );
+            assert_eq!(
+                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path()),
+                crate::services::tui_turn_state::TuiTurnState::Idle
+            );
+            let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl")
+                .lines()
+                .nth(1)
+                .unwrap();
+            writeln!(file, "{tool}").unwrap();
+            file.write_all(transcript.as_bytes()).unwrap();
+            let frame = read(&source, Some(frame)).unwrap();
+            assert_eq!(frame.terminal, 0);
+            assert!(frame.uses.contains_key("running"));
+            assert!(
+                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path())
+                    .is_busy()
+            );
+            assert!(
+                !crate::services::tui_turn_state::jsonl_strict_terminator_idle(
+                    &crate::services::provider::ProviderKind::Claude,
+                    file.path()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn local_command_preserves_open_turn_before_during_and_after_tool() {
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_turn_state::{
+            jsonl_strict_terminator_idle, observe_claude_jsonl_turn_state,
         };
-        file.write_all(prefix.as_bytes()).unwrap();
-        let frame = read(&source, None).unwrap();
-        assert_eq!(frame.turn.is_some(), !prefix.is_empty());
-        file.write_all(output.as_bytes()).unwrap();
-        let frame = read(&source, Some(frame)).unwrap();
-        assert_eq!(frame.terminal, frame.through);
-        assert_eq!(
-            super::foreground(&super::Entry::default(), &frame, Utc::now(), false, false),
-            super::Foreground::Idle
-        );
-        assert_eq!(
-            crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path()),
-            crate::services::tui_turn_state::TuiTurnState::Idle
-        );
-        let tool = serde_json::json!({"type":"assistant","timestamp":"2026-12-22T05:16:52.769Z",
-            "message":{"content":[{"type":"tool_use","id":"running","name":"Bash"}]}});
-        writeln!(file, "{tool}").unwrap();
-        file.write_all(transcript.as_bytes()).unwrap();
-        let frame = read(&source, Some(frame)).unwrap();
-        assert_eq!(frame.terminal, 0);
-        assert!(frame.uses.contains_key("running"));
+        let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        let user = tool.lines().next().unwrap();
+        let result = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"running"}]}});
+        for (prefix, running) in [
+            (format!("{user}\n"), false),
+            (tool.to_owned(), true),
+            (format!("{tool}{result}\n"), false),
+        ] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), format!("{prefix}{command}")).unwrap();
+            let source = fixture_source(&file);
+            let frame = read(&source, None).unwrap();
+            let turn = frame.turn.as_ref().unwrap();
+            assert_eq!(turn.prompt.as_deref(), Some("real"));
+            assert_eq!(frame.terminal, 0);
+            if running {
+                assert!(frame.uses.contains_key("running"));
+            } else {
+                let status = |prompted| {
+                    foreground(
+                        &Entry::default(),
+                        &frame,
+                        turn.at + chrono::Duration::seconds(2),
+                        false,
+                        prompted,
+                    )
+                };
+                assert_eq!(status(true), Foreground::Generating);
+                assert_eq!(status(false), Foreground::Submitted);
+            }
+            assert!(observe_claude_jsonl_turn_state(file.path()).is_busy());
+            assert!(!jsonl_strict_terminator_idle(
+                &ProviderKind::Claude,
+                file.path()
+            ));
+        }
     }
 }
