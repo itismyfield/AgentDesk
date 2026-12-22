@@ -253,7 +253,10 @@ pub struct CancelToken {
 
 impl CancelToken {
     pub fn for_input(created_at: std::time::Instant) -> Self {
-        Self { input_created_at: created_at, ..Self::new() }
+        Self {
+            input_created_at: created_at,
+            ..Self::new()
+        }
     }
 
     pub fn new() -> Self {

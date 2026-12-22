@@ -293,7 +293,14 @@ pub async fn defer_unstarted_turn(
     }
     #[cfg(any(test, feature = "test-support"))]
     handback_gap::pause(channel).await;
-    let queued = Box::pin(requeue_inflight(shared, provider, channel, state, cancel.input_created_at)).await;
+    let queued = Box::pin(requeue_inflight(
+        shared,
+        provider,
+        channel,
+        state,
+        cancel.input_created_at,
+    ))
+    .await;
     #[cfg(any(test, feature = "test-support"))]
     let queued = {
         let mut queued = queued;
