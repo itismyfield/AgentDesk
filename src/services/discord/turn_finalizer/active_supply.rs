@@ -262,18 +262,37 @@ pub async fn recover_ended(
                 .collect::<Vec<_>>())
         })
         .await?;
+    let mut complete = true;
+    let mut failure = None;
     for (id, keyed) in ended {
-        if keyed {
-            cancel_captured(owner, &shared.provider, channel.get(), &id, true).await?;
-        }
-        if !NativeEffectPorts::new(shared)
-            .drive_execution(owner, &id, true)
-            .await?
-        {
-            return Ok(None);
+        match settle_ended(shared, channel, owner, &id, keyed).await {
+            Ok(settled) => complete &= settled,
+            Err(detail) => {
+                tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
+                failure.get_or_insert(detail);
+                deferred.insert(id);
+            }
         }
     }
-    Ok(Some(deferred))
+    match failure {
+        Some(detail) if clear.is_some() => Err(detail),
+        _ => Ok(complete.then_some(deferred)),
+    }
+}
+
+async fn settle_ended(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    id: &AttemptId,
+    keyed: bool,
+) -> Result<bool, String> {
+    if keyed {
+        cancel_captured(owner, &shared.provider, channel.get(), id, true).await?;
+    }
+    NativeEffectPorts::new(shared)
+        .drive_execution(owner, id, true)
+        .await
 }
 
 async fn recover_terminated(
