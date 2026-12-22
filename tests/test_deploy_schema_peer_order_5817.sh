@@ -135,7 +135,7 @@ chmod +x "$FAKE_BIN"
 export FAKE_DB="$TMP_ROOT/db" FAKE_CALLS="$TMP_ROOT/calls" FAKE_KNOWN="1 2 3"
 
 # shellcheck disable=SC2329
-_sync_shared_config_to_peer() { :; }
+_send_shared_config_to_peer() { :; }
 
 # ssh: pre-sync runs against the peer clone, the port query answers, and the
 # deploy applies the migrations of whatever the peer checked out (PEER_APPLIES).

@@ -206,7 +206,7 @@ prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 (work / 'deploy_source.sh').write_text(preflight.replace(dry, 'if false; then'))
 (work / 'entry.sh').write_text(prefix + '''
 if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
-    _sync_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
+    _send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
     STAGING_PHASE_STARTED="$SECONDS"
     . "$WORK/leader-stage-block"
     _pin_cluster_target_to_built_source
@@ -350,7 +350,7 @@ sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
 xattr() { :; }
 git() { echo "$EXPECTED_SHA"; }
 _extract_yaml_server_port_shell() { :; }
-_sync_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
+_send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
 _wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
 . "$WORK/build-block"
 STAGING_PHASE_STARTED="$SECONDS"
@@ -366,7 +366,7 @@ DRIVER
 # shellcheck disable=SC2329
 _extract_yaml_server_port_shell() { :; }
 # shellcheck disable=SC2329
-_sync_shared_config_to_peer() { :; }
+_send_shared_config_to_peer() { :; }
 # shellcheck disable=SC2329
 _wait_for_peer_deploy_verdict() {
     [ "$1" = peer ] && [ "$4" = 18742 ] && [ "$5" = "$EXPECTED_SHA" ] || return 1
@@ -464,7 +464,10 @@ PROBE
         DEPLOY_ALL_NODES=1
         AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
+        AGENTDESK_DEPLOY_SHARED_CONFIG="$PEER_ROOT/runtime/shared-config.yaml"
         _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
+        grep -qFx "export AGENTDESK_DEPLOY_SHARED_CONFIG=$(printf '%q' "$AGENTDESK_DEPLOY_SHARED_CONFIG")" \
+            "$(cat "$WORK/helper-path")" || fail "detached helper lost the shared config"
         env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES -u AGENTDESK_DEPLOY_BUILD_ANYWHERE \
             bash "$(cat "$WORK/helper-path")"
         [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"

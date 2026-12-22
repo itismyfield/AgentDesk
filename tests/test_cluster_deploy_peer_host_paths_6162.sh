@@ -90,7 +90,7 @@ git() {
 }
 
 # shellcheck disable=SC2329
-_sync_shared_config_to_peer() { :; }
+_send_shared_config_to_peer() { :; }
 
 # shellcheck disable=SC2329
 rsync() {

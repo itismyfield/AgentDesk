@@ -117,25 +117,60 @@ class ConfigSync(unittest.TestCase):
         self.peer.chmod(0o600)
         scripts = self.root / "checkout/scripts"
         (scripts / "sync_shared_config.rb").symlink_to(REPO / "scripts/sync_shared_config.rb")
+        (scripts / "lib").symlink_to(REPO / "scripts/lib")
         (scripts / "resolve-config-path.sh").write_text('printf "%s\\n" "$1/config/agentdesk.yaml"\n')
+        (scripts / "deploy-release.sh").write_text(self.peer_deploy())
+        (self.root / "git").write_text("#!/bin/sh\n")
+        (self.root / "git").chmod(0o755)
+        (self.peer_home / ".bash_profile").write_text(
+            f'export PATH="{self.root}:$PATH" AGENTDESK_ROOT_DIR="{self.peer_root}"\n')
+        self.write_binary(self.peer_root / "bin/agentdesk", "exit 2")
         self.set_validator("exit 0")
 
+    def peer_deploy(self):
+        source = (REPO / "scripts/deploy-release.sh").read_text()
+        start = 'STAGED_BINARY="$(_staged_deploy_binary_path)"\n'
+        staging = start + source.split(start, 1)[1].split("\n_prepare_release_source_provenance\n", 1)[0]
+        return f"""
+set -euo pipefail
+SCRIPT_DIR="$PWD/scripts" REPO="$PWD" ADK_REL="$AGENTDESK_ROOT_DIR"
+. "$SCRIPT_DIR/lib/deploy_sign_config.sh"
+. "$SCRIPT_DIR/lib/deploy_peers.sh"
+_staged_deploy_binary_path() {{ echo "$ADK_REL/bin/staged"; }}
+for name in xattr _check_release_signing_identifier sign_binary_with_fallback \\
+    _clean_release_build_cache_after_staging _prepare_release_runtime_guide; do
+    eval "$name() {{ :; }}"
+done
+SOURCE_BINARY="{self.root}/built" SOURCE_RECORD="" STAGING_PHASE_STARTED="$SECONDS"
+[ -z "${{AGENTDESK_DEPLOY_SHARED_CONFIG:-}}" ] || cp "$AGENTDESK_DEPLOY_SHARED_CONFIG" "{self.root}/payload"
+{staging}
+echo restart >>"{self.root}/restarted"
+"""
+
+    def write_binary(self, path, body):
+        path.write_text(f'#!/bin/sh\nprintf "%s %s\\n" "${{0##*/}}" "$*" >>{self.root}/validated\n{body}\n')
+        path.chmod(0o755)
+
     def set_validator(self, body):
-        binary = self.peer_root / "bin/agentdesk"
-        binary.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>{self.root}/validated\n{body}\n')
-        binary.chmod(0o755)
+        self.write_binary(self.root / "built", body)
 
     def sync(self, host="book"):
         script = textwrap.dedent(f"""
             set -euo pipefail
+            . "{REPO}/scripts/lib/deploy_sign_config.sh"
             . "{REPO}/scripts/lib/deploy_peers.sh"
-            SCRIPT_DIR="{REPO}/scripts" ADK_REL="{self.leader_root}" DEPLOY_SSH_CONNECT_TIMEOUT=1
+            SCRIPT_DIR="{REPO}/scripts" REPO="{REPO}" ADK_REL="{self.leader_root}" DEPLOY_SSH_CONNECT_TIMEOUT=1
+            export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 AGENTDESK_PEER_REPO_DIR="{self.root}/checkout"
             hostname() {{ echo {host}; }}
+            git() {{ echo 0123456789; }}
             _release_config_path() {{ echo "$ADK_REL/config/agentdesk.yaml"; }}
-            ssh() {{ tee "{self.root}/payload" | env -i HOME="{self.peer_home}" PATH="$PATH" bash -c "${{*: -1}}"; }}
-            _sync_shared_config_to_peer mini 'cd "{self.root}/checkout"' "{self.peer_root}" ""
+            _prepare_peer_binary() {{ PEER_BINARY_ENV="" PEER_BINARY_FAILURE=fixture; return 1; }}
+            _wait_for_peer_deploy_verdict() {{ :; }}
+            ssh() {{ env -i HOME="{self.peer_home}" PATH="$PATH" LC_ALL=C bash -c "${{*: -1}}"; }}
+            _deploy_to_one_peer mini
         """)
-        result = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+        (self.root / "restarted").unlink(missing_ok=True)
+        result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, stdin=subprocess.DEVNULL,
                                 env={**os.environ, "HOME": str(self.leader_home), "LC_ALL": "C"})
         result.log = result.stdout + result.stderr
         for value in HIDDEN:
@@ -144,7 +179,18 @@ class ConfigSync(unittest.TestCase):
         if payload.exists():
             for value in HIDDEN:
                 self.assertNotIn(value, payload.read_text())
+        self.assertEqual((self.root / "restarted").exists(), result.returncode == 0, result.log)
         return result
+
+    def leader_config(self, change):
+        config = yaml.safe_load(self.leader.read_text())
+        change(config)
+        self.leader.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+
+    def synced(self):
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.log)
+        return yaml.safe_load(self.peer.read_text()), result.log
 
     def backups(self):
         return list(self.peer.parent.glob("agentdesk.yaml.pre-sync-*"))
@@ -176,7 +222,8 @@ class ConfigSync(unittest.TestCase):
         (backup,) = self.backups()
         self.assertEqual(backup.read_text(), self.original)
         self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (backup, self.peer)], [0o600] * 2)
-        self.assertRegex((self.root / "validated").read_text(), r"^config validate /")
+        self.assertRegex((self.root / "validated").read_text(), r"\Astaged config validate /")
+        self.assertEqual(list((self.peer_root / "runtime").iterdir()), [])
 
         again = self.sync()
         self.assertEqual(again.returncode, 0, again.log)
@@ -231,9 +278,36 @@ class ConfigSync(unittest.TestCase):
         self.assertEqual(self.sync().returncode, 0)
         self.assertNotEqual(self.peer.read_text(), self.original)
 
-    def test_peer_leg_syncs_before_the_peer_restarts(self):
-        body = (REPO / "scripts/lib/deploy_peers.sh").read_text().split("_deploy_to_one_peer() {", 1)[1]
-        self.assertLess(body.index("_sync_shared_config_to_peer "), body.index("PEER_LEG_LAUNCHED=1"))
+    def test_peer_keeps_its_own_herdr_when_the_leader_has_none(self):
+        own = yaml.safe_load(self.original)["session_hosts"]["herdr"]
+        for value in ({}, None, {"herdr": {}}, {"herdr": {"endpoints": {}}}, "absent"):
+            with self.subTest(value=value):
+                self.peer.write_text(self.original)
+                self.leader_config(lambda config: config.pop("session_hosts", None) if value == "absent"
+                                   else config.update(session_hosts=value))
+                config, log = self.synced()
+                self.assertEqual(config["session_hosts"], {"herdr": own})
+                self.assertIn("shared differences remaining: 0", log)
+                self.assertIn("session_hosts.herdr.endpoints.mini-local", log)
+                self.assertIn("already in sync", self.synced()[1])
+
+    def test_peer_without_bots_takes_the_rest_of_discord(self):
+        bots = self.original[self.original.index("  bots:\n"):self.original.index("agents:\n")]
+        discord = self.original[self.original.index("discord:\n"):self.original.index("agents:\n")]
+        self.leader_config(lambda config: config["discord"]["bots"].update(plain={"provider": "codex"}))
+        for old, new in ((bots, "  bots:\n"), (bots, ""), (discord, "discord:\n"), (discord, "")):
+            with self.subTest(new=new):
+                self.peer.write_text(self.original.replace(old, new))
+                config, log = self.synced()
+                self.assertEqual(config["discord"], {"guild_id": "900", "secretary_channels": ["101", "102"],
+                                                     "bots": {"plain": {"provider": "codex"}}})
+                self.assertIn("shared differences remaining: 1", log)
+                self.assertIn("discord.bots.provider", log)
+
+    def test_peer_only_bot_with_a_secret_stays_whole(self):
+        own = yaml.safe_load(self.original)["discord"]["bots"]
+        self.leader_config(lambda config: config.pop("discord"))
+        self.assertEqual(self.synced()[0]["discord"], {"bots": own})
 
 
 unittest.main()

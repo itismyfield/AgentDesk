@@ -23,7 +23,9 @@ layer to manage.
    running different bots and both will run gateways for whichever side is
    misconfigured.
    A cluster deploy copies `agents`, `session_hosts`, `agy_acp`, and `discord`
-   from the deploying node to each peer before the peer restarts. When
+   from the deploying node to each peer, which checks the merged file with its
+   newly staged binary and applies it before restarting. A guide-only deploy
+   does not copy them. When
    `config/deploy-builder.txt` names a host, only that host's file is copied.
    Secrets, every other section, and the peer's own Herdr endpoints stay as they
    are on the peer. The previous file is kept beside it as

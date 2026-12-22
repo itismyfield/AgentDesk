@@ -167,34 +167,48 @@ class Merge
       (path == HERDR + ["default_endpoint"] && value.is_a?(N::Scalar) && local_endpoint?(value.value))
   end
 
+  # A mapping whose own secret exists only on the canonical node would be half-configured here.
   def secret_missing?(path)
-    @secrets.any? { |name| name.start_with?("#{label(path)}.") }
+    @secrets.any? { |name| name.rpartition(".").first == label(path) }
   end
 
   def call(canon, peer, path = [])
-    wanted = entries(canon)
+    peer = N::Mapping.new if canon.is_a?(N::Mapping) && !peer.is_a?(N::Mapping)
+    base = blank?(canon) && peer.is_a?(N::Mapping) ? N::Mapping.new : canon
+    wanted = entries(base) || ({} if base.children&.empty?)
     current = entries(peer)
-    return canon unless current && canon.class == peer.class && (wanted || canon.children.empty?)
+    return canon unless wanted && current && base.class == peer.class
 
-    wanted ||= {}
     merged = wanted.map do |name, slot|
-      at = child_path(canon, path, name)
+      at = child_path(base, path, name)
       mine = current[name]
       if mine && node_owned?(at, mine.last)
         @node_owned << label(at)
         next mine
       end
-      next if mine.nil? && canon.is_a?(N::Mapping) && secret_missing?(at)
+      absent = slot.last.is_a?(N::Mapping) && !(mine && mine.last.is_a?(N::Mapping))
+      next if absent && base.is_a?(N::Mapping) && secret_missing?(at)
 
-      mine ? slot[0..-2] + [call(slot.last, mine.last, at)] : slot
+      mine || absent ? slot[0..-2] + [call(slot.last, mine && mine.last, at)] : slot
     end
-    extra = (current.keys - wanted.keys).map do |name|
-      at = child_path(peer, path, name)
-      value = current[name].last
-      @node_owned << label(at) if (owned = node_owned?(at, value))
-      current[name] if owned || holds_secret?(value) || (peer.is_a?(N::Mapping) && secret?(name, value))
+    extra = (current.keys - wanted.keys).map { |name| peer_only(peer, child_path(peer, path, name), name, current[name]) }
+    pairs = (merged + extra).compact
+    pairs.empty? && blank?(canon) ? canon : rebuild(base, pairs)
+  end
+
+  # What stays of a setting the canonical node lacks: node-owned parts and secrets with their siblings.
+  def peer_only(parent, path, name, slot)
+    value = slot.last
+    if node_owned?(path, value)
+      @node_owned << label(path)
+      return slot
     end
-    rebuild(canon, (merged + extra).compact)
+    return slot if parent.is_a?(N::Mapping) && secret?(name, value)
+    return (slot if holds_secret?(value)) unless value.is_a?(N::Mapping)
+    return slot if entries(value).any? { |key, child| secret?(key, child.last) }
+
+    kept = call(N::Mapping.new, value, path)
+    slot[0..-2] + [kept] if kept.children.any?
   end
 end
 
@@ -289,7 +303,7 @@ def apply(path, validator)
   merged = merge.call(canon, current)
   changed = differences(current, merged)
   remaining = differences(without_secrets(merged), canon).reject do |name|
-    merge.node_owned.any? { |owned| name == owned || name.start_with?("#{owned}.") }
+    merge.node_owned.any? { |owned| "#{name}.".start_with?("#{owned}.") || owned.start_with?("#{name}.") }
   end
   names("changed", changed)
   names("kept for this node", merge.node_owned)

@@ -652,6 +652,7 @@ echo "▸ [timing] phase=release-staging seconds=$((SECONDS - STAGING_PHASE_STAR
 ACTIVATION_PHASE_STARTED="$SECONDS"
 _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
+_apply_shared_config || exit 1
 
 # Fetch optional evidence while the previous runtime is still serving.
 _prepare_release_source_provenance
