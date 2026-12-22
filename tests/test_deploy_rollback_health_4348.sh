@@ -476,6 +476,7 @@ echo "== Defect 2 — migration sequence parsing =="
 assert_eq "seq of 0079_relay_dead_letter.sql" "79" "$(_migration_seq_from_name '0079_relay_dead_letter.sql')"
 assert_eq "seq of 0080_intake_outbox_provider.sql (octal-safe)" "80" "$(_migration_seq_from_name '0080_intake_outbox_provider.sql')"
 assert_eq "seq of 0100_x.sql" "100" "$(_migration_seq_from_name '0100_x.sql')"
+assert_eq "seq of a timestamp name" "20261222233000" "$(_migration_seq_from_name '20261222233000_x.sql')"
 assert_rc "seq of non-numeric name fails" 1 _migration_seq_from_name "garbage.sql"
 assert_rc "seq of empty name fails" 1 _migration_seq_from_name ""
 
@@ -487,6 +488,7 @@ assert_rc "new 78 vs old 78 → safe" 1 _migration_advanced "0078_a.sql" "0078_b
 # new < old → not advanced → safe.
 assert_rc "new 77 vs old 79 → safe" 1 _migration_advanced "0077_a.sql" "0079_b.sql"
 # Fail closed on unresolved names → treat as advanced (unsafe).
+assert_rc "timestamp vs 0255 → advanced (unsafe)" 0 _migration_advanced "20261222233000_a.sql" "0255_b.sql"
 assert_rc "unresolved new name → unsafe (fail closed)" 0 _migration_advanced "garbage" "0078_b.sql"
 assert_rc "empty old name → unsafe (fail closed)" 0 _migration_advanced "0079_a.sql" ""
 

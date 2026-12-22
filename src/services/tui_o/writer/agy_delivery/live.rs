@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
+use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
@@ -323,11 +323,17 @@ impl<'a> LiveReplay<'a> {
                 .parse::<u64>()
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
-        let with_notice = |mut footer: String| {
+        let with_notice = |mut footer: String, done: bool| {
             if prompt.context_lost {
                 footer.push_str(
                     "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
                 );
+                if done && prompt.recovery_pairs > 0 {
+                    footer.push_str(&format!(
+                        " (최근 대화 {}개를 읽어들였습니다)",
+                        prompt.recovery_pairs
+                    ));
+                }
             }
             if refused {
                 footer.push_str("\n-# ");
@@ -362,7 +368,7 @@ impl<'a> LiveReplay<'a> {
                         conversation: prompt.conversation,
                         sha256: hash(&body),
                         body,
-                        split_version: 1,
+                        split_version: DONE_SPLIT_VERSION,
                     },
                     footer,
                 )
@@ -377,7 +383,8 @@ impl<'a> LiveReplay<'a> {
             .filter_map(|id| id.parse::<u64>().ok())
             .collect::<std::collections::BTreeSet<_>>();
         let steered = prompt.steered.intersection(&registered).copied().collect();
-        self.save_seal(*last_seq, terminal, with_notice(footer), steered)
+        let done = matches!(&terminal, Terminal::Done { .. });
+        self.save_seal(*last_seq, terminal, with_notice(footer, done), steered)
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
