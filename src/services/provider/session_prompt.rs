@@ -10,8 +10,8 @@ use crate::db::provider_session_prompts::{self, SessionPrompt};
 use crate::db::session_transcripts::PreviousProviderSession;
 use crate::domain::memory::AnchorRecord;
 
-type Fallback = Box<dyn Fn(Option<PreviousProviderSession>) -> String + Send + Sync>;
-type OnFresh = Box<dyn FnOnce(&str) + Send>;
+type Fallback = Box<dyn Fn(Option<PreviousProviderSession>) -> (String, usize) + Send + Sync>;
+type OnFresh = Box<dyn FnOnce(&str, Option<usize>) + Send>;
 
 #[derive(Default)]
 struct State {
@@ -57,9 +57,17 @@ pub fn arm(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn arm_fallback(
     token: &CancelToken,
     render: impl Fn(Option<PreviousProviderSession>) -> String + Send + Sync + 'static,
+) {
+    arm_fallback_with_pairs(token, move |previous| (render(previous), 0));
+}
+
+pub fn arm_fallback_with_pairs(
+    token: &CancelToken,
+    render: impl Fn(Option<PreviousProviderSession>) -> (String, usize) + Send + Sync + 'static,
 ) {
     if let Some(capture) = token.prompt_capture.get() {
         let _ = capture.fallback.set(Box::new(render));
@@ -68,10 +76,16 @@ pub fn arm_fallback(
 
 #[cfg(unix)]
 impl CancelToken {
-    pub(crate) fn record_admitted_prompt(&self, session: &str, prompt: Option<&str>, fresh: bool) {
+    pub(crate) fn record_admitted_prompt(
+        &self,
+        session: &str,
+        prompt: Option<&str>,
+        fresh: bool,
+        recovery_pairs: Option<usize>,
+    ) {
         let scope = Scope::enter(self);
         record(prompt, !fresh);
-        observe(self, session);
+        observe_launch(self, session, recovery_pairs);
         scope.success();
     }
 
@@ -91,12 +105,23 @@ impl CancelToken {
         channel: u64,
         previous: Option<(&str, Option<&std::path::Path>)>,
     ) -> Option<String> {
+        self.fallback_instructions_with_pairs(provider, system, channel, previous)
+            .map(|(instructions, _)| instructions)
+    }
+
+    pub(crate) fn fallback_instructions_with_pairs(
+        &self,
+        provider: ProviderKind,
+        system: Option<&str>,
+        channel: u64,
+        previous: Option<(&str, Option<&std::path::Path>)>,
+    ) -> Option<(String, usize)> {
         let capture = self.prompt_capture.get()?;
         if capture.provider != provider.as_str() || capture.channel != channel.to_string() {
             return None;
         }
         let render = capture.fallback.get()?;
-        let reference = render(previous.map(|(id, path)| PreviousProviderSession {
+        let (reference, pairs) = render(previous.map(|(id, path)| PreviousProviderSession {
             provider: capture.provider.clone(),
             session_id: id.to_owned(),
             path: path.map(std::path::Path::to_owned),
@@ -109,11 +134,18 @@ impl CancelToken {
             prompt.push_str("\n\n");
         }
         prompt.push_str(&reference);
-        Some(prompt)
+        Some((prompt, pairs))
     }
 }
 
 pub fn on_fresh_launch(token: &CancelToken, confirmed: impl FnOnce(&str) + Send + 'static) {
+    on_fresh_launch_with_recovery(token, move |prompt, _| confirmed(prompt));
+}
+
+pub fn on_fresh_launch_with_recovery(
+    token: &CancelToken,
+    confirmed: impl FnOnce(&str, Option<usize>) + Send + 'static,
+) {
     if let Some(capture) = token.prompt_capture.get() {
         capture
             .state
@@ -183,6 +215,10 @@ pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions
 }
 
 pub fn observe(token: &CancelToken, session: &str) {
+    observe_launch(token, session, None);
+}
+
+fn observe_launch(token: &CancelToken, session: &str, recovery_pairs: Option<usize>) {
     if let Some(capture) = token.prompt_capture.get() {
         let confirmed = {
             let mut state = capture.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -196,7 +232,7 @@ pub fn observe(token: &CancelToken, session: &str) {
         };
         if let Some((prompt, observers)) = confirmed {
             for observer in observers {
-                observer(&prompt);
+                observer(&prompt, recovery_pairs);
             }
         }
         capture.flush();
