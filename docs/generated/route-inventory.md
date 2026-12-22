@@ -7,7 +7,7 @@
 
 | Method | Path | Handler | Handler Source | Route Decl |
 | --- | --- | --- | --- | --- |
-| `GET` | `/` | `runner_entry` | `src/server/web_surface.rs:59` | `src/server/web_surface.rs:53` |
+| `GET` | `/` | `runner_entry` | `src/server/web_surface.rs:76` | `src/server/web_surface.rs:53` |
 | `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:209` | `src/server/routes/domains/agents.rs:16` |
 | `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:270` | `src/server/routes/domains/agents.rs:16` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:132` | `src/server/routes/domains/agents.rs:21` |
@@ -38,15 +38,15 @@
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:133` | `src/server/routes/domains/analytics.rs:23` |
 | `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:29` | `src/server/routes/domains/access.rs:16` |
 | `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:55` | `src/server/routes/domains/access.rs:19` |
-| `GET` | `/api/campaigns` | `campaigns::list` | `src/server/routes/campaigns.rs:137` | `src/server/routes/domains/admin.rs:18` |
-| `POST` | `/api/campaigns` | `campaigns::create` | `src/server/routes/campaigns.rs:291` | `src/server/routes/domains/admin.rs:18` |
-| `DELETE` | `/api/campaigns/{id}` | `campaigns::delete` | `src/server/routes/campaigns.rs:326` | `src/server/routes/domains/admin.rs:19` |
-| `GET` | `/api/campaigns/{id}` | `campaigns::get` | `src/server/routes/campaigns.rs:226` | `src/server/routes/domains/admin.rs:19` |
-| `PUT` | `/api/campaigns/{id}` | `campaigns::replace` | `src/server/routes/campaigns.rs:309` | `src/server/routes/domains/admin.rs:19` |
+| `GET` | `/api/campaigns` | `campaigns::list` | `src/server/routes/campaigns.rs:135` | `src/server/routes/domains/admin.rs:18` |
+| `POST` | `/api/campaigns` | `campaigns::create` | `src/server/routes/campaigns.rs:282` | `src/server/routes/domains/admin.rs:18` |
+| `DELETE` | `/api/campaigns/{id}` | `campaigns::delete` | `src/server/routes/campaigns.rs:317` | `src/server/routes/domains/admin.rs:19` |
+| `GET` | `/api/campaigns/{id}` | `campaigns::get` | `src/server/routes/campaigns.rs:217` | `src/server/routes/domains/admin.rs:19` |
+| `PUT` | `/api/campaigns/{id}` | `campaigns::replace` | `src/server/routes/campaigns.rs:300` | `src/server/routes/domains/admin.rs:19` |
 | `POST` | `/api/campaigns/{id}/deploy-check/events` | `campaigns::deploy_checks::event` | `src/server/routes/campaigns/deploy_checks.rs:22` | `src/server/routes/domains/admin.rs:60` |
-| `GET` | `/api/campaigns/{id}/history` | `campaigns::history` | `src/server/routes/campaigns.rs:274` | `src/server/routes/domains/admin.rs:25` |
-| `GET` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::get_node` | `src/server/routes/campaigns.rs:342` | `src/server/routes/domains/admin.rs:26` |
-| `PATCH` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::patch_node` | `src/server/routes/campaigns.rs:357` | `src/server/routes/domains/admin.rs:26` |
+| `GET` | `/api/campaigns/{id}/history` | `campaigns::history` | `src/server/routes/campaigns.rs:265` | `src/server/routes/domains/admin.rs:25` |
+| `GET` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::get_node` | `src/server/routes/campaigns.rs:333` | `src/server/routes/domains/admin.rs:26` |
+| `PATCH` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::patch_node` | `src/server/routes/campaigns.rs:348` | `src/server/routes/domains/admin.rs:26` |
 | `GET` | `/api/channels/{channel_id}/monitoring` | `monitoring::list_monitoring` | `src/server/routes/monitoring.rs:61` | `src/server/routes/domains/runtime.rs:119` |
 | `POST` | `/api/channels/{channel_id}/monitoring` | `monitoring::upsert_monitoring` | `src/server/routes/monitoring.rs:21` | `src/server/routes/domains/runtime.rs:119` |
 | `DELETE` | `/api/channels/{channel_id}/monitoring/{key}` | `monitoring::remove_monitoring` | `src/server/routes/monitoring.rs:47` | `src/server/routes/domains/runtime.rs:123` |
@@ -122,7 +122,7 @@
 | `GET` | `/api/health` | `health_api::health_handler` | `src/server/routes/health_api.rs:325` | `src/server/routes/domains/access.rs:15` |
 | `GET` | `/api/health/detail` | `health_api::health_detail_handler` | `src/server/routes/health_api.rs:330` | `src/server/routes/domains/runtime.rs:23` |
 | `GET` | `/api/help` | `docs::api_help` | `src/server/routes/docs.rs:40` | `src/server/routes/domains/ops.rs:120` |
-| `POST` | `/api/herdr/terminate` | `super::super::herdr_terminate::terminate` | `src/server/routes/herdr_terminate.rs:39` | `src/server/routes/domains/runtime.rs:217` |
+| `POST` | `/api/herdr/terminate` | `super::super::herdr_terminate::terminate` | `src/server/routes/herdr_terminate.rs:39` | `src/server/routes/domains/runtime.rs:216` |
 | `GET` | `/api/home/kpi-trends` | `home_metrics::home_kpi_trends` | `src/server/routes/home_metrics.rs:23` | `src/server/routes/domains/admin.rs:87` |
 | `POST` | `/api/hook/reset-status` | `hooks::reset_status` | `src/server/routes/hooks.rs:26` | `src/server/routes/domains/runtime.rs:164` |
 | `DELETE` | `/api/hook/session/{sessionKey}` | `hooks::disconnect_session` | `src/server/routes/hooks.rs:52` | `src/server/routes/domains/runtime.rs:166` |
@@ -207,10 +207,10 @@
 | `GET` | `/api/telemetry/latency-range` | `telemetry_latency::latency_range` | `src/server/routes/telemetry_latency.rs:357` | `src/server/routes/domains/analytics.rs:31` |
 | `GET` | `/api/token-analytics` | `receipt::get_token_analytics` | `src/server/routes/receipt.rs:630` | `src/server/routes/domains/analytics.rs:22` |
 | `POST` | `/api/turns/{channel_id}/cancel` | `queue_api::cancel_turn` | `src/server/routes/queue_api.rs:82` | `src/server/routes/domains/runtime.rs:127` |
-| `DELETE` | `/api/user-session` | `user_session::revoke` | `src/server/routes/user_session.rs:245` | `src/server/routes/domains/runtime.rs:199` |
-| `GET` | `/api/user-session` | `user_session::show` | `src/server/routes/user_session.rs:82` | `src/server/routes/domains/runtime.rs:199` |
-| `POST` | `/api/user-session` | `user_session::issue` | `src/server/routes/user_session.rs:175` | `src/server/routes/domains/runtime.rs:199` |
-| `POST` | `/api/user-session/pairings` | `user_session::open_pairing` | `src/server/routes/user_session.rs:100` | `src/server/routes/domains/runtime.rs:205` |
-| `GET` | `/api/user-session/pairings/{pairing_id}` | `user_session::pairing` | `src/server/routes/user_session.rs:155` | `src/server/routes/domains/runtime.rs:206` |
-| `GET` | `/settings` | `runner_entry` | `src/server/web_surface.rs:59` | `src/server/web_surface.rs:54` |
+| `DELETE` | `/api/user-session` | `user_session::revoke` | `src/server/routes/user_session.rs:249` | `src/server/routes/domains/runtime.rs:199` |
+| `GET` | `/api/user-session` | `user_session::show` | `src/server/routes/user_session.rs:75` | `src/server/routes/domains/runtime.rs:199` |
+| `POST` | `/api/user-session` | `user_session::issue` | `src/server/routes/user_session.rs:182` | `src/server/routes/domains/runtime.rs:199` |
+| `POST` | `/api/user-session/pairings` | `user_session::open_pairing` | `src/server/routes/user_session.rs:93` | `src/server/routes/domains/runtime.rs:205` |
+| `GET` | `/api/user-session/pairings/{pairing_id}` | `user_session::pairing` | `src/server/routes/user_session.rs:162` | `src/server/routes/domains/runtime.rs:206` |
+| `GET` | `/settings` | `runner_entry` | `src/server/web_surface.rs:76` | `src/server/web_surface.rs:54` |
 | `GET` | `/ws` | `ws::ws_handler` | `src/server/ws.rs:22` | `src/server/web_surface.rs:26` |

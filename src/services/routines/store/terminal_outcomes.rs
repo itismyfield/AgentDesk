@@ -139,10 +139,9 @@ impl RoutineStore {
         Ok(())
     }
 
-    pub(in crate::services::routines) async fn enqueue_agent_input(
+    pub(in crate::services::routines) async fn complete_agent_input(
         &self,
         run_id: &str,
-        input: crate::services::message_outbox::OutboxMessage<'_>,
         result: Value,
         checkpoint: Option<Value>,
         next_due_at: Option<DateTime<Utc>>,
@@ -159,7 +158,7 @@ impl RoutineStore {
                 next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
                 ..Default::default()
             },
-            Some(input),
+            Some(true),
             false,
         )
         .await
@@ -179,7 +178,7 @@ impl RoutineStore {
                     pause_routine: true,
                     ..Default::default()
                 },
-                None,
+                Some(false),
                 true,
             )
             .await?
@@ -210,14 +209,15 @@ impl RoutineStore {
         .await
     }
 
-    pub async fn fail_agent_run(
+    pub(in crate::services::routines) async fn fail_agent_run(
         &self,
         run_id: &str,
         error: &str,
         result_json: Option<Value>,
         pause: bool,
-    ) -> Result<bool> {
-        self.close_run(
+        claimed_input: bool,
+    ) -> Result<CloseOutcome> {
+        self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
@@ -234,6 +234,8 @@ impl RoutineStore {
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
                 checkpoint: None,
             },
+            Some(claimed_input),
+            false,
         )
         .await
     }

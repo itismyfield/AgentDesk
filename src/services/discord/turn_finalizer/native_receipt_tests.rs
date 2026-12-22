@@ -317,7 +317,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
             .await
             .unwrap();
         }
-        crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         assert_eq!(
             observed(),
             if expected == ResultKind::Executed {
@@ -556,7 +556,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     ];
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
-    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     let joined = shared
         .turn_view_reconciler
         .ops()
@@ -1480,7 +1480,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     codex_rollout(&f);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     let saved = receipts(&pool, turn).await;
     let completed = shared
         .turn_view_reconciler

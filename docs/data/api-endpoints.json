@@ -3952,7 +3952,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
     "example": {
       "request": {
         "query": {
@@ -3970,6 +3970,7 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "post_prompt": true,
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -4199,7 +4200,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions queue one input to the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -4217,6 +4218,7 @@
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
@@ -4266,6 +4268,12 @@
         "required": false,
         "type": "string"
       },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true (default), or only a start notice when false; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "runner": {
         "description": "Optional QuickJS runner; requires execution_mode. Its script_ref, if supplied, must match the top-level script_ref",
         "location": "body",
@@ -4289,7 +4297,7 @@
   },
   {
     "category": "routines",
-    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, and runner. Agent actions inherit the primary channel and its settings.",
+    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, runner, and configured post_prompt. Agent actions inherit the primary channel and its settings.",
     "example": {
       "request": {
         "path": {
@@ -4299,6 +4307,7 @@
       "response": {
         "routine": {
           "id": "routine-1",
+          "post_prompt": true,
           "script_ref": "daily-summary.js"
         }
       },
@@ -4362,6 +4371,12 @@
         "location": "body",
         "required": false,
         "type": "string|null"
+      },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true, or only a start notice when false. Omit to keep the stored value; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "runner": {
         "description": "QuickJS runner matching script_ref; null and command runners return 422",

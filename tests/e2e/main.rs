@@ -57,6 +57,7 @@ mod scenario {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into())
     }
 
+    const NOTIFY_BOT_ID: u64 = crate::mock_support::BOT_ID + 3;
     const THREAD_ID: u64 = CHANNEL_ID + 20;
     pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
     pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
@@ -88,6 +89,7 @@ mod scenario {
         pub(crate) mock: DiscordMockState,
         origin: String,
         health_url: String,
+        attachment_proxy: Option<(Process, String, String)>,
         server: Option<Process>,
         herdr: Option<Process>,
         transport: tokio::task::JoinHandle<()>,
@@ -320,6 +322,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "new-thread" && kind != "antigravity" {
                 config["runtime"]["herdr_cancel_enabled"] = json!(true);
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["discord"]["bots"]["provider"]["auth"] =
+                    json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
@@ -395,6 +399,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 mock,
                 origin,
                 health_url: format!("http://127.0.0.1:{port}/api/health"),
+                attachment_proxy: None,
                 server: None,
                 herdr: None,
                 transport,
@@ -449,6 +454,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+            }
+            if let Some((_, proxy, cert)) = &self.attachment_proxy {
+                cmd.env("HTTPS_PROXY", proxy)
+                    .env("NO_PROXY", "127.0.0.1,localhost")
+                    .env("SSL_CERT_FILE", cert);
             }
             cmd.arg("dcserver")
                 .env("RUST_MIN_STACK", "8388608")
@@ -1205,8 +1215,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         async fn http_start_and_post(&self, answer: &str, new_session: bool) -> String {
+            self.http_prompt("cold9747", "fixture-9747", answer, new_session)
+                .await
+        }
+
+        async fn http_prompt(
+            &self,
+            prompt: &str,
+            origin_id: &str,
+            answer: &str,
+            new_session: bool,
+        ) -> String {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
-            let mut request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let mut request = json!({"channel_id":self.channel.to_string(),"prompt":prompt,"origin_id":origin_id});
             if new_session {
                 request["new_session"] = json!(true);
             }
@@ -1272,12 +1293,21 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn discord_after_idle_new_session(name: &str) {
-            let t = Self::start(
+            let mut steps = json!({
+                "cold9747":{"answer":"started9284","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
+                "followup9284":{"answer":"delivered9284"}
+            });
+            let thread = name == "new-thread";
+            if thread {
+                steps["alert9284"] = json!({"answer":"notified9284"});
+                steps["upload9284"] = json!({"answer":"attached9284"});
+                steps["http9284"] = json!({"answer":"accepted9284"});
+            }
+            let t = Self::start_with(
+                "claude",
                 name,
-                json!({
-                    "cold9747":{"answer":"started9284","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
-                    "followup9284":{"answer":"delivered9284"}
-                }),
+                json!({"steps":steps,"attachment_proxy":thread}),
+                executable(),
             )
             .await;
             t.http_start_and_post("started9284", true).await;
@@ -1290,31 +1320,78 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .await;
             let event = t.send("followup9284");
             t.visible("delivered9284").await;
-            t.until("Discord turn closed", || t.summaries() == 2).await;
-            t.assert_inputs(&["cold9747", "followup9284"]);
+            let closed = |n: usize| t.summaries() == n && !t.inflight_path().exists();
+            t.until("Discord turn closed", || closed(2)).await;
             t.assert_injection_delay(&event, "followup9284");
+            let mut markers = vec!["cold9747", "followup9284"];
+            let mut answers = vec!["delivered9284"];
+            if thread {
+                let mut alert =
+                    discord_mock::history_message_json(t.mock.message_id(), "alert9284", true);
+                alert["author"] =
+                    crate::mock_support::discord_user_json(NOTIFY_BOT_ID, "notify", true);
+                let alert = t.dispatch_input(alert);
+                t.visible("notified9284").await;
+                t.until("bot turn closed", || closed(3)).await;
+                t.assert_injection_delay(&alert, "alert9284");
+                let mut message =
+                    discord_mock::history_message_json(t.mock.message_id(), "upload9284", false);
+                let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
+                message["attachments"] = json!([{"id":"940632600000060","filename":"one.txt","size":3,"url":url,"proxy_url":url}]);
+                let upload = t.dispatch_input(message);
+                t.visible("attached9284").await;
+                t.until("attachment turn closed", || closed(4)).await;
+                t.assert_injection_delay(&upload, "upload9284");
+                assert!(
+                    t.receipts("inputs")[3]["prompt"]
+                        .as_str()
+                        .unwrap()
+                        .contains("one.txt")
+                );
+                t.http_prompt("http9284", "fixture-9284", "accepted9284", false)
+                    .await;
+                t.until("HTTP follow-up closed", || closed(5)).await;
+                markers.extend(["alert9284", "upload9284", "http9284"]);
+                answers.extend(["notified9284", "attached9284", "accepted9284"]);
+            }
+            t.assert_inputs(&markers);
             let inputs = t.receipts("inputs");
-            assert_eq!(inputs.len(), 2);
-            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
-            assert_eq!(t.count("delivered9284"), 1);
+            assert_eq!(inputs.len(), markers.len());
+            assert!(
+                inputs.iter().all(|input| input["pid"] == inputs[0]["pid"]),
+                "{inputs:?}"
+            );
             let events = fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
-            let mut replies = 0;
+            let mut replies = Vec::new();
             for line in events.lines() {
                 let row: Value = serde_json::from_str(line).unwrap();
                 let event = &row["event"];
                 if event["channel"] == t.channel
                     && let Some(text) = event["post"]["content"].as_str()
                 {
-                    if text.contains("delivered9284") {
-                        replies += 1;
-                    }
+                    replies.extend(
+                        answers
+                            .iter()
+                            .copied()
+                            .filter(|answer| text.contains(*answer)),
+                    );
                     assert!(
-                        !text.contains("이 입력은") && !text.contains("큐에 들어갔습니다"),
+                        ![
+                            "이 입력은",
+                            "큐에 들어갔습니다",
+                            "입력을 보관했어요",
+                            "입력을 보류하고 있습니다"
+                        ]
+                        .iter()
+                        .any(|notice| text.contains(notice)),
                         "{text}"
                     );
                 }
             }
-            assert_eq!(replies, 1);
+            assert_eq!(replies, answers);
+            for answer in answers {
+                assert_eq!(t.count(answer), 1, "{answer}");
+            }
         }
 
         pub(crate) async fn idle_channel_http_start() {
@@ -1631,6 +1708,23 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
             let mut test = Self::configured(name, kind, endpoint).await;
+            if control.get("attachment_proxy") == Some(&Value::Bool(true)) {
+                use std::io::{BufRead, BufReader};
+                let mut proxy = Process(
+                    test.command("/usr/bin/python3".into(), "attachment")
+                        .args(["-c", include_str!("attachment_proxy.py")])
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut line = String::new();
+                BufReader::new(proxy.0.stdout.take().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
+                test.attachment_proxy =
+                    Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
+            }
             let pane_env = if name == "upgrade-thread" {
                 "TMUX_PANE"
             } else {
