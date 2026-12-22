@@ -909,6 +909,16 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (252, &["column:decision_requests.campaign_wait"]),
         (253, &["not_null_column:routines.post_prompt"]),
+        (
+            254,
+            &[
+                "column:decision_requests.expires_at",
+                "column:routine_runs.decision_request_id",
+                "index:idx_routine_runs_decision_request",
+                "function:adk_notify_decision_selected",
+                "trigger:decision_input_events:adk_decision_selected_wakeup",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

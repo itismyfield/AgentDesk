@@ -9,7 +9,7 @@ use axum::{
 use chrono::NaiveDate;
 use regex::Regex;
 
-use super::{AppState, RETENTION_DAYS, database, parse_date};
+use super::{AppState, database, parse_date};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::outbound::image_format;
 
@@ -85,16 +85,13 @@ pub async fn put(
 
 async fn read(state: &AppState, name: &str) -> AppResult<Response> {
     period_end(name)?;
-    let (mime, content): (String, Vec<u8>) = sqlx::query_as(
-        "SELECT mime, content FROM release_note_assets
-         WHERE name = $1 AND period_end >= CURRENT_DATE - $2::int",
-    )
-    .bind(name)
-    .bind(RETENTION_DAYS)
-    .fetch_optional(state.require_pg_pool()?)
-    .await
-    .map_err(database)?
-    .ok_or_else(|| AppError::not_found("release note asset not found"))?;
+    let (mime, content): (String, Vec<u8>) =
+        sqlx::query_as("SELECT mime, content FROM release_note_assets WHERE name = $1")
+            .bind(name)
+            .fetch_optional(state.require_pg_pool()?)
+            .await
+            .map_err(database)?
+            .ok_or_else(|| AppError::not_found("release note asset not found"))?;
     Ok(([(header::CONTENT_TYPE, mime)], content).into_response())
 }
 

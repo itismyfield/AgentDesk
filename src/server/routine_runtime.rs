@@ -59,6 +59,9 @@ pub(super) async fn routine_upkeep_loop(
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
+        if let Err(error) = store.settle_decision_waits().await {
+            tracing::warn!(target: TRACING_TARGET, %error, "routine decision waits not settled");
+        }
         if routines_config.max_due_per_tick > 0
             && boot.elapsed() >= Duration::from_secs(routines_config.startup_grace_secs)
             && let Err(error) = store.seed_due_schedules().await
@@ -386,10 +389,10 @@ async fn scheduler_deadlines(
                  ORDER BY lease_expires_at LIMIT 1) AS lease,
                 (SELECT MIN(updated_at) + ($1::bigint * INTERVAL '1 second')
                  FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
                    AND updated_at >= NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_alert,
                 EXISTS (SELECT 1 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
                         AND updated_at < NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_paused,
                 (SELECT MIN(updated_at) + ($2::bigint * INTERVAL '1 second')
                  FROM routines WHERE $2 IS NOT NULL AND status = 'paused' AND pause_reason = 'failure'
