@@ -177,11 +177,11 @@ async fn create(
         pid: body.pid,
         window_id: body.window_id,
         viewer: None,
-        frame: None,
         seq: 0,
+        content: None,
         resume: Some((request, target.thread)),
     };
-    capture(&sessions, &mut session, StatusCode::OK).await?;
+    capture(&sessions, &mut session).await?;
     sessions.insert(hash, session);
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
     let expires_at = chrono::Utc::now() + chrono::TimeDelta::minutes(10);
@@ -212,7 +212,7 @@ async fn frame(
 ) -> Result<Response, HandoffError> {
     let (_, mut session) = open(&sessions, &id, &headers, peer, true).await?;
     let claimed = session.viewer.is_none().then(new_secret);
-    let response = capture(&sessions, &mut session, StatusCode::OK).await?;
+    let (_, _, response) = capture(&sessions, &mut session).await?;
     if let Some((_, viewer)) = &claimed {
         session.viewer = Some(viewer.clone());
     }
@@ -248,10 +248,10 @@ async fn input(
             if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
                 return Err(HandoffError::BadRequest);
             }
-            let Some((_, width, height)) = session.frame.filter(|frame| frame.0 == frame_seq)
-            else {
-                return capture(&sessions, &mut session, StatusCode::CONFLICT).await;
-            };
+            let (width, height, response) = capture(&sessions, &mut session).await?;
+            if session.seq != frame_seq {
+                return Ok((StatusCode::CONFLICT, response).into_response());
+            }
             let pixel =
                 |point: f64, size: u32| ((point * f64::from(size)).floor() as u32).min(size - 1);
             (
@@ -267,13 +267,13 @@ async fn input(
         }
         _ => return Err(HandoffError::BadRequest),
     };
-    session.frame = None;
     args["session"] = json!(session.driver);
     args["pid"] = json!(session.pid);
     args["window_id"] = json!(session.window_id);
     driver::call(&sessions.driver_bin, tool, args, None).await?;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    capture(&sessions, &mut session, StatusCode::OK).await
+    let (_, _, response) = capture(&sessions, &mut session).await?;
+    Ok(response)
 }
 
 async fn done(
@@ -305,9 +305,7 @@ async fn done(
 async fn capture(
     sessions: &Sessions,
     session: &mut Session,
-    status: StatusCode,
-) -> Result<Response, HandoffError> {
-    session.frame = None;
+) -> Result<(u32, u32, Response), HandoffError> {
     let dir = tempfile::tempdir().map_err(|_| HandoffError::Unavailable)?;
     let path = dir.path().join("window.png");
     let args = json!({
@@ -316,24 +314,37 @@ async fn capture(
     });
     driver::call(&sessions.driver_bin, "get_window_state", args, Some(&path)).await?;
     let png = tokio::fs::read(&path).await.unwrap_or_default();
-    let edge = |at: usize| {
-        png.get(at..at + 4)
-            .and_then(|bytes| Some(u32::from_be_bytes(bytes.try_into().ok()?)))
-            .filter(|edge| (1..=1280).contains(edge))
-    };
-    let signature = png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
-    let (true, Some(width), Some(height)) = (signature, edge(16), edge(20)) else {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|_| HandoffError::Unavailable)?;
+    let (width, height) = reader.info().size();
+    if width > 1280 || height > 1280 || reader.info().animation_control.is_some() {
         return Err(HandoffError::Unavailable);
-    };
-    session.seq += 1;
-    session.frame = Some((session.seq, width, height));
+    }
+    let size = reader
+        .output_buffer_size()
+        .ok_or(HandoffError::Unavailable)?;
+    let mut pixels = vec![0; size];
+    let info = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| HandoffError::Unavailable)?;
+    let hash = Sha256::new()
+        .chain_update(width.to_be_bytes())
+        .chain_update(height.to_be_bytes())
+        .chain_update([info.color_type as u8, info.bit_depth as u8])
+        .chain_update(pixels);
+    let content = Some(hash.finalize().into());
+    if session.content != content {
+        session.content = content;
+        session.seq += 1;
+    }
     let headers = [
         (header::CONTENT_TYPE.as_str(), "image/png".to_owned()),
         ("x-frame-seq", session.seq.to_string()),
         ("x-px-w", width.to_string()),
         ("x-px-h", height.to_string()),
     ];
-    Ok((status, headers, png).into_response())
+    Ok((width, height, (headers, png).into_response()))
 }
 
 fn new_secret() -> (String, String) {
@@ -361,6 +372,7 @@ enum HandoffError {
     WindowClosed,
     DirectOnly,
     InputRefused,
+    NoFocusedTextInput,
 }
 
 impl IntoResponse for HandoffError {
@@ -374,6 +386,7 @@ impl IntoResponse for HandoffError {
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
             Self::InputRefused => (StatusCode::CONFLICT, "input_refused"),
+            Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
         (status, Json(json!({"error": error, "message": message}))).into_response()

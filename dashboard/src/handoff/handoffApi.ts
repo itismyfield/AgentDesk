@@ -80,6 +80,9 @@ export async function requestHandoff(
   if (status === 409 && body?.error === "input_refused") {
     return { refused: "이 부분은 맥에서 직접 해야 해요. 맥에서 해당 창을 열어 누르거나, 여기서 다른 곳을 눌러 주세요." };
   }
+  if (status === 409 && body?.error === "no_focused_text_input") {
+    return { refused: "글자를 넣을 칸을 먼저 탭해 주세요." };
+  }
   if (action === "done" && response.ok) {
     switch (body?.resume_status) {
       case "delivered":

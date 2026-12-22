@@ -624,7 +624,7 @@ mod desktop_handoff {
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import base64, json, sys, time
+import json, struct, sys, time, zlib
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
@@ -639,12 +639,20 @@ if marker.exists():
     time.sleep(1)
 marker = Path(__file__).with_name(tool + ".refuse")
 if marker.exists():
+    marker_code = marker.read_text() or "background_unavailable"
     marker.unlink()
-    print(json.dumps({"code": "background_unavailable"}))
+    print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
 if tool == "get_window_state":
     out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
-    Path(out).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII="))
+    screen = Path(__file__).with_name("screen")
+    state = screen.read_text() if screen.exists() else ""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    header = struct.pack(">IIBBBBB", 3, 2, 8, 0, 0, 0, 0)
+    pixels = bytes([0, int(state == "moved"), 0, 0, 0, 0, 0, 0])
+    data = zlib.compress(pixels, 0 if state == "reencoded" else 6)
+    Path(out).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
 print(json.dumps({"ok": True}))
 "#;
 
@@ -778,10 +786,7 @@ print(json.dumps({"ok": True}))
         }
     }
 
-    #[tokio::test]
-    async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
-        let runtime_root = crate::config::TestRuntimeRootGuard::new();
-        let root = tempfile::tempdir().unwrap();
+    async fn pg_app(root: &std::path::Path) -> (Router, sqlx::PgPool, TestPostgresDb, impl Sized) {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         crate::db::agents::insert_agent_channels_for_tests(
@@ -795,27 +800,44 @@ print(json.dumps({"ok": True}))
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let pane = InjectPane::new(7_896_451, "external");
         pane.set("fail_paste", "");
-        let app = handoff_app(root.path(), Some(pool.clone()), Some(registry), SERVING);
-        let auth = [("authorization", BEARER)];
+        let app = handoff_app(root, Some(pool.clone()), Some(registry), SERVING);
+        (app, pool, db, (pane, runtime))
+    }
+
+    async fn issue(app: &Router) -> String {
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
             "pid": 41, "window_id": 93, "resume_prompt": "Continue after checking the window."
         });
-        let issue = async || {
-            let response = send(&app, "POST", "/api/handoffs", LOCAL, &auth, create.clone()).await;
-            assert_eq!(response.status(), StatusCode::CREATED);
-            let url = json_body(response).await["url"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            let id = url
-                .strip_prefix("http://100.64.0.11:8791/handoff/")
-                .unwrap()
-                .to_owned();
-            assert_eq!(id.len(), 22);
-            format!("/api/handoffs/{id}")
-        };
-        let link = issue().await;
+        let response = send(
+            app,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            create,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let url = json_body(response).await["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id = url
+            .strip_prefix("http://100.64.0.11:8791/handoff/")
+            .unwrap()
+            .to_owned();
+        assert_eq!(id.len(), 22);
+        format!("/api/handoffs/{id}")
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, guards) = pg_app(root.path()).await;
+        let link = issue(&app).await;
+        let auth = [("authorization", BEARER)];
         let active = async || {
             json_body(send(&app, "GET", "/api/handoffs", LOCAL, &auth, Value::Null).await).await["active"].clone()
         };
@@ -842,6 +864,7 @@ print(json.dumps({"ok": True}))
         let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
         assert_eq!(second_device.status(), StatusCode::GONE);
 
+        std::fs::write(root.path().join("screen"), "moved").unwrap();
         let next = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
         assert_eq!(next.status(), StatusCode::OK);
         let stale = send(
@@ -881,6 +904,22 @@ print(json.dumps({"ok": True}))
         assert_eq!(json_body(refused).await["error"], "input_refused");
         let recovered = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
         assert_eq!(recovered.status(), StatusCode::OK);
+        std::fs::write(
+            root.path().join("type_text.refuse"),
+            "no_focused_text_input",
+        )
+        .unwrap();
+        let unfocused = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"text": "fixture"}),
+        )
+        .await;
+        assert_eq!(unfocused.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(unfocused).await["error"], "no_focused_text_input");
         for payload in [
             json!({"u": 0.0, "v": 0.0, "frame_seq": seq, "pid": 99}),
             json!({"text": "fixture", "window_id": 999}),
@@ -983,7 +1022,7 @@ print(json.dumps({"ok": True}))
                 named("press_key").len(),
                 named("end_session").len()
             ),
-            (1, 2, 1)
+            (2, 2, 1)
         );
         assert_eq!(calls.last().unwrap()[0], "end_session");
         let session = &named("end_session")[0][1]["session"];
@@ -996,7 +1035,7 @@ print(json.dumps({"ok": True}))
             assert_eq!(&call[1]["session"], session, "{call}");
         }
 
-        let expiring = issue().await;
+        let expiring = issue(&app).await;
         let restarted = handoff_app(root.path(), Some(pool.clone()), None, SERVING);
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
@@ -1022,7 +1061,93 @@ print(json.dumps({"ok": True}))
         }
         assert_eq!(active().await, 0);
         tokio::time::resume();
-        drop((app, restarted, pane, runtime));
+        drop((app, restarted, guards));
+        pool.close().await;
+        db.drop().await;
+        drop(runtime_root);
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_applies_rapid_taps_in_order_until_the_screen_changes_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, guards) = pg_app(root.path()).await;
+        let link = issue(&app).await;
+        let input = format!("{link}/input");
+        let sequence = |response: &axum::response::Response| -> u64 {
+            response.headers()["x-frame-seq"]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let first = send(
+            &app,
+            "GET",
+            &format!("{link}/frame"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        let seen = sequence(&first);
+        let cookie = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let viewer = [("cookie", cookie.as_str())];
+        let tap = async |u: f64, seq: u64| {
+            let body = json!({"u": u, "v": 0.0, "frame_seq": seq});
+            send(&app, "POST", &input, TAILNET, &viewer, body).await
+        };
+        let taps = [0.0, 0.4, 0.8, 0.4, 0.0];
+        for u in taps {
+            let tapped = tap(u, seen).await;
+            assert_eq!((tapped.status(), sequence(&tapped)), (StatusCode::OK, seen));
+        }
+        std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        assert_eq!(
+            json_body(tap(0.0, seen).await).await["error"],
+            "input_refused"
+        );
+        assert_eq!(tap(0.8, seen).await.status(), StatusCode::OK);
+        std::fs::write(root.path().join("screen"), "moved").unwrap();
+        let changed = tap(0.8, seen).await;
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        assert!(sequence(&changed) > seen);
+        assert_eq!(tap(0.8, seen).await.status(), StatusCode::CONFLICT);
+        std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        assert_eq!(
+            tap(0.0, sequence(&changed)).await.status(),
+            StatusCode::CONFLICT
+        );
+        std::fs::write(root.path().join("screen"), "reencoded").unwrap();
+        let restored = tap(0.8, sequence(&changed)).await;
+        assert_eq!(restored.status(), StatusCode::CONFLICT);
+        assert!(sequence(&restored) > sequence(&changed));
+        std::fs::write(root.path().join("screen"), "").unwrap();
+        let frame = send(
+            &app,
+            "GET",
+            &format!("{link}/frame"),
+            TAILNET,
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(sequence(&frame), sequence(&restored));
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        let clicked: Vec<u64> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call[0] == "click")
+            .map(|call| call[1]["x"].as_u64().unwrap())
+            .collect();
+        assert_eq!(clicked, [0, 1, 2, 1, 0, 0, 2, 0]);
+        drop((app, guards));
         pool.close().await;
         db.drop().await;
         drop(runtime_root);
