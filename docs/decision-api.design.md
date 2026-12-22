@@ -27,7 +27,7 @@
 | `src/services/decision_gate.rs` | 기동 1회 키 조회·메모리 보관·HTTP client·설치된 handle·응답 검증을 소유하는 `adapter(2)` |
 | `src/services/decision_gate/types.rs` | 질문·결과·안전 사유 enum, `vocabulary(0)` |
 | `src/config/decision_gate.rs` | serde 기본값·정책 DTO, `vocabulary(0)` |
-| `src/services/decision_gate.rs` | 설정 DTO와 Scope를 받는 순수 정책 투영 한 곳, `foundation(1)` |
+| `src/services/decision_gate/policy.rs` | 설정 DTO와 Scope를 받는 순수 정책 투영 한 곳, `foundation(1)` |
 | `src/bootstrap.rs:68` | 기존 install 패턴으로 정책 소스와 메모리 키가 든 handle을 설치하는 최종 조립, `assembly(5)` |
 | 소비자별 작은 adapter | 질문 자료 수집·임계값·답 채택·원래 규칙으로의 폴백, `application(3)` |
 
