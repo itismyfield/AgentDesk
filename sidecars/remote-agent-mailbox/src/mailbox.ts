@@ -92,9 +92,9 @@ export class Mailbox {
     }
     return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
   }
-  async write(principal: string, rid: string, kind: 'progress' | 'final', text: string) {
+  async write(principal: string, rid: string, kind: 'progress' | 'final', text: string, leading?: string[]) {
     return this.locks.run(rid, async () => {
-      const intent = this.s.atom(() => this.s.intent(principal, rid, kind, text, this.hooks.now()))
+      const intent = this.s.atom(() => this.s.intent(principal, rid, kind, text, this.hooks.now(), leading))
       const result = typeof intent === 'number' ? intent : await this.send(intent.id)
       this.kick()
       return result

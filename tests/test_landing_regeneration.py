@@ -296,6 +296,49 @@ p.write_text(json.dumps(data)+'\\n')
         self.run_regen()
         self.assertEqual(REGEN.snapshot(self.root), expected)
 
+    def merge_endpoints(self, base: list, ours: list, theirs: list, expected: int) -> str:
+        name = "docs/data/api-endpoints.json"
+        self.git("config", "merge.regen-inventory.driver",
+                 f"bash {ROOT}/scripts/git-merge-regen-inventory.sh %O %A %B %P")
+        for branch, start, rows in (("endpoints", self.base, base), ("theirs", "endpoints", theirs),
+                                    ("ours", "endpoints", ours)):
+            self.git("switch", "-C", branch, start)
+            self.write(".gitattributes", (ROOT / ".gitattributes").read_text())
+            self.write(name, json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+            self.git("add", ".")
+            self.git("commit", "-m", branch)
+        self.git("merge", "--no-edit", "theirs", expected=expected)
+        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout,
+                         f"{name}\n" if expected else "")
+        return (self.root / name).read_text()
+
+    def test_api_endpoint_merge_keeps_independent_changes_from_both_sides(self) -> None:
+        self.assertEqual(
+            self.git("-C", str(ROOT), "check-attr", "merge", "--", "docs/data/api-endpoints.json").stdout,
+            "docs/data/api-endpoints.json: merge: regen-inventory\n")
+        kept, dropped, old, edited, mine, other = (
+            {"description": text, "method": method, "path": path} for text, method, path in (
+                ("유지", "GET", "/kept"), ("dropped", "GET", "/dropped"), ("old", "POST", "/kept"),
+                ("edited", "POST", "/kept"), ("mine", "GET", "/mine"), ("other", "GET", "/other")))
+        merged = self.merge_endpoints([kept, dropped, old], [kept, old, mine],
+                                      [kept, dropped, edited, other], expected=0)
+        self.assertEqual(merged, json.dumps([kept, edited, mine, other], indent=2, ensure_ascii=False) + "\n")
+
+    def test_api_endpoint_merge_rejects_ambiguous_changes(self) -> None:
+        def row(value, path="/same"):
+            return {"example": value, "method": "GET", "path": path}
+
+        for reason, ours, theirs in (
+            ("both edited", [row(True)], [row(1)]),
+            ("edited and deleted", [row("ours")], []),
+            ("duplicate key", [row("base"), row("again")], [row("base"), row("theirs", "/new")]),
+        ):
+            with self.subTest(reason):
+                merged = self.merge_endpoints([row("base")], ours, theirs, expected=1)
+                for marker in ("<<<<<<<", "=======", ">>>>>>>"):
+                    self.assertIn(marker, merged)
+                self.git("merge", "--abort")
+
     def test_landing_prepares_a_pr_head_mergeable_without_the_driver(self) -> None:
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())

@@ -1,4 +1,4 @@
-use super::native_effects::{NativeEffectPorts, capture_evidence};
+use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::{
     native_row_matches,
     native_supply::{
@@ -262,18 +262,52 @@ pub async fn recover_ended(
                 .collect::<Vec<_>>())
         })
         .await?;
+    let mut complete = true;
+    let mut failure = None;
     for (id, keyed) in ended {
-        if keyed {
-            cancel_captured(owner, &shared.provider, channel.get(), &id, true).await?;
-        }
-        if !NativeEffectPorts::new(shared)
-            .drive_execution(owner, &id, true)
-            .await?
-        {
-            return Ok(None);
+        match settle_ended(shared, channel, owner, &id, keyed).await {
+            Ok(settled) => complete &= settled,
+            Err(detail) => {
+                tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
+                failure.get_or_insert(detail);
+                deferred.insert(id);
+            }
         }
     }
-    Ok(Some(deferred))
+    match failure {
+        Some(detail) if clear.is_some() => Err(detail),
+        _ => Ok(complete.then_some(deferred)),
+    }
+}
+
+async fn settle_ended(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    id: &AttemptId,
+    keyed: bool,
+) -> Result<bool, String> {
+    if keyed {
+        cancel_captured(owner, &shared.provider, channel.get(), id, true).await?;
+    }
+    NativeEffectPorts::new(shared)
+        .drive_execution(owner, id, true)
+        .await
+}
+
+pub async fn retry_channels(shared: &Arc<SharedData>) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return;
+    };
+    for channel in owners.delivery_channels() {
+        if let Ok(Some(owner)) = owners.existing(channel).await {
+            drain_reactions(shared, &owner).await;
+            if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
+            {
+                tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
+            }
+        }
+    }
 }
 
 async fn recover_terminated(

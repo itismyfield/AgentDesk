@@ -4,7 +4,8 @@ use std::path::Path;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-use crate::db::decisions::requests::{Image, OptionRow};
+use crate::db::decisions::requests::Image;
+use crate::domain::decision_options::OptionRow;
 
 pub(crate) const RULE: &str = "images: up to 4 static PNG/JPEG files, max 2 MiB each and 16 megapixels, file required (CLI local path, API Base64), optional caption (1–1024 UTF-16 units), place context or option:<key> or omit for end";
 const LIMIT: usize = 2 << 20;

@@ -2,7 +2,7 @@
 //! move; behavior unchanged. Headless agent-turn reserve/start API
 //! (reservation channel/turn-id invariants).
 
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
@@ -137,6 +137,15 @@ pub(crate) struct HttpStart {
 }
 
 impl HttpStart {
+    pub(super) fn shared(&self) -> &SharedData {
+        &self.shared
+    }
+
+    pub(super) fn preserving_prompt_whitespace(mut self) -> Self {
+        self.reservation.inner = self.reservation.inner.preserving_prompt_whitespace();
+        self
+    }
+
     pub(crate) async fn prepare(
         registry: &HealthRegistry,
         channel: ChannelId,
@@ -307,12 +316,28 @@ impl HttpStart {
         self,
         prompt: String,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-        if let Some(thread) = &self.thread {
-            thread
-                .check_ready()
-                .await
-                .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
-        }
+        self.start_after_ready(prompt, std::future::ready(Ok(())))
+            .await
+    }
+
+    pub(super) async fn start_after_ready(
+        self,
+        prompt: String,
+        permit: impl Future<Output = Result<(), router::HeadlessTurnStartError>>,
+    ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
+        ready_then_permit(
+            async {
+                if let Some(thread) = &self.thread {
+                    thread
+                        .check_ready()
+                        .await
+                        .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
+                }
+                Ok(())
+            },
+            permit,
+        )
+        .await?;
         let is_thread = self.thread.is_some();
         let hint = self
             .thread
@@ -329,5 +354,38 @@ impl HttpStart {
             self.reservation,
         )
         .await
+    }
+}
+
+async fn ready_then_permit(
+    ready: impl Future<Output = Result<(), router::HeadlessTurnStartError>>,
+    permit: impl Future<Output = Result<(), router::HeadlessTurnStartError>>,
+) -> Result<(), router::HeadlessTurnStartError> {
+    ready.await?;
+    permit.await
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn final_start_permit_observes_claim_loss_during_readiness() {
+        let live = Cell::new(true);
+        let ready = async {
+            tokio::task::yield_now().await;
+            live.set(false);
+            Ok(())
+        };
+        let denied = router::HeadlessTurnStartError::Conflict("claim lost".into());
+        let permit = async {
+            if live.get() {
+                Ok(())
+            } else {
+                Err(denied.clone())
+            }
+        };
+        assert_eq!(ready_then_permit(ready, permit).await, Err(denied));
     }
 }

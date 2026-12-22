@@ -3952,7 +3952,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
     "example": {
       "request": {
         "query": {
@@ -3970,6 +3970,7 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "post_prompt": true,
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -4199,7 +4200,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions queue one input to the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -4217,6 +4218,7 @@
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
@@ -4266,6 +4268,12 @@
         "required": false,
         "type": "string"
       },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true (default), or only a start notice when false; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "runner": {
         "description": "Optional QuickJS runner; requires execution_mode. Its script_ref, if supplied, must match the top-level script_ref",
         "location": "body",
@@ -4289,7 +4297,7 @@
   },
   {
     "category": "routines",
-    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, and runner. Agent actions inherit the primary channel and its settings.",
+    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, runner, and configured post_prompt. Agent actions inherit the primary channel and its settings.",
     "example": {
       "request": {
         "path": {
@@ -4299,6 +4307,7 @@
       "response": {
         "routine": {
           "id": "routine-1",
+          "post_prompt": true,
           "script_ref": "daily-summary.js"
         }
       },
@@ -4362,6 +4371,12 @@
         "location": "body",
         "required": false,
         "type": "string|null"
+      },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true, or only a start notice when false. Omit to keep the stored value; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "runner": {
         "description": "QuickJS runner matching script_ref; null and command runners return 422",
@@ -5119,7 +5134,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues and assets whose `period_end` is more than 7 calendar days ago; `expired_deleted` counts issues only. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Stored issues and assets are never deleted by age; `expired_deleted` is always 0. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -5206,10 +5221,15 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
+    "description": "List release-note issue summaries, newest `period_end` first, without an age limit. `next_cursor` is null on the last page; otherwise pass it back as `cursor`. A malformed cursor answers 400 with `context.reason` = `invalid_cursor`; restart from the first page.",
     "example": {
-      "request": {},
+      "request": {
+        "query": {
+          "limit": 1
+        }
+      },
       "response": {
+        "next_cursor": "2026-12-03_2026-12-02",
         "notes": [
           {
             "created_at": "2026-12-03T00:00:05Z",
@@ -5225,12 +5245,27 @@
       "status": 200
     },
     "method": "GET",
+    "params": {
+      "cursor": {
+        "description": "Opaque `next_cursor` from the previous page.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "default": 50,
+        "description": "Issues per page, clamped to 1..=200.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/release-notes",
     "subcategory": "analytics"
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
+    "description": "One release-note issue in full (summary fields plus `messages` and `data_model`), whatever its age. Unknown ids answer 404.",
     "error_example": {
       "request": {
         "path": {
@@ -5349,7 +5384,7 @@
   },
   {
     "category": "ops",
-    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets and those whose period_end is more than 7 calendar days ago return 404. The next release-note PUT purges expired assets.",
+    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets return 404. Assets are never deleted by age.",
     "error_example": {
       "request": {
         "path": {

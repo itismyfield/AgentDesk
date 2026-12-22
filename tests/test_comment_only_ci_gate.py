@@ -25,6 +25,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.check_relay_authority_contract import JUDGE_NAME
 from scripts.ci.check_action_pins import pinned_action
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -660,6 +661,7 @@ UPSTREAM_RESULT = re.compile(r"needs\.([A-Za-z0-9_-]+)\.result\s*==\s*'success'"
 
 PR_SCOPE_BASE = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
 PR_SCOPE_CONDITIONS = {
+    "!github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'",
     PR_SCOPE_BASE,
     PR_SCOPE_BASE + " && needs.rust_build.outputs.scope_workers != '[]'",
     PR_SCOPE_BASE + " && (needs.rust_scope.result == 'success' || "
@@ -857,6 +859,8 @@ class WorkflowSimulation:
     def lookup(self, name: str) -> object:
         if name == "github.event.pull_request.draft":
             return False
+        if name in ("github.event.action", "github.event.label.name"):
+            return {"github.event.action": "opened"}.get(name, "")
         if name == "cancelled()":
             return self.run_cancelled
         parts = name.split(".")
@@ -1151,7 +1155,7 @@ class WorkflowWiringTests(unittest.TestCase):
     def test_every_need_failure_cancel_or_unexpected_skip_fails_ci_required(self) -> None:
         # A job timeout reads as `cancelled`; only a skip its filter allows may pass.
         judge = WorkflowSimulation(HEAVY_RAW, "false").jobs[JUDGE]
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertEqual(sorted(set(judge["needs"]) - {"changes"}), sorted(CONTEXTS_OF))
         self.assertEqual(WorkflowSimulation(HEAVY_RAW, "false").gate(), "success")
         for upstream in sorted(CONTEXTS_OF):

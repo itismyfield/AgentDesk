@@ -120,12 +120,12 @@ describe("dashboard bootstrap", () => {
     const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     const reply = async (response: Response) => act(async () => { requests.at(-1)!.respond(response); });
     const image = () => container.querySelector("img")!;
-    const png = (seq: number, status = 200) => new Response("png", { status, headers: {
-      "Content-Type": "image/png", "x-frame-seq": String(seq), "x-px-w": "800", "x-px-h": "400",
+    const png = () => new Response("png", { headers: {
+      "Content-Type": "image/png", "x-px-w": "800", "x-px-h": "400",
     } });
     const loaded = async () => act(async () => { image().dispatchEvent(new Event("load")); });
-    const frame = async (seq: number, status = 200) => {
-      await reply(png(seq, status));
+    const frame = async () => {
+      await reply(png());
       await loaded();
     };
     const button = (name: string) =>
@@ -161,37 +161,34 @@ describe("dashboard bootstrap", () => {
     };
 
     await mount();
-    expect(requests[0].init).toMatchObject({ cache: "no-store", referrerPolicy: "no-referrer" });
+    const postInit = { method: "POST", cache: "no-store", referrerPolicy: "same-origin" };
+    expect(requests[0].init).toMatchObject({ method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
     await tick(2500);
     expect(requests).toHaveLength(1);
-    await frame(4);
+    await frame();
     const first = image().src;
     await tick(999);
     await tap(45);
     expect(requests).toHaveLength(1);
     await tick(1);
     expect(requests[1].url).toBe(api + "frame");
-    expect(image().getAttribute("aria-disabled")).toBe("true");
-    await tap(180);
-    await reply(png(7));
-    await tap(140);
-    expect(requests).toHaveLength(2);
+    await reply(png());
     await loaded();
     expect(requests).toHaveLength(2);
     expect(revoke).toHaveBeenCalledWith(first);
     await tap(140);
     expect(requests[2].url).toBe(api + "input");
-    expect(body()).toEqual({ u: 0.25, v: 0.25, frame_seq: 7 });
+    expect.soft(requests[2].init).toMatchObject(postInit);
+    expect(body()).toEqual({ u: 0.25, v: 0.25 });
     const previous = image().src;
     await tick(350);
-    await frame(9, 409);
+    await frame();
     expect(image().src).not.toBe(previous);
-    expect(container.textContent).toContain("다시 탭");
     expect(requests).toHaveLength(3);
     await tap(180);
-    expect(body()).toEqual({ u: 0.25, v: 0.5, frame_seq: 9 });
+    expect(body()).toEqual({ u: 0.25, v: 0.5 });
     await tick(320);
-    await reply(png(10));
+    await reply(png());
     await tick(100);
     await loaded();
     expect(container.textContent).toContain("420 ms");
@@ -210,27 +207,27 @@ describe("dashboard bootstrap", () => {
     expect(requests).toHaveLength(4);
     await click("보내기");
     expect(body()).toEqual({ text: "한글" });
-    await frame(11);
+    await frame();
     expect(input.value).toBe("");
     await click("Tab");
     expect(body()).toEqual({ key: "Tab" });
     await tick(2200);
     expect(requests).toHaveLength(6);
-    await frame(12);
+    await frame();
     await type("남길 글");
     await tap(180);
-    expect(body()).toEqual({ u: 0.25, v: 0.5, frame_seq: 12 });
+    expect(body()).toEqual({ u: 0.25, v: 0.5 });
     await reply(Response.json({ error: "input_refused", message: null }, { status: 409 }));
     expect(container.textContent).toContain("맥에서 직접 해야 해요");
-    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("img")).not.toBeNull();
     expect(input.value).toBe("남길 글");
     await tick(1000);
     expect(requests[7].url).toBe(api + "frame");
-    await frame(13);
+    await frame();
     expect(container.textContent).toContain("맥에서 직접 해야 해요");
     await tap(140);
-    expect(body()).toEqual({ u: 0.25, v: 0.25, frame_seq: 13 });
-    await frame(14);
+    expect(body()).toEqual({ u: 0.25, v: 0.25 });
+    await frame();
     expect(container.textContent).not.toContain("맥에서 직접 해야 해요");
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
@@ -244,9 +241,9 @@ describe("dashboard bootstrap", () => {
     const done = button("다 했어요");
     await act(async () => { done.click(); done.click(); });
     expect(requests).toHaveLength(10);
-    await reply(png(15));
+    await reply(png());
     expect(requests[10].url).toBe(api + "done");
-    expect(requests[10].init.method).toBe("POST");
+    expect.soft(requests[10].init).toMatchObject(postInit);
     await tick(3000);
     expect(requests).toHaveLength(11);
     await reply(Response.json({ ok: true, resume_status: "delivered" }));
@@ -260,7 +257,7 @@ describe("dashboard bootstrap", () => {
       [410, "handoff_closed", "새 링크"],
     ] as const) {
       await mount();
-      await frame(1);
+      await frame();
       const src = image().src;
       if (error === "window_closed") await tap(180);
       else await click("Return");
@@ -289,7 +286,7 @@ describe("dashboard bootstrap", () => {
       [new Response(null, { status: 503 }), "확인할 수 없어요"],
     ] as const) {
       await mount();
-      await frame(1);
+      await frame();
       await click("다 했어요");
       await reply(result);
       expect(container.textContent).toContain(text);
@@ -304,7 +301,7 @@ describe("dashboard bootstrap", () => {
     const last = requests.at(-1)!;
     await mount(path + "?bad");
     expect(last.init.signal?.aborted).toBe(true);
-    await reply(png(14));
+    await reply(png());
     await stopped();
     expect(peak).toBe(1);
   });

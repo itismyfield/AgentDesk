@@ -1,3 +1,4 @@
+mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
 mod terminal_outcomes;
@@ -36,6 +37,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::db::decisions::requests::NewRequest;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
 
 use super::execution_mode::{ExecutionDefinition, ProviderChoice};
@@ -52,6 +54,7 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 /// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
+pub const PAUSE_REASON_DECISION: &str = "decision";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
     terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
@@ -150,6 +153,7 @@ pub struct NewRoutine {
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
+    pub post_prompt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -163,6 +167,7 @@ pub struct RoutinePatch {
     pub checkpoint: Option<Option<Value>>,
     pub discord_thread_id: Option<Option<String>>,
     pub timeout_secs: Option<Option<i32>>,
+    pub post_prompt: Option<bool>,
     #[serde(skip)]
     pub execution_definition: Option<ExecutionDefinition>,
     pub headless_failure_notice_limit: Option<i32>,
@@ -211,11 +216,11 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                   in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -236,7 +241,7 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                   in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
@@ -563,6 +568,7 @@ struct CloseRun<'a> {
     next_due_at: NextDueAtUpdate,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
+    decision: Option<&'a NewRequest<'a>>,
 }
 
 impl RoutineStore {
@@ -649,6 +655,21 @@ impl RoutineStore {
         run_id: &str,
     ) -> Result<bool> {
         self.extend_run_lease(run_id, true).await
+    }
+
+    pub(in crate::services::routines) async fn input_admission_live(
+        &self,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+             WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
+             AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()))",
+        )
+        .bind(run_id)
+        .fetch_one(self.pool())
+        .await?)
     }
 
     async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {
