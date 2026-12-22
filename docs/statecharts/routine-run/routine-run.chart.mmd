@@ -1,19 +1,19 @@
 stateDiagram-v2
     [*] --> Due
-    Due --> Claimed: claim due locally on selected node or manual run
-    Due --> Expired: deadline reached without an in-flight run
+    Due --> Claimed: local node claims the due run
+    Due --> Expired: wake-watch reaches deadline
     Claimed --> Terminal: window or quiet gate skips check
     Claimed --> Terminal: script completes or reports no new input
-    Claimed --> Prepared: channel target or new routine thread
-    Claimed --> Terminal: failure or expired claim
-    Prepared --> Terminal: atomically enqueue Announce and commit checkpoint
-    Prepared --> Terminal: rollback or interruption without outbox input
-    Prepared --> Locked: wake-watch settlement locks run
-    Locked --> Staged: clock before deadline; stage Announce in savepoint
-    Locked --> Expired: clock at or past deadline
-    Staged --> Expired: fresh clock at or past deadline; rollback savepoint
-    Staged --> Accepted: fresh clock before deadline
-    Accepted --> Terminal: rollback before commit; no visible input
-    Accepted --> Completed: commit Announce and pause one-shot together
-    Completed --> Sent: ordinary outbox may send after the deadline
-    Terminal --> Due: next run
+    Claimed --> Prepared: action resolves target channel or fresh thread
+    Claimed --> Expired: wake-watch expires before submit
+    Claimed --> Terminal: failure or interruption
+    Prepared --> Prepared: best-effort prompt notice succeeds or fails without admitting input
+    Prepared --> Expired: wake-watch expires before submit
+    Prepared --> Terminal: failure or interruption
+    Prepared --> Submitted: submit using live claim, before wake-watch deadline
+    Submitted --> Terminal: admission refused or crash before confirmed receipt
+    Submitted --> Admitted: turn start accepted
+    Admitted --> Terminal: commit checkpoint and quiet marker
+    Admitted --> Terminal: crash before commit; interrupted, receipt may survive
+    Admitted --> Completed: commit one-shot result and pause
+    Terminal --> Due: next run if still active

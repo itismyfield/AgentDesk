@@ -81,13 +81,13 @@ impl RoutineStore {
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at
+                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                      in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
                       created_at, updated_at
             "#,
         )
@@ -112,6 +112,7 @@ impl RoutineStore {
         .bind(lifecycle.wake_on_check)
         .bind(lifecycle.one_shot)
         .bind(lifecycle.expires_at)
+        .bind(new_routine.post_prompt.unwrap_or(true))
         .fetch_one(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))
@@ -196,6 +197,7 @@ impl RoutineStore {
                               THEN $19 || jsonb_build_object('$adk', runner->'$adk')
                               ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
+                post_prompt = COALESCE($25, post_prompt),
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
@@ -203,7 +205,7 @@ impl RoutineStore {
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
+                      in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
                       created_at, updated_at
             "#,
         )
@@ -235,6 +237,7 @@ impl RoutineStore {
         .bind(choice.is_some())
         .bind(choice.as_ref().and_then(|choice| choice.provider.clone()))
         .bind(choice.and_then(|choice| choice.model))
+        .bind(patch.post_prompt)
         .fetch_optional(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))

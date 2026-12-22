@@ -456,6 +456,110 @@ fn external_herdr_http_start_executes_once_pg() {
 }
 
 #[test]
+fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
+    use crate::services::routines::{
+        NewRoutine, RoutineScriptLoader, RoutineStore,
+        discord_port::{
+            RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest, RoutineTurnStartStatus,
+        },
+        execute_claimed_script_run,
+        execution_mode::{ExecutionDefinition, RoutineExecutionMode, RunnerSpec},
+    };
+    use discord::queue_io::input_owner::{origin::InputOrigin, routine::synthetic_original};
+
+    let fx = Fixture::new("routine-port-start", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let before = fx.rig.sends().len();
+    let _registry_guard = fx.rig.registry_on_this_thread();
+    let _admission_guard = open_admission();
+    let intake = Intake::new(&fx, &started);
+    let heads = answer_input(&fx, &intake, &started);
+    intake.runtime.block_on(async {
+        let _app = app(&fx, &intake).await;
+        intake.shared.settings.write().await.allowed_channel_ids.push(CHANNEL);
+        let registry = HealthRegistry::new();
+        registry.register("claude".into(), intake.shared.clone()).await;
+        intake.writer_gate.uncertain_for_test();
+
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("long-prompt.js");
+        let prompt = format!("  시작{}끝  \n", "가".repeat(3192));
+        assert_eq!(prompt.chars().count(), 3200);
+        let literal = serde_json::to_string(&prompt).unwrap();
+        std::fs::write(&script, format!(
+            "agentdesk.routines.register({{name:'long',tick(){{return {{action:'agent',prompt:{literal}}};}}}});"
+        )).unwrap();
+        let loader = RoutineScriptLoader::new().unwrap();
+        let script_ref = loader.load_script(temp.path(), &script).unwrap();
+        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(fx.pool.clone()), "UTC", 256 * 1024,
+        );
+        let definition = ExecutionDefinition {
+            mode: RoutineExecutionMode::Channel,
+            runner: RunnerSpec::quickjs(&script_ref),
+        };
+        let routine = store.attach_routine_with_execution(NewRoutine {
+            agent_id: Some("busy-entry".into()),
+            fallback_agent_id: None,
+            max_retries: Some(0),
+            script_ref: Some(script_ref),
+            name: "long".into(),
+            status: None,
+            execution_strategy: "fresh".into(),
+            schedule: None,
+            next_due_at: None,
+            checkpoint: None,
+            discord_thread_id: None,
+            timeout_secs: None,
+            post_prompt: Some(false),
+        }, Some(&definition), 3).await.unwrap();
+        let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        let run_id = claimed.run_id.clone();
+        let origin = format!("routine:{}:run:{run_id}", routine.id);
+        let outcome = discord::OWNER_ADOPTS_FOR_TEST.scope(true, execute_claimed_script_run(
+            &store, &loader, Some(&registry), claimed, false, None,
+        )).await.unwrap().unwrap();
+        assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+        let result = outcome.result_json.unwrap();
+        assert_eq!(result["start_status"], "accepted");
+        let metadata = json!({"human_input":{"origin_id":origin}});
+        let (message, ticket) = InputOrigin::stable_identity(CHANNEL, Some("routine-runtime"), Some(&metadata)).unwrap();
+        let expected_turn = format!("discord:{CHANNEL}:{message}");
+        assert_eq!(result["turn_id"], expected_turn);
+        let (original, _) = synthetic_original(&expected_turn, CHANNEL, &prompt, 1).unwrap();
+        let saved = intake.mailbox.v2_admission_context(original, ticket).await.unwrap().unwrap();
+        assert_eq!(saved["source"], "routine-runtime");
+        assert_eq!(saved["metadata"], metadata);
+        assert_eq!(saved["preserve_prompt_whitespace"], true);
+
+        let admission = RoutineInputClaim::for_test(store.clone(), run_id);
+        assert!(admission.check().await.is_err());
+        let target = registry.input_target("claude", CHANNEL, false).await.unwrap();
+        let repeated = discord::OWNER_ADOPTS_FOR_TEST.scope(true, registry.start_agent_turn(
+            &target,
+            RoutineTurnStartRequest {
+                admission, provider: "claude".into(), channel_id: CHANNEL, parent_channel_id: CHANNEL,
+                prompt: prompt.clone(), origin_id: origin,
+            },
+        )).await.unwrap();
+        assert_eq!(repeated.turn_id, expected_turn);
+        assert_eq!(repeated.status, RoutineTurnStartStatus::Accepted);
+        let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(state["admission_receipts"].as_array().unwrap().len(), 1);
+        assert_eq!(state["items"].as_array().unwrap().len(), 1);
+        assert_eq!(fx.rig.sends().len(), before);
+
+        intake.writer_gate.acquired();
+        completed(&intake, 1).await;
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len(), before + 2);
+        let pasted = sends[before]["text"].as_str().unwrap();
+        assert_eq!(pasted.matches(prompt.as_str()).count(), 1);
+        assert_eq!(heads.lock().unwrap().len(), 2);
+    });
+}
+
+#[test]
 fn external_herdr_http_refusals_do_not_claim_the_guid_pg() {
     let fx = Fixture::new("http-refusals", None);
     let launcher = Arc::new(Launcher::default());

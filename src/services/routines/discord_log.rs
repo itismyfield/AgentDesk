@@ -11,6 +11,7 @@ use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
 use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
+use super::text::compact;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "discord_log/test_support.rs"]
@@ -815,6 +816,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,
@@ -893,6 +895,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,
@@ -941,6 +944,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,
@@ -999,6 +1003,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,
@@ -1043,6 +1048,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,
@@ -1090,6 +1096,7 @@ mod tests {
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,
+            post_prompt: true,
             wake_on_check: false,
             one_shot: false,
             expires_at: None,

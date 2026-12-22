@@ -1,16 +1,11 @@
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
-use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::{HealthRegistry, resolve_bot_http};
-use crate::services::discord::SharedData;
+use super::HealthRegistry;
 use crate::services::provider::ProviderKind;
 use crate::services::routines::RoutineDiscordLogger;
-use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget,
-};
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 
 pub(crate) fn routine_bot_http_port(
     registry: Option<&HealthRegistry>,
@@ -88,76 +83,6 @@ async fn routine_bot_hash(
         }
     }
     bot.map(|runtime| runtime.token_hash.clone())
-}
-
-impl RoutineBotHttpPort for HealthRegistry {
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(resolve_bot_http(self, bot))
-    }
-
-    fn input_target<'a>(
-        &'a self,
-        provider: &'a str,
-        parent_channel_id: u64,
-        thread: bool,
-    ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
-        Box::pin(async move {
-            let kind = ProviderKind::from_str(provider)
-                .ok_or_else(|| anyhow::anyhow!("unknown routine channel provider"))?;
-            let owner = super::runtime_resolve::resolve_direct_channel_shared(
-                self,
-                ChannelId::new(parent_channel_id),
-                &kind,
-            )
-            .await
-            .map_err(anyhow::Error::msg)?;
-            let thread_http = if thread {
-                let http = owner
-                    .serenity_http_or_token_fallback()
-                    .ok_or_else(|| anyhow::anyhow!("routine thread parent unavailable"))?;
-                let parent = ChannelId::new(parent_channel_id);
-                let name =
-                    crate::services::discord::session_runtime::resolve_channel_name(&http, parent)
-                        .await?;
-                if !crate::services::discord::agentdesk_config::thread_inheritance_enabled(
-                    parent,
-                    name.as_deref(),
-                ) {
-                    anyhow::bail!("routine thread does not inherit the parent channel policy");
-                }
-                Some(http)
-            } else {
-                None
-            };
-            let mention = owner_mention(&owner, parent_channel_id).await?;
-            Ok(RoutineInputTarget {
-                mention,
-                thread_http,
-            })
-        })
-    }
-}
-
-async fn owner_mention(owner: &SharedData, parent_channel_id: u64) -> anyhow::Result<Option<u64>> {
-    if !owner
-        .settings
-        .read()
-        .await
-        .require_mention_channel_ids
-        .contains(&parent_channel_id)
-    {
-        return Ok(None);
-    }
-    if let Some(ctx) = owner.http.cached_serenity_ctx.get() {
-        let id = ctx.cache.current_user().id.get();
-        if id != 0 {
-            return Ok(Some(id));
-        }
-    }
-    let http = owner
-        .serenity_http_or_token_fallback()
-        .ok_or_else(|| anyhow::anyhow!("channel owner Discord identity unavailable"))?;
-    Ok(Some(http.get_current_user().await?.id.get()))
 }
 
 pub(crate) fn build_routine_discord_logger(
