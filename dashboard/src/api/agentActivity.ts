@@ -3,7 +3,7 @@ import type * as Wire from "./generated/dashboardResponses";
 import type { AgentTimelineEvent, AgentTurnResponse, AgentTurnStopResponse } from "./generated/dashboardResponses";
 import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions, type WireInput } from "./httpClient";
+import { request, type RequestOptions, type WireInput } from "./httpClient";
 
 export type { AgentTurnStopResponse as StopAgentTurnResponse };
 

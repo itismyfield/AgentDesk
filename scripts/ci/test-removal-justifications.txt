@@ -13,6 +13,7 @@
 # Python WaitTimeoutClassification.test_e51_report_events_classify_as_queue_blocked_not_started (partial replays) | removed | keep-essential-tests-1202 (#8476): keep the complete incident replay and use the dedicated health-only and watcher-only tests for isolated evidence.
 # Python FastCheckCiWiringTests.test_cross_os_derived_selectors_match_source | removed | #9549: 선택자 목록의 문자열·순서 일치는 실제 소비자 누락을 뜻하지 않으며 전체 소스와 릴레이 소비자의 Windows 선택 시험은 유지한다.
 # Python ExitBranchTests.test_ci_below_baseline_fails | removed | #9549: 감소를 거절하는 옛 CI 계약 대신 기존 시험이 감소 NOTE와 초과 FAIL을 각각 검증한다.
+# Python MessageOutboxInsertAuditTests.test_circuit_authority_fixture_is_allowed | removed | #9307: 허용하던 펜스 시험 파일을 삭제해 예외도 없앴다.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
@@ -22,6 +23,8 @@
 adk-discord services::discord::formatting::restart_marker::tests::rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations | removed | [platform=windows] The test calls the Unix-only tmux_restart_handoff module, which causes E0433 when compiling adk-discord lib tests for Windows. The test remains enabled on Linux and macOS (Refs #8705).
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::message_outbox_circuit_authority_tests::fence_live_lease_clears_and_stamps_pg | removed | #9307: 모듈 삭제, 점유 유지 행의 발송은 drain_skips_a_row_reclaimed_before_delivery_pg가 본다
+adk-engine services::message_outbox_circuit_authority_tests::fence_stale_lease_is_noop_pg | removed | #9307: 모듈 삭제, 점유를 잃은 행의 발송 차단은 drain_skips_a_row_reclaimed_before_delivery_pg가 본다
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex_tui::host_input::tests::persisted_input_refuses_legacy_and_rejects_unregistered_markers | removed | Refs #10162: non_tmux_targets_get_no_keys now checks both persisted markers as well as the refusal and absence of writes.
 adk-runtime services::tui_o::store::codex_provenance::p5a2_tests::p5a2_schema1_readback_is_owned_and_read_only | removed | keep-essential-tests-1202: 6범주 밖

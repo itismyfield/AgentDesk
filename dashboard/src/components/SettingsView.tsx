@@ -7,25 +7,25 @@ import { CardBoundary } from "./common/CardBoundary";
 import { Cap } from "./common/KitPrimitives";
 import { Modal } from "./common/overlay/Modal";
 import { connectionItems, connectionStatusRows } from "./settings/SettingsConnectionsModel";
-import { SETTINGS_CATEGORIES, type SettingsCategory } from "./settings/SettingsCopy";
+import { SETTINGS_CATEGORIES } from "./settings/SettingsCopy";
 import { SettingsMachinePanel } from "./settings/SettingsMachinePanel";
 import {
-  SETTINGS_CATEGORY_QUERY_KEY,
-  appItems,
-  catalogCounts,
-  configItems,
-  configValue,
-  draftProblem,
-  filterCatalog,
-  resetsOnRestart,
-  resolveCategory,
-  runtimeItems,
-  runtimeValue,
-  sortCatalog,
-  type CatalogItem,
-  type CategoryFilter,
-  type PendingDangerousSave,
-  type SettingsNotificationType,
+SETTINGS_CATEGORY_QUERY_KEY,
+appItems,
+catalogCounts,
+configItems,
+configValue,
+draftProblem,
+filterCatalog,
+resetsOnRestart,
+resolveCategory,
+runtimeItems,
+runtimeValue,
+sortCatalog,
+type CatalogItem,
+type CategoryFilter,
+type PendingDangerousSave,
+type SettingsNotificationType,
 } from "./settings/SettingsModel";
 import { SettingsEditSheet, SettingsPhoneCatalog } from "./settings/SettingsNavigation";
 import { SettingsOnboardingOverlay } from "./settings/SettingsOnboardingOverlay";

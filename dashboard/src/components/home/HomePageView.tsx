@@ -29,6 +29,7 @@ import {
   useAgentTurns,
   usePolled,
 } from "./useHomeData";
+import { useOpenDecisions } from "../decisions/decisionModel";
 import { useProjectScope } from "../projects/workspaces";
 import { CardBoundary } from "../common/CardBoundary";
 
@@ -53,6 +54,7 @@ export default function HomePageView({
   const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
   const campaigns = shared ?? ownCampaigns;
   const workspaceCampaigns = scope && campaigns.data ? { ...campaigns, data: { legacy: scope.projects } } : campaigns;
+  const decisions = useOpenDecisions();
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
   const runtime = usePolled(loadRuntimeConfig, 300_000);
@@ -84,11 +86,12 @@ export default function HomePageView({
   const todo = useMemo(
     () =>
       buildTodoItems({
+        decisions: decisions.data?.decisions,
         legacy: campaigns.data?.legacy,
         tr,
         isKo,
       }),
-    [campaigns.data, tr, isKo],
+    [decisions.data, campaigns.data, tr, isKo],
   );
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
@@ -186,7 +189,8 @@ export default function HomePageView({
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
   const campaignsSource = campaignTodoSource(campaigns);
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok";
+  const decisionsSource = decisions.isError ? "failed" : decisions.data ? "ok" : "loading";
+  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok" && decisionsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
@@ -202,8 +206,8 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
@@ -220,8 +224,8 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
+              decisions={decisionsSource}
               campaigns={campaignsSource}
-              isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
