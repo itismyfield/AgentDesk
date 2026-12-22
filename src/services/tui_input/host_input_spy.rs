@@ -124,7 +124,6 @@ impl Spy {
         !state.dead
     }
 
-
     #[cfg(unix)]
     pub(crate) fn retire(&mut self, reason_code: &str, reason: &str) {
         self.0
