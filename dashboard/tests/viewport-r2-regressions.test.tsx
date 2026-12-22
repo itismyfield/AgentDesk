@@ -297,8 +297,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
             },
           ]}
           borderInput=""
-          borderLight=""
-          btnPrimary=""
+          btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
           btnSecondary=""
           btnSmall=""
           customDesc=""
@@ -309,6 +308,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           generateAiPrompt={asyncNoop}
           generatingPrompt={false}
           goToStep={noop}
+          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
           labelStyle=""
           removeAgent={noop}
           selectTemplate={noop}
@@ -327,7 +327,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         <Step4ChannelSetup
           actionRow=""
           borderInput=""
-          borderLight=""
           btnPrimary=""
           btnSecondary=""
           channelAssignments={[
@@ -344,7 +343,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           guild={undefined}
           guilds={[]}
           hasSelectedGuild={false}
-          inputStyle=""
+          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
           labelStyle=""
           selectedGuild=""
           setChannelAssignments={noop}
@@ -357,12 +356,12 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       </>,
     );
 
-    const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "+ Add",
+    const nextButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "Next",
     )!;
-    expect(addButton.className).toContain("bg-[var(--accent)]");
-    expect(addButton.className).toContain("text-[var(--accent-ink)]");
-    expect(addButton.className).not.toContain("bg-indigo-600");
+    expect(nextButton.className).toContain("bg-[var(--accent)]");
+    expect(nextButton.className).toContain("text-[var(--accent-ink)]");
+    expect(nextButton.className).toContain("max-[899px]:min-h-11");
 
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(textarea.getAttribute("aria-label")).toBe("System prompt for Reviewer");

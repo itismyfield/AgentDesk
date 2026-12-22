@@ -3,9 +3,9 @@
 type Tr = (ko: string, en: string) => string;
 
 export const SETTINGS_CATEGORIES = [
-  { id: "context", ko: "컨텍스트", en: "Context" },
-  { id: "usage", ko: "사용량", en: "Usage" },
   { id: "system", ko: "시스템", en: "System" },
+  { id: "usage", ko: "사용량", en: "Usage" },
+  { id: "context", ko: "컨텍스트", en: "Context" },
   { id: "connections", ko: "연결", en: "Connections" },
   { id: "other", ko: "기타", en: "Other" },
 ] as const;

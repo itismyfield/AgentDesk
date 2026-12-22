@@ -108,13 +108,14 @@ export function SettingsOnboardingOverlay({
 
   return createPortal(
     <div ref={rootRef} className="fixed inset-0 z-[90] overflow-y-auto bg-[var(--bg)] text-[var(--fg)]" role="dialog" aria-modal="true" aria-label={tr("초기 설정", "Initial setup")}>
-      <div className="flex min-h-dvh items-start justify-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] px-[max(0.75rem,env(safe-area-inset-left))]">
-        <div ref={onboardingDialogRef} className="w-full max-w-3xl">
-          <div className="mb-2 flex justify-end px-4">
-            <SettingsButton ref={onboardingCloseButtonRef} variant="secondary" onClick={onClose}>
-              {tr("닫기", "Close")}
-            </SettingsButton>
-          </div>
+      <div ref={onboardingDialogRef} className="flex min-h-dvh flex-col pt-[env(safe-area-inset-top)] pb-[max(2.5rem,env(safe-area-inset-bottom))]">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <span className="text-[13.5px] leading-5 font-semibold text-[var(--fg)]">{tr("AgentDesk 처음 설정", "AgentDesk setup")}</span>
+          <SettingsButton ref={onboardingCloseButtonRef} variant="ghost" size="sm" onClick={onClose}>
+            {tr("닫기", "Close")}
+          </SettingsButton>
+        </div>
+        <div className="flex-1 px-4 pt-[clamp(0.5rem,4vh,3rem)]">
           <Suspense fallback={<div role="status" className="py-8 text-center text-[13px] text-[var(--fg-muted)]">{tr("불러오는 중…", "Loading…")}</div>}>
             <OnboardingWizard
               isKo={isKo}

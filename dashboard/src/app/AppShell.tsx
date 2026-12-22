@@ -483,11 +483,6 @@ export default function AppShell({
     applyShellThemePreference(activeTheme === "dark" ? "light" : "dark");
   }, [applyShellThemePreference, resolvedTheme]);
 
-  const syncedSettings = useMemo(
-    () => (settings.theme === themePreference ? settings : { ...settings, theme: themePreference }),
-    [settings, themePreference],
-  );
-
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarOverride((prev) => {
       const currentlyCollapsed = prev !== null ? prev === "collapsed" : isTabletRailViewport;
@@ -667,7 +662,7 @@ export default function AppShell({
                         openDefaultAgentInfo,
                         pushNotification,
                         setAgentsPageTab,
-                        settings: syncedSettings,
+                        settings,
                         stats,
                         updateNotification,
                         visibleDispatchedSessions,
