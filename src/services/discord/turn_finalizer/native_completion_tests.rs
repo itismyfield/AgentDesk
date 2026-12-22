@@ -498,24 +498,35 @@ mod work_dispatch {
         .execute(&fixture.pool)
         .await
         .unwrap();
-        let transcript = fixture.root.join("restarted-source.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        let (dev, ino) =
-            crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
-        let mut source = crate::domain::human_input::native_source::Source {
-            target: json!({
-                "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
-            }),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
-            file: [dev, ino],
-            offset: 0,
-            binding_watermark: None,
+        let make_source = |name: &str| {
+            let transcript = fixture.root.join(name);
+            std::fs::write(&transcript, "").unwrap();
+            let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+                &transcript.metadata().unwrap(),
+            );
+            crate::domain::human_input::native_source::Source {
+                target: json!({
+                    "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+                }),
+                provider: "claude".into(),
+                session_id: "native".into(),
+                transcript,
+                file: [dev, ino],
+                offset: 0,
+                binding_watermark: None,
+            }
         };
         use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
-        let committed = matches!(channel - T2_CHANNEL, 3 | 6);
-        let mut prior = source.clone();
+        let committed = matches!(variant, 3 | 6);
+        let mut source = make_source("restarted-source.jsonl");
+        let mut prior = if matches!(variant, 2 | 5) {
+            make_source("previous-source.jsonl")
+        } else {
+            source.clone()
+        };
+        if variant == 2 {
+            prior.target["owner"] = json!("AgentDesk-claude-before-rename");
+        }
         prior.target["execution_nonce"] = json!("previous-execution");
         let recent = (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22;
         let (old, old_key) = r3_reserve_at(
@@ -528,6 +539,16 @@ mod work_dispatch {
             true,
         )
         .await;
+        if matches!(variant, 2 | 5) {
+            shared
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .bind_source_for_tests(channel, &old, prior.clone(), 1)
+                .await
+                .unwrap();
+        }
         r3_keyed(&shared, channel, &old, &old_key).await;
         let clear_idle = async |shared: &Arc<SharedData>| {
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
@@ -616,13 +637,36 @@ mod work_dispatch {
                 return;
             }
         }
-        if channel == T2_CHANNEL + 5 {
+        let delete_session = async || {
             let deleted = sqlx::query("DELETE FROM sessions WHERE session_key = $1")
                 .bind(&locator)
                 .execute(&fixture.pool)
                 .await
                 .unwrap();
             assert_eq!(deleted.rows_affected(), 1);
+        };
+        if variant == 5 {
+            delete_session().await;
+        }
+        if matches!(variant, 2 | 5) {
+            retry(&shared).await;
+            let owner = super::super::native_redesign_red::r3_channel(&shared, channel).await;
+            let state = owner.lock().await;
+            let phase = &state.settlement().attempt(&old).unwrap().phase;
+            assert!(
+                matches!(
+                    phase,
+                    AttemptPhase::Retired {
+                        disposition: Disposition::Cancelled,
+                        ..
+                    }
+                ),
+                "variant {variant} after retry: {phase:?}"
+            );
+            assert!(!state.settlement().queue_eligible(&old));
+            assert!(rig.writes().is_empty());
+        }
+        if variant == 5 {
             clear_idle(&shared).await;
             return;
         }
@@ -734,15 +778,27 @@ mod work_dispatch {
                 AttemptPhase::Retired { .. }
             ));
             drop(state);
-            if variant == 12 {
-                tmux.mark_dead_pane();
+            if variant == 10 {
+                delete_session().await;
                 retry(&shared).await;
-                let state = owner.lock().await;
                 assert!(matches!(
-                    state.settlement().attempt(&attempt).unwrap().phase,
-                    AttemptPhase::Retired { .. }
+                    owner
+                        .lock()
+                        .await
+                        .settlement()
+                        .attempt(&attempt)
+                        .unwrap()
+                        .phase,
+                    AttemptPhase::Keyed { .. }
                 ));
             }
+            tmux.mark_dead_pane();
+            retry(&shared).await;
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            ));
             return;
         }
         if executed {
