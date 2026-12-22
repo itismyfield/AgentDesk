@@ -396,6 +396,9 @@ async fn begin_judged_stop(
     reason: Option<&str>,
     judgement: ChannelJudgement,
 ) -> CommandStop {
+    if matches!(&judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup()) {
+        return CommandStop::NoActiveTurn;
+    }
     #[cfg(unix)]
     if let Some(reason) = reason
         && let Some(token) = herdr_turn(&judgement)
