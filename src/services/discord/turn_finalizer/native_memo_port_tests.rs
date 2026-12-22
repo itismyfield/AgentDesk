@@ -62,6 +62,7 @@ impl Rig {
             offset: 0,
             binding_watermark: None,
         };
+        super::terminal::bound_herdr_session(shared, channel, &source.target).await;
         let (id, key) = r3_reserve(
             shared,
             channel,

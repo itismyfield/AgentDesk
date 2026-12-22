@@ -71,6 +71,45 @@ pub fn wire(record: &HostedExecution) -> Value {
     serde_json::to_value(record).unwrap()
 }
 
+pub async fn insert_session(pool: &PgPool, hosted: &HostedExecution) {
+    let owner = &hosted.owner;
+    let channel = &owner.channel_id;
+    sqlx::query(
+        "INSERT INTO sessions
+         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
+         VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)",
+    )
+    .bind(format!(
+        "{}/{}/{}:fixture-{channel}",
+        owner.provider, owner.discord_token_hash, owner.owner_node
+    ))
+    .bind(&owner.discord_token_hash)
+    .bind(channel)
+    .bind(wire(hosted))
+    .bind(&owner.provider)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub async fn insert_herdr_target(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channel: u64,
+    target: &Value,
+) {
+    let mut owner = owner(&channel.to_string());
+    owner.discord_token_hash = token_hash.into();
+    owner.provider = provider.into();
+    owner.logical_key = target["owner"].as_str().unwrap().into();
+    owner.runtime_root = target["root"].as_str().unwrap().into();
+    let nonce = target["execution_nonce"].as_str().unwrap();
+    let mut hosted = record(&owner, nonce, HostedState::Bound);
+    hosted.expected.as_mut().unwrap().binding_provider = provider.into();
+    insert_session(pool, &hosted).await;
+}
+
 pub fn future_schema(owner: &HostedOwner) -> Value {
     let mut raw = wire(&record(owner, "n-future", HostedState::Retired));
     raw["schema"] = json!(2);

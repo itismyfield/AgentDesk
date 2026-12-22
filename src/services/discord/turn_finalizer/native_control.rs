@@ -187,6 +187,7 @@ async fn settle_owned(
                     .ok_or("native control provider unavailable")?,
                 terminal,
             ),
+            None if episode.is_none() => Vec::new(),
             None => serde_json::from_value(
                 episode
                     .and_then(|episode| episode.extra.get("execution"))
@@ -209,6 +210,7 @@ pub(super) async fn release_lease(
     claim: &EffectClaim,
     row: &InflightTurnState,
     original: &OriginalGroup,
+    ended: bool,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
@@ -226,7 +228,7 @@ pub(super) async fn release_lease(
     };
     let idle = current.active_turn_nonce.is_none() && current.active_user_message_id.is_none();
     let active = match current.cancel_token {
-        None if idle && claim.superseded() => return Ok(LeaseSuperseded),
+        None if idle && (ended || claim.superseded()) => return Ok(LeaseSuperseded),
         None if idle && previous => return Ok(LeaseReleased),
         None if idle => {
             let mailbox = mailbox.unwrap_or_else(|| shared.mailbox(channel));

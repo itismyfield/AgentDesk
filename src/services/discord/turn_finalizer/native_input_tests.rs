@@ -513,13 +513,17 @@ impl SupplyCapture {
         (through, prefix_hash): (u64, String),
         dev: u64,
     ) -> Self {
+        let target = &f.ticket.source.as_ref().unwrap().target;
         Self::resume_at_scope(
             &f.ticket,
             root,
             enabled,
             (through, prefix_hash),
             dev,
-            ("fixture-pane", "incarnation-1"),
+            (
+                target["owner"].as_str().unwrap(),
+                target["execution_nonce"].as_str().unwrap(),
+            ),
             |event| vec![event],
         )
     }
@@ -941,6 +945,7 @@ mod native_redesign_red {
             offset: 0,
             binding_watermark: None,
         };
+        super::terminal::bound_herdr_session(shared, channel, &source.target).await;
         let (id, key) =
             r3_reserve(shared, channel, "independent-native", &source, true, true).await;
         r3_owners(shared)
@@ -1562,6 +1567,7 @@ mod native_redesign_red {
             offset: 0,
             binding_watermark: None,
         };
+        super::terminal::bound_herdr_session(&shared, channel, &source.target).await;
         let mut attempts = Vec::new();
         for (message, text, offset, primary) in [
             (channel + 1, FRAME, 0, false),
@@ -1779,6 +1785,8 @@ mod native_redesign_red {
             ino: file[1],
         };
 
+        super::terminal::bound_herdr_session(&shared, a, &first.target).await;
+        super::terminal::bound_herdr_session(&shared, b, &successor.target).await;
         let (left, left_key) = r3_reserve(&shared, a, "predecessor", &first, true, true).await;
         r3_owners(&shared)
             .bind_source_for_tests(a, &left, first.clone(), 1)
