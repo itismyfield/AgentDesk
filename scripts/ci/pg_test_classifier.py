@@ -363,55 +363,6 @@ def _impl_method_bodies(body: str, counter: list[int] | None = None) -> list[str
     return methods
 
 
-def _argument_spans(clean: str, opening: int) -> list[tuple[int, int]]:
-    """Split delimited arguments without splitting nested expressions."""
-    closers = {"(": ")", "[": "]", "{": "}"}
-    stack, spans, start = [closers[clean[opening]]], [], opening + 1
-    for offset in range(start, len(clean)):
-        char = clean[offset]
-        if char in closers:
-            stack.append(closers[char])
-        elif char == stack[-1]:
-            stack.pop()
-            if not stack:
-                return [*spans, (start, offset)]
-        elif char == "," and len(stack) == 1:
-            spans.append((start, offset))
-            start = offset + 1
-    return []
-
-
-def _parameters(clean: str, start: int, body: int) -> tuple[str | None, ...]:
-    depth = 0
-    for offset in range(start, body):
-        char = clean[offset]
-        if char == "<":
-            depth += 1
-        elif char == ">" and depth:
-            depth -= 1
-        elif char == "(" and not depth:
-            params = []
-            for left, right in _argument_spans(clean, offset):
-                if clean[left:right].strip():
-                    name = re.match(r"\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:", clean[left:right])
-                    params.append(name[1] if name else None)
-            return tuple(params)
-    return ()
-
-
-def _exact_targets(clean: str, raw: str) -> list[tuple[str, int]]:
-    targets = []
-    for call in re.finditer(r"\.\s*args\s*\(\s*\[", clean):
-        args = _argument_spans(clean, call.end() - 1)
-        for index, (left, right) in enumerate(args):
-            if raw[left:right].strip() != '"--exact"':
-                continue
-            candidates = [i for i in (index + 1, index - 1) if 0 <= i < len(args)]
-            target = next((args[i] for i in candidates if not raw[slice(*args[i])].strip().startswith('"--')), None)
-            targets.append((raw[slice(*target)], left) if target else ("", left))
-    return targets
-
-
 def _transitive_closure(
     referenced: set[tuple[tuple[str, ...], str, str]],
     seeded: set[tuple[tuple[str, ...], str, str]],
@@ -748,7 +699,7 @@ def discover_pg_inventory(
             item_bodies[key] = body
             item_raw[key] = [(source[opening:opening + len(body)], rel)]
             raw_bodies[key] = [_mask_nested_items(body, brace_counter)]
-            raw_parameters[key] = [_parameters(clean, match.end(), opening)]
+            raw_parameters[key] = [pg_self_exec.parameters(clean, match.end(), opening)]
             if seed_match(body):
                 seeded.add(key)
 
@@ -787,7 +738,7 @@ def discover_pg_inventory(
                 method_body = clean[method_opening:method_end + 1]
                 item_raw.setdefault(method_key, []).append((source[method_opening:method_end + 1], rel))
                 raw_bodies.setdefault(method_key, []).append(_mask_nested_items(method_body, brace_counter))
-                raw_parameters.setdefault(method_key, []).append(_parameters(clean, method.end(), method_opening))
+                raw_parameters.setdefault(method_key, []).append(pg_self_exec.parameters(clean, method.end(), method_opening))
             if any(seed_match(method) for method in methods):
                 seeded.add(key)
 
@@ -1111,7 +1062,7 @@ def discover_pg_inventory(
             seen.add(identity)
             scope, clean, source = node(key, index)
             if key and key[2].startswith("method:") and _SELF_EXEC.search(clean) and '"--exact"' in source:
-                exact = _exact_targets(clean, source)
+                exact = pg_self_exec.exact_targets(clean, source)
                 if not exact or any(not argument_tests(expr, key, index, values, pos) for expr, pos in exact):
                     return True
             sites = raw_calls[key, index] if key else root_sites
@@ -1124,7 +1075,7 @@ def discover_pg_inventory(
                 if target not in method_needed:
                     continue
                 args = [argument_tests(source[left:right], key, index, values, opening)
-                        for left, right in _argument_spans(clean, opening)]
+                        for left, right in pg_self_exec.argument_spans(clean, opening)]
                 for child, params in enumerate(raw_parameters[target]):
                     bound = {param: args[i] if i < len(args) else set()
                              for i, param in enumerate(params) if param is not None}
