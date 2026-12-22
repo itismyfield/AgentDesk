@@ -236,9 +236,70 @@ mod tests {
         let id = Uuid::from_u128(15);
         let path = format!(r"C:\fixture\.codex\sessions\rollout-2026-01-01-{id}.jsonl");
         assert_eq!(foreign_windows_rollout_id(&path), Some(id));
+        assert_eq!(foreign_windows_rollout_id(&format!("{path}.zst")), Some(id));
         let local = format!("/fixture/rollout-2026-01-01-{id}.jsonl");
         assert_eq!(foreign_windows_rollout_id(&local), None);
     }
+    #[test]
+    fn prunes_only_expired_unprotected_compressed_codex_rollouts() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join(".codex/archived_sessions");
+        fs::create_dir_all(&root).unwrap();
+        let now = SystemTime::now();
+        let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
+        let [closed, recent, open, bound, child, nested, mismatch, broken] =
+            [1, 2, 3, 4, 5, 6, 7, 8].map(Uuid::from_u128);
+        let stamp = |path: &std::path::Path, days| {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(days * 86_400))
+                .unwrap();
+        };
+        for (id, days, meta_id, parent, spawn_parent) in [
+            (closed, 31, closed, None, None),
+            (recent, 29, recent, None, None),
+            (open, 31, open, None, None),
+            (bound, 31, bound, None, None),
+            (child, 31, child, Some(open), None),
+            (nested, 31, nested, None, Some(bound)),
+            (mismatch, 31, open, None, None),
+        ] {
+            let meta = serde_json::json!({"type":"session_meta","payload":{
+                "id":meta_id,"parent_thread_id":parent,
+                "source":{"subagent":{"thread_spawn":{"parent_thread_id":spawn_parent}}}
+            }});
+            fs::write(
+                archive(id),
+                zstd::stream::encode_all(format!("{meta}\n").as_bytes(), 1).unwrap(),
+            )
+            .unwrap();
+            stamp(&archive(id), days);
+        }
+        fs::write(archive(broken), b"not zstd").unwrap();
+        stamp(&archive(broken), 31);
+        let malformed = root.join("rollout-2026-01-01T00-00-00-no-id.jsonl.zst");
+        let bytes = fs::copy(archive(closed), &malformed).unwrap();
+        stamp(&malformed, 31);
+        let source = home
+            .join(".codex/sessions")
+            .join(archive(bound).file_name().unwrap());
+        let report = kernel::cleanup(
+            &home,
+            now,
+            || false,
+            || (local_path_protection([open].into(), [source]), None),
+        );
+        assert!(!archive(closed).exists());
+        assert_eq!((report.codex_deleted_files, report.codex_freed_bytes), (1, bytes));
+        assert!(malformed.exists());
+        for id in [recent, open, bound, child, nested, mismatch, broken] {
+            assert!(archive(id).exists(), "{id}");
+        }
+    }
+
     #[tokio::test]
     async fn long_disconnected_session_no_longer_protects_its_expired_rollout_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
