@@ -1,19 +1,40 @@
 pub mod api_usage;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sqlx::{PgPool, QueryBuilder, Row};
 
 pub(crate) use api_usage::build_rate_limit_pressure_payloads_pg;
 pub use api_usage::{RateLimitsResponse, build_rate_limit_provider_payloads_pg, rate_limits_pg};
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Default, Serialize)]
 pub struct AuditLogsResponse {
-    pub logs: Vec<Value>,
+    pub logs: Vec<AuditLogView>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub daily_counts: Option<Vec<AuditLogDailyCount>>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct AuditLogView {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub summary: String,
+    pub created_at: i64,
+    pub card_title: Option<String>,
+    pub card_issue_number: Option<i32>,
+    pub card_issue_url: Option<String>,
+    pub card_assigned_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub decision_trace: Option<routing_audit::RoutingDecisionTrace>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AuditLogDailyCount {
     pub date: chrono::NaiveDate,
@@ -140,30 +161,25 @@ pub async fn audit_logs_pg(
                 .try_get::<chrono::DateTime<chrono::Utc>, _>("timestamp")
                 .map(|ts| ts.timestamp_millis())
                 .unwrap_or(0);
-            let mut log = json!({
-                "id": row.try_get::<i64, _>("id").unwrap_or(0).to_string(),
-                "actor": actor,
-                "action": action,
-                "entity_type": entity_type,
-                "entity_id": entity_id,
-                "summary": summary,
-                "created_at": created_at,
-                "card_title": card_title,
-                "card_issue_number": card_issue_number,
-                "card_issue_url": text("card_issue_url"),
-                "card_assigned_agent_id": text("card_assigned_agent_id"),
-            });
-            if route_logs
-                && actor == routing_audit::ACTOR
-                && action == routing_audit::ACTION
-                && let Some(trace) = row
-                    .try_get("route_detail")
-                    .ok()
-                    .and_then(routing_audit::decision_trace)
-            {
-                log["decision_trace"] = trace;
+            let decision_trace =
+                (route_logs && actor == routing_audit::ACTOR && action == routing_audit::ACTION)
+                    .then(|| row.try_get("route_detail").ok())
+                    .flatten()
+                    .and_then(routing_audit::decision_trace);
+            AuditLogView {
+                id: row.try_get::<i64, _>("id").unwrap_or(0).to_string(),
+                actor,
+                action,
+                entity_type,
+                entity_id,
+                summary,
+                created_at,
+                card_title,
+                card_issue_number,
+                card_issue_url: text("card_issue_url"),
+                card_assigned_agent_id: text("card_assigned_agent_id"),
+                decision_trace,
             }
-            log
         })
         .collect();
 
@@ -197,7 +213,7 @@ fn build_audit_summary(
 
 pub mod routing_audit {
     use serde::{Deserialize, Serialize};
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use sqlx::PgPool;
 
     pub const ENTITY: &str = "task_dispatch";
@@ -234,7 +250,29 @@ pub mod routing_audit {
         }
     }
 
-    pub fn decision_trace(detail: Value) -> Option<Value> {
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+    #[derive(Debug, Serialize)]
+    pub struct RoutingDecisionTrace {
+        policy_name: &'static str,
+        hit_policy: &'static str,
+        matched_rule_ids: Vec<String>,
+        inputs: RoutingDecisionInputs,
+    }
+
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+    #[derive(Debug, Serialize)]
+    struct RoutingDecisionInputs {
+        target_instance_id: String,
+        requirements_checked: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+        eligible_candidates: Option<usize>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<Vec<String>>", optional))]
+        preferred_labels: Vec<String>,
+    }
+
+    pub fn decision_trace(detail: Value) -> Option<RoutingDecisionTrace> {
         let evidence = serde_json::from_value::<Evidence>(detail).ok()?;
         if evidence.target_instance_id.trim().is_empty()
             || evidence.matched_rule_ids.is_empty()
@@ -246,21 +284,16 @@ pub mod routing_audit {
             return None;
         }
 
-        let mut inputs = json!({
-            "target_instance_id": evidence.target_instance_id,
-            "requirements_checked": evidence.requirements_checked,
-        });
-        if let Some(count) = evidence.eligible_candidates {
-            inputs["eligible_candidates"] = json!(count);
-        }
-        if !evidence.preferred_labels.is_empty() {
-            inputs["preferred_labels"] = json!(evidence.preferred_labels);
-        }
-        Some(json!({
-            "policy_name": "intake_routing",
-            "hit_policy": "first_match",
-            "matched_rule_ids": evidence.matched_rule_ids,
-            "inputs": inputs,
-        }))
+        Some(RoutingDecisionTrace {
+            policy_name: "intake_routing",
+            hit_policy: "first_match",
+            matched_rule_ids: evidence.matched_rule_ids,
+            inputs: RoutingDecisionInputs {
+                target_instance_id: evidence.target_instance_id,
+                requirements_checked: evidence.requirements_checked,
+                eligible_candidates: evidence.eligible_candidates,
+                preferred_labels: evidence.preferred_labels,
+            },
+        })
     }
 }

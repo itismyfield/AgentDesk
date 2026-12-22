@@ -37,10 +37,13 @@ pub struct MigrationDiagnostics {
 }
 
 /// Response body for `GET /api/provider-cli`.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderCliStatusResponse {
     pub catalog: Vec<ProviderCatalogEntry>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<serde_json::Value>"))]
     pub providers: Vec<ProviderDiagnostics>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<serde_json::Value>"))]
     pub migrations: Vec<MigrationDiagnostics>,
     pub generated_at: DateTime<Utc>,
 }

@@ -2,6 +2,7 @@ import type {
   OnboardingChannel, OnboardingConnectionStatus, OnboardingGuild,
   OnboardingProviderCheckResponse, OnboardingValidateTokenResponse,
 } from "../api/generated/dashboardResponses";
+import type * as Wire from "../api/generated/dashboardResponses";
 export type { OnboardingResumeState, OnboardingSetupMode } from "../api/generated/dashboardResponses";
 import { STORAGE_KEYS } from "../lib/storageKeys";
 import {
@@ -69,65 +70,16 @@ export interface OnboardingDraft {
   confirmRerunOverwrite: boolean;
 }
 
-interface ServerOnboardingDraftBotInfo {
-  valid?: boolean;
-  bot_id?: string;
-  bot_name?: string;
-  error?: string;
-}
-
-interface ServerOnboardingDraftProviderBot {
-  provider?: ProviderBotEntry["provider"];
-  token?: string;
-  bot_info?: ServerOnboardingDraftBotInfo | null;
-}
-
-interface ServerOnboardingDraftAgent {
-  id?: string;
-  name?: string;
-  name_en?: string;
-  description?: string;
-  description_en?: string;
-  prompt?: string;
-  custom?: boolean;
-}
-
-interface ServerOnboardingDraftChannelAssignment {
-  agent_id?: string;
-  agent_name?: string;
-  recommended_name?: string;
-  channel_id?: string;
-  channel_name?: string;
-}
-
-interface ServerOnboardingDraft {
-  version?: number;
-  updated_at_ms?: number;
-  step?: number;
-  provider_bots?: ServerOnboardingDraftProviderBot[];
-  announce_token?: string;
-  notify_token?: string;
-  announce_bot_info?: ServerOnboardingDraftBotInfo | null;
-  notify_bot_info?: ServerOnboardingDraftBotInfo | null;
-  provider_statuses?: Record<string, ProviderStatus>;
-  selected_template?: string | null;
-  agents?: ServerOnboardingDraftAgent[];
-  custom_name?: string;
-  custom_desc?: string;
-  custom_name_en?: string;
-  custom_desc_en?: string;
-  expanded_agent?: string | null;
-  selected_guild?: string;
-  channel_assignments?: ServerOnboardingDraftChannelAssignment[];
-  owner_id?: string;
-  has_existing_setup?: boolean;
-  confirm_rerun_overwrite?: boolean;
-}
+type ServerOnboardingDraft = Partial<Omit<Wire.OnboardingDraft, "provider_bots" | "agents" | "channel_assignments">> & {
+  provider_bots?: Array<Partial<Wire.OnboardingDraftProviderBot>>;
+  agents?: Array<Partial<Wire.OnboardingDraftAgent>>;
+  channel_assignments?: Array<Partial<Wire.OnboardingDraftChannelAssignment>>;
+};
 
 
 export const ONBOARDING_DRAFT_STORAGE_KEY = STORAGE_KEYS.onboardingDraft;
 
-function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
+function normalizeBotInfo(parsed: Wire.OnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
   if (!parsed) return null;
   return {
     valid: Boolean(parsed.valid),
@@ -137,7 +89,9 @@ function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null 
   };
 }
 
-function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"]): ProviderBotEntry[] {
+type StoredProviderBot = Omit<ProviderBotEntry, "provider"> & { provider: string };
+
+function normalizeProviderBots(parsed: StoredProviderBot[] | undefined): ProviderBotEntry[] {
   const bots: ProviderBotEntry[] = [];
   for (const entry of Array.isArray(parsed) ? parsed : []) {
     const provider = entry?.provider ?? "claude";
@@ -152,7 +106,10 @@ function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"])
   return bots.length > 0 ? bots : [{ provider: "claude", token: "", botInfo: null }];
 }
 
-type StoredOnboardingDraft = Partial<OnboardingDraft> & { commandBots?: ProviderBotEntry[] };
+type StoredOnboardingDraft = Partial<Omit<OnboardingDraft, "providerBots">> & {
+  providerBots?: StoredProviderBot[];
+  commandBots?: StoredProviderBot[];
+};
 
 export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!parsed || parsed.version !== 1) return null;

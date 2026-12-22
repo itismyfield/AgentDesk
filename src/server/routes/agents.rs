@@ -5,21 +5,21 @@ use axum::{
     http::StatusCode,
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
 use crate::error::{AppError, AppResult};
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json, mark_session_disconnected_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg, mark_session_disconnected_pg,
 };
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
     AgentTranscriptsResponse,
 };
 use crate::services::agents::turn::{
-    collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
+    AgentTurnStatus, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
     inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
     parse_local_timestamp_to_unix,
 };
@@ -368,17 +368,31 @@ pub async fn agent_dispatched_sessions(
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct AgentTurnResponse {
+    #[serde(flatten)]
+    status: AgentTurnStatus,
+    turn_presence: Value,
+}
+
 /// GET /api/agents/:id/turn
 pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentTurnResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
     match load_agent_turn_status_pg(pool, &id, refusal).await {
-        Ok((mut body, bindings)) => {
-            body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
-            Ok((StatusCode::OK, Json(body)))
+        Ok((status, bindings)) => {
+            let turn_presence = super::agents_turn_target::turn_presence(&bindings, &id);
+            Ok((
+                StatusCode::OK,
+                Json(AgentTurnResponse {
+                    status,
+                    turn_presence,
+                }),
+            ))
         }
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(error)) => {
@@ -653,22 +667,19 @@ fn start_error(
 
 #[path = "agents_stop.rs"]
 mod stop;
-pub use stop::stop_agent_turn;
+pub use stop::{AgentTurnStopResponse, stop_agent_turn};
 
 /// GET /api/agents/:id/timeline?limit=30
 pub async fn agent_timeline(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<TimelineQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentTimelineResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
-    match load_agent_timeline_pg_json(pool, &id, limit).await {
-        Ok(events) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTimelineResponse { events })),
-        )),
+    match load_agent_timeline_pg(pool, &id, limit).await {
+        Ok(events) => Ok((StatusCode::OK, Json(AgentTimelineResponse { events }))),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
     }
@@ -679,7 +690,7 @@ pub async fn agent_transcripts(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<TranscriptQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentTranscriptsResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
@@ -692,10 +703,10 @@ pub async fn agent_transcripts(
     match list_transcripts_pg(pool, &id, params.limit.unwrap_or(8)).await {
         Ok(transcripts) => Ok((
             StatusCode::OK,
-            Json(json!(AgentTranscriptsResponse {
+            Json(AgentTranscriptsResponse {
                 agent_id: id,
                 transcripts,
-            })),
+            }),
         )),
         Err(e) => Err(AppError::database(format!("transcripts: {e}"))),
     }

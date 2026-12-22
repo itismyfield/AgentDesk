@@ -17,6 +17,8 @@ import {
   skillsForAgent,
 } from "./statsModel";
 
+type AgentRow = TokenAnalyticsResponse["receipt"]["agents"][number];
+
 function analyticsFixture(): TokenAnalyticsResponse {
   return {
     period: "7d",
@@ -37,6 +39,7 @@ function analyticsFixture(): TokenAnalyticsResponse {
       period_label: "7d",
       period_start: "2026-05-10",
       period_end: "2026-05-16",
+      generated_at: "2026-05-16T00:00:00Z",
       models: [],
       subtotal: 10,
       cache_discount: 2,
@@ -62,7 +65,7 @@ function analyticsFixture(): TokenAnalyticsResponse {
           cache_read_tokens: 0,
           cache_creation_tokens: 0,
           percentage: 30,
-        },
+        } as AgentRow,
       ],
     },
     daily: [],
@@ -122,7 +125,7 @@ describe("statsModel", () => {
 
   it("colors agents and token kinds with distinct data series, never status or provider colors", () => {
     const data = analyticsFixture();
-    data.receipt.agents = ["a", "b", "c", "d", "e"].map((agent, index) => ({ agent, tokens: 10 - index, cost: 0, percentage: 20 }));
+    data.receipt.agents = ["a", "b", "c", "d", "e"].map((agent, index) => ({ agent, tokens: 10 - index, cost: 0, percentage: 20 } as AgentRow));
     const agents = buildAgentItems(data).map((item) => item.color);
     const kinds = dailySeries((messages) => messages.en).map((item) => item.color);
     const banned = /--(?:aui-)?(?:ok|warn|err|danger|info|provider-\w+|claude|codex|gemini|qwen|opencode|copilot|antigravity|api)\b/;
@@ -132,7 +135,7 @@ describe("statsModel", () => {
 
   it("leaves agent prompt detail empty when the receipt has no token split", () => {
     const data = analyticsFixture();
-    data.receipt.agents = [{ agent: "solo", tokens: 50, cost: 1, percentage: 100 }];
+    data.receipt.agents = [{ agent: "solo", tokens: 50, cost: 1, percentage: 100 } as AgentRow];
     expect(buildAgentItems(data)[0]).toMatchObject({ composition: null, promptTokens: null, cacheHitRate: null, share: 100 });
   });
 

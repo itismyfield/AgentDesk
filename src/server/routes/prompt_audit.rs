@@ -21,6 +21,8 @@ use super::{AppState, agents_turn_target::resolve_agent_turn_target};
 mod anchors;
 mod projection;
 #[cfg(test)]
+pub(super) use {anchors::AnchorResponse, projection::PromptResponse};
+#[cfg(test)]
 mod tests;
 
 /// A saved session copy whose structured anchors were decoded once.

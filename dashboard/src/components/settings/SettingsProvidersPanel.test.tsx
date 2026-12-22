@@ -15,18 +15,22 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const ko = (k: string, _e: string) => k;
 const en = (_k: string, e: string) => e;
 
+type Account = ProviderAuthProvider["accounts"][number];
+const account = (fields: Partial<Account> & Pick<Account, "id" | "home">): Account => ({ bound_agents: [], bound_channels: [], usage: null, ...fields });
+const usage = (fields: Partial<NonNullable<Account["usage"]>>): Account["usage"] => ({ buckets: [], stale: false, unsupported: false, reason: null, ...fields });
+
 const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
   {
     id: "claude",
     default_home: "~/.claude",
     primary_profile_id: "default",
     accounts: [
-      {
+      account({
         id: "default",
         home: "~/.claude",
         bound_agents: ["builder"],
-        usage: { buckets: [{ name: "5h", utilization: 35 }] },
-      },
+        usage: usage({ buckets: [{ name: "5h", utilization: 35 }] }),
+      }),
     ],
   },
   {
@@ -34,17 +38,17 @@ const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
     default_home: "~/.codex",
     primary_profile_id: "work",
     accounts: [
-      {
+      account({
         id: "default",
         home: "~/.codex",
-        usage: { buckets: [{ name: "5h", utilization: 20 }] },
-      },
-      {
+        usage: usage({ buckets: [{ name: "5h", utilization: 20 }] }),
+      }),
+      account({
         id: "work",
         home: "~/.adk/profiles/codex/work",
         bound_agents: ["reviewer"],
-        usage: { buckets: [{ name: "5h", utilization: 82 }] },
-      },
+        usage: usage({ buckets: [{ name: "5h", utilization: 82 }] }),
+      }),
     ],
   },
 ];
@@ -68,10 +72,10 @@ describe("SettingsProvidersPanel", () => {
     ]);
 
     const unreadable: ProviderAuthProvider[] = [
-      { id: "claude", default_home: "~/.claude", accounts: [{ id: "default", home: "~/.claude", usage: { buckets: [], unsupported: true } }] },
-      { id: "codex", default_home: "~/.codex", accounts: [{ id: "default", home: "~/.codex", usage: null }] },
-      { id: "codex", default_home: "~/.codex", accounts: [{ id: "default", home: "~/.codex", usage: { buckets: [{ name: "7d", utilization: null }] } }] },
-      { id: "claude", default_home: "~/.claude", accounts: [{ id: "default", home: "~/.claude", usage: { buckets: [], stale: true } }] },
+      { id: "claude", default_home: "~/.claude", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.claude", usage: usage({ unsupported: true }) })] },
+      { id: "codex", default_home: "~/.codex", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.codex" })] },
+      { id: "codex", default_home: "~/.codex", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.codex", usage: usage({ buckets: [{ name: "7d", utilization: null }] }) })] },
+      { id: "claude", default_home: "~/.claude", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.claude", usage: usage({ stale: true }) })] },
     ];
     const unreadableItems = buildSettingsProviderStatusItems(unreadable, 75, 90, ko);
     expect(unreadableItems.map((i) => i.status)).toEqual(["unknown", "unknown", "unknown", "degraded"]);

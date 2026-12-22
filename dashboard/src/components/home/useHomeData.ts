@@ -3,7 +3,9 @@ import { createContext, createElement, useContext, useEffect, useMemo, useRef, u
 import { getAgentTurn } from "../../api/agentActivity";
 import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
+import type { RateLimitProviderPayload, ReconcileStaleTurnResponse } from "../../api/generated/dashboardResponses";
 import { ApiRequestError, request } from "../../api/httpClient";
+import type { WireInput } from "../../api/wireInput";
 import type { RoutineRecord } from "../../api/routines";
 import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { isTestAgent } from "../../lib/agentHelpers";
@@ -121,36 +123,33 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
   return data.routines ?? [];
 }
 
+const usageBucket = z.object({
+  name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),
+  reset: z.number().nullable(), utilization: z.number().nullish(),
+});
+const usageResponse = z.object({
+  providers: z.array(z.object({
+    provider: z.string(), profile_id: z.string().optional(), stale: z.boolean(), fetched_at: z.number().nullish(),
+    unsupported: z.boolean().optional(), reason: z.string().nullish(),
+    buckets: z.array(usageBucket),
+  })).optional(),
+});
+type StoredUsageProvider = Omit<RateLimitProviderPayload, "buckets"> & { buckets: z.input<typeof usageBucket>[] };
+export type RateLimitsInput = WireInput<typeof usageResponse, { providers: StoredUsageProvider[] }>;
+
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
-  const data = await request("/api/rate-limits", { suppressErrorToast: true }, z.object({
-    providers: z.array(z.object({
-      provider: z.string(), profile_id: z.string().optional(), stale: z.boolean(), fetched_at: z.number().nullish(),
-      unsupported: z.boolean().optional(), reason: z.string().nullish(),
-      buckets: z.array(z.object({
-        name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),
-        reset: z.number().nullable(), utilization: z.number().nullish(),
-      })),
-    })).optional(),
-  }));
+  const data = await request("/api/rate-limits", { suppressErrorToast: true }, usageResponse);
   return data.providers ?? [];
 }
 
-const reconcileSchema = z.object({
-  ok: z.boolean().optional(),
-  session_key: z.string().optional(),
-  reconciled: z.boolean().optional(),
-  status: z.string().optional(),
-  reason: z.string().optional(),
-});
-
-export type ReconcileStaleTurnResponse = z.infer<typeof reconcileSchema>;
+export type { ReconcileStaleTurnResponse };
 
 export function reconcileStaleSessionTurn(sessionKey: string): Promise<ReconcileStaleTurnResponse> {
   if (!sessionKey.trim()) return Promise.reject(new Error("Session key unavailable"));
   return request(
     `/api/sessions/${encodeURIComponent(sessionKey)}/reconcile-stale-turn`,
     { method: "POST", maxRetries: 0, suppressErrorToast: true },
-    reconcileSchema,
+    "ReconcileStaleTurnResponse",
   );
 }
 
@@ -284,9 +283,9 @@ export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promis
     try {
       const data = await request(
         `/api/agents/${encodeURIComponent(target.id)}/anchors?provider=${target.provider}`,
-        { cache: "no-store", suppressErrorToast: true }, z.object({ memento: z.object({ status: z.string().optional() }).nullish() }),
+        { cache: "no-store", suppressErrorToast: true }, "AgentAnchorsResponse",
       );
-      const status = data?.memento?.status;
+      const status = data.memento.status;
       if (status === "connected") return { connected: true, status: "connected" };
       if (status === "disconnected") return { connected: false, status: "disconnected" };
       if (status === "unconfigured") return { connected: false, status: "unconfigured" };

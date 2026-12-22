@@ -51,8 +51,9 @@ struct AgentDispatchedSessionRow {
     kanban_card_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
-struct AgentTimelineEventRow {
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AgentTimelineEvent {
     id: String,
     source: String,
     #[serde(rename = "type")]
@@ -66,6 +67,20 @@ struct AgentTimelineEventRow {
     dispatch_id: Option<String>,
     #[serde(skip)]
     route_detail: Option<serde_json::Value>,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    decision_trace: Option<routing_audit::RoutingDecisionTrace>,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    detail: Option<AgentTimelineDetail>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct AgentTimelineDetail {
+    dispatch_id: String,
 }
 
 pub(super) fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -321,11 +336,11 @@ pub fn build_channel_deeplinks(
     }
 }
 
-pub async fn load_agent_timeline_pg_json(
+pub async fn load_agent_timeline_pg(
     pool: &PgPool,
     agent_id: &str,
     limit: i64,
-) -> Result<Vec<serde_json::Value>, AgentQueryLookupError> {
+) -> Result<Vec<AgentTimelineEvent>, AgentQueryLookupError> {
     if !agent_exists_pg(pool, agent_id).await? {
         return Err(AgentQueryLookupError::AgentNotFound);
     }
@@ -367,18 +382,16 @@ pub async fn load_agent_timeline_pg_json(
     .bind(routing_audit::ACTOR)
     .fetch_all(pool)
     .await?;
-    Ok(build_agent_timeline_json(rows))
+    Ok(build_agent_timeline(rows))
 }
 
-fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json::Value> {
+fn build_agent_timeline(rows: Vec<AgentTimelineEvent>) -> Vec<AgentTimelineEvent> {
     rows.into_iter()
-        .filter_map(|mut row| {
-            let dispatch_id = row.dispatch_id.take();
-            let route_detail = row.route_detail.take();
-            let mut event = serde_json::json!(row);
-            if let Some(dispatch_id) = dispatch_id {
-                event["decision_trace"] = routing_audit::decision_trace(route_detail?)?;
-                event["detail"] = serde_json::json!({"dispatch_id": dispatch_id});
+        .filter_map(|mut event| {
+            if let Some(dispatch_id) = event.dispatch_id.take() {
+                event.decision_trace =
+                    Some(routing_audit::decision_trace(event.route_detail.take()?)?);
+                event.detail = Some(AgentTimelineDetail { dispatch_id });
             }
             Some(event)
         })
@@ -463,7 +476,7 @@ mod tests {
 
     #[test]
     fn timeline_service_maps_happy_row() {
-        let events = build_agent_timeline_json(vec![AgentTimelineEventRow {
+        let events = build_agent_timeline(vec![AgentTimelineEvent {
             id: "dispatch-1".to_string(),
             source: "dispatch".to_string(),
             event_type: "implementation".to_string(),
@@ -475,8 +488,8 @@ mod tests {
         }]);
 
         assert_eq!(
-            events,
-            vec![json!({
+            json!(events),
+            json!([{
                 "id": "dispatch-1",
                 "source": "dispatch",
                 "type": "implementation",
@@ -484,13 +497,13 @@ mod tests {
                 "status": "completed",
                 "timestamp": 1_777_777_000,
                 "duration_ms": 4200,
-            })]
+            }])
         );
     }
 
     #[test]
     fn timeline_service_maps_empty_rows() {
-        let events = build_agent_timeline_json(Vec::new());
+        let events = build_agent_timeline(Vec::new());
 
         assert!(events.is_empty());
     }

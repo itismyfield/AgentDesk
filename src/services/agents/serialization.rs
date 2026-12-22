@@ -1,5 +1,7 @@
+use adk_runtime::services::transcript_view::TranscriptView;
 use serde::Serialize;
-use serde_json::Value;
+
+use super::query::AgentTimelineEvent;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
@@ -53,13 +55,15 @@ pub struct AgentDispatchedSessionsResponse {
     pub sessions: Vec<DispatchedSessionView>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentTimelineResponse {
-    pub events: Vec<Value>,
+    pub events: Vec<AgentTimelineEvent>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentTranscriptsResponse {
     pub agent_id: String,
-    pub transcripts: Vec<Value>,
+    pub transcripts: Vec<TranscriptView>,
 }

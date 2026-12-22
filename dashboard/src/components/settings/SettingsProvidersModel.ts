@@ -1,50 +1,12 @@
-export interface ProviderAuthUsageBucket {
-  name?: string;
-  label?: string;
-  limit?: number;
-  used?: number;
-  remaining?: number;
-  reset?: number;
-  utilization?: number | null;
-}
+import type {
+  ProviderAuthAccount,
+  ProviderAuthProfilesResponse,
+  ProviderAuthProvider,
+  ProviderAuthUsage,
+} from "../../api/generated/dashboardResponses";
 
-export interface ProviderAuthUsage {
-  buckets?: ProviderAuthUsageBucket[];
-  stale?: boolean;
-  unsupported?: boolean;
-  reason?: string | null;
-}
-
-export interface ProviderAuthAccount {
-  id: string;
-  home: string;
-  bound_agents?: string[];
-  bound_channels?: string[];
-  usage?: ProviderAuthUsage | null;
-}
-
-export interface ProviderAuthProvider {
-  id: string;
-  default_home: string;
-  primary_profile_id?: string;
-  accounts?: ProviderAuthAccount[];
-}
-
-export interface ProviderAuthProfilesResponse {
-  providers?: ProviderAuthProvider[];
-  agent_profile_overrides?: Array<{
-    agent_id: string;
-    provider: string;
-    profile_id: string | null;
-  }>;
-}
-
-export interface ProviderLoginStartResponse {
-  profile_id: string;
-  home: string;
-  tmux_session: string;
-  attach?: string;
-}
+export type { ProviderAuthAccount, ProviderAuthProfilesResponse, ProviderAuthProvider, ProviderAuthUsage };
+export type ProviderAuthUsageBucket = ProviderAuthUsage["buckets"][number];
 
 export interface PendingProviderLogin {
   providerId: string;

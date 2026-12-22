@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { z } from "zod";
 import type {
   PendingProviderLogin,
   ProviderAuthProfilesResponse,
@@ -11,42 +10,19 @@ import {
   CLI_PROVIDERS,
   LEGACY_ONLY_PROVIDERS,
 } from "../components/agent-manager/constants";
-import { request, requestUnchecked } from "./httpClient";
+import type { ProviderCatalogEntry } from "./generated/dashboardResponses";
+import { request } from "./httpClient";
 
-const providerCatalogEntrySchema = z.object({
-  id: z.string().trim().min(1),
-  display_name: z.string().trim().min(1),
-  channel_suffix: z.string().nullable(),
-  binary_name: z.string().trim().min(1),
-  execution_surface: z.string().trim().min(1),
-  supports_resume: z.boolean(),
-  supports_structured_output: z.boolean(),
-  supports_tool_stream: z.boolean(),
-  supports_restricted_tool_policy: z.boolean(),
-  supports_tui_hosting: z.boolean(),
-  system_prompt_transport: z.string().trim().min(1),
-  context_window_tokens: z.number().int().positive().nullable(),
-});
-
-const providerCatalogResponseSchema = z.looseObject({
-  catalog: z.array(providerCatalogEntrySchema),
-});
-
-export type ProviderCatalogEntry = z.infer<typeof providerCatalogEntrySchema>;
+export type { ProviderCatalogEntry };
 
 const LEGACY_ONLY = new Set<string>(LEGACY_ONLY_PROVIDERS);
 
 export async function getProviderCatalog(): Promise<ProviderCatalogEntry[]> {
-  const body = await request(
-    "/api/provider-cli",
-    undefined,
-    providerCatalogResponseSchema,
-  );
-  return body.catalog;
+  return (await request("/api/provider-cli", undefined, "ProviderCliStatusResponse")).catalog;
 }
 
 export async function getProviderAuthProfiles(): Promise<ProviderAuthProfilesResponse> {
-  return requestUnchecked("/api/provider-auth-profiles");
+  return request("/api/provider-auth-profiles", undefined, "ProviderAuthProfilesResponse");
 }
 
 export async function startProviderAuthLogin(

@@ -253,4 +253,24 @@ fn onboarding_preserves_old_draft_when_saved_as_provider_bot() {
     assert!(migrated.get("command_bots").is_none());
     assert_eq!(migrated["provider_bots"][0]["provider"], "claude");
     assert_eq!(migrated["provider_bots"][1]["provider"], "codex");
+
+    let _runtime_root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let policy = super::super::onboarding_draft_secret_policy_value();
+    let (_, axum::Json(saved)) = runtime
+        .block_on(super::super::draft_put(draft.clone()))
+        .unwrap_or_else(|_| panic!("draft put"));
+    assert_eq!(
+        serde_json::json!(saved),
+        serde_json::json!({"ok": true, "available": true, "draft": draft, "secret_policy": policy})
+    );
+    let (_, axum::Json(cleared)) = runtime
+        .block_on(super::super::draft_delete())
+        .unwrap_or_else(|_| panic!("draft delete"));
+    assert_eq!(
+        serde_json::json!(cleared),
+        serde_json::json!({"ok": true, "available": false, "secret_policy": policy})
+    );
 }

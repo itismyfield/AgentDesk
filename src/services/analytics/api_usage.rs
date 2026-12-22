@@ -35,9 +35,27 @@ pub async fn store_external_usage_pg(
     Ok(result.rows_affected() != 0)
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct RateLimitsResponse {
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<RateLimitProviderPayload>"))]
     pub providers: Vec<Value>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct RateLimitProviderPayload {
+    provider: String,
+    profile_id: String,
+    buckets: Vec<Value>,
+    fetched_at: i64,
+    stale: bool,
+    source: String,
+    stale_sec: i32,
+    captured_at_millis: Option<i64>,
+    available: bool,
+    unsupported: bool,
+    reason: Option<String>,
 }
 
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
@@ -111,23 +129,18 @@ fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
             .get("reason")
             .and_then(|value| value.as_str())
             .map(str::to_string);
-        let source: String = row.get("source");
-        let stale_sec: i32 = row.get("stale_sec");
-        let stale: bool = row.get("stale");
-        let captured_at_millis: Option<i64> = row.get("captured_at_millis");
-
-        providers.push(json!({
-            "provider": provider,
-            "profile_id": profile_id,
-            "buckets": buckets,
-            "fetched_at": fetched_at,
-            "stale": stale,
-            "source": source,
-            "stale_sec": stale_sec,
-            "captured_at_millis": captured_at_millis,
-            "available": row.get::<bool, _>("available"),
-            "unsupported": unsupported,
-            "reason": reason,
+        providers.push(json!(RateLimitProviderPayload {
+            provider,
+            profile_id,
+            buckets,
+            fetched_at,
+            stale: row.get("stale"),
+            source: row.get("source"),
+            stale_sec: row.get("stale_sec"),
+            captured_at_millis: row.get("captured_at_millis"),
+            available: row.get("available"),
+            unsupported,
+            reason,
         }));
     }
 

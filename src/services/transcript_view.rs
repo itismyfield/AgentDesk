@@ -1,8 +1,9 @@
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::utils::api::clamp_api_limit;
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct TranscriptView {
     pub id: i64,
@@ -19,23 +20,35 @@ pub struct TranscriptView {
     pub user_message: String,
     pub assistant_message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub input_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub output_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub cache_create_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub cache_read_tokens: Option<i64>,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub model: Option<String>,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub cost_usd: Option<serde_json::Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub parent_turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     pub child_turn_ids: Option<Vec<String>>,
+    #[cfg_attr(
+        feature = "dashboard-ts",
+        ts(as = "Vec<crate::db::session_transcripts::SessionTranscriptEvent>")
+    )]
     pub events: Value,
     pub duration_ms: Option<i64>,
     pub created_at: String,
@@ -96,8 +109,8 @@ pub async fn list_transcripts_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     limit: usize,
-) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, TranscriptView>(
+) -> Result<Vec<TranscriptView>, sqlx::Error> {
+    let mut rows = sqlx::query_as::<_, TranscriptView>(
         r#"WITH page AS MATERIALIZED (
                SELECT st.id, st.turn_id, d.kanban_card_id, d.title AS dispatch_title
                  FROM session_transcripts st
@@ -149,11 +162,6 @@ pub async fn list_transcripts_pg(
     .bind(clamp_api_limit(Some(limit)) as i64)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|mut row| {
-            row.project_events();
-            json!(row)
-        })
-        .collect())
+    rows.iter_mut().for_each(TranscriptView::project_events);
+    Ok(rows)
 }

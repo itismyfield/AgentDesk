@@ -291,7 +291,44 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
             .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
-    status
+    serde_json::json!(status)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_execution_node_get_and_put_keep_their_response_bodies_pg() {
+    use super::super::execution_requirements::{get_node, put_node};
+    use crate::services::cluster::agent_execution_node::AgentExecutionNode;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (pg_db, pool) = postgres().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "node-agent", Some("7884892"), None)
+        .await;
+    let state = state(pool.clone());
+    let enforced =
+        crate::services::cluster::intake_routing_config::effective_intake_routing_config()
+            .mode_is_enforce();
+    let saved = put_node(
+        State(state.clone()),
+        Path("node-agent".into()),
+        Json(AgentExecutionNode {
+            default_node_id: None,
+        }),
+    )
+    .await;
+    let read = get_node(State(state), Path("node-agent".into())).await;
+    pool.close().await;
+    pg_db.drop().await;
+
+    let Json(saved) = saved.unwrap_or_else(|_| panic!("put execution node"));
+    let Json(read) = read.unwrap_or_else(|_| panic!("get execution node"));
+    assert_eq!(
+        serde_json::json!(saved),
+        serde_json::json!({"default_node_id": null})
+    );
+    assert_eq!(
+        serde_json::json!(read),
+        serde_json::json!({"default_node_id": null, "routing_enforced": enforced})
+    );
 }
 
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
@@ -345,6 +382,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
 
     let (status, Json(single)) = single.unwrap();
     let (history_status, Json(with_history)) = with_history.unwrap();
+    let (single, with_history) = (serde_json::json!(single), serde_json::json!(with_history));
     assert_eq!(status, StatusCode::OK);
     assert_eq!(history_status, status);
     assert_eq!(single["session_key"], MAIN);

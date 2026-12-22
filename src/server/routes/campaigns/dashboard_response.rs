@@ -50,6 +50,19 @@ pub(super) struct CampaignStaleResponse {
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
+pub(crate) struct CampaignSaveResponse {
+    pub(super) campaign: Campaign,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct CampaignDeleteResponse {
+    pub(super) deleted: String,
+    pub(super) deleted_revisions: u64,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
 pub(crate) struct CampaignDetailResponse<'a> {
     pub(super) campaign: &'a Campaign,
     pub(super) live: BTreeMap<String, NodeLiveStatus>,

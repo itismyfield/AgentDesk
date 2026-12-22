@@ -61,7 +61,7 @@ pub(super) fn deserialize_auth_profile_patch<'de, D: serde::Deserializer<'de>>(
 /// GET /api/provider-auth-profiles
 pub async fn list_provider_auth_profiles(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Json<ProviderAuthProfilesResponse>> {
     let catalog = queries::provider_auth_catalog();
     let primary_profiles = queries::provider_auth_primary_profiles();
     let bindings = queries::list_profile_bindings();
@@ -114,32 +114,80 @@ pub async fn list_provider_auth_profiles(
                 &usage_by_key,
             ));
         }
-        providers.push(json!({
-            "id": id,
-            "default_home": default_home,
-            "primary_profile_id": primary_profiles.get(*id).cloned().unwrap_or_else(|| "default".to_string()),
-            "accounts": accounts,
-        }));
+        providers.push(ProviderAuthProvider {
+            id: *id,
+            default_home,
+            primary_profile_id: primary_profiles
+                .get(*id)
+                .cloned()
+                .unwrap_or_else(|| "default".to_string()),
+            accounts,
+        });
     }
 
-    let agent_profile_overrides: Vec<Value> = bindings
+    let agent_profile_overrides = bindings
         .iter()
         .filter(|binding| binding.channel_id.is_none())
-        .map(|binding| {
-            json!({
-                "agent_id": binding.agent_id.clone(),
-                "provider": binding.provider.clone(),
-                "profile_id": if binding.is_explicit { Value::String(binding.profile_id.clone()) } else { Value::Null },
-            })
+        .map(|binding| AgentProfileOverride {
+            agent_id: binding.agent_id.clone(),
+            provider: binding.provider.clone(),
+            profile_id: binding.is_explicit.then(|| binding.profile_id.clone()),
         })
         .collect();
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "providers": providers,
-            "agent_profile_overrides": agent_profile_overrides,
-        })),
-    ))
+    Ok(Json(ProviderAuthProfilesResponse {
+        providers,
+        agent_profile_overrides,
+    }))
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderAuthProfilesResponse {
+    providers: Vec<ProviderAuthProvider>,
+    agent_profile_overrides: Vec<AgentProfileOverride>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthProvider {
+    id: &'static str,
+    default_home: String,
+    primary_profile_id: String,
+    accounts: Vec<ProviderAuthAccount>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthAccount {
+    id: String,
+    home: String,
+    bound_agents: Vec<String>,
+    bound_channels: Vec<String>,
+    usage: Option<ProviderAuthUsage>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthUsage {
+    #[cfg_attr(
+        test,
+        ts(
+            type = "Array<{ name?: string, label?: string, limit?: number, used?: number, remaining?: number, reset?: number, utilization?: number | null }>"
+        )
+    )]
+    buckets: Value,
+    stale: bool,
+    unsupported: bool,
+    #[cfg_attr(test, ts(as = "Option<String>"))]
+    reason: Value,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct AgentProfileOverride {
+    agent_id: String,
+    provider: String,
+    profile_id: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -419,7 +467,7 @@ fn account_payload(
     provider: &ProviderKind,
     bindings: &[ProfileBinding],
     usage_by_key: &HashMap<(String, String), Value>,
-) -> Value {
+) -> ProviderAuthAccount {
     let mut bound_agents: Vec<String> = bindings
         .iter()
         .filter(|binding| {
@@ -441,21 +489,22 @@ fn account_payload(
     let usage = usage_by_key
         .get(&(provider.as_str().to_string(), profile_id.to_string()))
         .cloned()
-        .map(|entry| {
-            json!({
-                "buckets": entry.get("buckets").cloned().unwrap_or_else(|| json!([])),
-                "stale": entry.get("stale").and_then(Value::as_bool).unwrap_or(false),
-                "unsupported": entry.get("unsupported").and_then(Value::as_bool).unwrap_or(false),
-                "reason": entry.get("reason").cloned().unwrap_or(Value::Null),
-            })
+        .map(|entry| ProviderAuthUsage {
+            buckets: entry.get("buckets").cloned().unwrap_or_else(|| json!([])),
+            stale: entry.get("stale").and_then(Value::as_bool).unwrap_or(false),
+            unsupported: entry
+                .get("unsupported")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            reason: entry.get("reason").cloned().unwrap_or(Value::Null),
         });
-    json!({
-        "id": profile_id,
-        "home": home,
-        "bound_agents": bound_agents,
-        "bound_channels": bound_channels,
-        "usage": usage,
-    })
+    ProviderAuthAccount {
+        id: profile_id.to_string(),
+        home: home.to_string(),
+        bound_agents,
+        bound_channels,
+        usage,
+    }
 }
 
 fn spawn_login_tmux(
@@ -593,6 +642,7 @@ mod tests {
             &bindings,
             &usage,
         );
+        let account = serde_json::to_value(account).unwrap();
         assert_eq!(account["id"], "work");
         assert_eq!(account["bound_agents"], json!(["coder"]));
         assert_eq!(account["usage"]["buckets"][0]["used"], 20);

@@ -8,6 +8,7 @@ use crate::services::{memory::ExternalMemoryBackendState, provider::ProviderKind
 
 use super::{Snapshot, projection::anchor_context};
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MementoConnectionStatus"))]
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ConnectionStatus {
@@ -17,6 +18,7 @@ enum ConnectionStatus {
     Disconnected,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MementoConnection"))]
 #[derive(Serialize)]
 struct Connection {
     status: ConnectionStatus,
@@ -46,6 +48,7 @@ impl From<Option<ExternalMemoryBackendState>> for Connection {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentAnchorSnapshotSource"))]
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SnapshotSource {
@@ -54,6 +57,7 @@ enum SnapshotSource {
     Unavailable,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentAnchor"))]
 #[derive(Serialize)]
 struct Anchor {
     id: Option<String>,
@@ -68,6 +72,7 @@ struct Anchor {
     receiving_agents: Vec<String>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentAnchorOverlap"))]
 #[derive(Serialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 enum Overlap {
@@ -75,8 +80,9 @@ enum Overlap {
     CanonFile { path: &'static str },
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentAnchorsResponse"))]
 #[derive(Serialize)]
-pub(super) struct AnchorResponse {
+pub(crate) struct AnchorResponse {
     agent_id: String,
     provider: String,
     session_id: Option<String>,

@@ -14,13 +14,14 @@ describe("Settings Providers extra-account helpers", () => {
       {
         id: "codex",
         default_home: "~/.codex",
+        primary_profile_id: "default",
         accounts: [
-          { id: "default", home: "~/.codex", bound_agents: ["coder"] },
-          { id: "work", home: "~/.adk/profiles/codex/work", bound_agents: ["spark"] },
+          { id: "default", home: "~/.codex", bound_agents: ["coder"], bound_channels: [], usage: null },
+          { id: "work", home: "~/.adk/profiles/codex/work", bound_agents: ["spark"], bound_channels: [], usage: null },
         ],
       },
     ];
-    expect(accountIsDefault(providers[0]?.accounts?.[0] ?? { id: "", home: "" })).toBe(true);
+    expect(providers[0]?.accounts.map(accountIsDefault)).toEqual([true, false]);
     expect(extraAccountCount(providers)).toBe(1);
   });
 
