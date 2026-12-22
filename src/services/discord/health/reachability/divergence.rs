@@ -4,13 +4,7 @@
 //!
 //! Two fail-closed shapes, not one: when the independently resolved side (or both sides) fails to stat, no identity is comparable and the outcome is silent [`RowCoordinateDivergence::Unknown`] (`discovery`'s fail-closed discipline). When the row side fails to stat while the independent side is alive, that is the designed detection, not a retreat — [`RowCoordinateDivergence::RowPathUnresolvableWhileRegistryLive`], mapping to `TranscriptCoordinateDivergence` and firing `reachability_row_coordinate_divergence`. `stat_transcript` answers `None` uniformly for ENOENT, a directory, a broken symlink, and EACCES, so this comparison offers no permission-vs-absence distinction.
 
-use crate::services::discord::idle_relay_drift::DriftState;
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-
-type LogState = ((CoordinateObservation, CoordinateObservation), DriftState);
-static LOGS: LazyLock<Mutex<HashMap<(String, u64), LogState>>> = LazyLock::new(Mutex::default);
 
 use super::discovery::{TranscriptFileId, stat_transcript};
 use super::verdict::ReachabilityUnknownReason;
