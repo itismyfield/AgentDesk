@@ -151,7 +151,7 @@ mod tests {
     use super::*;
     use crate::services::discord::{
         inflight, mailbox_enqueue_intervention, mailbox_snapshot,
-        mailbox_take_next_soft_intervention, mailbox_try_start_turn,
+        idle_queue_take_next_soft_if_ready, mailbox_try_start_turn,
     };
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, SourceMessageQueuedGeneration,
@@ -184,7 +184,7 @@ mod tests {
         create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
     ) -> (Arc<CancelToken>, Result<bool, String>) {
         let provider = shared.provider.clone();
-        let taken = mailbox_take_next_soft_intervention(shared, &provider, channel).await;
+        let taken = idle_queue_take_next_soft_if_ready(shared, &provider, channel).await;
         let (item, _, _lease) = taken.into_intervention().expect("queued head");
         assert_eq!(item.message_id, message);
         let token = Arc::new(CancelToken::new());
@@ -440,13 +440,14 @@ mod tests {
                 outcome: crate::db::turns::TerminalOutcome::Completed,
                 confirmed_at: chrono::Utc::now(),
             });
-            inflight::save_inflight_state_create_new(&marked).unwrap();
+            let mut earlier = Some(marked);
             let waiting = queued(message, &[message]);
             let enqueued = mailbox_enqueue_intervention(&shared, &provider, channel, waiting);
             assert!(enqueued.await.enqueued);
             let create = |state: &mut InflightTurnState| {
-                if !blocked
-                    && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
+                if let Some(marked) = earlier.take() {
+                    inflight::save_inflight_state_create_new(&marked).unwrap();
+                } else if !blocked && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
                 {
                     inflight::save_inflight_state_create_new(&row(77)).unwrap();
                 }

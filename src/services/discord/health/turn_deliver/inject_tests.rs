@@ -819,7 +819,7 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let registry = HealthRegistry::new();
     let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
     let provider = ProviderKind::Claude;
-    let [requeued, reserved, claimed, released] = channels.map(|ch| InjectPane::new(ch, "all"));
+    let [requeued, claimed, released] = [channels[0], channels[2], channels[3]].map(|ch| InjectPane::new(ch, "all"));
     let earlier = |ch: u64| intake_state(ch, ch + 10, None);
     let requeue = crate::services::discord::mailbox_requeue_inflight_for_followup_retry;
 
@@ -835,10 +835,11 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let enqueue = crate::services::discord::mailbox_enqueue_intervention;
     let head = queued(channels[1] + 10);
     assert!(enqueue(&shared, &provider, channel, head).await.enqueued);
-    let take = crate::services::discord::queue_dispatch::mailbox_take_next_soft_intervention;
+    let take = crate::services::discord::idle_queue_take_next_soft_if_ready;
     let taken = take(&shared, &provider, channel).await.into_intervention();
     let (reserved_head, _, _lease) = taken.expect("dequeued head");
     assert_eq!(reserved_head.message_id.get(), channels[1] + 10);
+    let reserved = InjectPane::new(channels[1], "all");
     let after_dequeue = deliver(&registry, channels[1]).await;
 
     let _held = claim(&shared, channels[2]).await;

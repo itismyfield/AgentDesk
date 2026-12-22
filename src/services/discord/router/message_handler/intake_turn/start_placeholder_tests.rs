@@ -30,6 +30,10 @@ impl Discord {
         let next = AtomicU64::new(FIRST_POSTED);
         let messages = format!("/api/v10/channels/{channel}/messages");
         let mock = MockDiscord::start_with(Arc::new(move |method: &Method, path: &str| {
+            if *method == Method::GET && path == format!("/api/v10/channels/{channel}") {
+                let guild = crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::guild_channel_json;
+                return Some((200, guild(channel.get(), "start-placeholder-claude")));
+            }
             if *method == Method::POST && path == messages {
                 let id = next.fetch_add(1, Ordering::SeqCst);
                 mint.lock().unwrap().push(id);
