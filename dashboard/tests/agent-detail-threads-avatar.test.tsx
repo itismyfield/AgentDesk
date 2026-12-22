@@ -19,7 +19,6 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api", () => ({
   getSkillRanking: vi.fn(async () => ({ byAgent: [] })),
-  getAgentCron: vi.fn(async () => []),
   getAgentSkills: vi.fn(async () => ({ skills: [], sharedSkills: [] })),
   getAgentDispatchedSessions: vi.fn(async () => []),
   getDispatchedSessions: vi.fn(async () => []),

@@ -41,9 +41,9 @@ const METER_COLOR: Record<"accent" | "ok" | "info" | "warn" | "err" | "muted", s
 };
 
 const CHIP_STYLE: Record<ChipTone, CSSProperties> = {
-  neutral: { background: "var(--bg-3)", color: "var(--fg-dim)" },
-  ok: { background: "var(--ok-soft)", color: "var(--ok-fg)" },
-  info: { background: "var(--info-soft)", color: "var(--info-fg)" },
+  neutral: { boxShadow: "inset 0 0 0 1px var(--line-soft)", color: "var(--fg-dim)" },
+  ok: { color: "var(--fg-dim)", paddingInline: 0 },
+  info: { color: "var(--fg-dim)", paddingInline: 0 },
   warn: { background: "var(--warn-soft)", color: "var(--warn-fg)" },
   err: { background: "var(--err-soft)", color: "var(--err-fg)" },
   accent: { background: "var(--accent-soft)", color: "var(--accent-fg)" },
@@ -58,11 +58,9 @@ const COUNT_BADGE_VARS = {
   "--ui-bdgc-danger-fg": "var(--err-fg)",
 } as CSSProperties;
 
-/** Shared hover tint and selected-row accent bar for list and inspector rows. */
 export const ROW_HOVER_CLASS = "transition-colors hover:bg-[color-mix(in_oklch,var(--fg)_5%,transparent)]";
 export const SELECTED_ROW_STYLE: CSSProperties = {
-  background: "color-mix(in srgb, var(--accent) 8%, var(--bg-2))",
-  boxShadow: "inset 2px 0 0 var(--accent)",
+  background: "var(--accent-soft)",
 };
 
 /** Value color helper: only warning and error states leave the body text color. */
@@ -70,8 +68,6 @@ export function toneText(tone: DotTone): string | undefined {
   return tone === "warn" || tone === "err" ? TONE_COLOR[tone] : undefined;
 }
 
-/** Kit card mapped onto dashboard surface tokens (`--bg-2`, `--line-soft`, 14px radius, 14px/20px body).
- * Unlayered `card-clean` CSS owns root layout, padding, surface, and 44px coarse targets; set root layout via props/inline `style` and place inner layout on a child wrapper. */
 export function KitCard({
   pad = "none",
   className,
@@ -83,11 +79,11 @@ export function KitCard({
       {...rest}
       className={cn(pad === "none" && "overflow-hidden", className)}
       style={{
-        "--ui-crdc-radius": "var(--r-md)",
+        "--ui-crdc-radius": "var(--r-lg)",
         "--ui-crdc-shadow": "none",
         "--ui-crdc-pad": pad === "md" ? "16px" : pad === "sm" ? "12px" : "0px",
         gap: pad === "none" ? 0 : pad === "sm" ? 10 : 12,
-        fontSize: "14px",
+        fontSize: "13.5px",
         lineHeight: "20px",
         border: "1px solid var(--line-soft)",
         ...style,
@@ -117,7 +113,7 @@ export function SectionCard({
   return (
     <KitCard as="section" aria-label={title} data-testid={testId} className={className}>
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-3 sm:px-4">
-        <h2 className="m-0 flex flex-[1_0_auto] items-baseline gap-1.5 text-sm leading-5 font-semibold">
+        <h2 className="m-0 flex flex-[1_0_auto] items-baseline gap-1.5 text-[13.5px] leading-5 font-semibold">
           {title}
           {count != null ? (
             <span
@@ -135,7 +131,6 @@ export function SectionCard({
   );
 }
 
-/** Recessed container (`--bg-1` with `--line-soft` border and 14px radius) for strips, code wells, and columns. */
 export function Well({
   as = "div",
   className,
@@ -145,7 +140,7 @@ export function Well({
   return (
     <Tag
       {...rest}
-      className={cn("min-w-0 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-1)] text-[var(--fg)]", className)}
+      className={cn("min-w-0 rounded-[var(--r-lg)] bg-[var(--bg-1)] text-[var(--fg)]", className)}
     />
   );
 }
@@ -324,12 +319,10 @@ export function RuleItem({
   );
 }
 
-/** 8px round status dot (`--fg-faint`, `--ok`, `--info`, `--warn`, `--err`). */
 export function StatusDot({ tone = "neutral", className }: { tone?: DotTone; className?: string }) {
-  return <span aria-hidden className={cn("size-2 shrink-0 rounded-full", className)} style={{ background: TONE_COLOR[tone] }} />;
+  return <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", className)} style={{ background: TONE_COLOR[tone] }} />;
 }
 
-/** 22px pill chip in the six v3 tones (`neutral`, `ok`, `info`, `warn`, `err`, `accent`). */
 export function Chip({
   tone = "neutral",
   dot = false,
@@ -345,12 +338,12 @@ export function Chip({
     <span
       {...rest}
       className={cn(
-        "inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 text-xs leading-none font-medium whitespace-nowrap [&>svg]:size-3",
+        "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] px-1.5 text-xs leading-none font-medium whitespace-nowrap [&>svg]:size-3",
         className,
       )}
       style={{ ...CHIP_STYLE[tone], ...style }}
     >
-      {dot ? (
+      {dot || tone === "ok" || tone === "info" ? (
         tone === "accent" ? (
           <span aria-hidden className="size-2 shrink-0 rounded-full bg-[var(--accent-fg)]" />
         ) : (
@@ -393,7 +386,7 @@ export function StageTrack({ segments, className }: { segments: TrackSegment[]; 
   return (
     <span aria-hidden className={cn("flex items-center gap-[3px]", className)}>
       {segments.map((segment, index) => (
-        <i key={index} className="block h-1.5 flex-1 rounded-full" style={{ background: TRACK_COLOR[segment] }} />
+        <i key={index} className="block h-1 flex-1 rounded-full" style={{ background: TRACK_COLOR[segment] }} />
       ))}
     </span>
   );
@@ -412,7 +405,7 @@ export function MeterBar({
   className?: string;
 }) {
   return (
-    <span aria-hidden className={cn("block h-1.5 overflow-hidden rounded-full bg-[var(--bg-3)]", className)}>
+    <span aria-hidden className={cn("block h-1 overflow-hidden rounded-full bg-[var(--bg-3)]", className)}>
       <i
         className="block h-full rounded-full"
         style={{ width: `${Math.min(100, Math.max(0, ratio * 100))}%`, background: color ?? METER_COLOR[tone] }}

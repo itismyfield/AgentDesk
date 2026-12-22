@@ -2,17 +2,11 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { evaluateDecisionRules } from "../../kit/pro/decision-table";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptSection } from "../../api/promptAudit";
 import type { Agent } from "../../types";
-import {
-  PromptAuditDetail,
-  buildPromptDecisionModel,
-  buildPromptRedactionSummaryText,
-  resolveSelectedSectionIndex,
-} from "./PromptAuditPanel";
+import { PromptAuditDetail } from "./PromptAuditPanel";
 
 const getPromptAuditMock = vi.fn();
 
@@ -81,184 +75,109 @@ const SECTIONS: PromptSection[] = [
   },
 ];
 
-describe("PromptAuditPanel DMN & PII Redaction integration", () => {
-  afterEach(() => {
+const audit = (patch: Record<string, unknown> = {}) => ({
+  agent_id: "adk-audit",
+  provider: "claude",
+  session_id: "s-audit",
+  session_started_at: "2026-12-01T00:00:00Z",
+  origin: "current_session",
+  masked_count: 2,
+  sections: SECTIONS,
+  ...patch,
+});
+
+describe("PromptAuditDetail", () => {
+  let client: QueryClient;
+  let container: HTMLDivElement;
+  let root: Root;
+  const onOpenAnchors = vi.fn();
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="audit-section"]'));
+  const rowButton = (index: number) => rows()[index].querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+
+  async function show(language: "ko" | "en" = "ko") {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <PromptAuditDetail
+            agent={AGENT} provider="claude" providers={["claude"]} onProvider={() => undefined} onOpenAnchors={onOpenAnchors}
+            phone={false} isKo={language === "ko"} tr={language === "ko" ? ko : en}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await settle();
+  }
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = () => undefined;
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
     document.body.innerHTML = "";
     getPromptAuditMock.mockReset();
+    onOpenAnchors.mockReset();
   });
 
-  it("evaluates all 5 DMN assembly & masking rules deterministically", () => {
-    const labels = ["역할 정의", "메멘토 앵커", "대기 턴 규칙", "런타임 문맥 1", "런타임 문맥 2"];
+  it("lists every section closed, marks masked ones and opens the text on press", async () => {
+    getPromptAuditMock.mockResolvedValue(audit());
+    await show();
 
-    const checkSection = (index: number) => {
-      const model = buildPromptDecisionModel("adk-audit", "claude", SECTIONS, labels, index, true, ko);
-      const evalRes = evaluateDecisionRules(
-        model.inputs,
-        model.rules,
-        model.request?.values ?? {},
-        "F",
-      );
-      return evalRes.matchedRuleIds;
-    };
+    expect(rows()).toHaveLength(SECTIONS.length);
+    expect(rows().map((row) => row.textContent?.includes("가림 2"))).toEqual([false, false, false, true, false]);
+    expect(rows().every((_, index) => rowButton(index).getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(container.textContent).not.toContain("env_token=***");
 
-    // canon_file with masked_count === 0 -> rule-canon (ok)
-    expect(checkSection(0)).toEqual(["rule-canon"]);
-    // memento -> rule-memento (info)
-    expect(checkSection(1)).toEqual(["rule-memento"]);
-    // conditional -> rule-conditional (info)
-    expect(checkSection(2)).toEqual(["rule-conditional"]);
-    // masked_count > 0 -> rule-masked (warn) wins first regardless of source
-    expect(checkSection(3)).toEqual(["rule-masked"]);
-    // runtime with masked_count === 0 -> rule-runtime fallback (ok)
-    expect(checkSection(4)).toEqual(["rule-runtime"]);
+    await act(async () => rowButton(3).click());
+    expect(rowButton(3).getAttribute("aria-expanded")).toBe("true");
+    expect(rows()[3].textContent).toContain("env_token=***");
+    await act(async () => rowButton(3).click());
+    expect(container.textContent).not.toContain("env_token=***");
 
-    expect(resolveSelectedSectionIndex("sec-3-line-2", 5)).toBe(3);
-    expect(resolveSelectedSectionIndex("sec-99", 5)).toBe(0);
-    expect(resolveSelectedSectionIndex(null, 5)).toBe(0);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="audit-open-anchors"]')!.click());
+    expect(onOpenAnchors).toHaveBeenCalledTimes(1);
   });
 
-  it("summarizes server-masked spans without sample PII leakage", () => {
-    const labels = ["역할 정의", "메멘토 앵커", "대기 턴 규칙", "런타임 문맥 1", "런타임 문맥 2"];
-    const summary = buildPromptRedactionSummaryText(SECTIONS, labels, 2, 0, ko);
-    expect(summary).toContain("[런타임 문맥 1 · 가림 2곳]");
-    expect(summary).toContain("env_token=***");
-    expect(summary).not.toContain("Hana Seo");
+  it("opens the section picked in the outline and marks the picked heading line", async () => {
+    getPromptAuditMock.mockResolvedValue(audit());
+    await show();
+    const outline = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="audit-prompt-toc"] .aui-tree-view-clean__row'));
+    await act(async () => outline()[0].click());
+    expect(rowButton(0).getAttribute("aria-expanded")).toBe("true");
+    expect(rows()[0].textContent).toContain("Follow canon rules.");
+
+    const heading = outline().find((row) => row.textContent?.includes("L1"))!;
+    await act(async () => heading.click());
+    expect(rowButton(0).getAttribute("aria-expanded")).toBe("true");
+    expect(outline().find((row) => row.textContent?.includes("L1"))!.closest('[role="treeitem"]')!.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("renders DecisionTable immediately (pace=0) and updates verdict when switching sections", async () => {
-    getPromptAuditMock.mockResolvedValue({
-      agent_id: "adk-audit",
-      provider: "claude",
-      session_id: "s-audit",
-      session_started_at: "2026-12-01T00:00:00Z",
-      origin: "current_session",
-      masked_count: 2,
-      sections: SECTIONS,
-    });
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={client}>
-          <PromptAuditDetail
-            agent={AGENT}
-            provider="claude"
-            providers={["claude"]}
-            onProvider={() => undefined}
-            onOpenAnchors={() => undefined}
-            phone={false}
-            isKo
-            tr={ko}
-          />
-        </QueryClientProvider>,
-      );
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 10));
-    });
-
-    const decisionWrap = container.querySelector<HTMLElement>('[data-testid="audit-decision-table"]');
-    const piiWrap = container.querySelector<HTMLElement>('[data-testid="audit-pii-redaction"]');
-    expect(decisionWrap).not.toBeNull();
-    expect(piiWrap).not.toBeNull();
-
-    // First section (`role_prompt`, canon_file, 0 masked) is matched immediately with pace={0}
-    const matchedRowBefore = decisionWrap?.querySelector('tr[data-matched="true"]');
-    expect(matchedRowBefore?.textContent).toContain("정본 보호 읽기 전용");
-
-    // PiiRedaction shows server-masked summary without sample copy
-    expect(piiWrap?.textContent).toContain("총 가림 2곳");
-    expect(piiWrap?.textContent).toContain("env_token=***");
-    expect(piiWrap?.textContent).not.toContain("Harbor Ops");
-
-    // Clicking the masked section chip jumps to section 3 and updates DecisionTable immediately to warn rule
-    const maskedJumpBtn = Array.from(piiWrap?.querySelectorAll("button") ?? []).find((b) =>
-      b.textContent?.includes("런타임 문맥 1 · 가림 2"),
-    );
-    expect(maskedJumpBtn).toBeTruthy();
-    await act(async () => {
-      maskedJumpBtn!.click();
-    });
-
-    const matchedRowAfter = decisionWrap?.querySelector('tr[data-matched="true"]');
-    expect(matchedRowAfter?.textContent).toContain("비밀값 마스킹 적용");
-
-    await act(async () => root.unmount());
-  });
-
-  it("drops a finished masking check when the prompt text changes", async () => {
-    const audit = {
-      agent_id: "adk-audit", provider: "claude", session_id: "s-audit",
-      session_started_at: "2026-12-01T00:00:00Z", origin: "current_session", masked_count: 2, sections: SECTIONS,
-    };
-    getPromptAuditMock.mockResolvedValue(audit);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(container);
-    const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={client}>
-          <PromptAuditDetail agent={AGENT} provider="claude" providers={["claude"]} onProvider={() => undefined} onOpenAnchors={() => undefined} phone={false} isKo tr={ko} />
-        </QueryClientProvider>,
-      );
-    });
-    await settle(10);
-    const piiWrap = () => container.querySelector<HTMLElement>('[data-testid="audit-pii-redaction"]')!;
-    expect(piiWrap().textContent).toContain("env_token=***");
-    expect(piiWrap().textContent).not.toContain("Ready to scan");
-    expect(piiWrap().textContent).not.toContain("The reply shows here");
-
+  it("shows new prompt text in an open section", async () => {
+    getPromptAuditMock.mockResolvedValue(audit());
+    await show();
+    await act(async () => rowButton(3).click());
     const sections = SECTIONS.map((section) => (section.masked_count > 0 ? { ...section, text: `added line\n${section.text}` } : section));
-    await act(async () => client.setQueryData(["audit", "prompt", "adk-audit", "claude"], { ...audit, sections }));
-    await settle(10);
-    expect(piiWrap().textContent).toContain("added line");
-    await act(async () => root.unmount());
+    await act(async () => client.setQueryData(["audit", "prompt", "adk-audit", "claude"], audit({ sections })));
+    await settle();
+    expect(rows()[3].textContent).toContain("added line");
   });
 
-  it("omits PiiRedaction and DecisionTable when sections are empty and supports English copy", async () => {
-    getPromptAuditMock.mockResolvedValue({
-      agent_id: "adk-audit",
-      provider: "claude",
-      session_id: "s-empty",
-      session_started_at: "2026-12-01T00:00:00Z",
-      origin: "current_session",
-      masked_count: 0,
-      sections: [],
-    });
+  it("no longer shows the decision table or the masking summary, and keeps English copy free of Korean", async () => {
+    getPromptAuditMock.mockResolvedValue(audit());
+    await show("en");
+    expect(container.querySelector('[data-testid="audit-decision-table"], [data-testid="audit-pii-redaction"]')).toBeNull();
+    expect(container.querySelector('[data-testid="audit-summary"]')!.textContent).toContain("masked");
+    expect(container.textContent).not.toMatch(/[가-힣]/);
+  });
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={client}>
-          <PromptAuditDetail
-            agent={AGENT}
-            provider="claude"
-            providers={["claude"]}
-            onProvider={() => undefined}
-            onOpenAnchors={() => undefined}
-            phone={false}
-            isKo={false}
-            tr={en}
-          />
-        </QueryClientProvider>,
-      );
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 10));
-    });
-
-    expect(container.querySelector('[data-testid="audit-decision-table"]')).toBeNull();
-    expect(container.querySelector('[data-testid="audit-pii-redaction"]')).toBeNull();
-
-    await act(async () => root.unmount());
+  it("renders an empty prompt without an outline", async () => {
+    getPromptAuditMock.mockResolvedValue(audit({ session_id: "s-empty", masked_count: 0, sections: [] }));
+    await show();
+    expect(rows()).toHaveLength(0);
+    expect(container.querySelector('[data-testid="audit-source-summary"]')).toBeNull();
   });
 });

@@ -1212,9 +1212,14 @@
       "version": 251
     },
     {
-      "path": "migrations/postgres/0252_drop_deleted_route_tables.sql",
-      "sha256": "09c245467acabbe1bd620aa7f3968fa2c1f52be4884836d6de69d245ca07ca0e",
+      "path": "migrations/postgres/0252_decision_campaign_wait.sql",
+      "sha256": "60091e5b6d9024f7e9cc4538a7b291ecdddbc1b8df6c4f1586d0778319953c13",
       "version": 252
+    },
+    {
+      "path": "migrations/postgres/0253_drop_deleted_route_tables.sql",
+      "sha256": "09c245467acabbe1bd620aa7f3968fa2c1f52be4884836d6de69d245ca07ca0e",
+      "version": 253
     }
   ],
   "version": 1

@@ -7,34 +7,29 @@ import { PageFrame } from "../app/PageFrame";
 import { useWorkspace } from "../contexts/WorkspaceContext";
 import { Button } from "../kit/free/button-clean";
 import { IconButton } from "../kit/free/icon-button-clean";
-import { SegmentedControl } from "../kit/free/segmented-control-clean";
 import { useIsMobile } from "./common/overlay/useBreakpoint";
 import AgentsTab from "./agent-manager/AgentsTab";
 import AgentFormModal from "./agent-manager/AgentFormModal";
 import AgentSetupWizard from "./agent-manager/AgentSetupWizard";
-import { isListedAgent, isStandIn } from "./agent-manager/agent-list-controls";
+import { AGENTS_NAV_PANEL_ID, AgentsNavTabs, type AgentsNavTab } from "./agent-manager/AgentsNavTabs";
+import { isStandIn } from "./agent-manager/agent-list-controls";
 import {
   type AgentManagerTab,
   useAgentManagerController,
 } from "./agent-manager/useAgentManagerController";
 
 const SkillCatalogView = lazy(() => import("./SkillCatalogView"));
-const TAB_KEYS: AgentManagerTab[] = ["agents", "skills"];
 
 interface AgentManagerViewProps {
   agents: Agent[];
   language: UiLanguage;
   onAgentsChange: () => void;
-  /** Sessions not linked to an agent, listed read-only. */
   sessions?: DispatchedSession[];
-  /** Keeps the shell's tab in step; the page itself follows `?tab=`, so links and the back button agree with it. */
   onTabChange?: (tab: AgentManagerTab) => void;
   autoOpenCreate?: boolean;
   onAutoOpenConsumed?: () => void;
 }
 
-/** `/agents`: agents and skills under one frame. The tab (`?tab=`) and the open agent (`?agent=`) live in
- * the URL, so links land on them and the back button closes a detail opened here. */
 export default function AgentManagerView({
   agents,
   language,
@@ -83,26 +78,24 @@ export default function AgentManagerView({
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  // The URL alone picks the tab here, so going back never lands on a tab the address does not name.
-  const urlTab = searchParams.get("tab") as AgentManagerTab | null;
-  const tab = urlTab && TAB_KEYS.includes(urlTab) ? urlTab : "agents";
+  const tab = searchParams.get("tab") === "skills" ? "skills" : "agents";
   const selectedAgentId = searchParams.get("agent");
   const openedHere = (location.state as { agentOpened?: boolean } | null)?.agentOpened === true;
-  // One step back per close: a second close before the location changes is dropped.
   const closing = useRef(false);
   useEffect(() => {
     closing.current = false;
   }, [location.key]);
 
-  const changeTab = (next: AgentManagerTab) => {
+  const changeTab = (next: AgentsNavTab) => {
+    if (next === "prompts") return false;
     handleTabChange(next);
     const params = new URLSearchParams(searchParams);
     if (next === "agents") params.delete("tab");
     else params.set("tab", next);
     setSearchParams(params, { replace: true, state: location.state });
+    return true;
   };
 
-  // The first open adds a history entry, so back (or closing) returns to the list; switching agents replaces it.
   const selectAgent = useCallback((agentId: string | null) => {
     if (!agentId && openedHere) {
       if (!closing.current) navigate(-1);
@@ -115,7 +108,6 @@ export default function AgentManagerView({
     setSearchParams(params, agentId && !selectedAgentId ? { state: { agentOpened: true } } : { replace: true, state: location.state });
   }, [location.state, navigate, openedHere, searchParams, selectedAgentId, setSearchParams]);
 
-  // Auto-open the setup wizard when rendered via the /agents/new route.
   useEffect(() => {
     if (!autoOpenCreate) return;
     if (!setupWizard.open) {
@@ -125,7 +117,6 @@ export default function AgentManagerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoOpenCreate]);
 
-  // A skill's agent opens over the agents tab; back (or closing it) returns to the skills tab.
   const openAgentFromSkills = (agentId: string) => {
     const params = new URLSearchParams(searchParams);
     params.delete("tab");
@@ -133,32 +124,13 @@ export default function AgentManagerView({
     setSearchParams(params, { state: { agentOpened: true } });
   };
 
-  const listedCount = entries.filter((entry) => isListedAgent(entry.agent, includeTests)).length;
   const realEntries = entries.filter((entry) => !isStandIn(entry.agent));
-  // Aborted sessions are finished work, not something to attach to an agent.
   const unlinkedSessions = sessions?.filter((session) => session.status !== "aborted");
   const header = (
     <div data-testid="agents-tab-bar" className="flex min-w-0 items-center gap-2">
-      {/* The kit control is an inline-size container, so its slot needs a definite width. */}
-      <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
-        <SegmentedControl<AgentManagerTab>
-          kind="tabs"
-          variant="tray"
-          fullWidth
-          aria-label={tr("에이전트 관리 화면", "Agent manager views")}
-          value={tab}
-          onChange={changeTab}
-          options={[
-            { value: "agents", label: tr("에이전트", "Agents"), count: listedCount, controls: "agents-tab-panel" },
-            { value: "skills", label: tr("스킬", "Skills"), controls: "agents-skills-tab-panel" },
-          ]}
-        />
-      </div>
-      {isMobile ? (
-        <IconButton variant="primary" icon={<Plus size={18} />} label={tr("에이전트 추가", "Add agent")} onClick={openCreateAgent} />
-      ) : (
-        <Button size="lg" icon={<Plus size={15} aria-hidden />} onClick={openCreateAgent}>{tr("에이전트 추가", "Add agent")}</Button>
-      )}
+      {isMobile ? null : <Button size="lg" icon={<Plus size={15} aria-hidden />} onClick={openCreateAgent}>{tr("에이전트 추가", "Add agent")}</Button>}
+      <AgentsNavTabs value={tab} onChange={changeTab} tr={tr} />
+      {isMobile ? <IconButton variant="primary" icon={<Plus size={18} />} label={tr("에이전트 추가", "Add agent")} onClick={openCreateAgent} /> : null}
     </div>
   );
 
@@ -166,14 +138,10 @@ export default function AgentManagerView({
     <PageFrame
       testId="agents-page"
       title={tr("에이전트", "Agents")}
-      description={tr(
-        "막힌 에이전트가 먼저 보여요. 설정은 오른쪽 상세에서 바꿔요.",
-        "Stuck agents come first. Change settings in the detail on the right.",
-      )}
       actions={header}
     >
       {tab === "agents" ? (
-        <div id="agents-tab-panel" role="tabpanel" aria-label={tr("에이전트", "Agents")}>
+        <div id={AGENTS_NAV_PANEL_ID} role="tabpanel" aria-label={tr("에이전트", "Agents")}>
           <AgentsTab
             tr={tr}
             locale={locale}
@@ -200,14 +168,13 @@ export default function AgentManagerView({
           />
         </div>
       ) : (
-        <div id="agents-skills-tab-panel" role="tabpanel" aria-label={tr("스킬", "Skills")}>
+        <div id={AGENTS_NAV_PANEL_ID} role="tabpanel" aria-label={tr("스킬", "Skills")}>
           <Suspense fallback={null}>
             <SkillCatalogView tr={tr} locale={locale} roster={realEntries} onOpenAgent={openAgentFromSkills} />
           </Suspense>
         </div>
       )}
 
-      {/* Agent create/edit modal */}
       {agentModal.open && (
         <AgentFormModal
           isKo={isKo}

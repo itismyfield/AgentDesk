@@ -67,8 +67,7 @@ export function Drawer({
     <>
       {title ? (
         <div
-          className="flex items-center justify-between gap-3 border-b px-5 py-4"
-          style={{ borderColor: "var(--th-border, rgba(148,163,184,0.12))" }}
+          className="flex items-center justify-between gap-3 border-b border-[var(--line-soft)] px-5 py-3"
         >
           <Dialog.Title className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">
             {title}
@@ -76,11 +75,10 @@ export function Drawer({
           <Dialog.Close asChild>
             <button
               type="button"
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border text-[var(--th-text-muted,_#94a3b8)] hover:bg-[var(--th-overlay-light)] hover:text-[var(--th-text)] transition-colors ${closeButtonClassName ?? ""}`}
-              style={{ borderColor: "var(--th-border, rgba(148,163,184,0.16))" }}
+              className={`flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:size-11 ${closeButtonClassName ?? ""}`}
               aria-label={closeLabel ?? t({ ko: "닫기", en: "Close", ja: "閉じる", zh: "关闭" })}
             >
-              <X size={14} />
+              <X size={16} />
             </button>
           </Dialog.Close>
         </div>
@@ -118,7 +116,7 @@ export function Drawer({
             // Like a split view, opening keeps focus in the list; the pane follows it in tab order.
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={returnFocus}
-            className="flex h-full min-h-0 w-full flex-col bg-[var(--th-card-bg,_var(--bg-2))] text-[var(--th-text,_var(--fg))] outline-none"
+            className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-2)] text-[var(--fg)] outline-none"
           >
             {/* Drawers opened from inside the pane overlay as usual. */}
             <DrawerDockContext.Provider value={null}>{frame}</DrawerDockContext.Provider>
@@ -137,7 +135,7 @@ export function Drawer({
       modal
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/45" />
+        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/30" />
         <Dialog.Content
           aria-label={accessibleTitle}
           onEscapeKeyDown={(event) => {
@@ -147,11 +145,8 @@ export function Drawer({
             if (!closeOnBackdrop) event.preventDefault();
           }}
           onCloseAutoFocus={returnFocus}
-          className={`fixed inset-y-0 z-[80] flex flex-col bg-[var(--th-card-bg,_var(--bg-2))] text-[var(--th-text,_var(--fg))] shadow-lg outline-none ${side === "right" ? "right-0 border-l" : "left-0 border-r"}`}
-          style={{
-            width,
-            borderColor: "var(--th-border, rgba(148,163,184,0.18))",
-          }}
+          className={`fixed inset-y-0 z-[80] flex flex-col bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none ${side === "right" ? "right-0 border-l" : "left-0 border-r"}`}
+          style={{ width }}
         >
           {frame}
         </Dialog.Content>
