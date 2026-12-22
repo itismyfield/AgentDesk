@@ -284,7 +284,7 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
                     and str(box.get("active_user_message_id")) == turn.input_id
                     and turn.phase == "writable" and clock() < deadline):
                 turn.attempted = True
-                turn.command_id = client.send_announce(channel, "!stop")
+                turn.command_id = client.send_command(channel, "!stop")
         now = clock()
         if now >= deadline:
             break
@@ -367,7 +367,7 @@ def observe_busy(turn, client, manifest, health_url, text, deadline, *, local, c
                     if clock() >= deadline:
                         return "steering_timeout"
                     turn.attempted = True
-                    turn.steer_id = client.send_announce(channel, text)
+                    turn.steer_id = client.send_command(channel, text)
                     continue
         sleep(min(poll, max(0, deadline - clock())))
     return "steering_write_missing" if turn.attempted else "active_input_unobserved"
@@ -526,7 +526,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         turn, failure = None, None
         try:
             if acp is None:
-                input_id = client.send_announce(channel, text)
+                input_id = client.send_command(channel, text)
             else:
                 guid, after_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
                 args = (base, acp["agent"], text, acp["author"], guid)

@@ -13,7 +13,6 @@ pub(in crate::services::turn_orchestrator) fn answer_close_if_idle(
         &purge.handle,
         purge.turn_finished.as_ref(),
         Some(state),
-        purge.expected_claim,
     );
     let _ = reply.send(outcome);
 }

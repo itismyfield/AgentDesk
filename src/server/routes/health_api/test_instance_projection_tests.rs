@@ -6,7 +6,7 @@ fn witness() -> serde_json::Value {
     let identities: Vec<_> = [
         "claude_bot_token",
         "codex_bot_token",
-        "announce_bot_token",
+        "command_bot_token",
         "notify_bot_token",
     ]
     .into_iter()

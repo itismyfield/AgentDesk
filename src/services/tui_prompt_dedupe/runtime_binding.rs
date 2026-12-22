@@ -163,26 +163,16 @@ pub fn subscribe_observed_prompts() -> broadcast::Receiver<ObservedTuiPrompt> {
 /// Find the newest provider-session mapping for this tmux pane without expiring that bridge.
 /// Hook buffers use this provider key; callers fall back to the tmux name when absent.
 pub fn provider_session_for_tmux(provider: &str, tmux_session_name: &str) -> Option<String> {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return None;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    // The forward map can in principle hold multiple provider session ids that
-    // pointed at the same tmux session over time; prefer the most recently
-    // recorded survivor. Do not TTL-expire this bridge: long-lived TUI sessions
-    // can keep emitting hooks with the same provider UUID after the ordinary
-    // prompt-cache TTL has elapsed.
-    state
-        .tmux_by_provider_session
-        .iter()
-        .filter(|(promptkey, timed)| {
-            promptkey.provider == provider && timed.value == tmux_session_name
-        })
-        .max_by_key(|(_, timed)| timed.recorded_at)
-        .map(|(promptkey, _)| promptkey.key.clone())
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state
+            .tmux_by_provider_session
+            .iter()
+            .filter(|(promptkey, timed)| {
+                promptkey.provider == key.provider && timed.value == key.key
+            })
+            .max_by_key(|(_, timed)| timed.recorded_at)
+            .map(|(promptkey, _)| promptkey.key.clone())
+    })
 }
 
 pub(crate) fn provider_session_is_registered(provider: &str, provider_session_id: &str) -> bool {
@@ -221,8 +211,7 @@ pub fn register_tmux_channel_under_source_authority(
             );
         }
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     if state
         .channel_by_tmux
         .get(tmux_session_name)
@@ -405,8 +394,7 @@ fn register_rehydrated_under_source_authority(
     if !persisted.published() {
         return Some(persisted);
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     state.channel_by_tmux.insert(
         tmux_session_name.to_string(),
         TimedValue {
@@ -470,9 +458,7 @@ pub fn owner_channel_for_tmux_session(tmux_session_name: &str) -> Option<u64> {
     if tmux_session_name.is_empty() {
         return None;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
+    live_state()
         .channel_by_tmux
         .get(tmux_session_name)
         .map(|entry| entry.value)
@@ -532,23 +518,21 @@ pub fn record_prompt_anchor(
     channel_id: u64,
     message_id: u64,
 ) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 || message_id == 0 {
+    if message_id == 0 {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.prompt_anchor_by_tmux.insert(
-        PromptKey::new(&provider, tmux_session_name),
-        TimedValue {
-            value: TuiPromptAnchor {
-                channel_id,
-                message_id,
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        state.prompt_anchor_by_tmux.insert(
+            key,
+            TimedValue {
+                value: TuiPromptAnchor {
+                    channel_id,
+                    message_id,
+                },
+                recorded_at: Instant::now(),
             },
-            recorded_at: Instant::now(),
-        },
-    );
+        );
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -567,19 +551,13 @@ pub fn prompt_anchor_for_response(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> Option<TuiPromptAnchor> {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return None;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let anchor = state.prompt_anchor_by_tmux.get(&key)?.value;
-    if anchor.channel_id != channel_id {
-        return None;
-    }
-    Some(anchor)
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        let anchor = state.prompt_anchor_by_tmux.get(&key)?.value;
+        if anchor.channel_id != channel_id {
+            return None;
+        }
+        Some(anchor)
+    })
 }
 
 pub fn clear_prompt_anchor_for_response(
@@ -587,30 +565,19 @@ pub fn clear_prompt_anchor_for_response(
     tmux_session_name: &str,
     anchor: TuiPromptAnchor,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let removed = {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        state.purge_expired();
-        let key = PromptKey::new(&provider, tmux_session_name);
-        let Some(current) = state
+    let removed = with_dedupe_key(provider, tmux_session_name, |state, key| {
+        if state
             .prompt_anchor_by_tmux
             .get(&key)
-            .map(|entry| entry.value)
-        else {
-            return false;
-        };
-        if current != anchor {
+            .is_none_or(|entry| entry.value != anchor)
+        {
             return false;
         }
         state.prompt_anchor_by_tmux.remove(&key);
         true
-    };
+    });
     if removed {
-        clear_ssh_direct_observation_pending(&provider, tmux_session_name);
+        clear_ssh_direct_observation_pending(provider, tmux_session_name);
     }
     removed
 }
@@ -622,13 +589,13 @@ pub fn touch_prompt_anchor_on_activity(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
+    if channel_id == 0 {
         return false;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let key = PromptKey::new(&provider, tmux_session_name);
+    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
+        return false;
+    };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = state.prompt_anchor_by_tmux.get_mut(&key) else {
         return false;
     };
@@ -655,24 +622,18 @@ pub fn record_deferred_anchor_completion(
     channel_id: u64,
     turn_lease_generation: u64,
 ) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty()
-        || tmux_session_name.is_empty()
-        || channel_id == 0
-        || turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED
-    {
+    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.deferred_anchor_completion_by_tmux.insert(
-        PromptKey::new(&provider, tmux_session_name),
-        TimedValue {
-            value: turn_lease_generation,
-            recorded_at: Instant::now(),
-        },
-    );
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        state.deferred_anchor_completion_by_tmux.insert(
+            key,
+            TimedValue {
+                value: turn_lease_generation,
+                recorded_at: Instant::now(),
+            },
+        );
+    })
 }
 
 /// #3174: peek (read, do NOT clear) whether a deferred ⏳-completion marker for
@@ -690,20 +651,15 @@ pub fn deferred_anchor_completion_present_for_turn(
     tmux_session_name: &str,
     turn_lease_generation: u64,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty()
-        || tmux_session_name.is_empty()
-        || turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED
-    {
+    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
         return false;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
-        .deferred_anchor_completion_by_tmux
-        .get(&PromptKey::new(&provider, tmux_session_name))
-        .is_some_and(|entry| entry.value == turn_lease_generation)
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state
+            .deferred_anchor_completion_by_tmux
+            .get(&key)
+            .is_some_and(|entry| entry.value == turn_lease_generation)
+    })
 }
 
 /// #3174: drain (read-and-clear) a deferred ⏳-completion marker for
@@ -723,25 +679,19 @@ pub fn take_deferred_anchor_completion(
     tmux_session_name: &str,
     turn_lease_generation: u64,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty()
-        || tmux_session_name.is_empty()
-        || turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED
-    {
+    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
         return false;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let matches = state
-        .deferred_anchor_completion_by_tmux
-        .get(&key)
-        .is_some_and(|entry| entry.value == turn_lease_generation);
-    if matches {
-        state.deferred_anchor_completion_by_tmux.remove(&key);
-    }
-    matches
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        let matches = state
+            .deferred_anchor_completion_by_tmux
+            .get(&key)
+            .is_some_and(|entry| entry.value == turn_lease_generation);
+        if matches {
+            state.deferred_anchor_completion_by_tmux.remove(&key);
+        }
+        matches
+    })
 }
 
 /// Adopt the actual Claude session UUID reported inside a hook payload while
@@ -792,8 +742,7 @@ fn adopt_continuation(
     // Up to 1 MiB of first line is read before the binding state is locked.
     let opened = crate::services::claude_tui::source_verify::observe_transcript(&payload_path);
 
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     let command_key = PromptKey::new("claude", command_session_id);
     let (tmux_session_name, binding) = AdoptSkip::bound_pane(&state, &command_key, skip)?;
     *skip = Some(AdoptSkip::NotClaudeTui);

@@ -9,42 +9,55 @@ use std::str::FromStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UtilityBotRole {
     /// Sends actionable messages that may start an agent turn.
-    Announce = 0,
+    Command = 0,
     /// Sends informational messages that agents must not ingest as turns.
     Notify = 1,
 }
 
 impl UtilityBotRole {
-    pub const ALL: [Self; 2] = [Self::Announce, Self::Notify];
+    pub const ALL: [Self; 2] = [Self::Command, Self::Notify];
 
     pub const fn alias(self) -> &'static str {
         match self {
-            Self::Announce => "announce",
+            Self::Command => "command",
             Self::Notify => "notify",
         }
     }
 
+    pub const fn legacy_alias(self) -> Option<&'static str> {
+        match self {
+            Self::Command => Some("announce"),
+            Self::Notify => None,
+        }
+    }
+
     pub fn from_alias(alias: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.alias() == alias)
+        Self::ALL
+            .into_iter()
+            .find(|role| role.alias() == alias || role.legacy_alias() == Some(alias))
+    }
+
+    pub fn canonical_alias(bot: &str) -> &str {
+        Self::from_alias(bot).map_or(bot, |role| role.alias())
     }
 
     pub const fn credential_label(self) -> &'static str {
         match self {
-            Self::Announce => "credential/announce_bot_token",
+            Self::Command => "credential/command_bot_token",
             Self::Notify => "credential/notify_bot_token",
         }
     }
 
     pub const fn log_emoji(self) -> &'static str {
         match self {
-            Self::Announce => "📢",
+            Self::Command => "📢",
             Self::Notify => "🔔",
         }
     }
 
     pub const fn uses_attachment_for_oversize(self) -> bool {
         match self {
-            Self::Announce => true,
+            Self::Command => true,
             Self::Notify => false,
         }
     }
@@ -71,13 +84,19 @@ mod tests {
     #[test]
     fn utility_bot_role_aliases_round_trip_and_are_unique() {
         let aliases = UtilityBotRole::ALL.map(UtilityBotRole::alias);
-        assert_eq!(aliases, ["announce", "notify"]);
+        assert_eq!(aliases, ["command", "notify"]);
         assert_ne!(aliases[0], aliases[1]);
 
         for role in UtilityBotRole::ALL {
             assert_eq!(UtilityBotRole::from_alias(role.alias()), Some(role));
             assert_eq!(role.alias().parse(), Ok(role));
         }
+        assert_eq!(
+            UtilityBotRole::from_alias("announce"),
+            Some(UtilityBotRole::Command)
+        );
+        assert_eq!(UtilityBotRole::canonical_alias("announce"), "command");
+        assert_eq!(UtilityBotRole::canonical_alias("claude"), "claude");
         assert_eq!(UtilityBotRole::from_alias("unknown"), None);
         assert_eq!(UtilityBotRole::from_alias(" notify "), None);
     }
@@ -95,7 +114,7 @@ mod tests {
         assert_eq!(
             metadata,
             [
-                ("announce", "credential/announce_bot_token", "📢", true,),
+                ("command", "credential/command_bot_token", "📢", true,),
                 ("notify", "credential/notify_bot_token", "🔔", false),
             ]
         );

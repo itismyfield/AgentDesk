@@ -42,7 +42,7 @@ pub(super) async fn publish(
         .unwrap_or_default();
     let forum = decision_forums::resolve_or_create(
         pool,
-        &*registry.announce().await?,
+        &*registry.command().await?,
         &config,
         scope.guild_id,
         category,
@@ -205,7 +205,7 @@ pub(super) async fn open_thread(
     if (current.thread_metadata).is_some_and(|thread| thread.archived || thread.locked) {
         let open = discord::EditThread::new().archived(false).locked(false);
         thread
-            .edit_thread(&*registry.announce().await?, open)
+            .edit_thread(&*registry.command().await?, open)
             .await?;
     }
     Ok(thread)
@@ -226,8 +226,8 @@ pub(super) async fn project(
     let projected = match projected {
         Ok(thread) if closed => {
             let end = discord::EditThread::new().archived(true).locked(true);
-            match registry.announce().await {
-                Ok(announce) => (thread.edit_thread(&*announce, end).await)
+            match registry.command().await {
+                Ok(command) => (thread.edit_thread(&*command, end).await)
                     .map(drop)
                     .map_err(Error::from),
                 Err(error) => Err(error),

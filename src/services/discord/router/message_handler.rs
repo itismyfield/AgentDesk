@@ -250,11 +250,9 @@ pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core, star
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).
+pub(in crate::services::discord) use self::tui_followup::hosted_tui_promote_readiness_blocked;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
-pub(in crate::services::discord) use self::tui_followup::{
-    defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
-};
 
 pub(super) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,

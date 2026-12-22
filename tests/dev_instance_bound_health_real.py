@@ -20,7 +20,7 @@ from tests.dev_instance_keeper_real import RealKeeperTests
 from tests.test_dev_instance import profile
 from scripts.dev_instance.manifest import prepare
 
-NAMES = ('announce_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
+NAMES = ('command_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
 SELECTOR = 'krx_config_unix_tests::bound_health_tests::b2a_native_bound_health_child'
 REPO = Path(__file__).resolve().parents[1]
 

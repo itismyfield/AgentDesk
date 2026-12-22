@@ -1464,3 +1464,21 @@ impl ChildLaunchPlan {
             .ok_or_else(|| "child writer admission changed".into())
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn check_child(
+    child: Option<&ChildLaunchPlan>,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    row: Option<&HostedRecord>,
+    fresh: bool,
+    error: &str,
+) -> Result<(), String> {
+    if let Some(plan) = child {
+        plan.check(owner, endpoint)?;
+        if !fresh || !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}

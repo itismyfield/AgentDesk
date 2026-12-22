@@ -18,7 +18,7 @@ type Tr = (ko: string, en: string) => string;
 interface BuildOnboardingWizardDerivedArgs {
   agents: AgentDef[];
   agentsReady: boolean;
-  announceReady: boolean;
+  commandReady: boolean;
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
   providerBots: ProviderBotEntry[];
@@ -59,7 +59,7 @@ export interface OnboardingWizardDerived {
 export function buildOnboardingWizardDerived({
   agents,
   agentsReady,
-  announceReady,
+  commandReady,
   channelAssignments,
   channelAssignmentsReady,
   providerBots,
@@ -98,17 +98,17 @@ export function buildOnboardingWizardDerived({
       ),
     },
     {
-      key: "announce-bot",
-      label: tr("통신 봇 검증", "Communication bot validated"),
-      ok: announceReady,
-      detail: announceReady
+      key: "command-bot",
+      label: tr("커맨드 봇 검증", "Command bot validated"),
+      ok: commandReady,
+      detail: commandReady
         ? tr(
             "채널을 만들고 권한을 정할 준비가 됐어요.",
-            "Communication bot is ready for channel creation and permissions.",
+            "Command bot is ready for channel creation and permissions.",
           )
         : tr(
-            "통신 봇이 없으면 Discord 채널을 만들 수 없어요.",
-            "Without the communication bot, real Discord channel setup cannot run.",
+            "커맨드 봇이 없으면 Discord 채널을 만들 수 없어요.",
+            "Without the command bot, real Discord channel setup cannot run.",
           ),
     },
     {
@@ -203,12 +203,12 @@ export function buildOnboardingWizardDerived({
     {
       key: "new-channels",
       label: tr("새 채널 만들기", "New channel creation ready"),
-      ok: newChannelCount === 0 || announceReady,
+      ok: newChannelCount === 0 || commandReady,
       detail:
         newChannelCount === 0
           ? tr("모두 기존 채널을 써요.", "All agents are mapped to existing channels.")
           : tr(
-              `설정을 마칠 때 채널 ${newChannelCount}개를 만들어요. 먼저 통신 봇을 확인해 주세요.`,
+              `설정을 마칠 때 채널 ${newChannelCount}개를 만들어요. 먼저 커맨드 봇을 확인해 주세요.`,
               `${newChannelCount} channels will be created automatically on completion.`,
             ),
     },
@@ -290,7 +290,7 @@ export function buildOnboardingWizardDerived({
       label: tr("설정 저장", "Settings write"),
       detail: tr(
         "소유자, 봇, 프로바이더 구성을 서버에 저장해요.",
-        "Writes the owner ID, provider/communication bot, and provider wiring to the server.",
+        "Writes the owner ID, provider/command bot, and provider wiring to the server.",
       ),
     },
     {

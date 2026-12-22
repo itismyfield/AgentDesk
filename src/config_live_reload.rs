@@ -83,6 +83,14 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn followup_prompt_ready_timeout(default: Duration) -> Duration {
+    current()
+        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
+        .filter(|secs| *secs > 0)
+        .map(|secs| Duration::from_secs(secs.min(86_400)))
+        .unwrap_or(default)
+}
+
 /// Safe fallback for transient invalid or missing on-disk configuration.
 pub(crate) fn graceful_fallback_config(path_display: &str, reason: String) -> Config {
     if let Some(live) = current() {
