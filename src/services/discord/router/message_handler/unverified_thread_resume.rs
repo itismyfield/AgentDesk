@@ -19,31 +19,22 @@ pub(in crate::services::discord) struct Selected<'a> {
 /// The turn's pane name and session key, as its caller resolved them.
 pub(in crate::services::discord) type Target<'a> = (Option<&'a str>, Option<&'a str>);
 
-/// Whether this Claude turn would cold-launch a tmux pane resuming `native` only to be refused:
-/// no verified binding names `native`, the host reads as tmux and the pane is observed gone.
 #[cfg(unix)]
 async fn replaces(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: u64,
-    (tmux, session_key): Target<'_>,
+    (_, session_key): Target<'_>,
     native: &str,
 ) -> bool {
-    use crate::services::platform::tmux::PaneLiveness;
-    use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness as pane;
     use crate::services::tui_o::cutover::claude_thread::cold_resume_unverified;
     use crate::services::turn_host::{TurnHost, for_observation};
-    let Some(tmux) = tmux.filter(|_| matches!(provider, ProviderKind::Claude)) else {
-        return false;
-    };
-    if !cold_resume_unverified(channel, native) {
-        return false;
-    }
-    let pool = shared.pg_pool.as_ref();
-    matches!(
-        for_observation(pool, provider, channel, session_key).await,
-        TurnHost::Tmux
-    ) && pane(tmux).await == PaneLiveness::DeadOrAbsent
+    matches!(provider, ProviderKind::Claude)
+        && cold_resume_unverified(channel, native)
+        && matches!(
+            for_observation(shared.pg_pool.as_ref(), provider, channel, session_key).await,
+            TurnHost::Herdr(plan) if plan.child_fresh(channel)
+        )
 }
 
 #[cfg(not(unix))]

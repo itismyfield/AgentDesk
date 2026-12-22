@@ -336,7 +336,7 @@ pub(super) async fn end_herdr(
     }
     let row = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) if expected_child.is_none_or(|expected| *expected == row) => row,
-        HostedLookup::Missing if parent.is_none() => {
+        HostedLookup::Missing if expected_child.is_none() => {
             if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
                 report.fail("agy_delivery_clear", &error);
                 return unconfirmed(report);
@@ -361,19 +361,36 @@ pub(super) async fn end_herdr(
             }
             return HerdrEnd::NoExecution;
         }
-        HostedRecord::Legacy
-            if expected_child.is_none()
-                && row
-                    .claude_session_id()
-                    .is_some_and(|id| id.is_none_or(|id| id.trim().is_empty())) =>
-        {
+        HostedRecord::Legacy if expected_child.is_none() => {
+            use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+            use crate::db::dispatched_sessions::clear_session_id_by_key_pg;
+            let Ok((tx, Some(prior))) = clear_session_id_by_key_pg(pool, key, false).await else {
+                tracing::warn!(channel, "cannot clear legacy thread selector");
+                return unconfirmed(report);
+            };
+            if prior.cleared_id != session_id
+                || prior.identity_kind.as_deref()
+                    != Some(SessionIdentityKind::DiscordChannel.as_str())
+                || prior.provider != provider.as_str()
+                || prior.channel.as_deref() != Some(channel.to_string().as_str())
+                || prior.token.as_deref() != Some(shared.token_hash.as_str())
+            {
+                tracing::warn!(channel, "legacy thread selector owner mismatch");
+                return unconfirmed(report);
+            }
+            if tx.commit().await.is_err() {
+                return unconfirmed(report);
+            }
+            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+                report.fail("agy_delivery_clear", &error);
+                return unconfirmed(report);
+            }
             return HerdrEnd::Ended;
         }
         _ => return unconfirmed(report),
     };
-    if let Some(parent) = parent {
-        if let Err(reason) =
-            root_replaced::check_child_clear(&shared.token_hash, pool, &row, parent).await
+    if parent.is_some() {
+        if let Err(reason) = root_replaced::check_child_clear(&shared.token_hash, pool, &row).await
         {
             tracing::warn!(session_key = key, %reason, "child end unconfirmed");
             return unconfirmed(report);

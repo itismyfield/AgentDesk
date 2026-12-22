@@ -66,8 +66,8 @@ pub(in crate::services::discord) async fn guard_child_close(
     };
     let owner = &record.owner;
     let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
-    if let Some(parent) = adk_runtime::services::session_host::thread_host::herdr_parent(channel)? {
-        check_child_clear(&owner.discord_token_hash, pool, row, parent).await?;
+    if adk_runtime::services::session_host::thread_host::herdr_parent(channel)?.is_some() {
+        check_child_clear(&owner.discord_token_hash, pool, row).await?;
     }
     Ok(())
 }
@@ -76,9 +76,7 @@ pub async fn check_child_clear(
     token_hash: &str,
     pool: &PgPool,
     row: &HostedObservation,
-    parent: u64,
 ) -> Result<(), String> {
-    use crate::services::herdr_launch::{HerdrLaunchEndpoint, parent_execution};
     let HostedRecord::Known(record) = &row.record else {
         return Err("child execution unknown".into());
     };
@@ -88,35 +86,20 @@ pub async fn check_child_clear(
         .and_then(crate::domain::session_identity::SessionIdentity::parse)
         .ok_or("missing child key")?;
     if record.expected.is_none()
-        || record.state == HostedState::Pending
         || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
         || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
         || identity.tmux_name != record.owner.logical_key
     {
-        return Err("child execution lacks exact bound evidence".into());
+        return Err("child execution lacks exact launch evidence".into());
     }
     current(pool, row).await?;
     if record.state == HostedState::Retired {
         return Ok(());
     }
-    let at = record.location.as_ref().ok_or("missing child pane")?;
-    let endpoint = HerdrLaunchEndpoint {
-        execution_node: at.execution_node.clone(),
-        config_key: at.endpoint_config_key.clone(),
-        socket_addr: at.socket_addr.clone(),
-        herdr_session: at.named_session.clone(),
-    };
-    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
-    if owner.execution_nonce == record.execution_nonce
-        || owner.owner.logical_key == record.owner.logical_key
-    {
-        return Err("child execution aliases parent".into());
-    }
-    let pane = owner.location.ok_or("missing parent pane")?.pane_id;
     let target = herdr_endpoints()
         .target(record)
         .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close(&pane))
+    tokio::task::spawn_blocking(move || target.check_child_close())
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await
@@ -137,10 +120,15 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
             channel_id: &owner.channel_id,
         },
     };
-    if hosted_execution::load_hosted_execution_pg(pool, canonical).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("canonical execution changed or unreadable".into());
+    match hosted_execution::load_hosted_execution_pg(pool, canonical).await {
+        HostedLookup::Found(current) if &current == row => {}
+        HostedLookup::Found(current) if current.session_id() != row.session_id() => {
+            return Err("canonical session changed".into());
+        }
+        HostedLookup::Found(_) => return Err("canonical execution changed".into()),
+        HostedLookup::Missing => return Err("canonical execution missing".into()),
+        HostedLookup::Unknown(_) => return Err("canonical execution unreadable".into()),
+        HostedLookup::Conflict(_) => return Err("canonical execution conflict".into()),
     }
     let (id, key) = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
         pool,

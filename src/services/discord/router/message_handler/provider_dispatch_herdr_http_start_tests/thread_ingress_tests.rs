@@ -114,6 +114,7 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
                     replay, result,
                     "a replay does not reacquire child execution"
                 );
+                assert_eq!(fx.rig.sends().len(), before + 2 * (i + 1));
                 intake
                     .shared
                     .restart

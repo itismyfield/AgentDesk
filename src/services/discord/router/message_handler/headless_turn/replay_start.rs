@@ -608,16 +608,8 @@ impl Request<'_> {
             host,
             crate::services::discord::inflight::StartEntry::Headless,
         );
-        // The channel's Herdr execution runs the start as its own turn.
-        let presentation = matches!(host, TurnHost::Herdr(_)).then(|| {
-            Arc::new(DiscordGateway::new(
-                self.ctx.http.clone(),
-                self.shared.clone(),
-                self.provider.clone(),
-                None,
-            )) as Arc<dyn TurnGateway>
-        });
-        if presentation.is_some() {
+        let presentation = if let TurnHost::Herdr(plan) = host {
+            use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
             // A headless reservation names an input, not a Discord response anchor.
             if crate::services::discord::is_synthetic_headless_message_id_raw(
                 inflight.current_msg_id,
@@ -625,23 +617,30 @@ impl Request<'_> {
                 inflight.current_msg_id = 0;
                 inflight.current_msg_len = 0;
             }
-            if inflight.runtime_kind.is_none() {
-                let kind = match self.provider {
-                    ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-                    ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-                    _ => None,
-                };
-                apply_prelaunch_runtime_kind(inflight, kind);
-            }
-            if inflight.tmux_session_name.is_none()
-                && let TurnHost::Herdr(plan) = host
-                && let Some(row) = &plan.row
-                && let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) =
-                    &row.record
+            if let Some(HostedRecord::Known(record)) = plan.row.as_ref().map(|row| &row.record)
+                && record.state == HostedState::Bound
             {
-                inflight.tmux_session_name = Some(record.owner.logical_key.clone());
+                if inflight.runtime_kind.is_none() {
+                    let kind = match self.provider {
+                        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
+                        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
+                        _ => None,
+                    };
+                    apply_prelaunch_runtime_kind(inflight, kind);
+                }
+                inflight
+                    .tmux_session_name
+                    .get_or_insert_with(|| record.owner.logical_key.clone());
             }
-        }
+            Some(Arc::new(DiscordGateway::new(
+                self.ctx.http.clone(),
+                self.shared.clone(),
+                self.provider.clone(),
+                None,
+            )) as Arc<dyn TurnGateway>)
+        } else {
+            None
+        };
         let exact = self.exact_gateway(inflight, uploads, cwd);
         match (presentation, exact) {
             (Some(presentation), exact) => {

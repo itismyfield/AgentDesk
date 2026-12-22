@@ -166,7 +166,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E66 | locator | `discord/session_locator.rs:185` | `channel_key` | `configured_refusal` → `observe_old` | E11 | B | S1 |
 | E67 | watcher kill | `discord/tmux_watcher/host_gate.rs:153` | `admits_automatic_kill` | `configured_refusal` + teardown | E11 | B | S1 |
 | E68 | watcher host | `discord/watchers/lifecycle/watch_host.rs:30-77` | `watch_host_of` | Herdr marker/목록/행 | 행 기준 | B | — |
-| E69 | 부팅 복원 | `discord/watchers/lifecycle/restore.rs:829` | `clean_dead_startup_session` | keyed teardown | 행 기준 | B | — |
+| E69 | 부팅 복원 | `discord/watchers/lifecycle/restore.rs:692` | `clean_dead_startup_session` | keyed teardown | 행 기준 | B | — |
 | E70 | reaper | `discord/tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 가드 | keyed teardown | 행 기준 | B | — |
 | E71 | resume | `session_resume.rs:406-413` | rebind | `host_decision_for_key` → 행 | E11 | B | S1 `CmdTmuxOp` |
 | E72 | 재시작 재연결 | `discord/recovery_engine/herdr_reader.rs:184-215` | `reconnect_pass` | 로컬 Herdr 행 | 행 기준 | B + JUDGED seed 후보(Q10) | S1 `BootRestore` |

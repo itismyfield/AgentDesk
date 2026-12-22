@@ -231,8 +231,6 @@ pub struct HostedObservation {
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
-    // Launch evidence from the single-row read, independent of the hosted execution CAS.
-    claude_session_id: Option<Option<String>>,
 }
 
 impl PartialEq for HostedObservation {
@@ -274,11 +272,6 @@ impl HostedObservation {
         .await
     }
 
-    /// The selector from this read. The outer `None` means the column was not queried.
-    pub fn claude_session_id(&self) -> Option<Option<&str>> {
-        self.claude_session_id.as_ref().map(Option::as_deref)
-    }
-
     /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
@@ -289,7 +282,6 @@ impl HostedObservation {
             raw,
             record,
             status: None,
-            claude_session_id: None,
         }
     }
 }
@@ -358,8 +350,7 @@ async fn load_hosted_row_pg(
     instance_id: Option<&str>,
 ) -> HostedLookup {
     let row = sqlx::query(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
-                claude_session_id
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
          FROM sessions WHERE id = $1
            AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
     )
@@ -377,7 +368,6 @@ async fn load_hosted_row_pg(
 }
 
 impl HostedLookup {
-    /// Decode host evidence and its Claude selector from the same sessions row snapshot.
     pub fn from_session_row(row: &PgRow) -> Self {
         Self::decode_session_row(row)
             .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
@@ -405,7 +395,6 @@ impl HostedLookup {
             raw,
             record,
             status: row.try_get("status")?,
-            claude_session_id: Some(row.try_get("claude_session_id")?),
         }))
     }
 }
@@ -504,7 +493,6 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
         raw,
         record,
         status: None,
-        claude_session_id: None,
     })
 }
 

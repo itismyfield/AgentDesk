@@ -770,7 +770,6 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/commands/control/managed_reset.rs:138` | `end_process` | 종료 → `kill` | 아니오 · T |
 | `src/services/discord/commands/restart/herdr.rs:537` | `resume_inner` | 관찰 → `presence` | 예 · 직접 trait |
 | `src/services/discord/commands/tmux_recreate.rs:57` | `kill_and_clean` | 종료 → `kill` | 아니오 · T |
-| `src/services/discord/health/thread_turn.rs:243` | `live_tmux` | 관찰 → `liveness_within` | 아니오 · T |
 | `src/services/discord/host_liveness.rs:37` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
 | `src/services/discord/host_liveness.rs:45` | `observe_presence` | 관찰 → `presence` | 예 · 직접 trait |
 | `src/services/discord/queue_io/input_owner/effect/codex.rs:206` | `idle_codex` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
@@ -799,7 +798,6 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/provider_teardown.rs:92` | `kill_tmux_preserving_claude_end` | 종료 → `kill` | 아니오 · T |
 | `src/services/session_host/create.rs:336` | `herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct` | 생성 → `create` | 시험 전용 |
 | `src/services/session_host/create.rs:600` | `a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host` | 생성 → `create` | 시험 전용 |
-| `src/services/session_host/host_decision.rs:284` | `tmux_presence` | 관찰 → `presence` | 예 · 직접 trait |
 | `src/services/session_host/idle_cleanup.rs:50` | `cleanup` | 종료 → `kill_output_timeout` | 예 · trait 내부 cleanup |
 | `src/services/session_host/legacy_collapse.rs:59` | `has_live_pane_bool` | 관찰 → `legacy_has_live_pane` | 아니오 · T |
 | `src/services/session_host/legacy_collapse.rs:64` | `tmux_present_bool` | 관찰 → `presence` | 예 · 직접 trait |

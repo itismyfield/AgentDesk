@@ -83,6 +83,24 @@ pub struct View {
 }
 
 impl View {
+    #[cfg(unix)]
+    pub(crate) fn permits_fresh_writer(
+        &self,
+        provider: &str,
+        channel: u64,
+        executor: &str,
+    ) -> bool {
+        !self.temporary
+            && self.remote_owner.is_none()
+            && self.permit.as_ref().is_ok_and(|permit| {
+                matches!(permit.session_ref, SessionRef::Fresh)
+                    && permit.executor == executor
+                    && permit.identity.provider() == provider
+                    && permit.identity.raw_channel_id() == channel.to_string()
+                    && permit.gate().current().epoch().is_some()
+            })
+    }
+
     pub(crate) fn held(reason: String) -> Self {
         Self {
             permit: Err(reason),

@@ -22,7 +22,7 @@ pub fn stamp_process_driver_start(
     let process_cli = state
         .provider_kind()
         .is_some_and(|provider| !provider.uses_managed_tmux_backend());
-    state.headless_process_start = matches!(host, TurnHost::Tmux)
+    state.headless_process_start = matches!(host, TurnHost::Tmux | TurnHost::StreamJson)
         && match state.runtime_kind {
             Some(RuntimeHandoffKind::ProcessBackend) => true,
             Some(_) => false,
