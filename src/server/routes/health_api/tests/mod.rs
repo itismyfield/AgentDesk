@@ -268,7 +268,7 @@ async fn discord_bot_token_reload_router_rejects_non_loopback_without_auth_token
 fn discord_bot_token_reload_router_reports_success_without_exposing_tokens() {
     let runtime_root = tempfile::tempdir().expect("temp runtime root");
     let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-    write_test_bot_token(runtime_root.path(), "announce", "announce-token");
+    write_test_bot_token(runtime_root.path(), "command", "command-token");
     write_test_bot_token(runtime_root.path(), "notify", "notify-token");
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -291,7 +291,7 @@ fn discord_bot_token_reload_router_reports_success_without_exposing_tokens() {
 
         assert_eq!(body["ok"], true);
         assert_eq!(body["status"], "reloaded");
-        assert_eq!(body["report"]["announce"]["status"], "reloaded");
+        assert_eq!(body["report"]["command"]["status"], "reloaded");
         assert_eq!(body["report"]["notify"]["status"], "reloaded");
         assert_eq!(
             body["report"]["scopes"]["utility_rest_clients"]["status"],
@@ -319,9 +319,9 @@ fn discord_bot_token_reload_router_reports_success_without_exposing_tokens() {
         );
         assert_eq!(
             body["report"]["provider_cached_bot_token_scope"],
-            "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only"
+            "command/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only"
         );
-        assert!(!String::from_utf8_lossy(&bytes).contains("announce-token"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("command-token"));
         assert!(!String::from_utf8_lossy(&bytes).contains("notify-token"));
     });
 }
@@ -355,8 +355,8 @@ fn discord_bot_token_reload_router_reports_missing_or_invalid_credentials() {
 
         assert_eq!(body["ok"], false);
         assert_eq!(body["status"], "no_valid_credentials_loaded");
-        assert_eq!(body["report"]["announce"]["status"], "missing_or_invalid");
-        assert_eq!(body["report"]["announce"]["previous_client_kept"], false);
+        assert_eq!(body["report"]["command"]["status"], "missing_or_invalid");
+        assert_eq!(body["report"]["command"]["previous_client_kept"], false);
         assert_eq!(body["report"]["notify"]["status"], "missing_or_invalid");
         assert_eq!(body["report"]["notify"]["previous_client_kept"], false);
         assert_eq!(
@@ -364,7 +364,7 @@ fn discord_bot_token_reload_router_reports_missing_or_invalid_credentials() {
             true
         );
         let response_text = String::from_utf8_lossy(&bytes);
-        assert!(!response_text.contains("announce-token"));
+        assert!(!response_text.contains("command-token"));
         assert!(!response_text.contains("notify-token"));
     });
 }

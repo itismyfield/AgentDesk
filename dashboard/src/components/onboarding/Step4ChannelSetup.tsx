@@ -103,8 +103,8 @@ export function Step4ChannelSetup({
         <div className="rounded-lg border border-[color-mix(in_oklch,var(--warn)_38%,var(--line))] bg-[var(--warn-soft)] p-4 text-sm text-[var(--warn-fg)]">
           <div>
             {tr(
-              "통신 봇이 어떤 서버에도 초대되지 않았거나 토큰 검증이 끝나지 않았습니다. 실제 채널 생성 보장을 위해 Step 1로 돌아가 봇 초대부터 완료하세요.",
-              "The communication bot is not invited to any server yet, or token validation is incomplete. Go back to Step 1 and finish the invite before continuing.",
+              "커맨드 봇이 어떤 서버에도 초대되지 않았거나 토큰 검증이 끝나지 않았습니다. 실제 채널 생성 보장을 위해 Step 1로 돌아가 봇 초대부터 완료하세요.",
+              "The command bot is not invited to any server yet, or token validation is incomplete. Go back to Step 1 and finish the invite before continuing.",
             )}
           </div>
         </div>
@@ -172,8 +172,8 @@ export function Step4ChannelSetup({
       {guild ? (
         <p className="text-xs" style={{ color: "var(--th-text-muted)" }}>
           {tr(
-            "\"새 채널\"을 선택하면 통신 봇이 온보딩 완료 시 해당 채널을 자동 생성합니다.",
-            "Selecting \"New\" makes the communication bot create that channel automatically during onboarding.",
+            "\"새 채널\"을 선택하면 커맨드 봇이 온보딩 완료 시 해당 채널을 자동 생성합니다.",
+            "Selecting \"New\" makes the command bot create that channel automatically during onboarding.",
           )}
         </p>
       ) : (

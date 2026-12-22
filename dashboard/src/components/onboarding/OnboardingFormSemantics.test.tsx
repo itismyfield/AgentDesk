@@ -24,9 +24,9 @@ function renderStep1(tr = english): HTMLDivElement {
   return render(
     <Step1BotConnection
       actionRow=""
-      announceBotInfo={null}
-      announceReady={false}
-      announceToken=""
+      commandBotInfo={null}
+      commandReady={false}
+      commandToken=""
       borderInput=""
       borderLight=""
       btnPrimary=""
@@ -42,8 +42,8 @@ function renderStep1(tr = english): HTMLDivElement {
       makeInviteUrl={() => ""}
       notifyBotInfo={null}
       notifyToken=""
-      permissions={{ announce: "", provider: "", notify: "" }}
-      setAnnounceToken={noop}
+      permissions={{ command: "", provider: "", notify: "" }}
+      setCommandToken={noop}
       setProviderBots={noop}
       setNotifyToken={noop}
       step1Checklist={[]}
@@ -57,8 +57,15 @@ function renderStep1(tr = english): HTMLDivElement {
 }
 
 describe("onboarding form semantics", () => {
-  it("names the required provider and communication bots in the English introduction", () => {
-    expect(renderStep1().querySelector("h2 + p")?.textContent).toContain("(Provider + Communication)");
+  it("names the required provider and command bots and shows what each bot is for", () => {
+    const step = renderStep1();
+    expect(step.querySelector("h2 + p")?.textContent).toContain("(Provider + Command)");
+    const visible = Array.from(step.querySelectorAll("p"), (paragraph) => paragraph.textContent);
+    expect(visible).toEqual(expect.arrayContaining([
+      "Runs the AI sessions for your agents and posts their answers.",
+      "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
+      "Sends status and error notices only. Its messages never start a turn.",
+    ]));
   });
 
   it("offers only registered providers, never the retired Gemini", () => {
@@ -90,7 +97,7 @@ describe("onboarding form semantics", () => {
     expect(tokenInputs.map((input) => input.getAttribute("aria-label"))).toEqual([
       "Provider bot 1 token",
       "Provider bot 2 token",
-      "Communication bot token",
+      "Command bot token",
       "Notification bot token (optional)",
     ]);
     for (const input of tokenInputs) {
@@ -108,7 +115,7 @@ describe("onboarding form semantics", () => {
     expect(koreanLabels).toEqual([
       "프로바이더 봇 1 토큰",
       "프로바이더 봇 2 토큰",
-      "통신 봇 토큰",
+      "커맨드 봇 토큰",
       "알림 봇 토큰 (선택)",
     ]);
   });
@@ -234,8 +241,8 @@ describe("onboarding form semantics", () => {
     const target = render(
       <Step5OwnerConfirm
         actionRow=""
-        announceBotInfo={null}
-        announceToken=""
+        commandBotInfo={null}
+        commandToken=""
         applySummary={[]}
         borderInput=""
         borderLight=""

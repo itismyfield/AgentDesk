@@ -18,7 +18,7 @@ type Tr = (ko: string, en: string) => string;
 interface BuildOnboardingWizardDerivedArgs {
   agents: AgentDef[];
   agentsReady: boolean;
-  announceReady: boolean;
+  commandReady: boolean;
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
   providerBots: ProviderBotEntry[];
@@ -59,7 +59,7 @@ export interface OnboardingWizardDerived {
 export function buildOnboardingWizardDerived({
   agents,
   agentsReady,
-  announceReady,
+  commandReady,
   channelAssignments,
   channelAssignmentsReady,
   providerBots,
@@ -98,17 +98,17 @@ export function buildOnboardingWizardDerived({
       ),
     },
     {
-      key: "announce-bot",
-      label: tr("통신 봇 검증", "Communication bot validated"),
-      ok: announceReady,
-      detail: announceReady
+      key: "command-bot",
+      label: tr("커맨드 봇 검증", "Command bot validated"),
+      ok: commandReady,
+      detail: commandReady
         ? tr(
-            "채널 생성과 권한 설정에 사용할 통신 봇이 준비되었습니다.",
-            "Communication bot is ready for channel creation and permissions.",
+            "채널 생성과 권한 설정에 사용할 커맨드 봇이 준비되었습니다.",
+            "Command bot is ready for channel creation and permissions.",
           )
         : tr(
-            "통신 봇이 없으면 실제 Discord 채널 생성이 진행되지 않습니다.",
-            "Without the communication bot, real Discord channel setup cannot run.",
+            "커맨드 봇이 없으면 실제 Discord 채널 생성이 진행되지 않습니다.",
+            "Without the command bot, real Discord channel setup cannot run.",
           ),
     },
     {
@@ -201,7 +201,7 @@ export function buildOnboardingWizardDerived({
     {
       key: "new-channels",
       label: tr("새 채널 생성 준비", "New channel creation ready"),
-      ok: newChannelCount === 0 || announceReady,
+      ok: newChannelCount === 0 || commandReady,
       detail:
         newChannelCount === 0
           ? tr("모든 에이전트가 기존 채널에 연결됩니다.", "All agents are mapped to existing channels.")
@@ -287,8 +287,8 @@ export function buildOnboardingWizardDerived({
       key: "settings",
       label: tr("설정 저장", "Settings write"),
       detail: tr(
-        "owner ID, provider/communication bot, provider 조합을 서버에 실제로 기록합니다.",
-        "Writes the owner ID, provider/communication bot, and provider wiring to the server.",
+        "owner ID, provider/command bot, provider 조합을 서버에 실제로 기록합니다.",
+        "Writes the owner ID, provider/command bot, and provider wiring to the server.",
       ),
     },
     {

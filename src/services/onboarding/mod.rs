@@ -22,6 +22,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
 use crate::utils::discord::parse_owner_id;
 
@@ -100,9 +101,11 @@ pub struct OnboardingDraft {
     step: u8,
     #[serde(alias = "command_bots")]
     provider_bots: Vec<OnboardingDraftProviderBot>,
-    announce_token: String,
+    #[serde(alias = "announce_token")]
+    command_token: String,
     notify_token: String,
-    announce_bot_info: Option<OnboardingDraftBotInfo>,
+    #[serde(alias = "announce_bot_info")]
+    command_bot_info: Option<OnboardingDraftBotInfo>,
     notify_bot_info: Option<OnboardingDraftBotInfo>,
     provider_statuses: BTreeMap<String, OnboardingDraftProviderStatus>,
     selected_template: Option<String>,
@@ -179,7 +182,7 @@ impl OnboardingDraft {
         for bot in &mut self.provider_bots {
             bot.token.clear();
         }
-        self.announce_token.clear();
+        self.command_token.clear();
         self.notify_token.clear();
         self
     }
@@ -277,7 +280,7 @@ struct BotProviders {
 #[derive(Serialize, Default)]
 struct RedactedBotTokens {
     provider: (),
-    announce: (),
+    command: (),
     notify: (),
     provider2: (),
 }
@@ -538,7 +541,8 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> 
 #[derive(Debug, Deserialize, Clone)]
 pub struct CompleteBody {
     pub token: String,
-    pub announce_token: Option<String>,
+    #[serde(alias = "announce_token")]
+    pub command_token: Option<String>,
     pub notify_token: Option<String>,
     pub provider_token_2: Option<String>,
     pub provider_provider_2: Option<String>,
@@ -1177,17 +1181,23 @@ fn write_credential_token(
     let credential_dir = crate::runtime_layout::credential_dir(runtime_root);
     std::fs::create_dir_all(&credential_dir).map_err(|e| e.to_string())?;
     let path = crate::runtime_layout::credential_token_path(runtime_root, bot_name);
+    let legacy_path = UtilityBotRole::from_alias(bot_name)
+        .and_then(UtilityBotRole::legacy_alias)
+        .map(|legacy| crate::runtime_layout::credential_token_path(runtime_root, legacy));
 
     match token.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())?,
         None => {
             if path.exists() {
                 std::fs::remove_file(path).map_err(|e| e.to_string())?;
             }
-            Ok(())
         }
     }
+    if let Some(legacy_path) = legacy_path.filter(|path| path.exists()) {
+        std::fs::remove_file(legacy_path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1200,12 +1210,12 @@ mod credential_token_permission_tests {
         let root = temp.path();
         std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
 
-        write_credential_token(root, "announce", Some("announce-token")).unwrap();
+        write_credential_token(root, "command", Some("command-token")).unwrap();
 
-        let token_path = crate::runtime_layout::credential_token_path(root, "announce");
+        let token_path = crate::runtime_layout::credential_token_path(root, "command");
         assert_eq!(
             std::fs::read_to_string(&token_path).unwrap(),
-            "announce-token\n"
+            "command-token\n"
         );
 
         #[cfg(unix)]
@@ -1597,8 +1607,9 @@ fn write_agentdesk_config(
         .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
 }
 
-const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 5] = [
+const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 6] = [
     "onboarding_bot_token",
+    "onboarding_command_token",
     "onboarding_announce_token",
     "onboarding_notify_token",
     "onboarding_provider_token_2",
@@ -1965,7 +1976,10 @@ fn persist_complete_filesystem_artifacts(
     write_agentdesk_config(root, body, provider, resolved_channels)
         .map_err(|error| format!("failed to write agentdesk.yaml: {error}"))?;
     for (name, token) in [
-        ("announce", body.announce_token.as_deref()),
+        (
+            UtilityBotRole::Command.alias(),
+            body.command_token.as_deref(),
+        ),
         ("notify", body.notify_token.as_deref()),
     ] {
         write_credential_token(root, name, token)
@@ -1980,7 +1994,7 @@ fn persist_complete_filesystem_artifacts(
         "config_path": onboarding_config_path(root).display().to_string(),
         "workspace_root": workspaces_dir.display().to_string(),
         "workspace_count": resolved_channels.len(),
-        "announce_credential_path": credential_path("announce"),
+        "command_credential_path": credential_path(UtilityBotRole::Command.alias()),
         "notify_credential_path": credential_path("notify"),
     }))
 }
@@ -2005,7 +2019,7 @@ async fn complete_reply<R>(state: &AppState<R>, body: &CompleteBody) -> Complete
     };
 
     let discord_token = body
-        .announce_token
+        .command_token
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::discord_port::RoutineBotHttpPort;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
 use super::store::{ClaimedRoutineRun, CloseOutcome, RoutineStore};
+use crate::domain::bot_role::UtilityBotRole;
 use crate::services::message_outbox::OutboxMessage;
 
 pub(super) enum InputOutcome {
@@ -40,7 +41,7 @@ pub(super) async fn enqueue(
     let input = OutboxMessage {
         target: &target,
         content: &content,
-        bot: "announce",
+        bot: UtilityBotRole::Command.alias(),
         source: "routine-runtime",
         reason_code: Some("routine_input"),
         session_key: Some(&session_key),

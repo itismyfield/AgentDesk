@@ -236,9 +236,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       root.render(
         <Step1BotConnection
           actionRow=""
-          announceBotInfo={null}
-          announceReady={false}
-          announceToken=""
+          commandBotInfo={null}
+          commandReady={false}
+          commandToken=""
           borderInput=""
           borderLight=""
           btnPrimary=""
@@ -251,8 +251,8 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
-          permissions={{ announce: "", provider: "", notify: "" }}
-          setAnnounceToken={() => {}}
+          permissions={{ command: "", provider: "", notify: "" }}
+          setCommandToken={() => {}}
           setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}

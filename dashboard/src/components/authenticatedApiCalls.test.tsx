@@ -296,7 +296,7 @@ describe("onboarding wizard under token authentication", () => {
       "GET /api/onboarding/status": ok({
         completed: false,
         agent_count: 0,
-        bot_tokens: { provider: null, announce: null, notify: null, provider2: null },
+        bot_tokens: { provider: null, command: null, notify: null, provider2: null },
         bot_providers: { provider: null, provider2: null },
         guild_id: null,
         owner_id: null,

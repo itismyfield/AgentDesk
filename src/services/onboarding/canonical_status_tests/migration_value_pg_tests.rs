@@ -58,6 +58,7 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     let pool = fixture.connect_and_migrate().await;
     let token_keys = [
         "onboarding_bot_token",
+        "onboarding_command_token",
         "onboarding_announce_token",
         "onboarding_notify_token",
         "onboarding_provider_token_2",

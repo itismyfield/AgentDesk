@@ -30,7 +30,7 @@ function postOptions(body: unknown) {
 
 export const ONBOARDING_INVITE_PERMISSIONS = {
   provider: (2048 + 65536 + 8192 + 17179869184 + 274877906944).toString(),
-  announce: "8",
+  command: "8",
   notify: "2048",
 };
 
@@ -39,7 +39,7 @@ export const makeOnboardingInviteUrl = (botId: string, permissions: string) =>
 
 interface UseOnboardingWizardActionsArgs {
   agents: AgentDef[];
-  announceToken: string;
+  commandToken: string;
   channelAssignments: ChannelAssignment[];
   providerBots: ProviderBotEntry[];
   completionReady: boolean;
@@ -56,7 +56,7 @@ interface UseOnboardingWizardActionsArgs {
   selectedGuild: string;
   selectedTemplate: string | null;
   setAgents: Setter<AgentDef[]>;
-  setAnnounceBotInfo: Setter<BotInfo | null>;
+  setCommandBotInfo: Setter<BotInfo | null>;
   setChannelAssignments: Setter<ChannelAssignment[]>;
   setCheckingProviders: Setter<boolean>;
   setProviderBots: Setter<ProviderBotEntry[]>;
@@ -82,7 +82,7 @@ interface UseOnboardingWizardActionsArgs {
 
 export function useOnboardingWizardActions({
   agents,
-  announceToken,
+  commandToken,
   channelAssignments,
   providerBots,
   completionReady,
@@ -99,7 +99,7 @@ export function useOnboardingWizardActions({
   selectedGuild,
   selectedTemplate,
   setAgents,
-  setAnnounceBotInfo,
+  setCommandBotInfo,
   setChannelAssignments,
   setCheckingProviders,
   setProviderBots,
@@ -158,15 +158,15 @@ export function useOnboardingWizardActions({
         }
       }
 
-      const trimmedAnnounceToken = announceToken?.trim() || "";
-      if (!trimmedAnnounceToken) {
-        setError(tr("통신 봇 토큰을 입력하세요.", "Enter communication bot token."));
+      const trimmedCommandToken = commandToken?.trim() || "";
+      if (!trimmedCommandToken) {
+        setError(tr("커맨드 봇 토큰을 입력하세요.", "Enter command bot token."));
         return;
       }
-      const announceInfo = await validateBotToken(trimmedAnnounceToken);
-      setAnnounceBotInfo(announceInfo);
-      if (!announceInfo.valid) {
-        setError(tr("통신 봇 토큰이 유효하지 않습니다.", "Communication bot token is invalid."));
+      const commandInfo = await validateBotToken(trimmedCommandToken);
+      setCommandBotInfo(commandInfo);
+      if (!commandInfo.valid) {
+        setError(tr("커맨드 봇 토큰이 유효하지 않습니다.", "Command bot token is invalid."));
         return;
       }
 
@@ -184,10 +184,10 @@ export function useOnboardingWizardActions({
       setValidating(false);
     }
   }, [
-    announceToken,
+    commandToken,
     providerBots,
     notifyToken,
-    setAnnounceBotInfo,
+    setCommandBotInfo,
     setProviderBots,
     setError,
     setNotifyBotInfo,
@@ -213,7 +213,7 @@ export function useOnboardingWizardActions({
   }, [providerBots, setCheckingProviders, setProviderStatuses]);
 
   const fetchChannels = useCallback(async () => {
-    const token = announceToken.trim() || providerBots[0]?.token.trim();
+    const token = commandToken.trim() || providerBots[0]?.token.trim();
     if (!token) return;
     try {
       const data = await request("/api/onboarding/channels", postOptions({ token }), "OnboardingChannelsResponse");
@@ -227,7 +227,7 @@ export function useOnboardingWizardActions({
     } catch {
       setError(tr("채널 조회 실패", "Failed to fetch channels"));
     }
-  }, [announceToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
+  }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
   const selectTemplate = useCallback(
     (key: string) => {
@@ -325,7 +325,7 @@ export function useOnboardingWizardActions({
     try {
       const data = await requestOnboardingCompleteWithErrorBody(postOptions({
         token: providerBots[0]?.token.trim() || "",
-        announce_token: announceToken.trim() || null,
+        command_token: commandToken.trim() || null,
         notify_token: notifyToken.trim() || null,
         provider_token_2: providerBots.length > 1 ? providerBots[1].token.trim() || null : null,
         provider_provider_2: providerBots.length > 1 ? providerBots[1].provider : null,
@@ -367,7 +367,7 @@ export function useOnboardingWizardActions({
     setCompleting(false);
   }, [
     agents,
-    announceToken,
+    commandToken,
     channelAssignments,
     providerBots,
     completionReady,

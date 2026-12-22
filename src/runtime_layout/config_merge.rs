@@ -6,7 +6,20 @@ fn same_credential(source: &Path, target: &Path) -> std::io::Result<bool> {
         && fs::read(source)? == fs::read(target)?)
 }
 
-pub(super) fn promote_provider_bot(
+pub(super) fn remove_promoted_credential(
+    root: &Path,
+    name: &str,
+    legacy: &str,
+) -> anyhow::Result<()> {
+    let source = credential_token_path(root, legacy);
+    let target = credential_token_path(root, name);
+    if path_exists(&source) && path_exists(&target) && same_credential(&source, &target)? {
+        fs::remove_file(&source)?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote_bot(
     root: &Path,
     path: &Path,
     name: &str,
@@ -72,7 +85,7 @@ pub(super) fn promote_provider_bot(
         && (!same_credential(&source, &target).unwrap_or(false)
             || !remove_file_if_present(&source).unwrap_or(false))
     {
-        tracing::warn!(legacy, "provider bot credential cleanup deferred");
+        tracing::warn!(legacy, "bot credential cleanup deferred");
     }
     Ok(())
 }
@@ -86,7 +99,7 @@ mod retirement_tests {
         ensure_runtime_layout(root).unwrap();
         let mut config: crate::config::Config =
             serde_yaml::from_slice(&fs::read(path).unwrap()).unwrap();
-        migrate_provider_bots(root, path, &mut config.discord);
+        migrate_discord_bots(root, path, &mut config.discord);
         config.discord
     }
 
@@ -177,6 +190,14 @@ mod retirement_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "before");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), "unrelated");
+        let command_token = || crate::credential::read_utility_bot_token(UtilityBotRole::Command);
+        assert_eq!(command_token(), None);
+        let announce = credential_token_path(root, "announce");
+        fs::write(&announce, "utility").unwrap();
+        assert_eq!(command_token().as_deref(), Some("utility"));
+        assert!(startup(root, &path).bots.contains_key("command"));
+        assert_eq!(fs::read_to_string(&announce).unwrap(), "utility");
+        fs::remove_file(&announce).unwrap();
         fs::write(&canonical, "before").unwrap();
         let fault = FaultGuard::new(&path.canonicalize().unwrap(), Stage::Write, 28);
         assert!(startup(root, &path).bots.contains_key("command"));
