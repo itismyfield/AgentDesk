@@ -21,13 +21,14 @@ import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
+import { progressOf } from "../projects/progress";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
 export type HomeLegacySummary = HomeLegacyCampaignSummary;
 
-export const CAMPAIGNS_PATH = "/campaigns";
+export const CAMPAIGNS_PATH = "/projects";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
 const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
@@ -501,7 +502,7 @@ export function buildTodoItems({ legacy, tr, isKo }: {
         chip: tr("승인 대기", "Approval"),
         title: formatTodoIssueTitle(cardTitle(node.title ?? node.id), issue),
         detail: join(campaign.title, ago(node.updated_at)),
-        to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`,
+        to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`,
         agentId: node.assignee ?? null,
       });
     }
@@ -566,7 +567,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
-  return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
+  return { to: CAMPAIGNS_PATH, label: tr("프로젝트에서 보기", "Open projects") };
 }
 
 /** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */
@@ -792,6 +793,7 @@ const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planne
 
 function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
   const { node_counts: counts, node_total: total } = campaign;
+  const { scope, ratio } = progressOf({ done: counts.completed, total, skipped: counts.skipped });
   const [label, tone]: [string, HomeTone] = campaign.status === "active"
     ? [tr("진행 중", "Active"), "info"]
     : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];
@@ -801,10 +803,10 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
     title: campaign.title,
     status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
     tone,
-    to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
-    ratio: total ? counts.completed / total : null,
+    to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
+    ratio: scope ? ratio : null,
     line: join(
-      tr(`${total}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${total} done`),
+      tr(`${scope}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${scope} done`),
       counts.running > 0 && tr(`진행 중 ${counts.running}`, `${counts.running} running`),
       counts.blocked > 0 && tr(`막힘 ${counts.blocked}`, `${counts.blocked} blocked`),
     ),

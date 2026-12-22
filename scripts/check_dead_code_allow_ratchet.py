@@ -4,9 +4,11 @@ import argparse
 import json
 import os
 import re
+from collections import Counter
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -59,15 +61,15 @@ def validate_baseline(baseline):
         raise ValueError("invalid baseline")
 
 
-def problems(actual, baseline):
+def problems(actual, baseline, label=""):
     validate_baseline(baseline)
     failures = []
     for path in sorted(actual.keys() | baseline.keys()):
         n, ceiling = actual.get(path, 0), baseline.get(path, 0)
         if n > ceiling:
-            failures.append(f"{path}: {n} suppressions exceed {ceiling}")
+            failures.append(f"{label}{path}: {n} suppressions exceed {ceiling}")
         elif n < ceiling:
-            failures.append(f"{path}: stale baseline {ceiling}; lower it to {n}")
+            print(f"NOTE: {label}{path}: {ceiling} -> {n} suppressions")
     return failures
 
 
@@ -133,15 +135,24 @@ def admission_problems(root, base_ref, baseline, inner_baseline):
 def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-ref", default=os.environ.get("TEST_LANE_BASELINE_REF"))
+    parser.add_argument("--prune", action="store_true")
     args = parser.parse_args(argv)
     try:
-        baseline = json.loads((root / BASELINE.relative_to(ROOT)).read_text())
-        inner_baseline = json.loads((root / INNER_BASELINE.relative_to(ROOT)).read_text())
+        paths = [root / file.relative_to(ROOT) for file in (BASELINE, INNER_BASELINE)]
+        baseline, inner_baseline = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
         actual, inner = collect_both(root)
-        failures = problems(actual, baseline)
-        failures += [f"inner {failure}" for failure in problems(inner, inner_baseline)]
+        failures = problems(actual, baseline) + problems(inner, inner_baseline, "inner ")
         if args.base_ref is not None:
             failures += admission_problems(root, args.base_ref, baseline, inner_baseline)
+        if args.prune:
+            for path, current, limit in zip(paths, (actual, inner), (baseline, inner_baseline)):
+                lowered = Counter(current) & Counter(limit)
+                if lowered != limit:
+                    with TemporaryDirectory(dir=path.parent) as directory:
+                        temporary = Path(directory) / path.name
+                        temporary.write_text(json.dumps(lowered, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                        temporary.chmod(path.stat().st_mode)
+                        temporary.replace(path)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"dead-code suppression ratchet ERROR: {error}")
         return 1

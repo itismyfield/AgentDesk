@@ -19,7 +19,8 @@ import type { Notification } from "../components/NotificationCenter";
 import { useFocusTrap } from "../components/common/overlay";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
-import { AgentTurnsProvider, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
+import { AgentTurnsProvider, loadHomeCampaigns, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns, usePolled } from "../components/home/useHomeData";
+import { ProjectScopeProvider } from "../components/projects/workspaces";
 import { MOBILE_LAYOUT_MEDIA_QUERY, TABLET_RAIL_MEDIA_QUERY } from "./breakpoints";
 import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry } from "./routes";
 import { AppMobileNavigation } from "./AppMobileNavigation";
@@ -97,6 +98,7 @@ export default function AppShell({
   } = useWorkspace();
 
   const mainRef = useRef<HTMLElement>(null);
+  const projectDigest = usePolled(loadHomeCampaigns, 60_000);
   const [agentInfoAgent, setAgentInfoAgent] = useState<Agent | null>(null);
   const [showCommandPalette, setShowCommandPaletteState] = useState(false);
   const [showShortcutHelp, setShowShortcutHelpState] = useState(false);
@@ -481,11 +483,6 @@ export default function AppShell({
     applyShellThemePreference(activeTheme === "dark" ? "light" : "dark");
   }, [applyShellThemePreference, resolvedTheme]);
 
-  const syncedSettings = useMemo(
-    () => (settings.theme === themePreference ? settings : { ...settings, theme: themePreference }),
-    [settings, themePreference],
-  );
-
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarOverride((prev) => {
       const currentlyCollapsed = prev !== null ? prev === "collapsed" : isTabletRailViewport;
@@ -556,6 +553,7 @@ export default function AppShell({
 
   return (
     <AgentTurnsProvider turns={runningTurns} watched={workingAgentIds}>
+    <ProjectScopeProvider digest={projectDigest}>
     <div
       className="fixed inset-0 flex overflow-hidden"
       style={{
@@ -664,7 +662,7 @@ export default function AppShell({
                         openDefaultAgentInfo,
                         pushNotification,
                         setAgentsPageTab,
-                        settings: syncedSettings,
+                        settings,
                         stats,
                         updateNotification,
                         visibleDispatchedSessions,
@@ -769,6 +767,7 @@ export default function AppShell({
         onCancel={() => setStopTaskPrompt(null)}
       />
     </div>
+    </ProjectScopeProvider>
     </AgentTurnsProvider>
   );
 }

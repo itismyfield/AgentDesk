@@ -1,6 +1,7 @@
 import { Bell, Moon, Palette, Search, Sun, WifiOff, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction } from "react";
 import { Cap, CardNote, CountBadge, Row, StatusDot } from "../components/common/KitPrimitives";
+import { useProjectScope } from "../components/projects/workspaces";
 import type { Notification } from "../components/NotificationCenter";
 import { IconButton } from "../kit/free/icon-button-clean";
 import { Kbd } from "../kit/free/kbd-clean";
@@ -113,7 +114,8 @@ export function AppTopBar({
 }: AppTopBarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const routeLabel = currentRoute ? (isKo ? currentRoute.labelKo : currentRoute.labelEn) : tr("홈", "Home");
-  const routeDescription = currentRoute ? (isKo ? currentRoute.descriptionKo : currentRoute.descriptionEn) : "";
+  const workspace = useProjectScope()?.workspace;
+  const workspaceName = workspace ? workspace.label[isKo ? 0 : 1] : "AgentDesk";
   const [runningOpen, setRunningOpen] = useState(false);
   const notificationRef = useRef<HTMLDivElement>(null);
   const bellButtonRef = useRef<HTMLButtonElement>(null);
@@ -198,7 +200,7 @@ export function AppTopBar({
     resolvedTheme === "dark" ? "밝은 화면으로 전환" : "어두운 화면으로 전환",
     resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme",
   );
-  const iconButtonVariant = isMobileViewport ? "ghost" : "secondary";
+  const iconButtonVariant = "ghost";
   const iconButtonStyle = isMobileViewport ? PHONE_ICON_BUTTON_STYLE : DESKTOP_ICON_BUTTON_STYLE;
   const notificationLabel =
     notificationBadgeCount > 0
@@ -242,11 +244,11 @@ export function AppTopBar({
       className="relative shrink-0 bg-[var(--bg)] sm:border-b sm:border-[var(--line-soft)]"
       style={{ zIndex: headerZIndex }}
     >
-      <div className={`flex h-14 w-full items-center ${isMobileViewport ? "gap-1 pr-2 pl-4" : "gap-2.5 px-6"}`}>
+      <div className={`flex w-full items-center ${isMobileViewport ? "h-14 gap-1 pr-2 pl-4" : "h-12 gap-1.5 pr-3 pl-6"}`}>
         {isMobileViewport ? (
           <h1
             data-testid="topbar-title"
-            className="m-0 min-w-0 flex-1 truncate text-xl leading-7 font-semibold tracking-[-0.01em] text-[var(--fg)]"
+            className="m-0 min-w-0 flex-1 truncate text-[19px] leading-7 font-semibold tracking-[-0.015em] text-[var(--fg)]"
           >
             {routeLabel}
           </h1>
@@ -256,7 +258,9 @@ export function AppTopBar({
             className="flex min-w-0 flex-1 items-center gap-2 truncate text-[13px] leading-5 text-[var(--fg-muted)]"
           >
             <span className="sr-only">{routeLabel}</span>
-            {routeDescription ? <span className="truncate">{routeDescription}</span> : null}
+            <span aria-hidden className="shrink-0">{workspaceName}</span>
+            <span aria-hidden className="shrink-0 text-[var(--fg-faint)]">/</span>
+            <span aria-hidden className="truncate font-medium text-[var(--fg)]">{routeLabel}</span>
           </div>
         )}
 
@@ -316,7 +320,7 @@ export function AppTopBar({
             data-testid="topbar-search"
             onClick={openCommandPalette}
             aria-keyshortcuts="Meta+K Control+K"
-            className={`flex h-9 w-[240px] min-w-0 shrink items-center gap-2 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--bg-2)] px-3 text-[13px] leading-5 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-3)] lg:w-[280px] pointer-coarse:h-11 ${FOCUS_CLASS}`}
+            className={`flex h-8 w-[220px] min-w-0 shrink items-center gap-2 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-2.5 text-[13px] leading-5 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-3)] lg:w-[280px] pointer-coarse:h-11 ${FOCUS_CLASS}`}
           >
             <Search size={16} aria-hidden className="shrink-0" />
             <span className="min-w-0 flex-1 truncate text-left">{tr("찾기", "Search")}</span>
@@ -328,7 +332,7 @@ export function AppTopBar({
 
         {!isMobileViewport ? (
           <IconButton
-            variant="secondary"
+            variant="ghost"
             label={themeLabel}
             icon={resolvedTheme === "dark" ? <Sun /> : <Moon />}
             style={DESKTOP_ICON_BUTTON_STYLE}
@@ -430,7 +434,7 @@ export function AppTopBar({
 
         {!isMobileViewport ? (
           <IconButton
-            variant="secondary"
+            variant="ghost"
             label={tr("화면 꾸미기", "Appearance")}
             icon={<Palette />}
             style={DESKTOP_ICON_BUTTON_STYLE}

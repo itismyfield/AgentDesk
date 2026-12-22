@@ -1,9 +1,9 @@
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Route, Routes, useLocation } from "react-router";
 
 import type { Agent, CompanySettings, DashboardStats, DispatchedSession } from "../types";
 import type { Notification } from "../components/NotificationCenter";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { APP_ROUTES, DEFAULT_ROUTE_PATH, LEGACY_ROUTE_REDIRECTS } from "./routes";
+import { APP_ROUTES, DEFAULT_ROUTE_PATH, LEGACY_ROUTE_REDIRECTS, legacyRedirectTarget } from "./routes";
 import HomePageView from "../components/home/HomePageView";
 import { lazyRoute } from "./staleChunkReload";
 
@@ -33,7 +33,15 @@ const CampaignsPanel = lazyRoute(() => import("../components/campaigns/Campaigns
 const AgentManagerView = lazyRoute(() => import("../components/AgentManagerView"));
 const SettingsView = lazyRoute(() => import("../components/SettingsView"));
 const AuditPageView = lazyRoute(() => import("../components/audit/AuditPageView"));
-const ReleaseNotesPage = lazyRoute(() => import("../components/release-notes/ReleaseNotesPage"));
+const CalendarPage = lazyRoute(() => import("../components/calendar/CalendarPage"));
+const DecisionsPage = lazyRoute(() => import("../components/decisions/DecisionsPage"));
+const MyTasksPage = lazyRoute(() => import("../components/tasks/MyTasksPage"));
+const MembersPage = lazyRoute(() => import("../components/members/MembersPage"));
+
+function LegacyRedirect({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate replace to={legacyRedirectTarget(to, search)} />;
+}
 
 export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) {
   const {
@@ -92,12 +100,15 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
         }
       />
       <Route path="/routines" element={<RoutinesPageView />} />
-      <Route path="/release-notes" element={<ReleaseNotesPage />} />
-      <Route path="/campaigns" element={<CampaignsPanel language={settings.language} />} />
-      <Route path="/audit" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />
+      <Route path="/decisions" element={<DecisionsPage isKo={isKo} agents={agents} />} />
+      <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} />} />
+      <Route path="/calendar" element={<CalendarPage isKo={isKo} isMobileViewport={isMobileViewport} />} />
+      <Route path="/members" element={<MembersPage isKo={isKo} />} />
+      <Route path="/projects" element={<CampaignsPanel language={settings.language} />} />
+      <Route path="/agents/prompts" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />
       <Route path="/settings" element={<SettingsView isKo={isKo} language={settings.language} theme={settings.theme} onSaveSettings={handleSettingsSave} onNotify={pushNotification} />} />
       {LEGACY_ROUTE_REDIRECTS.map((redirect) => (
-        <Route key={redirect.path} path={redirect.path} element={<Navigate replace to={redirect.to} />} />
+        <Route key={redirect.path} path={redirect.path} element={<LegacyRedirect to={redirect.to} />} />
       ))}
       {APP_ROUTES.flatMap((route) =>
         (route.aliases ?? []).map((alias) => (

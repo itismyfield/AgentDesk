@@ -156,10 +156,10 @@ export default function CommandPalette({
       .map((campaign): CommandMenuCommand => ({
         id: `legacy-campaign:${campaign.id}`,
         label: campaign.title,
-        hint: tr(`원장 캠페인 · 작업 ${campaign.nodes?.length ?? 0}개`, `Ledger campaign · ${campaign.nodes?.length ?? 0} tasks`),
+        hint: tr(`프로젝트 · 작업 ${campaign.nodes?.length ?? 0}개`, `Ledger project · ${campaign.nodes?.length ?? 0} tasks`),
         icon: <Layers />,
         keywords: searchTerms(campaign.id, campaign.title, campaign.status),
-        onSelect: pick(() => onNavigate(`/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`)),
+        onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`)),
       }));
 
     const taskCommands: CommandMenuCommand[] = [];
@@ -175,7 +175,7 @@ export default function CommandPalette({
           hint: searchTerms(campaign.title, node.status).join(" · ") || undefined,
           icon: <Hash />,
           keywords: searchTerms(node.id, issueTag, issueNum, node.title, campaign.title, node.status),
-          onSelect: pick(() => onNavigate(`/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`)),
+          onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`)),
         });
       }
     }
@@ -272,7 +272,7 @@ export default function CommandPalette({
       },
       {
         id: "campaigns",
-        label: tr("캠페인", "Campaigns"),
+        label: tr("프로젝트", "Projects"),
         recommended: false,
         commands: limitIdle(openLegacy),
       },
@@ -299,7 +299,7 @@ export default function CommandPalette({
 
   const labels: Partial<CommandMenuLabels> = {
     launch: tr("명령 팔레트 열기", "Open command palette"),
-    search: tr("에이전트, 캠페인, #이슈, 세션, 루틴, 설정 검색", "Search agents, campaigns, #issues, sessions, routines, settings"),
+    search: tr("에이전트, 프로젝트, #이슈, 세션, 루틴, 설정 검색", "Search agents, projects, #issues, sessions, routines, settings"),
     enter: tr("열기", "Enter"),
     detailsShow: tr("설명 보기 (F2)", "Show details (F2)"),
     detailsHide: tr("설명 숨기기 (F2)", "Hide details (F2)"),
@@ -337,7 +337,7 @@ export default function CommandPalette({
         groups={filterCommandGroups(groups, query)}
         onClose={onClose}
         label={tr("명령 팔레트", "Command Palette")}
-        placeholder={tr("검색... (에이전트, 캠페인, #이슈번호, 세션, 루틴, 설정 키)", "Search... (agents, campaigns, #issue, sessions, routines, settings)")}
+        placeholder={tr("검색... (에이전트, 프로젝트, #이슈번호, 세션, 루틴, 설정 키)", "Search... (agents, projects, #issue, sessions, routines, settings)")}
         labels={labels}
       />
     </div>

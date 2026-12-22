@@ -3,7 +3,7 @@ import { getAgentExecutionNode, setAgentExecutionNode } from "../../api/agentExe
 import { getClusterNodes, type ClusterNode } from "../../api/clusterNodes";
 import { Button } from "../../kit/free/button-clean";
 import { Select } from "../../kit/free/select-clean";
-import { KitCard, StatusDot } from "../common/KitPrimitives";
+import { StatusDot } from "../common/KitPrimitives";
 import type { Translator } from "./types";
 import { nodePlatformLabel, nodeRoleLabel } from "../../lib/nodeLabels";
 
@@ -77,23 +77,14 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
   ];
 
   return (
-    <KitCard pad="md" className="min-w-0 md:col-span-2">
-      <div className="min-w-0 space-y-3">
-        <div className="min-w-0">
-          <h4 className="m-0 text-sm font-semibold leading-5 text-[var(--fg)]">
-            {labelText}
-          </h4>
-          <p className="m-0 mt-1 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
-            {tr("Discord에서 이 에이전트의 새 세션을 우선 시작할 장비를 선택합니다.", "Choose the preferred device for this agent's new Discord sessions.")}
-          </p>
-        </div>
-        <div>
+    <div className="flex min-w-0 flex-col gap-2 md:col-span-2">
+      <span className="text-[13px] leading-5 font-medium text-[var(--fg)]">{labelText}</span>
+      <div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+            <div className="min-w-0 flex-[1_1_12rem]">
               <Select
                 id={id}
                 name="execution_node"
-                size="lg"
                 aria-label={labelText}
                 value={selected}
                 disabled={!ready || loading || saving}
@@ -103,17 +94,15 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
             </div>
             <Button
               variant="primary"
-              size="lg"
-              className="min-h-11! min-w-11!"
+              className="pointer-coarse:min-h-11!"
               disabled={!ready || loading || saving || selected === saved || (!enforced && selected !== "")}
               onClick={() => void save()}
             >
               {saving ? tr("저장 중…", "Saving…") : tr("저장", "Save")}
             </Button>
             <Button
-              variant="secondary"
-              size="lg"
-              className="min-h-11! min-w-11!"
+              variant="ghost"
+              className="pointer-coarse:min-h-11!"
               disabled={loading || saving}
               onClick={() => setReload((value) => value + 1)}
             >
@@ -121,12 +110,12 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
             </Button>
           </div>
           <p className="m-0 mt-2 text-xs leading-5 text-[var(--fg-muted)]">
-            {tr("기존 세션은 현재 장비를 유지합니다. 새 세션은 선택한 장비가 준비되지 않았거나 실행 여유가 없으면 조건을 충족하는 다른 장비에 배정합니다. 가능한 장비가 없으면 사유를 표시합니다. 채널의 /node 지정과 필수 실행 조건은 계속 적용됩니다.",
+            {tr("새 Discord 세션부터 이 장비에서 먼저 시작해요. 준비되지 않았거나 여유가 없으면 조건에 맞는 다른 장비로 가고, 채널의 /node 지정이 우선해요.",
               "Existing sessions keep their current device. New sessions use another compatible device if the preferred one is not ready or has no capacity. If no device qualifies, a reason is shown. Channel /node selections and required execution conditions still apply.")}
           </p>
         </div>
         {!loading && !enforced && !error && (
-          <div role="status" className="flex min-w-0 items-start gap-2.5 rounded-[var(--r-md)] border border-[color-mix(in_oklch,var(--warn)_40%,transparent)] bg-[var(--warn-soft)] px-3 py-2 text-xs leading-5 text-[var(--fg)]">
+          <div role="status" className="flex min-w-0 items-start gap-2.5 text-xs leading-5 text-[var(--fg-dim)]">
             <StatusDot tone="warn" className="mt-1.5" />
             <span className="min-w-0 flex-1">
               {tr("현재 서버는 노드 배정을 적용하지 않습니다. 운영 설정에서 배정을 활성화한 뒤 장비를 선택할 수 있습니다.", "Node placement is not enforced on this server. Enable placement before selecting a device.")}
@@ -134,7 +123,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
           </div>
         )}
         {!loading && unavailable && (
-          <div role="status" className="flex min-w-0 items-start gap-2.5 rounded-[var(--r-md)] border border-[color-mix(in_oklch,var(--warn)_40%,transparent)] bg-[var(--warn-soft)] px-3 py-2 text-xs leading-5 text-[var(--fg)]">
+          <div role="status" className="flex min-w-0 items-start gap-2.5 text-xs leading-5 text-[var(--fg-dim)]">
             <StatusDot tone="warn" className="mt-1.5" />
             <span className="min-w-0 flex-1">
               {tr("선택한 장비의 실행 준비를 확인할 수 없습니다. 해당 장비의 연결, provider 로그인 및 작업 경로를 확인하세요.", "The selected device is not ready. Check its connection, provider sign-in, and workspace.")}
@@ -142,13 +131,12 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
           </div>
         )}
         {error && (
-          <div role="alert" className="flex min-w-0 items-start gap-2.5 rounded-[var(--r-md)] border border-[color-mix(in_oklch,var(--err)_40%,transparent)] bg-[var(--err-soft)] px-3 py-2 text-xs leading-5 text-[var(--fg)]">
+          <div role="alert" className="flex min-w-0 items-start gap-2.5 rounded-[var(--r-sm)] bg-[var(--err-soft)] px-3 py-2 text-xs leading-5 text-[var(--fg)]">
             <StatusDot tone="err" className="mt-1.5" />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
           </div>
         )}
         {success && <p role="status" className="m-0 text-xs text-[var(--ok)]">{tr("저장했습니다. 새 세션부터 적용됩니다.", "Saved. Applies to new sessions.")}</p>}
-      </div>
-    </KitCard>
+    </div>
   );
 }

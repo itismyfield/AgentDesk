@@ -1210,6 +1210,11 @@
       "path": "migrations/postgres/0251_decision_images.sql",
       "sha256": "d371a3e7f921fa1ce3862f5f0808caece64889ae88c96d4da124280a536b2284",
       "version": 251
+    },
+    {
+      "path": "migrations/postgres/0252_decision_campaign_wait.sql",
+      "sha256": "60091e5b6d9024f7e9cc4538a7b291ecdddbc1b8df6c4f1586d0778319953c13",
+      "version": 252
     }
   ],
   "version": 1

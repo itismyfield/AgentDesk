@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::decisions::requests::{self, NewRequest, OptionRow, Publication, Stored};
+use crate::db::campaigns::validate_id;
+use crate::db::decisions::requests::{
+    self, CampaignWait, NewRequest, OptionRow, Publication, Stored,
+};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -50,6 +53,8 @@ pub(crate) struct Ask {
     #[serde(default = "images::empty")]
     images: serde_json::Value,
     options: Vec<AskOption>,
+    #[serde(default)]
+    campaign_wait: Option<serde_json::Value>,
 }
 
 const MAX_OPTIONS: usize = 5;
@@ -111,6 +116,26 @@ impl Ask {
         }
         Ok(options)
     }
+
+    fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {
+        let Some(asked) = &self.campaign_wait else {
+            return Ok(None);
+        };
+        CampaignWait::deserialize(asked)
+            .ok()
+            .filter(|wait| {
+                validate_id(&wait.campaign_id).is_ok()
+                    && validate_id(&wait.node_id).is_ok()
+                    && wait.head_sha.len() == 40
+                    && wait.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && (options.iter()).any(|o| o.key.as_deref() == Some(wait.approve.as_str()))
+            })
+            .map(|mut wait| {
+                wait.head_sha.make_ascii_lowercase();
+                Some(wait)
+            })
+            .ok_or("campaign_wait_invalid")
+    }
 }
 
 #[derive(Debug)]
@@ -130,6 +155,7 @@ pub(crate) async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
+    let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
     if !ask.fits() {
         return Err(AskError::Invalid("decision_post_too_long"));
     }
@@ -154,6 +180,9 @@ pub(crate) async fn store(
     if !images.is_empty() {
         payload.as_array_mut().unwrap().push(ask.images.clone());
     }
+    if let (Some(wait), Some(items)) = (&campaign_wait, payload.as_array_mut()) {
+        items.push(serde_json::json!(wait));
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -169,6 +198,7 @@ pub(crate) async fn store(
         uploads: &uploads,
         options: &options,
         record_only: ask.record_only,
+        campaign_wait: campaign_wait.as_ref(),
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
