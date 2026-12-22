@@ -934,6 +934,18 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (
             255,
             &[
+                "!table:resource_locks",
+                "!table:test_phase_runs",
+                "!table:messages",
+                "!table:message_outbox_redrive_audit",
+                "!table:dispatch_semaphore_holdings",
+                "table:issue_specs",
+                "table:transcript_rotation_requests",
+            ],
+        ),
+        (
+            256,
+            &[
                 "!table:a2ui_unit_projection",
                 "!table:discord_a2ui_cards",
                 "!table:a2ui_fallback_parts",

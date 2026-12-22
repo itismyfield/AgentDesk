@@ -5,12 +5,6 @@ use super::registry::{load_registry, save_migration_state, save_registry};
 use super::session_guard::{SessionGuardEvaluation, evaluate_session_migration_guards};
 use super::upgrade::{advance_to, transition};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PromotePolicy {
-    pub clear_all_overrides: bool,
-    pub propagate_guard_errors: bool,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum PromoteMigrationError {
     Validation(String),
@@ -29,7 +23,6 @@ pub fn promote_provider_migration(
     provider: &str,
     state: &mut ProviderCliMigrationState,
     evidence: Option<&str>,
-    policy: PromotePolicy,
 ) -> Result<(), PromoteMigrationError> {
     use PromoteMigrationError as E;
     if state.state == MigrationState::ProviderAgentsMigrated {
@@ -72,23 +65,13 @@ pub fn promote_provider_migration(
     );
     if !guard.is_clear() {
         let selected = state.selected_agent_id.clone();
-        let tr = transition(state, MigrationState::Failed, Some(guard.evidence_json()));
-        if policy.propagate_guard_errors {
-            tr.map_err(E::Transition)?;
-        }
-        let clear = if policy.clear_all_overrides {
-            clear_provider_channel_overrides(root, provider)
-        } else {
-            selected
-                .as_deref()
-                .map(|id| clear_canary_override(root, provider, id))
-                .transpose()
-                .map(|_| ())
-        };
-        let saved = save(state);
-        if policy.propagate_guard_errors {
-            saved?;
-        }
+        transition(state, MigrationState::Failed, Some(guard.evidence_json()))
+            .map_err(E::Transition)?;
+        let clear = selected
+            .as_deref()
+            .map(|id| clear_canary_override(root, provider, id))
+            .transpose();
+        save(state)?;
         return Err(E::GuardBlocked {
             blockers: guard.blockers.join("; "),
             override_clear_error: clear.err(),
@@ -150,18 +133,6 @@ pub fn clear_canary_override(
     mutate_registry(root, |registry| {
         if let Some(channels) = registry.providers.get_mut(provider) {
             channels.agent_overrides.remove(agent_id);
-        }
-        Ok(())
-    })
-}
-
-pub fn clear_provider_channel_overrides(
-    root: &std::path::Path,
-    provider: &str,
-) -> Result<(), String> {
-    mutate_registry(root, |registry| {
-        if let Some(channels) = registry.providers.get_mut(provider) {
-            channels.agent_overrides.clear();
         }
         Ok(())
     })

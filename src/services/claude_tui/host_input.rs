@@ -594,14 +594,6 @@ pub(crate) fn legacy_pane_alive(session_name: &str) -> bool {
     crate::services::tmux_diagnostics::tmux_session_has_live_pane(session_name)
 }
 
-pub(crate) fn legacy_present(session_name: &str) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(present) = spy::with(|spy| spy.present(session_name)) {
-        return present;
-    }
-    TmuxHost.legacy_has_session(session_name)
-}
-
 #[cfg(unix)]
 pub(crate) fn legacy_retire(session_name: &str, reason_code: &str, reason: &str) {
     #[cfg(any(test, feature = "test-support"))]
@@ -618,17 +610,6 @@ pub(crate) fn legacy_retire(session_name: &str, reason_code: &str, reason: &str)
     );
     crate::services::tmux_diagnostics::record_tmux_exit_reason(session_name, reason);
     TmuxHost.kill(session_name, reason);
-}
-
-/// One pane write on the legacy tmux session, admitted by the gate first.
-pub(crate) fn legacy_write(
-    session_name: &str,
-    payload: SubmitPayload<'_>,
-) -> Result<Output, String> {
-    LegacyTmuxGate
-        .admit(session_name)
-        .map_err(refused_message)?;
-    legacy_target(session_name).submit_plan(payload)
 }
 
 /// A pane read; `Truncated` is a host saying it cut the text.
@@ -794,7 +775,6 @@ mod spy {
         /// Captures after the first payload send, independent of readiness's read count.
         pub captures_after_send: Option<VecDeque<Option<String>>>,
         pub dead: bool,
-        pub absent: bool,
         pub sends: usize,
         /// Cancels this token when the n-th (from 1) call with this prefix is recorded.
         pub cancel_on: Option<(&'static str, usize, std::sync::Arc<CancelToken>)>,
@@ -912,12 +892,6 @@ mod spy {
                 hook(session);
             }
             !state.dead
-        }
-
-        pub(super) fn present(&mut self, _session: &str) -> bool {
-            let mut state = self.0.borrow_mut();
-            state.record("present".to_string());
-            !state.absent
         }
 
         #[cfg(unix)]

@@ -29,20 +29,20 @@ class RustSqlInventory(unittest.TestCase):
         return proc
 
     def test_production_test_prefix_and_repeated_module_visits(self):
-        (self.src / "test_phase_runs.rs").write_text((ROOT / "src/server/test_phase_runs.rs").read_text())
+        (self.src / "test_phase.rs").write_text(
+            'fn first() { sqlx::query("SELECT 1"); }\nfn second() { sqlx::query("SELECT 2"); }')
         (self.src / "ordinary.rs").write_text('fn ignored() { sqlx::query("SELECT 0"); }')
-        code = '''mod test_phase_runs;
-            #[path="test_phase_runs.rs"] mod other;
+        code = '''mod test_phase;
+            #[path="test_phase.rs"] mod other;
             #[cfg(test)] mod ordinary;
             #[test] fn ignored() { sqlx::query("SELECT 0"); }
             #[cfg(test)] mod inline { fn ignore() { sqlx::query("SELECT 0"); } }'''
         out = self.root / "out.json"
         self.run_cli(code, 0, "--json-out", out)
         result = json.loads(out.read_text())
-        self.assertEqual(result["counts"], dict(candidates=3, literal=3, nonliteral=0, unsupported_kind=0, error=0))
-        self.assertEqual([r["function"] for r in result["rows"]],
-                         ["upsert_test_phase_run", "list_test_phase_runs", "latest_passing_evidence"])
-        self.assertTrue(all(r["path"] == "src/test_phase_runs.rs" for r in result["rows"]))
+        self.assertEqual(result["counts"], dict(candidates=2, literal=2, nonliteral=0, unsupported_kind=0, error=0))
+        self.assertEqual([r["function"] for r in result["rows"]], ["first", "second"])
+        self.assertTrue(all(r["path"] == "src/test_phase.rs" for r in result["rows"]))
 
     def test_imports_offsets_and_decoding(self):
         (self.src / "child.rs").write_text('use super::q as run; fn child() { run("SELECT 2"); }')

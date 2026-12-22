@@ -115,10 +115,6 @@ fn snapshot(config: &Config) -> serde_json::Result<Value> {
     put(&["cluster"], serde_json::to_value(&config.cluster)?);
     let routing = &config.cluster;
     put(
-        &["cluster", "dispatch_routing"],
-        serde_json::to_value(&routing.dispatch_routing)?,
-    );
-    put(
         &["cluster", "intake_routing"],
         serde_json::to_value(&routing.intake_routing)?,
     );

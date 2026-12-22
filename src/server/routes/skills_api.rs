@@ -5,7 +5,6 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::{
     collections::{HashMap, HashSet},
@@ -22,9 +21,7 @@ use super::{
     },
 };
 use crate::error::{AppError, AppResult};
-use crate::services::skills_manifest_audit::{
-    SkillRootKind, audit_skill_manifest_agents, manifest_audit_request, skill_roots,
-};
+use crate::services::skills_manifest_audit::{SkillRootKind, skill_roots};
 
 fn skill_description_from_markdown(content: &str) -> String {
     content
@@ -179,13 +176,6 @@ struct SkillMetadata {
 pub(super) async fn sync_skills_from_disk_pg(
     pool: &PgPool,
 ) -> Result<HashSet<String>, sqlx::Error> {
-    sync_skills_from_disk_with_prune_pg(pool, true).await
-}
-
-async fn sync_skills_from_disk_with_prune_pg(
-    pool: &PgPool,
-    prune_missing: bool,
-) -> Result<HashSet<String>, sqlx::Error> {
     let discovery = discover_skills_from_disk();
     let mut disk_skill_ids = HashSet::new();
 
@@ -210,15 +200,13 @@ async fn sync_skills_from_disk_with_prune_pg(
         .await?;
     }
 
-    if prune_missing {
-        if discovery.any_root_errored {
-            tracing::warn!(
-                "sync_skills_from_disk: pruning skipped due to partial disk failure \
-                 (at least one skill root failed to enumerate)"
-            );
-        } else {
-            prune_missing_skills_pg(pool, &disk_skill_ids).await?;
-        }
+    if discovery.any_root_errored {
+        tracing::warn!(
+            "sync_skills_from_disk: pruning skipped due to partial disk failure \
+             (at least one skill root failed to enumerate)"
+        );
+    } else {
+        prune_missing_skills_pg(pool, &disk_skill_ids).await?;
     }
 
     Ok(disk_skill_ids)
@@ -268,20 +256,6 @@ async fn load_skill_metadata_pg(
         );
     }
     Ok(metadata)
-}
-
-async fn load_stale_skill_ids_pg(
-    pool: &PgPool,
-    disk_skill_ids: &HashSet<String>,
-) -> Result<Vec<String>, sqlx::Error> {
-    let rows = sqlx::query("SELECT id FROM skills ORDER BY id ASC")
-        .fetch_all(pool)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| row.try_get::<String, _>("id").ok())
-        .filter(|skill_id| !disk_skill_ids.contains(skill_id))
-        .collect())
 }
 
 fn aggregate_usage_summaries(records: Vec<SkillUsageSummary>) -> HashMap<String, UsageAggregate> {
@@ -539,44 +513,5 @@ pub async fn ranking(
             overall,
             by_agent,
         }),
-    ))
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct PruneSkillsQuery {
-    dry_run: Option<bool>,
-}
-
-/// POST /api/skills/prune?dry_run=true
-pub async fn prune(
-    State(state): State<AppState>,
-    Query(params): Query<PruneSkillsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = require_db_pool(state.pg_pool_ref())?;
-
-    let dry_run = params.dry_run.unwrap_or(false);
-    let disk_skill_ids = sync_skills_from_disk_with_prune_pg(pool, !dry_run)
-        .await
-        .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
-    let stale_skill_ids = load_stale_skill_ids_pg(pool, &disk_skill_ids)
-        .await
-        .map_err(|error| AppError::database(format!("stale skill query failed: {error}")))?;
-
-    // The same read-only audit serves doctor, startup warnings and this response.
-    // Unavailable sources remain explicit even when there are no findings.
-    let manifest_audit =
-        audit_skill_manifest_agents(manifest_audit_request(&state.config, pool).await);
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "dry_run": dry_run,
-            "stale_skill_ids": stale_skill_ids,
-            "stale_count": stale_skill_ids.len(),
-            "soft_deleted_from_skills": if dry_run { 0 } else { stale_skill_ids.len() },
-            "skill_usage_policy": "preserved",
-            "manifest_agents_audit": manifest_audit.to_json(),
-        })),
     ))
 }

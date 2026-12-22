@@ -2,13 +2,13 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
+    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api,
     monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    termination_events, transcript_rotation,
+    transcript_rotation,
 };
 use axum::{
     Router,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, post},
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
@@ -33,11 +33,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/cluster/machine-resources/history",
                 get(cluster::machine_resource_history),
             )
-            .route("/cluster/sessions", get(cluster::list_sessions))
-            .route(
-                "/cluster/routing-diagnostics",
-                get(cluster::routing_diagnostics),
-            )
             .route(
                 "/doctor/stale-mailbox/repair",
                 post(health_api::stale_mailbox_repair_handler),
@@ -45,10 +40,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/dispatched-sessions",
                 get(dispatched_sessions::list_dispatched_sessions),
-            )
-            .route(
-                "/dispatched-sessions/{id}",
-                patch(dispatched_sessions::update_dispatched_session),
             )
             .route(
                 "/dispatched-sessions/webhook",
@@ -87,16 +78,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(dispatched_sessions::resume_previous_session),
             )
             .route(
-                "/sessions/{id}/tmux-output",
-                get(dispatched_sessions::tmux_output),
-            )
-            .route(
                 "/sessions/{id}/output",
                 get(dispatched_sessions::session_output),
-            )
-            .route(
-                "/session-termination-events",
-                get(termination_events::list_termination_events),
             )
             .route(
                 "/channels/{id}/queued-inputs",
@@ -116,7 +99,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/channels/{channel_id}/monitoring",
-                post(monitoring::upsert_monitoring).get(monitoring::list_monitoring),
+                post(monitoring::upsert_monitoring),
             )
             .route(
                 "/channels/{channel_id}/monitoring/{key}",
@@ -159,12 +142,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(transcript_rotation::submit).get(transcript_rotation::status),
             )
             .route("/sessions", get(agents_crud::list_sessions))
-            .route("/hook/reset-status", post(hooks::reset_status))
-            .route("/hook/skill-usage", post(hooks::skill_usage))
-            .route(
-                "/hook/session/{sessionKey}",
-                delete(hooks::disconnect_session),
-            )
             .route("/internal/node-probe", get(cluster::node_probe))
             .route(
                 "/internal/node-probe/readiness",

@@ -1227,9 +1227,14 @@
       "version": 254
     },
     {
-      "path": "migrations/postgres/0255_discord_chat_cards.sql",
-      "sha256": "ce04c727f8fd14d1195aed2e8dbea184642034bde56ffa9b2494cfecb8e68d84",
+      "path": "migrations/postgres/0255_drop_deleted_route_tables.sql",
+      "sha256": "09c245467acabbe1bd620aa7f3968fa2c1f52be4884836d6de69d245ca07ca0e",
       "version": 255
+    },
+    {
+      "path": "migrations/postgres/0256_discord_chat_cards.sql",
+      "sha256": "ce04c727f8fd14d1195aed2e8dbea184642034bde56ffa9b2494cfecb8e68d84",
+      "version": 256
     }
   ],
   "version": 1

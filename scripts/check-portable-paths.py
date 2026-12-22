@@ -103,8 +103,7 @@ def fixture_file(path: Path) -> bool:
     name = path.name.lower()
     if path.suffix == ".rs":
         return (
-            path.as_posix() == "src/services/cluster/task_claims/fixtures/mod.rs"
-            or name == "tests.rs" or name.endswith(("_test.rs", "_tests.rs", "_test_support.rs"))
+            name == "tests.rs" or name.endswith(("_test.rs", "_tests.rs", "_test_support.rs"))
             or any(part in ("tests", "test_support") for part in path.parts[:-1])
         )
     return (
@@ -121,8 +120,6 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         if match[1].lower() in homes:
             continue
         if path in RUNNER_PROVENANCE and match[1] == "runner" and line[match.end():].startswith("/work/"):
-            continue
-        if path == "src/server/routes/domains/admin.rs" and match[0].lower() == "/" + "home/kpi-trends":
             continue
         hits.add("private-home")
     replay_artifact = path.startswith("docs/e2e-continuous/s0-replay.")
