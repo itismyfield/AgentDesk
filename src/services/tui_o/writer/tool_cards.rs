@@ -326,16 +326,20 @@ pub(crate) fn render_activity_tool(
 
 #[cfg(unix)]
 pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
+    use crate::domain::message_split::{
+        DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,
+    };
     use crate::domain::tool_summary::safe_section;
-    use crate::services::tui_o::shadow::{IDENTITY_VERSION, unit_plan::split_thinking};
+    use crate::services::tui_o::shadow::THINKING_LABEL;
 
     let Some(masked) = safe_section(text) else {
         return Vec::new();
     };
-    split_thinking(&masked, IDENTITY_VERSION)
-        .0
+    let limit = DISCORD_MSG_LIMIT - discord_message_units(THINKING_LABEL);
+    split_message_with_limit(masked.trim(), limit)
         .into_iter()
-        .map(|(payload, _)| payload)
+        .filter(|piece| !piece.trim().is_empty())
+        .map(|piece| format!("{THINKING_LABEL}{piece}"))
         .collect()
 }
 
