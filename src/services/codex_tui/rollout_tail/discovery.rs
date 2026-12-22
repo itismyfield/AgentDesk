@@ -11,7 +11,7 @@ use std::time::SystemTime;
 /// anywhere under the home rather than only under `sessions/` — Codex keeps
 /// other state there too, and none of it is AgentDesk's to rewrite.
 pub fn default_codex_home() -> Option<PathBuf> {
-    crate::services::tui_input::provider_io::default_provider_home("codex", "CODEX_HOME")
+    crate::config::test_instance::environment::default_provider_home("codex", "CODEX_HOME")
 }
 
 pub fn default_codex_sessions_dir() -> Option<PathBuf> {

@@ -61,7 +61,7 @@ pub(super) fn submit_owned(
         attempt,
         source,
         format!("{socket}#{pane}"),
-        move |frame: String| {
+        clear_epoch::scoped_effect(move |frame: String| {
             let at = (logical.as_str(), channel, nonce.as_str());
             let written = write(
                 at,
@@ -73,7 +73,7 @@ pub(super) fn submit_owned(
             let closed = || "herdr turn: the input closed before its first key".to_string();
             let submitted = written.ok_or_else(closed)?;
             Ok(submitted)
-        },
+        }),
     )
 }
 

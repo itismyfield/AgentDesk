@@ -9,7 +9,6 @@ pub mod screen;
 use std::path::Path;
 use std::time::Instant;
 
-#[cfg(all(test, unix))]
 use crate::services::claude_tui::busy_inject::frame;
 use crate::services::claude_tui::owner_input;
 use crate::services::session_host::{BusyTarget, SubmitPayload, TmuxHost};
@@ -113,20 +112,23 @@ pub(crate) fn inject_with(
     valid: bool,
     body: impl Fn(&str) -> Outcome,
 ) -> Outcome {
-    use crate::services::tui_input::busy_inject::validate_frame_and_lock;
-    validate_frame_and_lock(
-        (
-            request.source,
-            request.author,
-            request.name,
-            request.nonce,
-            request.text,
-        ),
+    use crate::services::tui_input::busy_inject::validate_and_lock;
+    let text = frame(
+        request.source,
+        request.author,
+        request.name,
+        request.nonce,
+        request.text,
+    );
+    let text = text.as_str();
+    validate_and_lock(
+        text,
+        (request.nonce, request.text),
         timing,
         valid && (owner_input::active() || !request.target_turn.trim().is_empty()),
         Outcome::NotSent(Veto::InvalidInput),
         Outcome::NotSent(Veto::LockContended),
-        |text| super::input::try_with_composer_mutation_lock(request.session, || body(text)),
+        || super::input::try_with_composer_mutation_lock(request.session, || body(text)),
     )
 }
 struct ComposerProof {

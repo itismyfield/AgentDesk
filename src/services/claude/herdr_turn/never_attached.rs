@@ -3,7 +3,7 @@
 
 use tokio::runtime::Handle;
 
-use super::{HerdrTurn, HerdrTurnPorts, launch, turn_entry};
+use super::{HerdrTurn, HerdrTurnPorts, launch, reprobe_pending_pane};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 /// Probes the recorded pane of a Pending without evidence again; it never creates a pane.
 pub(super) fn probe_again(
@@ -12,7 +12,7 @@ pub(super) fn probe_again(
     ports: &dyn HerdrTurnPorts,
 ) -> Result<String, String> {
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-    turn_entry::reprobe_pending_pane(
+    reprobe_pending_pane(
         runtime,
         turn.pool,
         launch(turn, None, false, ports.owner_port()),

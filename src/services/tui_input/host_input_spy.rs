@@ -9,6 +9,7 @@ use super::super::{
     provider::CancelToken,
     session_host::{HostKey, SubmitPayload},
 };
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use std::process::Output;
 pub(crate) fn exit(code: i32, stderr: &str) -> Output {
     #[cfg(unix)]
@@ -144,22 +145,15 @@ pub(crate) struct Spy(Rc<RefCell<SpyState>>);
 
 impl Spy {
     fn assert_lock(&self) {
-        if let Some(session) = self.0.borrow().assert_composer_lock.as_deref() {
-            std::thread::scope(|scope| {
-                assert!(
-                    scope
-                        .spawn(|| {
-                            crate::services::codex_tui::input::try_with_composer_mutation_lock(
-                                session,
-                                || (),
-                            )
-                        })
-                        .join()
-                        .unwrap()
-                        .is_none(),
-                    "competing writer entered during submission"
-                );
+        let session = self.0.borrow().assert_composer_lock.clone();
+        if let Some(session) = session {
+            let writer = std::thread::spawn(move || {
+                crate::services::codex_tui::input::try_with_composer_mutation_lock(&session, || ())
             });
+            assert!(
+                join_within(writer, WAIT_CAP).is_none(),
+                "competing writer entered during submission"
+            );
         }
     }
 

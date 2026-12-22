@@ -65,7 +65,7 @@ fn followup_prompt_ready_timeout() -> Duration {
     if let Some(timeout) = FOLLOWUP_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
         return timeout;
     }
-    crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout()
+    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
 fn fresh_prompt_ready_timeout() -> Duration {
     #[cfg(any(test, feature = "test-support"))]

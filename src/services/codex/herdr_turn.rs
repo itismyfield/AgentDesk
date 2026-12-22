@@ -45,8 +45,8 @@ use crate::services::codex_tui::input::{
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
-    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort, clear_epoch,
-    turn_entry, unplaced::Resolution,
+    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort, check_child,
+    clear_epoch, unplaced::Resolution,
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrTurnStart, herdr_stop_settlement_available,
@@ -148,7 +148,7 @@ pub fn execute_planned(
     ports: &dyn CodexHerdrPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    turn_entry::check_child(
+    check_child(
         child.as_ref(),
         &turn.owner,
         &turn.endpoint,
@@ -165,7 +165,7 @@ pub fn execute_planned(
     );
     // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
     // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
-    turn_entry::prepare_interrupt(
+    crate::services::provider::herdr_before_start::prepare_interrupt(
         ProviderKind::Codex,
         &turn.owner,
         turn.cancel.as_deref(),
@@ -470,7 +470,7 @@ fn pending_launch(
         ));
     }
     if record.location.is_none() && record.expected.is_none() {
-        return match turn_entry::resolve_unplaced_for_turn(
+        return match crate::services::claude::herdr_turn::resolve_unplaced_for_turn(
             runtime,
             turn.pool,
             &turn.owner,
@@ -480,7 +480,7 @@ fn pending_launch(
                 ports.launch_host().ok_or("herdr turn: no launch host")?,
                 ports.owner_port(),
             ),
-            || ports.unplaced_lease(&turn.owner),
+            ports.unplaced_lease(&turn.owner),
         )? {
             Resolution::Retired => fresh_launch(turn, runtime, ports, settings, None, None),
             _ => Ok(nonce.clone()),
@@ -489,7 +489,9 @@ fn pending_launch(
     if record.expected.is_none() {
         let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
         let (launch, _) = launch_of(turn, None, ports)?;
-        turn_entry::reprobe_pending_pane(runtime, turn.pool, launch, host)?;
+        crate::services::claude::herdr_turn::reprobe_pending_pane(
+            runtime, turn.pool, launch, host,
+        )?;
     }
     Ok(nonce.clone())
 }
@@ -552,7 +554,13 @@ fn current_record(
     runtime: &Handle,
     nonce: &str,
 ) -> Result<HostedExecution, String> {
-    turn_entry::load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true)
+    crate::services::claude::herdr_turn::load_execution_for_nonce(
+        runtime,
+        turn.pool,
+        &turn.owner,
+        nonce,
+        |_| true,
+    )
 }
 /// Polls the pane until Codex's composer is ready and returns that screen. A modal waits on a
 /// person, so it stops the turn at once; a cancel or the deadline stops it too, nothing written.
@@ -814,32 +822,29 @@ fn followup(
                 attempt,
                 source,
                 Some(format!("{socket}#{pane}")),
-                Box::new(crate::services::claude_tui::owner_input::herdr_effect(
-                    move |frame| {
-                        let written = with_composer_mutation_lock(&logical, || {
-                            owned_composer(&target, cancel.as_deref())?;
-                            if crate::services::tui_input::human_frame::history::v2::scoped_source()
-                                .is_some_and(|source| source.is_err())
-                            {
-                                return Err(owned_hold("source_unavailable"));
-                            }
-                            let plan =
-                                crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
-                            let at = std::fs::metadata(&path)
-                                .map_err(|_| owned_hold("source_unavailable"))?
-                                .len();
-                            start.store(at, Ordering::SeqCst);
-                            let at = (path.as_path(), at);
-                            followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
-                        })?;
-                        match written {
-                            true => Ok(()),
-                            false => Err("herdr turn: the input closed before its first key"
-                                .to_string()
-                                .into()),
+                Box::new(clear_epoch::scoped_effect(move |frame| {
+                    let written = with_composer_mutation_lock(&logical, || {
+                        owned_composer(&target, cancel.as_deref())?;
+                        if crate::services::tui_input::human_frame::history::v2::scoped_source()
+                            .is_some_and(|source| source.is_err())
+                        {
+                            return Err(owned_hold("source_unavailable"));
                         }
-                    },
-                )),
+                        let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
+                        let at = std::fs::metadata(&path)
+                            .map_err(|_| owned_hold("source_unavailable"))?
+                            .len();
+                        start.store(at, Ordering::SeqCst);
+                        let at = (path.as_path(), at);
+                        followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
+                    })?;
+                    match written {
+                        true => Ok(()),
+                        false => Err("herdr turn: the input closed before its first key"
+                            .to_string()
+                            .into()),
+                    }
+                })),
             )?;
         }
         None => {

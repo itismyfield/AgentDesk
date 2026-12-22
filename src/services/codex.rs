@@ -418,12 +418,19 @@ fn codex_tui_idle_relay_binding(
     tmux_session_name: &str,
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
-        tmux_session_name,
-        tail_result.rollout_path.display().to_string(),
-        tail_result.session_id.clone(),
-        tail_result.final_offset,
-    )
+    let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
+    let relay_last_offset = std::fs::metadata(&relay_output_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+        output_path: tail_result.rollout_path.display().to_string(),
+        relay_output_path: Some(relay_output_path),
+        input_fifo_path: None,
+        session_id: tail_result.session_id.clone(),
+        last_offset: tail_result.final_offset,
+        relay_last_offset: Some(relay_last_offset),
+    }
 }
 fn render_codex_tui_tmux_script(env_lines: &str, codex_bin: &str, args: &[String]) -> String {
     let rendered_args = args
@@ -689,7 +696,7 @@ pub fn execute_command_simple_cancellable(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = crate::services::tui_input::provider_io::run_simple_cancellable_command(
+    let output = crate::services::process::run_simple_cancellable_command(
         command,
         cancel_token_arc,
         None,

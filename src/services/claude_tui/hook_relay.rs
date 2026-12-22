@@ -639,13 +639,19 @@ fn handoff_hook_relay_failure(
     let request = prepare_hook_relay_failure_marker(endpoint, provider, event, session_id, error)?;
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize hook relay failure marker handoff: {err}"))?;
+    let mut command = reentry_command("hook relay failure marker worker")?;
+    #[cfg(test)]
+    command.args([
+        "--ignored",
+        "--exact",
+        "services::claude_tui::hook_relay::tests::failure_marker_worker_subprocess_entry",
+    ]);
     spawn_reentry_worker(
+        command,
         encoded,
         FAILURE_MARKER_WORKER_ENV,
         NON_WAIT_RELAY_WORKER_ENV,
         "hook relay failure marker worker",
-        #[cfg(test)]
-        "services::claude_tui::hook_relay::tests::failure_marker_worker_subprocess_entry",
     )
 }
 pub fn run_failure_marker_worker_from_env() -> Option<Result<(), String>> {
@@ -1427,17 +1433,19 @@ mod tests {
     }
 }
 
+fn reentry_command(label: &str) -> Result<Command, String> {
+    std::env::current_exe()
+        .map(Command::new)
+        .map_err(|err| format!("resolve {label}: {err}"))
+}
+
 fn spawn_reentry_worker(
+    mut command: Command,
     encoded: String,
     set: &str,
     clear: &str,
     label: &str,
-    #[cfg(test)] test_entry: &str,
 ) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|err| format!("resolve {label}: {err}"))?;
-    let mut command = Command::new(executable);
-    #[cfg(test)]
-    command.args(["--ignored", "--exact", test_entry]);
     crate::config::test_instance::configure_reentry_command(&mut command)?;
     let child = command
         .env(set, encoded)

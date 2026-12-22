@@ -216,24 +216,6 @@ impl TuiRuntimeBinding {
             input_fifo_path: None,
         }
     }
-    pub(crate) fn codex(
-        tmux: &str,
-        output_path: String,
-        session_id: Option<String>,
-        last_offset: u64,
-    ) -> Self {
-        let relay = crate::services::session_host::session_temp_path(tmux, "jsonl");
-        let offset = std::fs::metadata(&relay).map_or(0, |m| m.len());
-        Self {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-            output_path,
-            session_id,
-            last_offset,
-            relay_output_path: Some(relay),
-            relay_last_offset: Some(offset),
-            input_fifo_path: None,
-        }
-    }
 
     pub fn relay_output_path(&self) -> &str {
         self.relay_output_path

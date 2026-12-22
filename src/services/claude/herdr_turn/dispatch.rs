@@ -1,6 +1,6 @@
 use super::pending::pending_source;
 use super::*;
-use crate::services::herdr_launch::ChildLaunchPlan;
+use crate::services::herdr_launch::{ChildLaunchPlan, check_child};
 
 pub fn execute(
     turn: HerdrTurn<'_>,
@@ -18,7 +18,7 @@ pub fn execute_planned(
 ) -> Result<(), String> {
     crate::config::test_instance::environment::claude_launch_admission()?;
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
-    turn_entry::check_child(
+    check_child(
         child.as_ref(),
         &turn.owner,
         &turn.endpoint,
@@ -27,7 +27,7 @@ pub fn execute_planned(
         "child execution predecessor changed",
     )?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    turn_entry::prepare_interrupt(
+    before_start::prepare_interrupt(
         ProviderKind::Claude,
         &turn.owner,
         turn.cancel.as_deref(),

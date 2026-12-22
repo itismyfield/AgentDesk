@@ -1466,4 +1466,19 @@ impl ChildLaunchPlan {
 }
 
 #[cfg(unix)]
-pub(crate) use crate::services::tui_input::turn_entry;
+pub(crate) fn check_child(
+    child: Option<&ChildLaunchPlan>,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    row: Option<&HostedRecord>,
+    fresh: bool,
+    error: &str,
+) -> Result<(), String> {
+    if let Some(plan) = child {
+        plan.check(owner, endpoint)?;
+        if !fresh || !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}

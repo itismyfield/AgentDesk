@@ -189,7 +189,7 @@ pub(super) fn submit_owned(
         target,
         source,
         format!("{socket}#{pane}"),
-        move |frame: String| {
+        clear_epoch::scoped_effect(move |frame: String| {
             guarded_outcome::capture_preparation_value(|| {
                 let notice = notice.as_deref();
                 let written = write(
@@ -205,7 +205,7 @@ pub(super) fn submit_owned(
                 })?;
                 Ok(submitted)
             })
-        },
+        }),
     )
 }
 

@@ -24,11 +24,8 @@ pub(crate) mod busy_inject;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod host_input_spy;
 
-pub(crate) mod herdr_before_start;
 pub(crate) mod poll;
 pub(crate) mod provider_io;
-#[cfg(unix)]
-pub(crate) mod turn_entry;
 
 pub(crate) fn first_nonempty_str(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {

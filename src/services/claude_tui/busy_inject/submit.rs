@@ -39,20 +39,23 @@ pub(super) fn inject_gated_with(
     timing: &Timing,
     policy: Policy,
 ) -> Report {
-    use crate::services::tui_input::busy_inject::{tmux_names, validate_frame_and_lock};
-    validate_frame_and_lock(
-        (
-            request.source,
-            request.author,
-            request.name,
-            request.nonce,
-            request.text,
-        ),
+    use crate::services::tui_input::busy_inject::{tmux_names, validate_and_lock};
+    let text = frame(
+        request.source,
+        request.author,
+        request.name,
+        request.nonce,
+        request.text,
+    );
+    let text = text.as_str();
+    validate_and_lock(
+        text,
+        (request.nonce, request.text),
         timing,
         tmux_names(request.session, request.nonce),
         Report::not_sent(Veto::InvalidInput),
         Report::not_sent(Veto::LockContended),
-        |text| {
+        || {
             super::super::composer_lock::try_with_composer_mutation_lock(request.session, || {
                 use crate::services::tui_prompt_dedupe as dedupe;
                 let own = matches!(policy.answer, Answer::Declared);

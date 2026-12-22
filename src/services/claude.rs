@@ -248,7 +248,7 @@ pub fn execute_command_simple_cancellable(
     let mut builder = ClaudeCommandBuilder::for_simple(&claude_bin, &resolution);
     configure_execute_command_simple(builder.command_mut(), &args);
     let command = builder.into_command()?;
-    let output = crate::services::tui_input::provider_io::run_simple_cancellable_command(
+    let output = crate::services::process::run_simple_cancellable_command(
         command,
         cancel_token_arc,
         Some(prompt),
@@ -1766,7 +1766,7 @@ where
 
     use crate::services::tui_input::poll::{WaitStop, wait_for_source};
     match wait_for_source(
-        cancel_token,
+        || cancel_requested(cancel_token),
         || exists().then_some(()),
         alive,
         |elapsed| elapsed >= timeout,

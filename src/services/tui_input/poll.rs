@@ -1,4 +1,3 @@
-use crate::services::provider::{CancelToken, cancel_requested};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
@@ -8,7 +7,7 @@ pub(crate) enum WaitStop {
     Exited,
 }
 pub(crate) fn wait_for_source<T>(
-    cancel: Option<&CancelToken>,
+    cancelled: impl Fn() -> bool,
     mut probe: impl FnMut() -> Option<T>,
     mut alive: impl FnMut() -> bool,
     expired: impl Fn(Duration) -> bool,
@@ -17,7 +16,7 @@ pub(crate) fn wait_for_source<T>(
 ) -> Result<T, WaitStop> {
     let started = Instant::now();
     loop {
-        if cancel_requested(cancel) {
+        if cancelled() {
             return Err(WaitStop::Cancelled);
         }
         if let Some(source) = probe() {

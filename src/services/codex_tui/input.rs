@@ -90,8 +90,6 @@ pub(crate) use super::host_input::submit_codex_followup_prompt;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-#[cfg(test)]
-use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Notify;
@@ -156,7 +154,10 @@ pub enum PromptReadinessKind {
     PostTurnHandoff,
 }
 
-use crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout;
+fn followup_prompt_ready_timeout() -> Duration {
+    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
+}
+
 impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
@@ -1138,6 +1139,7 @@ fn prompt_ready_debug_tail(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
     mod startup_update_tests;
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {

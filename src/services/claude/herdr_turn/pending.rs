@@ -103,7 +103,7 @@ fn reloaded(
     runtime: &Handle,
     nonce: &str,
 ) -> Result<HostedExecution, String> {
-    turn_entry::load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |record| {
+    load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |record| {
         record.state == HostedState::Pending
     })
 }
@@ -114,7 +114,7 @@ fn unplaced_resolved(
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
 ) -> Result<Resolution, String> {
-    turn_entry::resolve_unplaced_for_turn(
+    resolve_unplaced_for_turn(
         runtime,
         turn.pool,
         &turn.owner,
@@ -124,7 +124,7 @@ fn unplaced_resolved(
             ports.launch_host().ok_or("herdr turn: no launch host")?,
             ports.owner_port(),
         ),
-        || ports.unplaced_lease(&turn.owner),
+        ports.unplaced_lease(&turn.owner),
     )
 }
 type Original = (u64, u64);

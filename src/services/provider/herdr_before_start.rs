@@ -1,6 +1,10 @@
 //! Input lifetime evidence, separate from the provider's submission observation.
 use super::CancelToken;
-use super::cancel_token_claude_interrupt::{HerdrInterruptState, HerdrSubmission, OwnStart};
+use super::cancel_token_claude_interrupt::{
+    HerdrInterruptState, HerdrSubmission, HerdrTurnStart, OwnStart, herdr_stop_settlement_available,
+};
+use crate::services::claude_tui::host_input::{InputRun as HostRun, StopCause};
+use crate::services::tui_o::exact_submission;
 use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +69,7 @@ impl HerdrInterruptState {
 
     /// Closes on one stop observation `stop`, so a caller deciding more from it sees one instant.
     fn close_observed(&self, input: &mut HerdrInputState, stop: bool) -> bool {
-        if !super::cancel_token_claude_interrupt::herdr_stop_settlement_available() {
+        if !herdr_stop_settlement_available() {
             return false;
         }
         if input.phase == InputPhase::Closed {
@@ -132,9 +136,7 @@ impl HerdrInterruptState {
 
 /// Runs only on the blocking executor thread, after all Result exits converge; `failed` is an `Err`.
 pub fn finish_execution(token: Option<&CancelToken>, failed: bool) {
-    if !super::cancel_token_claude_interrupt::herdr_stop_settlement_available()
-        && crate::services::tui_o::exact_submission::logical_key().is_none()
-    {
+    if !herdr_stop_settlement_available() && exact_submission::logical_key().is_none() {
         return;
     }
     let Some(state) = token.and_then(CancelToken::herdr_interrupt_state) else {
@@ -162,7 +164,7 @@ pub(crate) fn observed_execution(
 }
 
 pub fn prelaunch_closed(token: Option<&CancelToken>) -> Result<bool, String> {
-    if !super::cancel_token_claude_interrupt::herdr_stop_settlement_available() {
+    if !herdr_stop_settlement_available() {
         return Ok(false);
     }
     let Some(state) = token.and_then(CancelToken::herdr_interrupt_state) else {
@@ -198,7 +200,6 @@ thread_local! {
 }
 
 pub fn seal_exit(token: &CancelToken, cancelled: bool, terminal_admitted: bool) -> ExitDecision {
-    use super::cancel_token_claude_interrupt::herdr_stop_settlement_available;
     let exception = !herdr_stop_settlement_available() || cancelled || terminal_admitted;
     if exception {
         return ExitDecision::Normal;
@@ -288,9 +289,120 @@ pub fn seal_untouched_exit(token: &CancelToken) -> bool {
     untouched
 }
 
-pub use crate::services::tui_input::herdr_before_start::claude_observed_input;
+fn observed_input<T>(
+    cancel: Option<&CancelToken>,
+    nonce: Option<&str>,
+    start: impl FnOnce() -> Option<HerdrTurnStart>,
+    closed: impl FnOnce(),
+    write: impl FnOnce() -> T,
+    observe: impl FnOnce(&T) -> (HerdrSubmission, bool),
+) -> Result<InputRun<T>, String> {
+    let state = cancel
+        .filter(|_| herdr_stop_settlement_available() || exact_submission::logical_key().is_some())
+        .and_then(CancelToken::herdr_interrupt_state);
+    let Some(state) = state else {
+        exact_submission::begin_input()?;
+        return Ok(InputRun::Ran(write()));
+    };
+    let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
+    if !state.prepare_input(&mut input) {
+        closed();
+        return Ok(InputRun::Closed);
+    }
+    if let Some(nonce) = nonce {
+        input.execution = Some(nonce.to_owned());
+    }
+    exact_submission::begin_input()?;
+    if let Some(start) = start() {
+        if nonce.is_none() {
+            input.execution = Some(start.execution_nonce.clone());
+        }
+        if !state.record_turn_start(start) {
+            return Err("herdr turn: the token already began another turn".into());
+        }
+    }
+    let run = write();
+    let (submission, untouched) = observe(&run);
+    state.finish_input(&mut input, submission, untouched);
+    Ok(InputRun::Ran(run))
+}
+pub fn claude_observed_input(
+    cancel: Option<&CancelToken>,
+    start: impl FnOnce() -> HerdrTurnStart,
+    write: impl FnOnce() -> HostRun,
+) -> Result<InputRun<HostRun>, String> {
+    observed_input(
+        cancel,
+        None,
+        || Some(start()),
+        || {
+            crate::services::claude_tui::owner_input::herdr_input_closed();
+        },
+        write,
+        |run| {
+            let submission = match run {
+                HostRun::Applied => HerdrSubmission::Submitted,
+                HostRun::Indeterminate {
+                    confirmed: 1,
+                    cause: StopCause::Send(_),
+                } => HerdrSubmission::Unknown,
+                _ => HerdrSubmission::Unsubmitted,
+            };
+            (
+                submission,
+                matches!(
+                    run,
+                    HostRun::Refused(_) | HostRun::Cancelled { confirmed: 0 }
+                ),
+            )
+        },
+    )
+}
 #[cfg(unix)]
-pub(crate) use crate::services::tui_input::herdr_before_start::codex_observed_input;
+pub(crate) fn codex_observed_input(
+    cancel: Option<&CancelToken>,
+    nonce: &str,
+    start: impl FnOnce() -> Option<HerdrTurnStart>,
+    write: impl FnOnce() -> crate::services::claude_tui::host_input::PlanRun,
+) -> Result<InputRun<crate::services::claude_tui::host_input::PlanRun>, String> {
+    observed_input(
+        cancel,
+        Some(nonce),
+        start,
+        || {},
+        || {
+            let run = write();
+            exact_submission::observe_untouched(run.composer_untouched());
+            run
+        },
+        |run| {
+            let submission = match &run.run {
+                HostRun::Applied => HerdrSubmission::Submitted,
+                HostRun::Indeterminate { .. } if run.enter_attempted => HerdrSubmission::Unknown,
+                _ => HerdrSubmission::Unsubmitted,
+            };
+            (submission, run.composer_untouched())
+        },
+    )
+}
+#[cfg(unix)]
+pub(crate) fn prepare_interrupt(
+    provider: super::ProviderKind,
+    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    cancel: Option<&CancelToken>,
+    cancelled: &str,
+) -> Result<(), String> {
+    if (herdr_stop_settlement_available() || exact_submission::logical_key().is_some())
+        && let Some(token) = cancel
+        && token.try_prepare_herdr_interrupt(provider, owner).is_none()
+    {
+        return Err(match token.cancelled.load(Ordering::Acquire) {
+            true => cancelled.to_string(),
+            false => "herdr turn: the token holds another turn's stop state".to_string(),
+        });
+    }
+    Ok(())
+}
 #[cfg(any(test, feature = "test-support"))]
 static BOUNDARY_STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);

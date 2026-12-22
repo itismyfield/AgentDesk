@@ -17,7 +17,7 @@ pub(super) fn wait_for_rollout(
         "rollout"
     };
     wait_for_source(
-        cancel,
+        || cancel_requested(cancel),
         find,
         alive,
         |elapsed| elapsed > timeout,

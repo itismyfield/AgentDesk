@@ -482,13 +482,19 @@ pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), St
     };
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize non-wait hook relay worker handoff: {err}"))?;
+    let mut command = super::reentry_command("non-wait hook relay worker")?;
+    #[cfg(test)]
+    command.args([
+        "--ignored",
+        "--exact",
+        "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
+    ]);
     super::spawn_reentry_worker(
+        command,
         encoded,
         NON_WAIT_RELAY_WORKER_ENV,
         FAILURE_MARKER_WORKER_ENV,
         "non-wait hook relay worker",
-        #[cfg(test)]
-        "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
     )
 }
 pub(super) fn handoff_non_wait_hook_event(
