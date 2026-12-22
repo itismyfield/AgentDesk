@@ -208,8 +208,13 @@ pub async fn recover_ended(
     };
     match record {
         Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
-            candidates.retain(|(_, group, _)| {
-                group.0.attempt.target.execution_nonce != host.execution_nonce
+            candidates.retain(|(_, group, _, source_pending)| {
+                let target = &group.0.attempt.target;
+                target.execution_nonce != host.execution_nonce
+                    && (clear.is_some()
+                        || !source_pending
+                        || target.host != "herdr"
+                        || target.owner == host.owner.logical_key)
             });
         }
         Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
@@ -224,10 +229,11 @@ pub async fn recover_ended(
             {
                 return Ok(Some(deferred));
             }
+            candidates.retain(|(_, _, _, source_pending)| !source_pending);
         }
         Some(HostedRecord::Legacy | HostedRecord::Known(_)) if clear.is_none() => {
             let mut sessions = HashMap::new();
-            for (_, group, _) in &candidates {
+            for (_, group, _, _) in &candidates {
                 let target = &group.0.attempt.target;
                 if target.host == "tmux"
                     && let Entry::Vacant(slot) = sessions.entry(target.owner.clone())
@@ -239,7 +245,7 @@ pub async fn recover_ended(
                     slot.insert(status);
                 }
             }
-            candidates.retain(|(id, group, _)| {
+            candidates.retain(|(id, group, _, _)| {
                 let target = &group.0.attempt.target;
                 if target.host == "herdr" {
                     return true;
@@ -267,7 +273,7 @@ pub async fn recover_ended(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed)| {
+                .filter_map(|(id, group, keyed, _)| {
                     (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
                         .then_some((id, keyed))
                 })
